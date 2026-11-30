@@ -147,7 +147,12 @@ export class EntraDatabase {
   }
 
   /** Fail interrupted work and clear its startup state in a single transaction. */
-  reconcileInterruptedRuns(reason: string, now = new Date().toISOString()): void {
+  reconcileInterruptedRuns(
+    reason: string,
+    now = new Date().toISOString(),
+    options: { reconcileTasks?: boolean } = {},
+  ): void {
+    const reconcileTasks = options.reconcileTasks ?? true;
     const statuses = interruptedStatuses.map(() => "?").join(", ");
     this.transaction(() => {
       this.sqlite.prepare(`
@@ -157,9 +162,11 @@ export class EntraDatabase {
       this.sqlite.prepare(`
         UPDATE task_runs SET status = 'FAILED', finished_at = ? WHERE status IN (${statuses})
       `).run(now, ...interruptedStatuses);
-      this.sqlite.prepare(`
-        UPDATE tasks SET status = 'FAILED', error_message = ?, updated_at = ? WHERE status IN (${statuses})
-      `).run(reason, now, ...interruptedStatuses);
+      if (reconcileTasks) {
+        this.sqlite.prepare(`
+          UPDATE tasks SET status = 'FAILED', error_message = ?, updated_at = ? WHERE status IN (${statuses})
+        `).run(reason, now, ...interruptedStatuses);
+      }
       this.sqlite.prepare(`
         UPDATE agent_sessions SET status = 'invalid', updated_at = ? WHERE status = 'active'
       `).run(now);

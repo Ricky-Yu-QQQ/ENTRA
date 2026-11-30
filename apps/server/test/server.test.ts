@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { DreamAgent, type DreamChange, type DreamModelContext } from "@entra/cognition";
 import {
   AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MessageSchema, PairingPayloadSchema,
-  ProviderProfileSchema, TaskEventSchema, TaskRunSchema, TraceMetricsSchema, TraceStepSchema, type TaskEvent,
+  OutcomeSchema, ProviderProfileSchema, RoutineSchema, SkillSchema, TaskEventSchema, TaskRunSchema, TaskSchema,
+  TraceMetricsSchema, TraceStepSchema, type Task, type TaskEvent,
 } from "@entra/contracts";
 import { TailscaleService } from "@entra/core";
+import { SimulatedProviderDriver } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +21,7 @@ afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   } finally {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   }
@@ -43,7 +46,8 @@ async function setup(web = false, options: EntraServerOptions = {}) {
     await writeFile(join(webDir, "api", "missing"), "This path belongs to the API.");
   }
   return createApp({
-    dataDir: join(directory, "data"), simulatedProviders: true, webDir, tailscale: unavailableTailscale(), ...options,
+    dataDir: join(directory, "data"), simulatedProviders: true, webDir, tailscale: unavailableTailscale(),
+    routinePollIntervalMs: 0, ...options,
   });
 }
 
@@ -384,6 +388,288 @@ describe("Cognition API", () => {
   });
 });
 
+describe("M4 API", () => {
+  it("requires authentication on all task, skill, outcome, and routine routes", async () => {
+    const app = await setup();
+    const requests: InjectOptions[] = [
+      { method: "GET", url: "/api/tasks" },
+      { method: "POST", url: "/api/tasks" },
+      { method: "POST", url: "/api/tasks/example/start" },
+      { method: "POST", url: "/api/tasks/example/retry" },
+      { method: "POST", url: "/api/tasks/example/cancel" },
+      { method: "POST", url: "/api/tasks/example/resume" },
+      { method: "GET", url: "/api/tasks/example/events" },
+      { method: "GET", url: "/api/skills" },
+      { method: "POST", url: "/api/skills" },
+      { method: "POST", url: "/api/skills/example/validate" },
+      { method: "POST", url: "/api/skills/example/install" },
+      { method: "GET", url: "/api/skills/example/versions" },
+      { method: "GET", url: "/api/outcomes" },
+      { method: "POST", url: "/api/outcomes" },
+      { method: "PATCH", url: "/api/outcomes/example" },
+      { method: "GET", url: "/api/routines" },
+      { method: "POST", url: "/api/routines" },
+      { method: "PATCH", url: "/api/routines/example" },
+      { method: "POST", url: "/api/routines/example/trigger" },
+    ];
+    for (const request of requests) {
+      const response = await app.inject(request);
+      expect(response.statusCode, `${request.method} ${request.url}`).toBe(401);
+    }
+  });
+
+  it("creates, filters, retries, cancels, and resumes tasks with durable run events", async () => {
+    const app = await setup(false, { dreamOnRunFinished: false, worktrees: false });
+    const http = await cognitionHttp(app);
+    const { agents: [agent, other] } = await http(200, { url: "/api/agents" });
+    const url = "/api/tasks";
+    const fields = { agentId: agent.id, title: "Report review", description: "Review the report." };
+    const create = async (payload = fields) => TaskSchema.parse((await http(201, { method: "POST", url, payload })).task);
+    const waitForTask = (id: string, status: Task["status"]) => vi.waitFor(async () => {
+      const { tasks } = await http(200, { url: `${url}?status=${status}&agentId=${agent.id}` });
+      const task = TaskSchema.array().parse(tasks).find((item) => item.id === id);
+      expect(task).toBeDefined();
+      return task!;
+    }, { interval: 10, timeout: 3000 });
+
+    await http(400, { url: `${url}?status=done` });
+    await http(400, { url: `${url}?ownerId=user` });
+    await http(400, { method: "POST", url, payload: { ...fields, autoStart: "true" } });
+    await http(400, { method: "POST", url, payload: { ...fields, maxAttempts: 0 } });
+    await http(400, { method: "POST", url, payload: { ...fields, status: "COMPLETED" } });
+    await http(404, { method: "POST", url, payload: { ...fields, agentId: "missing" } });
+    const draft = await create();
+    expect(draft).toMatchObject({ ...fields, priority: "medium", status: "CREATED", attemptCount: 0, maxAttempts: 3 });
+    const otherDraft = await create({ ...fields, agentId: other.id });
+    expect(await http(200, { url: `${url}?agentId=${other.id}` })).toEqual({ tasks: [otherDraft] });
+    expect(await http(200, { url: `${url}?status=CREATED&agentId=${agent.id}` })).toEqual({ tasks: [draft] });
+    await http(404, { method: "POST", url: `${url}/missing/start` });
+    expect((await http(200, { method: "POST", url: `${url}/${draft.id}/start` })).task)
+      .toMatchObject({ id: draft.id, status: "RUNNING", attemptCount: 1 });
+    await waitForTask(draft.id, "COMPLETED");
+    await http(409, { method: "POST", url: `${url}/${draft.id}/start` });
+
+    vi.spyOn(SimulatedProviderDriver.prototype, "prompt").mockRejectedValueOnce(new Error("Simulated provider failed"));
+    const failed = TaskSchema.parse((await http(201, {
+      method: "POST", url, payload: { ...fields, autoStart: true, priority: "high", maxAttempts: 2 },
+    })).task);
+    expect(failed).toMatchObject({ ...fields, status: "QUEUED", priority: "high", maxAttempts: 2 });
+    expect(await waitForTask(failed.id, "FAILED")).toMatchObject({ attemptCount: 1, errorMessage: "Simulated provider failed" });
+    expect((await http(200, { method: "POST", url: `${url}/${failed.id}/retry`, payload: {} })).task)
+      .toMatchObject({ id: failed.id, status: "QUEUED", errorMessage: null });
+    expect(await waitForTask(failed.id, "COMPLETED")).toMatchObject({ attemptCount: 2, errorMessage: null });
+    await http(409, { method: "POST", url: `${url}/${failed.id}/retry` });
+
+    const { events } = await http(200, { url: `${url}/${failed.id}/events` });
+    const history = TaskEventSchema.array().parse(events);
+    expect(history.map(({ seq }) => seq)).toEqual(history.map(({ seq }) => seq).sort((a, b) => a - b));
+    expect(new Set(history.map(({ taskId }) => taskId))).toEqual(new Set([failed.id]));
+    expect(history.filter(({ type }) => type === "task_updated").map(({ payload }) => TaskSchema.parse(payload.task).status))
+      .toEqual(["QUEUED", "RUNNING", "FAILED", "RETRYING", "QUEUED", "RUNNING", "COMPLETED"]);
+    expect(history.filter(({ type }) => type === "run_failed" || type === "run_finished").map(({ type }) => type))
+      .toEqual(["run_failed", "run_finished"]);
+    await http(404, { url: `${url}/missing/events` });
+
+    const { task: approvalTask } = await http(201, {
+      method: "POST", url, payload: { ...fields, description: "Wait for approval", autoStart: true },
+    });
+    const { conversationId } = await waitForTask(approvalTask.id, "WAITING_APPROVAL");
+    const { task: queued } = await http(201, {
+      method: "POST", url, payload: { ...fields, conversationId, autoStart: true },
+    });
+    expect(await waitForTask(queued.id, "QUEUED")).toMatchObject({ conversationId, attemptCount: 0 });
+    await http(409, { method: "POST", url: `${url}/${queued.id}/resume` });
+    await http(400, { method: "POST", url: `${url}/${approvalTask.id}/cancel`, payload: { force: true } });
+    expect((await http(200, { method: "POST", url: `${url}/${approvalTask.id}/cancel` })).task)
+      .toMatchObject({ id: approvalTask.id, status: "CANCELLED" });
+    expect((await http(200, { url: `${url}/${approvalTask.id}/events` })).events)
+      .toContainEqual(expect.objectContaining({ type: "run_cancelled", taskId: approvalTask.id }));
+    expect(await waitForTask(queued.id, "COMPLETED")).toMatchObject({ conversationId, attemptCount: 1 });
+  });
+
+  it("validates skills, enforces install scope, and preserves validation status in version history", async () => {
+    const http = await cognitionHttp(await setup());
+    const { agents: [agent, other] } = await http(200, { url: "/api/agents" });
+    const url = "/api/skills";
+    const fields = {
+      slug: "report-review", name: "Report review", description: "Review reports", scope: "agent.private", ownerId: agent.id,
+      markdownContent: "# Report review\n\n## Instructions\n\n1. Verify the quarter totals.",
+    };
+    await http(400, { url: `${url}?scope=public` });
+    await http(400, { url: `${url}?agentId=${agent.id}` });
+    await http(400, { method: "POST", url, payload: { ...fields, installedAgentIds: [other.id] } });
+    const skill = SkillSchema.parse((await http(201, { method: "POST", url, payload: fields })).skill);
+    const global = SkillSchema.parse((await http(201, {
+      method: "POST", url, payload: { ...fields, scope: "user.global", ownerId: "user" },
+    })).skill);
+    expect(skill).toMatchObject({ ...fields, validationStatus: "candidate", currentVersion: 1, installedAgentIds: [] });
+    expect(await http(200, { url: `${url}?scope=user.global` })).toEqual({ skills: [{ ...global, mirrorStatus: "synced" }] });
+    expect(await http(200, { url: `${url}?ownerId=${agent.id}` })).toEqual({ skills: [{ ...skill, mirrorStatus: "synced" }] });
+    expect(await http(200, { url: `${url}?scope=agent.private&ownerId=${agent.id}` })).toEqual({ skills: [{ ...skill, mirrorStatus: "synced" }] });
+    expect(await http(200, { url: `${url}?scope=user.global&ownerId=${agent.id}` })).toEqual({ skills: [] });
+
+    const item = `${url}/${skill.id}`;
+    await http(400, { method: "POST", url: `${item}/validate`, payload: { expectedKeyword: true } });
+    expect(await http(200, {
+      method: "POST", url: `${item}/validate`, payload: { samplePrompt: "Review quarter totals", expectedKeyword: "totals" },
+    })).toMatchObject({ skill: { id: skill.id, validationStatus: "verified" }, passed: true, details: expect.any(String) });
+    expect(await http(403, { method: "POST", url: `${item}/install`, payload: { agentId: other.id } }))
+      .toMatchObject({ message: "The skill is outside this agent's scope" });
+    expect((await http(200, { method: "POST", url: `${item}/install`, payload: { agentId: agent.id } })).skill)
+      .toMatchObject({ id: skill.id, installedAgentIds: [agent.id] });
+
+    const markdownContent = "# Report review";
+    expect((await http(201, { method: "POST", url, payload: { ...fields, markdownContent } })).skill)
+      .toMatchObject({ id: skill.id, currentVersion: 2, validationStatus: "candidate" });
+    expect(await http(200, { method: "POST", url: `${item}/validate` })).toMatchObject({
+      skill: { id: skill.id, validationStatus: "rejected" }, passed: false,
+      details: "SKILL.md needs a heading and non-empty instructions; Add frontmatter, an instructions section, or a list of steps",
+    });
+    expect((await http(200, { url: `${item}/versions` })).versions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ skillId: skill.id, version: 1, markdownContent: fields.markdownContent, validationStatus: "verified" }),
+      expect.objectContaining({ skillId: skill.id, version: 2, markdownContent, validationStatus: "rejected" }),
+    ]));
+    await http(404, { url: `${url}/missing/versions` });
+  });
+
+  it("patches outcomes with the authenticated actor and links routine tasks durably", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-outcomes-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const app = await setup(false, { dataDir, worktrees: false });
+    const http = await cognitionHttp(app);
+    const phone = await pairDevice(http);
+    const { devices: [device] } = await http(200, { url: "/api/devices" });
+    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const fields = { title: "Weekly report", aim: "Publish accurate figures", needs: ["Quarter totals"] };
+    const outcomes = "/api/outcomes";
+    const routines = "/api/routines";
+    expect(await http(200, { url: outcomes })).toEqual({ outcomes: [] });
+    await http(400, { method: "POST", url: outcomes, payload: { ...fields, results: 1 } });
+    const outcome = OutcomeSchema.parse((await http(201, { method: "POST", url: outcomes, payload: fields })).outcome);
+    expect(outcome).toMatchObject({ ...fields, ownerId: "user", status: "active", results: [], routineIds: [], taskIds: [] });
+    const item = `${outcomes}/${outcome.id}`;
+    await http(400, { method: "PATCH", url: item, payload: { actor: "spoofed" } }, phone);
+    await http(400, { method: "PATCH", url: item, payload: { status: "done" } });
+    await http(404, { method: "PATCH", url: item, payload: { taskIds: ["missing"] } });
+    await http(404, { method: "PATCH", url: item, payload: { routineIds: ["missing"] } });
+    const { outcome: patched } = await http(200, {
+      method: "PATCH", url: item, payload: { status: "blocked", results: ["Draft published"] },
+    }, phone);
+    expect(patched).toMatchObject({ id: outcome.id, ...fields, status: "blocked", results: ["Draft published"] });
+    await http(200, { method: "PATCH", url: item, payload: { status: "active" } });
+
+    const input = { agentId: agent.id, outcomeId: outcome.id, title: "Check totals", prompt: "Review totals.", intervalMinutes: 15 };
+    expect(await http(200, { url: routines })).toEqual({ routines: [] });
+    await http(400, { method: "POST", url: routines, payload: { ...input, intervalMinutes: 1.5 } });
+    await http(404, { method: "POST", url: routines, payload: { ...input, outcomeId: "missing" } });
+    const routine = RoutineSchema.parse((await http(201, { method: "POST", url: routines, payload: input })).routine);
+    expect(routine).toMatchObject({ ...input, enabled: true, nextRunAt: expect.any(String), lastRunAt: null });
+    const routineUrl = `${routines}/${routine.id}`;
+    await http(400, { method: "PATCH", url: routineUrl, payload: { outcomeId: "missing" } });
+    expect((await http(200, { method: "PATCH", url: routineUrl, payload: { enabled: false } })).routine)
+      .toMatchObject({ id: routine.id, enabled: false, nextRunAt: null });
+    expect((await http(200, { method: "PATCH", url: routineUrl, payload: { enabled: true, intervalMinutes: 30 } })).routine)
+      .toMatchObject({ id: routine.id, intervalMinutes: 30, enabled: true, nextRunAt: expect.any(String) });
+    const triggered = await http(200, { method: "POST", url: `${routineUrl}/trigger`, payload: {} });
+    const task = TaskSchema.parse(triggered.task);
+    const updated = RoutineSchema.parse(triggered.routine);
+    expect(task).toMatchObject({ agentId: agent.id, outcomeId: outcome.id, title: input.title, description: input.prompt, status: "QUEUED" });
+    expect(updated).toMatchObject({ id: routine.id, lastRunAt: expect.any(String), nextRunAt: expect.any(String) });
+    expect(Date.parse(updated.nextRunAt!) - Date.parse(updated.lastRunAt!)).toBe(30 * 60_000);
+    expect(await http(200, { url: routines })).toEqual({ routines: [updated] });
+    expect((await http(200, { url: outcomes })).outcomes)
+      .toMatchObject([{ id: outcome.id, routineIds: [routine.id], taskIds: [task.id] }]);
+
+    const direct = TaskSchema.parse((await http(201, {
+      method: "POST", url: "/api/tasks",
+      payload: { agentId: agent.id, title: "Follow up", description: "Check the draft", outcomeId: outcome.id },
+    }, phone)).task);
+    await app.close();
+    const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
+    try {
+      expect(db.getTask(task.id)).toMatchObject({ id: task.id, outcomeId: outcome.id, attemptCount: 1 });
+      expect(db.getOutcome(outcome.id)?.taskIds).toEqual([task.id, direct.id]);
+      expect(db.sqlite.prepare("SELECT actor FROM cognition_outcome_audit ORDER BY rowid").all())
+        .toEqual([{ actor: device.id }, { actor: "user" }, { actor: "scheduler" }, { actor: "scheduler" }, { actor: device.id }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects overlapping routine tasks and keeps disabled routines unscheduled", async () => {
+    const http = await cognitionHttp(await setup(false, { worktrees: false }));
+    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const { routine } = await http(201, {
+      method: "POST", url: "/api/routines",
+      payload: { agentId: agent.id, title: "Review", prompt: "Wait for approval", intervalMinutes: 10, enabled: false },
+    });
+    const request = { method: "POST" as const, url: `/api/routines/${routine.id}/trigger` };
+    const first = await http(200, request);
+    expect(first.routine).toMatchObject({ id: routine.id, lastRunAt: expect.any(String), nextRunAt: null });
+    await vi.waitFor(async () => {
+      const { tasks } = await http(200, { url: "/api/tasks?status=WAITING_APPROVAL" });
+      expect(tasks).toMatchObject([{ id: first.task.id }]);
+    });
+    await http(409, request);
+    expect((await http(200, { url: "/api/tasks" })).tasks).toHaveLength(1);
+    await http(200, { method: "POST", url: `/api/tasks/${first.task.id}/cancel` });
+    const second = await http(200, request);
+    expect(second.task.id).not.toBe(first.task.id);
+    await http(409, { method: "POST", url: `/api/tasks/${first.task.id}/retry` });
+  });
+
+  it("publishes committed skill, outcome and routine updates over WebSocket", async () => {
+    const app = await setup(false, { worktrees: false });
+    const http = await cognitionHttp(app);
+    const stream = await connect(app, 0);
+    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const { outcome } = await http(201, {
+      method: "POST", url: "/api/outcomes", payload: { title: "Reports", aim: "Publish accurate figures" },
+    });
+    const { routine } = await http(201, {
+      method: "POST", url: "/api/routines",
+      payload: { agentId: agent.id, title: "Review", prompt: "Wait for approval", intervalMinutes: 10 },
+    });
+    const { skill } = await http(201, {
+      method: "POST", url: "/api/skills", payload: {
+        slug: "reports", name: "Reports", description: "Reporting", scope: "user.global", ownerId: "user",
+        markdownContent: "# Reports\n\n1. Review totals.",
+      },
+    });
+    await http(200, { method: "PATCH", url: `/api/outcomes/${outcome.id}`, payload: { status: "paused" } });
+    await http(200, { method: "POST", url: `/api/skills/${skill.id}/validate` });
+    await http(200, { method: "POST", url: `/api/routines/${routine.id}/trigger` });
+    await vi.waitFor(() => {
+      expect(stream.events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "skill_updated", payload: { skill: expect.objectContaining({ id: skill.id, validationStatus: "verified" }) } }),
+        expect.objectContaining({ type: "outcome_updated", payload: { outcome: expect.objectContaining({ id: outcome.id, status: "paused" }) } }),
+        expect.objectContaining({ type: "routine_updated", payload: { routine: expect.objectContaining({ id: routine.id, lastRunAt: expect.any(String) }) } }),
+      ]));
+    });
+  });
+
+  it("polls due routines from the environment interval and clears the timer at shutdown", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.stubEnv("ENTRA_ROUTINE_INTERVAL_MS", "100");
+    const app = await setup(false, { routinePollIntervalMs: undefined, dreamIntervalMs: 0, worktrees: false });
+    const http = await cognitionHttp(app);
+    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const { routine } = await http(201, {
+      method: "POST", url: "/api/routines",
+      payload: { agentId: agent.id, title: "Poll report", prompt: "Review the report", intervalMinutes: 1 },
+    });
+    expect(await http(200, { url: "/api/tasks" })).toEqual({ tasks: [] });
+    vi.setSystemTime(new Date(routine.nextRunAt));
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await http(200, { url: "/api/tasks" })).tasks)
+      .toMatchObject([{ title: routine.title, description: routine.prompt, agentId: agent.id, attemptCount: 1 }]);
+    const { routines: [updated] } = await http(200, { url: "/api/routines" });
+    expect(Date.parse(updated.nextRunAt)).toBeGreaterThan(Date.now());
+    await app.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("Entra server", () => {
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
@@ -421,6 +707,8 @@ describe("Entra server", () => {
     const finished = await first.wait(run.runId, "run_finished");
     const assistant = MessageSchema.parse(finished.payload.message);
     const deltas = first.events.filter((event) => event.runId === run.runId && event.type === "message_delta");
+    expect(first.events.filter((event) => event.runId === run.runId && event.type === "task_updated")
+      .map((event) => TaskSchema.parse(event.payload.task).status)).toEqual(["RUNNING", "COMPLETED"]);
     expect(assistant).toMatchObject({
       content: deltas.map((event) => event.payload.delta).join(""),
       seq: 2, artifacts: [{ kind: "diff", preview: null }], a2uiSurfaces: [{ version: "0.9.1" }],
@@ -805,6 +1093,10 @@ describe("Entra server", () => {
       id: taskId, conversationId, agentId: agent.id, title: "Interrupted", description: "Review", status: "RUNNING",
       attemptCount: 1, createdAt: now, updatedAt: now,
     });
+    const queuedTask = db.upsertTask({
+      id: randomUUID(), agentId: agent.id, title: "Expired claim", description: "Review", status: "QUEUED",
+      attemptCount: 0, leaseOwner: randomUUID(), leaseExpiresAt: new Date(0).toISOString(), createdAt: now, updatedAt: now,
+    });
     db.upsertTaskRun({
       id: runId, taskId, conversationId, agentId: agent.id, providerId: agent.providerId,
       attempt: 1, status: "RUNNING", startedAt: now,
@@ -820,9 +1112,70 @@ describe("Entra server", () => {
     expect((await restarted.inject({ url: `/api/runs/${runId}/trace`, headers })).json().run)
       .toMatchObject({ status: "FAILED", finishedAt: expect.any(String) });
     expect((await restarted.inject({ url: "/api/conversations", headers })).json().conversations)
-      .toMatchObject([{ id: conversationId, activeRunId: null }]);
+      .toContainEqual(expect.objectContaining({ id: conversationId, activeRunId: null }));
+    expect((await restarted.inject({ url: `/api/tasks/${queuedTask.id}/events`, headers })).json().events)
+      .toContainEqual(expect.objectContaining({ type: "task_updated", taskId: queuedTask.id,
+        payload: { task: expect.objectContaining({ status: "QUEUED", leaseOwner: null, leaseExpiresAt: null }) } }));
     expect((await restarted.inject({ url: "/api/dream/runs", headers })).json().runs)
       .toMatchObject([{ id: interruptedDream.id, status: "failed", failureReason: "daemon_restarted", finishedAt: expect.any(String) }]);
+  });
+
+  it("requeues an interrupted leased task before dispatch and replays recovery over WebSocket", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-leased-restart-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const options = { dataDir, simulatedProviders: true, worktrees: false, tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
+    const first = createApp(options);
+    await first.ready();
+    await first.close();
+
+    const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
+    const agent = db.listAgents().find(({ providerId }) => providerId === "simulated")!;
+    const now = new Date().toISOString();
+    const conversationId = randomUUID();
+    const taskId = randomUUID();
+    const runId = randomUUID();
+    let cursor: number;
+    try {
+      const conversation = db.upsertConversation({
+        id: conversationId, agentId: agent.id, title: "Interrupted", workspacePath: agent.workspacePath,
+        compactionEpoch: 0, createdAt: now, updatedAt: now,
+      });
+      db.upsertTask({
+        id: taskId, conversationId, agentId: agent.id, title: "Interrupted", description: "Review totals",
+        status: "RUNNING", attemptCount: 1, maxAttempts: 2, leaseOwner: "previous-daemon",
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), createdAt: now, updatedAt: now,
+      });
+      db.upsertTaskRun({
+        id: runId, taskId, conversationId, agentId: agent.id, providerId: agent.providerId,
+        attempt: 1, status: "RUNNING", startedAt: now,
+      });
+      db.upsertConversation({ ...conversation, activeRunId: runId });
+      cursor = db.appendEvent({ id: randomUUID(), taskId, runId, conversationId, type: "run_started", payload: {}, createdAt: now }).seq;
+    } finally {
+      db.close();
+    }
+
+    const restarted = createApp(options);
+    const http = await cognitionHttp(restarted);
+    const stream = await connect(restarted, cursor);
+    const failure = await stream.wait(runId, "run_failed");
+    expect(failure).toMatchObject({ taskId, payload: { error: "Daemon restarted while the task was active" } });
+    const recovered = await stream.wait(runId, "task_updated");
+    const queued = TaskSchema.parse(recovered.payload.task);
+    expect(queued).toMatchObject({ id: taskId, status: "QUEUED", attemptCount: 1, leaseOwner: null, leaseExpiresAt: null });
+    expect(JSON.parse(queued.checkpointJson!)).toMatchObject({ attempt: 1, runId });
+    await vi.waitFor(async () => {
+      expect((await http(200, { url: "/api/tasks?status=COMPLETED" })).tasks)
+        .toMatchObject([{ id: taskId, attemptCount: 2, leaseOwner: null, leaseExpiresAt: null }]);
+    });
+    const { run } = await http(200, { url: `/api/runs/${runId}/trace` });
+    expect(run).toMatchObject({ status: "FAILED", finishedAt: expect.any(String) });
+    expect(failure.seq).toBe(cursor + 1);
+    expect(recovered.seq).toBe(failure.seq + 1);
+    const { events } = await http(200, { url: `/api/tasks/${taskId}/events` });
+    const claimed = TaskEventSchema.array().parse(events).find((event) =>
+      event.type === "task_updated" && TaskSchema.parse(event.payload.task).attemptCount === 2);
+    expect(claimed?.seq).toBeGreaterThan(recovered.seq);
   });
 
   it("resets an ahead cursor and replays more than one batch in order", async () => {

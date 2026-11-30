@@ -54,6 +54,74 @@ abstract interface class EntraClient {
   Future<void> deleteMemory(String id, {required int expectedVersion});
   Future<List<DreamRun>> listDreamRuns();
   Future<DreamRun> triggerDream({String? conversationId, String? agentId});
+  Future<List<TaskModel>> listTasks({String? status, String? agentId});
+  Future<TaskModel> createTask({
+    required String agentId,
+    required String title,
+    required String description,
+    String? priority,
+    String? outcomeId,
+    String? conversationId,
+    bool autoStart = false,
+    int? maxAttempts,
+  });
+  Future<TaskModel> startTask(String id);
+  Future<TaskModel> retryTask(String id);
+  Future<TaskModel> cancelTask(String id);
+  Future<TaskModel> resumeTask(String id);
+  Future<List<TaskEventModel>> listTaskEvents(String id);
+  Future<List<SkillModel>> listSkills({String? scope, String? ownerId});
+  Future<SkillModel> createSkill({
+    required String slug,
+    required String name,
+    required String description,
+    required String scope,
+    required String ownerId,
+    required String markdownContent,
+    String? sourceTaskId,
+  });
+  Future<({SkillModel skill, bool passed, String details})> validateSkill(
+    String id, {
+    String? samplePrompt,
+    String? expectedKeyword,
+  });
+  Future<SkillModel> installSkill(String id, {required String agentId});
+  Future<List<SkillVersion>> listSkillVersions(String id);
+  Future<List<OutcomeModel>> listOutcomes();
+  Future<OutcomeModel> createOutcome({
+    String? ownerId,
+    required String title,
+    required String aim,
+    List<String>? needs,
+    List<String>? results,
+  });
+  Future<OutcomeModel> updateOutcome(
+    String id, {
+    String? title,
+    String? aim,
+    String? status,
+    List<String>? needs,
+    List<String>? results,
+    List<String>? routineIds,
+    List<String>? taskIds,
+  });
+  Future<List<RoutineModel>> listRoutines();
+  Future<RoutineModel> createRoutine({
+    required String agentId,
+    String? outcomeId,
+    required String title,
+    required String prompt,
+    required int intervalMinutes,
+    bool enabled = true,
+  });
+  Future<RoutineModel> updateRoutine(
+    String id, {
+    String? title,
+    String? prompt,
+    int? intervalMinutes,
+    bool? enabled,
+  });
+  Future<({TaskModel task, RoutineModel routine})> triggerRoutine(String id);
   Future<String> fetchArtifactContent(String artifactId);
   Future<void> prompt(String conversationId, String content);
   Future<void> cancel(String conversationId);
@@ -78,6 +146,33 @@ abstract interface class EntraClient {
   void updateBaseUrlAndToken(Uri baseUrl, String token, {int? tlsProxyPort});
   void resetCredentials();
   void dispose();
+}
+
+class SkillVersion {
+  const SkillVersion({
+    required this.id,
+    required this.skillId,
+    required this.version,
+    required this.markdownContent,
+    required this.validationStatus,
+    required this.createdAt,
+  });
+
+  factory SkillVersion.fromJson(Map<String, dynamic> json) => SkillVersion(
+    id: json['id'] as String,
+    skillId: json['skillId'] as String,
+    version: json['version'] as int,
+    markdownContent: json['markdownContent'] as String,
+    validationStatus: json['validationStatus'] as String,
+    createdAt: json['createdAt'] as String,
+  );
+
+  final String id;
+  final String skillId;
+  final int version;
+  final String markdownContent;
+  final String validationStatus;
+  final String createdAt;
 }
 
 class PairingRedemption {
@@ -341,6 +436,14 @@ class HttpEntraApiClient implements EntraClient {
       await _request(path, body: body, method: method, timeout: timeout),
       key,
     );
+    return _decodeItem(json, key, decode);
+  }
+
+  T _decodeItem<T>(
+    Object? json,
+    String key,
+    T Function(Map<String, dynamic>) decode,
+  ) {
     if (json is! Map || json['id'] is! String) {
       throw EntraApiException('Expected a $key from the server.');
     }
@@ -468,6 +571,236 @@ class HttpEntraApiClient implements EntraClient {
         DreamRun.fromJson,
         timeout: const Duration(seconds: 45),
       );
+
+  @override
+  Future<List<TaskModel>> listTasks({String? status, String? agentId}) => _list(
+    ['api', 'tasks'],
+    TaskModel.fromJson,
+    queryParameters: {'status': ?status, 'agentId': ?agentId},
+  );
+
+  @override
+  Future<TaskModel> createTask({
+    required String agentId,
+    required String title,
+    required String description,
+    String? priority,
+    String? outcomeId,
+    String? conversationId,
+    bool autoStart = false,
+    int? maxAttempts,
+  }) => _writeItem(
+    ['api', 'tasks'],
+    'task',
+    {
+      'agentId': agentId,
+      'title': title,
+      'description': description,
+      'priority': ?priority,
+      'outcomeId': ?outcomeId,
+      'conversationId': ?conversationId,
+      'autoStart': autoStart,
+      'maxAttempts': ?maxAttempts,
+    },
+    TaskModel.fromJson,
+  );
+
+  Future<TaskModel> _taskAction(String id, String action) =>
+      _writeItem(['api', 'tasks', id, action], 'task', {}, TaskModel.fromJson);
+
+  @override
+  Future<TaskModel> startTask(String id) => _taskAction(id, 'start');
+
+  @override
+  Future<TaskModel> retryTask(String id) => _taskAction(id, 'retry');
+
+  @override
+  Future<TaskModel> cancelTask(String id) => _taskAction(id, 'cancel');
+
+  @override
+  Future<TaskModel> resumeTask(String id) => _taskAction(id, 'resume');
+
+  @override
+  Future<List<TaskEventModel>> listTaskEvents(String id) =>
+      _list(['api', 'tasks', id, 'events'], TaskEventModel.fromJson);
+
+  @override
+  Future<List<SkillModel>> listSkills({String? scope, String? ownerId}) =>
+      _list(
+        ['api', 'skills'],
+        SkillModel.fromJson,
+        queryParameters: {'scope': ?scope, 'ownerId': ?ownerId},
+      );
+
+  @override
+  Future<SkillModel> createSkill({
+    required String slug,
+    required String name,
+    required String description,
+    required String scope,
+    required String ownerId,
+    required String markdownContent,
+    String? sourceTaskId,
+  }) => _writeItem(
+    ['api', 'skills'],
+    'skill',
+    {
+      'slug': slug,
+      'name': name,
+      'description': description,
+      'scope': scope,
+      'ownerId': ownerId,
+      'markdownContent': markdownContent,
+      'sourceTaskId': ?sourceTaskId,
+    },
+    SkillModel.fromJson,
+  );
+
+  @override
+  Future<({SkillModel skill, bool passed, String details})> validateSkill(
+    String id, {
+    String? samplePrompt,
+    String? expectedKeyword,
+  }) async {
+    final json = await _request(
+      ['api', 'skills', id, 'validate'],
+      body: {
+        'samplePrompt': ?samplePrompt,
+        'expectedKeyword': ?expectedKeyword,
+      },
+    );
+    if (json is! Map || json['passed'] is! bool || json['details'] is! String) {
+      throw const EntraApiException('Expected a skill validation result.');
+    }
+    return (
+      skill: _decodeItem(json['skill'], 'skill', SkillModel.fromJson),
+      passed: json['passed'] as bool,
+      details: json['details'] as String,
+    );
+  }
+
+  @override
+  Future<SkillModel> installSkill(String id, {required String agentId}) =>
+      _writeItem(
+        ['api', 'skills', id, 'install'],
+        'skill',
+        {'agentId': agentId},
+        SkillModel.fromJson,
+      );
+
+  @override
+  Future<List<SkillVersion>> listSkillVersions(String id) =>
+      _list(['api', 'skills', id, 'versions'], SkillVersion.fromJson);
+
+  @override
+  Future<List<OutcomeModel>> listOutcomes() =>
+      _list(['api', 'outcomes'], OutcomeModel.fromJson);
+
+  @override
+  Future<OutcomeModel> createOutcome({
+    String? ownerId,
+    required String title,
+    required String aim,
+    List<String>? needs,
+    List<String>? results,
+  }) => _writeItem(
+    ['api', 'outcomes'],
+    'outcome',
+    {
+      'ownerId': ?ownerId,
+      'title': title,
+      'aim': aim,
+      'needs': ?needs,
+      'results': ?results,
+    },
+    OutcomeModel.fromJson,
+  );
+
+  @override
+  Future<OutcomeModel> updateOutcome(
+    String id, {
+    String? title,
+    String? aim,
+    String? status,
+    List<String>? needs,
+    List<String>? results,
+    List<String>? routineIds,
+    List<String>? taskIds,
+  }) => _writeItem(
+    ['api', 'outcomes', id],
+    'outcome',
+    {
+      'title': ?title,
+      'aim': ?aim,
+      'status': ?status,
+      'needs': ?needs,
+      'results': ?results,
+      'routineIds': ?routineIds,
+      'taskIds': ?taskIds,
+    },
+    OutcomeModel.fromJson,
+    method: 'PATCH',
+  );
+
+  @override
+  Future<List<RoutineModel>> listRoutines() =>
+      _list(['api', 'routines'], RoutineModel.fromJson);
+
+  @override
+  Future<RoutineModel> createRoutine({
+    required String agentId,
+    String? outcomeId,
+    required String title,
+    required String prompt,
+    required int intervalMinutes,
+    bool enabled = true,
+  }) => _writeItem(
+    ['api', 'routines'],
+    'routine',
+    {
+      'agentId': agentId,
+      'outcomeId': ?outcomeId,
+      'title': title,
+      'prompt': prompt,
+      'intervalMinutes': intervalMinutes,
+      'enabled': enabled,
+    },
+    RoutineModel.fromJson,
+  );
+
+  @override
+  Future<RoutineModel> updateRoutine(
+    String id, {
+    String? title,
+    String? prompt,
+    int? intervalMinutes,
+    bool? enabled,
+  }) => _writeItem(
+    ['api', 'routines', id],
+    'routine',
+    {
+      'title': ?title,
+      'prompt': ?prompt,
+      'intervalMinutes': ?intervalMinutes,
+      'enabled': ?enabled,
+    },
+    RoutineModel.fromJson,
+    method: 'PATCH',
+  );
+
+  @override
+  Future<({TaskModel task, RoutineModel routine})> triggerRoutine(
+    String id,
+  ) async {
+    final json = await _request(['api', 'routines', id, 'trigger'], body: {});
+    if (json is! Map) {
+      throw const EntraApiException('Expected a routine trigger result.');
+    }
+    return (
+      task: _decodeItem(json['task'], 'task', TaskModel.fromJson),
+      routine: _decodeItem(json['routine'], 'routine', RoutineModel.fromJson),
+    );
+  }
 
   @override
   Future<String> fetchArtifactContent(String artifactId) async {
@@ -818,4 +1151,7 @@ const _taskEventTypes = {
   'a2ui_surface',
   'human_interrupt',
   'task_updated',
+  'skill_updated',
+  'outcome_updated',
+  'routine_updated',
 };

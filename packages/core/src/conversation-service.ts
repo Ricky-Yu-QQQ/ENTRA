@@ -1,17 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
-  AuthoritativeProjectRules, budgetPromptMemories, composePromptPrefix, MemoryService, PromptComposer,
-  type DreamAgent, type InstructionManual, type PromptMemory,
+  AuthoritativeProjectRules, budgetPromptMemories, composePromptPrefix, MemoryService, PromptComposer, SkillEngine,
+  type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
   MessageSchema, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation, type Message,
-  type Task, type TaskEvent, type TaskRun, type TraceStep,
+  type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
 import type { EntraDatabase } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
-import { EventJournal } from "./event-journal.js";
+import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { openWorktree, RunArtifacts, type RunWorktree } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
 
@@ -37,6 +37,8 @@ export interface ExecutionCoordinatorOptions {
   loadAuthoritativeProjectRules?: (workspacePath: string) => string;
   dreamAgent?: Pick<DreamAgent, "run">;
   onDreamError?: (error: unknown) => void;
+  skills?: SkillEngine;
+  onConversationReleased?: (conversationId: string) => void;
 }
 
 type TerminalEvent = Extract<ProviderEvent, { type: "run_finished" | "run_failed" | "run_cancelled" }>;
@@ -46,6 +48,7 @@ type TerminalOutcome = ({ type: "run_finished"; stopReason?: string }
 
 interface Execution {
   run: TaskRun;
+  leaseOwner?: string;
   provider: AgentProvider;
   workspacePath: string;
   home: string;
@@ -62,6 +65,9 @@ interface Execution {
   recall?: PromptMemory[];
   recallChanged?: boolean;
   contextFull?: boolean;
+  settled?: () => void;
+  loadedSkills?: Skill[];
+  toolSkillReads?: Set<string>;
 }
 
 interface PromptBaseline {
@@ -117,6 +123,18 @@ export class ConversationService {
     return this.execution.startPromptRun(this.getConversation(conversationId), content);
   }
 
+  startTaskRun(task: Task, run: TaskRun): Promise<void> {
+    return this.execution.startTaskRun(this.getConversation(run.conversationId), task, run);
+  }
+
+  expireTaskRun(runId: string, leaseOwner: string, status: "FAILED" | "CANCELLED"): void {
+    this.execution.expireTaskRun(runId, leaseOwner, status);
+  }
+
+  cancelTaskRun(runId: string): Promise<boolean> {
+    return this.execution.cancelRun(runId);
+  }
+
   cancelRun(conversationId: string): Promise<boolean> {
     return this.execution.cancelRun(this.getConversation(conversationId).activeRunId);
   }
@@ -146,6 +164,8 @@ export class ExecutionCoordinator {
   private readonly artifacts: RunArtifacts;
   private readonly memoryService: Pick<MemoryService, "listMemories">;
   private readonly userId: string;
+  private readonly skills: SkillEngine;
+  private readonly ownsSkills: boolean;
   private stopping = false;
 
   constructor(
@@ -157,6 +177,8 @@ export class ExecutionCoordinator {
     this.artifacts = new RunArtifacts(agents.files);
     this.memoryService = options.memoryService ?? new MemoryService(database, agents.files);
     this.userId = options.userId ?? localUserId;
+    this.skills = options.skills ?? new SkillEngine(database, agents.files);
+    this.ownsSkills = !options.skills;
     database.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS cognition_prompt_baselines (
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -171,18 +193,7 @@ export class ExecutionCoordinator {
   }
 
   startPromptRun(conversation: Conversation, content: string): PromptRun {
-    if (this.stopping) throw new ServiceError(503, "The server is shutting down");
-    if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
-    const agent = this.agents.getAgent(conversation.agentId);
-    if (conversation.projectId && conversation.projectId !== agent.projectId) {
-      throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
-    }
-    const workspacePath = this.agents.getWorkspacePath(agent, conversation.workspacePath);
-    const accessKey = createHash("sha256").update(JSON.stringify([
-      this.userId, agent.id, agent.providerId, agent.projectId ?? null, conversation.projectId ?? null,
-      workspacePath, [...new Set(agent.memoryScopes)].sort(), [...new Set(agent.skillScopes)].sort(),
-    ])).digest("hex");
-    const { provider, home } = this.agents.getAgentProvider(agent, conversation.projectId, accessKey);
+    const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
     const now = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), conversationId: conversation.id, agentId: agent.id, title: conversation.title,
@@ -201,21 +212,83 @@ export class ExecutionCoordinator {
         const current = this.database.getConversation(conversation.id);
         if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
         if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
-        this.database.upsertTask(task);
+        const savedTask = this.database.upsertTask(task);
         this.database.upsertTaskRun(run);
-        this.database.upsertMessage({
-          id: randomUUID(), conversationId: current.id, runId: run.id, role: "user", content, createdAt: now,
-        });
+        this.savePrompt(run, content);
         this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
         append(runEvent(run, "run_started", {}, now));
+        append(taskUpdatedEvent(savedTask, run.id));
         return current;
       });
-      execution.startup = this.openSession(execution, agent, current, accessKey, content);
+      this.launch(execution, agent, current, accessKey, content);
     } catch (error) {
       this.active.delete(run.id);
       throw error;
     }
     return { runId: run.id, taskId: task.id, conversationId: conversation.id };
+  }
+
+  startTaskRun(conversation: Conversation, task: Task, claimedRun: TaskRun): Promise<void> {
+    let resolve!: () => void;
+    const promise = new Promise<void>((settle) => { resolve = settle; });
+    this.database.transaction(() => {
+      const current = this.database.getTask(task.id);
+      const run = this.database.getTaskRun(claimedRun.id);
+      if (!task.leaseOwner || current?.leaseOwner !== task.leaseOwner || current.status !== "RUNNING" ||
+          !current.leaseExpiresAt || Date.parse(current.leaseExpiresAt) <= Date.now() ||
+          run?.status !== "RUNNING" || run.taskId !== current.id || run.conversationId !== conversation.id ||
+          this.database.getConversation(conversation.id)?.activeRunId !== run.id ||
+          this.active.has(run.id)) {
+        throw new ServiceError(409, "The task run has no available claim");
+      }
+      const content = current.description.trim() ? current.description : current.title;
+      const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
+      const execution: Execution = {
+        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, chunks: [], surfaces: new Map(), settled: resolve,
+      };
+      this.savePrompt(run, content);
+      this.database.afterCommit(() => {
+        this.active.set(run.id, execution);
+        this.launch(execution, agent, conversation, accessKey, content);
+      });
+    });
+    return promise;
+  }
+
+  expireTaskRun(runId: string, leaseOwner: string, status: "FAILED" | "CANCELLED"): void {
+    const execution = this.active.get(runId);
+    if (!execution || execution.leaseOwner !== leaseOwner) return;
+    this.active.delete(runId);
+    execution.settled?.();
+    this.recordSkillOutcome(execution, status);
+    // Expired work must release the conversation even if the provider never responds.
+    this.closeSession(execution, false, false);
+  }
+
+  private prepareExecution(conversation: Conversation, content: string) {
+    if (this.stopping) throw new ServiceError(503, "The server is shutting down");
+    if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
+    const agent = this.agents.getAgent(conversation.agentId);
+    if (conversation.projectId && conversation.projectId !== agent.projectId) {
+      throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
+    }
+    const workspacePath = this.agents.getWorkspacePath(agent, conversation.workspacePath);
+    const accessKey = createHash("sha256").update(JSON.stringify([
+      this.userId, agent.id, agent.providerId, agent.projectId ?? null, conversation.projectId ?? null,
+      workspacePath, [...new Set(agent.memoryScopes)].sort(), [...new Set(agent.skillScopes)].sort(),
+    ])).digest("hex");
+    return { agent, workspacePath, accessKey, ...this.agents.getAgentProvider(agent, conversation.projectId, accessKey) };
+  }
+
+  private savePrompt(run: TaskRun, content: string): void {
+    this.database.upsertMessage({
+      id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "user", content, createdAt: run.startedAt,
+    });
+  }
+
+  private launch(execution: Execution, agent: Agent, conversation: Conversation, accessKey: string, content: string): void {
+    execution.startup = this.openSession(execution, agent, conversation, accessKey, content);
+    void execution.startup.catch((error: unknown) => console.error("Could not persist run startup failure", error));
   }
 
   cancelRun(runId: string | null | undefined): Promise<boolean> {
@@ -232,7 +305,8 @@ export class ExecutionCoordinator {
     if (previous.status !== "pending") return previous;
 
     const execution = this.active.get(previous.runId);
-    if (!execution?.handle || execution.cancellation || execution.completion || !execution.provider.resolveApproval) {
+    if (!execution?.handle || !this.isActive(execution) ||
+        execution.cancellation || execution.completion || !execution.provider.resolveApproval) {
       throw new ServiceError(409, "This approval has no available provider session");
     }
 
@@ -259,6 +333,7 @@ export class ExecutionCoordinator {
       }
     }));
     await Promise.allSettled([...this.closing.values(), ...this.dreaming]);
+    if (this.ownsSkills) this.skills.stop();
   }
 
   private async openSession(
@@ -267,7 +342,7 @@ export class ExecutionCoordinator {
     const { provider, run, workspacePath, home } = execution;
     try {
       await this.closing.get(conversation.id)?.catch(() => undefined);
-      if (!this.active.has(run.id) || execution.cancellation) return;
+      if (!this.isActive(execution) || execution.cancellation) return;
       const baseline = this.database.sqlite.prepare(
         "SELECT * FROM cognition_prompt_baselines WHERE conversation_id = ?",
       ).get(conversation.id) as PromptBaseline | undefined;
@@ -288,11 +363,12 @@ export class ExecutionCoordinator {
         }
         execution.worktree ??= await openWorktree(this.agents.files, workspacePath, validateRepository);
       }
-      if (!this.active.has(run.id) || execution.cancellation) return;
+      if (!this.isActive(execution) || execution.cancellation) return;
       const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id })
         .filter((memory) => memory.scope !== "project.shared" || memory.ownerId === conversation.projectId);
       const stable = authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile");
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
+      const selectedSkills = this.skills.retrieveForRun(run, content);
       const composeInput = {
         conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
         basePrinciples: "Use recalled memories as context. Follow authoritative project rules and the current request when applicable.",
@@ -300,11 +376,12 @@ export class ExecutionCoordinator {
         authoritativeProjectRules: (this.options.loadAuthoritativeProjectRules ?? loadAuthoritativeProjectRules)(workspacePath),
         userPreferences: stable.length ? budgetPromptMemories(stable)
           .map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
-        manuals: this.installedManuals(agent, conversation.projectId),
+        manuals: selectedSkills.map(({ name, markdownContent }) => ({ heading: name, content: markdownContent })),
         workspaceRoot: execution.worktree?.path ?? workspacePath,
         userInput: content,
       };
       const { systemPrompt, prefixHash } = composePromptPrefix(composeInput);
+      execution.loadedSkills = this.skills.markLoaded(run, selectedSkills);
       const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
       const epoch = conversation.compactionEpoch
         + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
@@ -331,6 +408,14 @@ export class ExecutionCoordinator {
       };
       let handle: AgentSessionHandle | undefined;
       if (canResume) {
+        const reserved = this.database.transaction(() => {
+          if (!this.isActive(execution)) return;
+          // Tie the saved session to this attempt before an asynchronous resume.
+          this.database.upsertAgentSession({ ...saved, status: "active", updatedAt: new Date().toISOString() });
+          return this.database.upsertTaskRun({ ...run, sessionId: saved.id });
+        });
+        if (!reserved) return;
+        execution.run = reserved;
         try {
           const id = this.openedSessions.has(saved.id) ? saved.id : saved.externalSessionId;
           handle = await provider.resume(id, { ...config, sessionId: saved.id });
@@ -339,7 +424,7 @@ export class ExecutionCoordinator {
         }
       }
       const resumed = handle !== undefined;
-      if (!handle && this.active.has(run.id) && !execution.cancellation) {
+      if (!handle && this.isActive(execution) && !execution.cancellation) {
         handle = await provider.createSession({ ...config, sessionId: randomUUID() });
       }
       if (!handle) return;
@@ -348,9 +433,10 @@ export class ExecutionCoordinator {
         throw new Error("The provider opened a session outside the agent's isolated home");
       }
       this.openedSessions.add(handle.id);
-      if (!this.active.has(run.id) || execution.cancellation) return;
+      if (!this.isActive(execution) || execution.cancellation) return;
       const sessionHandle = handle;
-      execution.run = this.database.transaction(() => {
+      const ready = this.database.transaction(() => {
+        if (!this.isActive(execution)) return;
         this.database.upsertAgentSession({
           id: sessionHandle.id, externalSessionId: sessionHandle.externalSessionId, providerId: provider.id, agentId: agent.id,
           isolatedHomeDir: home, worktreePath: execution.worktree?.path, supportsResume: sessionHandle.supportsResume,
@@ -359,16 +445,18 @@ export class ExecutionCoordinator {
         });
         return this.database.upsertTaskRun({ ...run, sessionId: sessionHandle.id, worktreePath: execution.worktree?.path });
       });
+      if (!ready) return;
+      execution.run = ready;
       execution.unsubscribe = await provider.subscribe(sessionHandle.id, (event) => {
         if (event.runId !== run.id || event.sessionId !== sessionHandle.id
-          || !this.active.has(run.id) || execution.completion) return;
+          || !this.isActive(execution) || execution.completion) return;
         try {
           this.onProviderEvent(execution, event);
         } catch (error) {
           this.fail(execution, error);
         }
       });
-      if (!this.active.has(run.id) || execution.cancellation) return;
+      if (!this.isActive(execution) || execution.cancellation) return;
       const previousMemories = resumed ? JSON.parse(baseline!.recall) as PromptMemory[] : [];
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
         ...composeInput, compactionEpoch: epoch, memories,
@@ -386,16 +474,15 @@ export class ExecutionCoordinator {
     }
   }
 
-  private installedManuals(agent: Agent, projectId?: string | null): InstructionManual[] {
-    const owners = {
-      "user.global": this.userId, "agent.private": agent.id, "project.shared": projectId,
-    };
-    return this.database.listSkills().flatMap((skill) =>
-      agent.skillScopes.includes(skill.scope) && skill.ownerId === owners[skill.scope]
-        && skill.validationStatus === "verified" && skill.installedAgentIds.includes(agent.id)
-        && /^[a-z0-9][a-z0-9_-]*$/u.test(skill.slug)
-        ? [{ heading: skill.name, content: skill.markdownContent, skillPath: `skills/${skill.slug}/SKILL.md` }]
-        : []);
+  private recordSkillOutcome(execution: Execution, status: TaskRun["status"]): void {
+    try {
+      this.skills.recordRunOutcome(
+        execution.run, execution.loadedSkills ?? [], execution.chunks.join(""),
+        execution.toolSkillReads ?? new Set(), status,
+      );
+    } catch (error) {
+      console.error("Could not record run skill usage", error);
+    }
   }
 
   private invalidateSession(session: AgentSession): void {
@@ -478,7 +565,18 @@ export class ExecutionCoordinator {
         break;
     }
 
+    if ((event.type === "tool_call" || event.type === "tool_update") && event.status === "completed") {
+      const step = steps?.[0];
+      const detail = [step?.detail, run.traceSteps.find(({ id }) => id === step?.id)?.detail].join("\n");
+      for (const skill of execution.loadedSkills ?? []) {
+        if (detail.includes(`${skill.scope}/${skill.ownerId}/${skill.slug}/SKILL.md`)) {
+          (execution.toolSkillReads ??= new Set()).add(skill.id);
+        }
+      }
+    }
+
     this.journal.commit((append) => {
+      if (!this.isActive(execution)) return;
       let trace: TaskEvent["payload"] = type === "trace_metrics" ? { metrics: traceMetrics } : {};
       if (steps || traceMetrics !== run.traceMetrics) {
         const traceSteps = steps ? replaceSteps(run.traceSteps, steps, now) : run.traceSteps;
@@ -496,7 +594,7 @@ export class ExecutionCoordinator {
     const { run } = execution;
     const idempotencyKey = `${run.id}:${event.approvalId}`;
     this.journal.commit((append) => {
-      if (this.database.getApprovalByIdempotencyKey(idempotencyKey)) return;
+      if (!this.isActive(execution) || this.database.getApprovalByIdempotencyKey(idempotencyKey)) return;
       const { toolName, summary, commandOrArgs, riskLevel, toolCallId } = event;
       const approval = this.database.createApproval({
         id: randomUUID(), taskId: run.taskId, runId: run.id, conversationId: run.conversationId,
@@ -506,7 +604,7 @@ export class ExecutionCoordinator {
         id: approval.id, kind: "approval", label: summary, status: "waiting", detail: commandOrArgs,
       }], now);
       const waiting = { ...run, traceSteps, status: "WAITING_APPROVAL" } satisfies TaskRun;
-      this.updateStatus(waiting, now);
+      this.updateStatus(waiting, now, append);
       execution.run = waiting;
       append(runEvent(run, event.type, { approvalId: approval.id, approval, toolCallId }, now));
     });
@@ -518,6 +616,7 @@ export class ExecutionCoordinator {
   ): Approval {
     const now = new Date().toISOString();
     return this.journal.commit((append) => {
+      if (!this.isActive(execution)) throw new ServiceError(409, "This approval's run has expired");
       const approval = this.database.resolveApproval(previous.id, decision, note, now)!;
       const traceSteps = replaceSteps(execution.run.traceSteps, [{
         id: approval.id, kind: "approval", label: approval.summary, status: decision === "approved" ? "completed" : "failed",
@@ -525,7 +624,7 @@ export class ExecutionCoordinator {
       const status = this.database.listApprovals(approval.runId).some((item) => item.status === "pending")
         ? "WAITING_APPROVAL" : "RUNNING";
       const run = { ...execution.run, status, traceSteps } satisfies TaskRun;
-      this.updateStatus(run, now);
+      this.updateStatus(run, now, append);
       execution.run = run;
       append(runEvent(run, "approval_resolved", { ...payload, approvalId: approval.id, approval }, now));
       return approval;
@@ -543,11 +642,12 @@ export class ExecutionCoordinator {
       const artifacts = await this.artifacts.collect(outcome.artifacts ?? [], workspacePath, worktree, simulatedHome);
       this.finish(execution, { ...outcome, artifacts });
     }).catch((error: unknown) => this.fail(execution, error));
+    void execution.completion.catch((error: unknown) => console.error("Could not persist run completion failure", error));
   }
 
   private finish(execution: Execution, outcome: TerminalOutcome): void {
     const { run } = execution;
-    if (!this.active.has(run.id)) return;
+    if (!this.isActive(execution)) return;
     const { type } = outcome;
     const error = type === "run_failed" ? outcome.error : undefined;
     const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
@@ -558,6 +658,7 @@ export class ExecutionCoordinator {
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
+      if (!this.isActive(execution)) return;
       const pending = this.database.listApprovals(run.id).filter((approval) => approval.status === "pending");
       const traceSteps = run.traceSteps.map((step): TraceStep => {
         if (step.status === "completed" || step.status === "failed") return step;
@@ -570,7 +671,8 @@ export class ExecutionCoordinator {
         id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content,
         traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
       });
-      this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, error);
+      this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
+      this.recordSkillOutcome(execution, status);
       const conversation = this.database.getConversation(run.conversationId)!;
       const compact = status === "COMPLETED" && execution.contextFull;
       if (conversation.activeRunId === run.id) {
@@ -598,8 +700,15 @@ export class ExecutionCoordinator {
       append(runEvent(run, type, { message, content, artifacts, error, stopReason }, now));
       this.database.afterCommit(() => {
         this.active.delete(run.id);
+        execution.settled?.();
         this.closeSession(execution, keepSession);
+        try {
+          if (type !== "run_cancelled") this.skills.extractCandidatesFromRun(run.id);
+        } catch (error) {
+          console.error("Could not extract skill candidates", error);
+        }
         if (type === "run_finished") this.startDream(run);
+        if (conversation.activeRunId === run.id && !this.stopping) this.options.onConversationReleased?.(conversation.id);
       });
     });
   }
@@ -615,18 +724,19 @@ export class ExecutionCoordinator {
     void job.then(remove, remove);
   }
 
-  private closeSession(execution: Execution, keepSession: boolean): void {
+  private closeSession(execution: Execution, keepSession: boolean, blocking = true): void {
     const { conversationId } = execution.run;
     const previous = this.closing.get(conversationId);
     const close = Promise.resolve().then(async () => {
       await previous?.catch(() => undefined);
       try {
-        await execution.startup;
+        if (blocking || !execution.handle) await execution.startup;
         execution.unsubscribe?.();
         if (execution.handle) await execution.provider.close(execution.handle.id);
       } finally {
-        const previousSession = execution.previousSessionId && this.database.getAgentSession(execution.previousSessionId);
-        const preserveWorktree = !execution.run.sessionId && previousSession && previousSession.status !== "invalid";
+        const previousSession = blocking && execution.previousSessionId && this.database.getAgentSession(execution.previousSessionId);
+        const preserveWorktree = !execution.run.sessionId && execution.previousSessionId &&
+          (!blocking || (previousSession && previousSession.status !== "invalid"));
         if (!keepSession && !preserveWorktree) {
           if (execution.handle) this.openedSessions.delete(execution.handle.id);
           if (execution.worktree) await execution.worktree.manager.remove(execution.worktree.path, { force: true });
@@ -635,7 +745,7 @@ export class ExecutionCoordinator {
     }).finally(() => {
       if (this.closing.get(conversationId) === close) this.closing.delete(conversationId);
     });
-    this.closing.set(conversationId, close);
+    if (blocking) this.closing.set(conversationId, close);
     void close.catch(() => undefined);
   }
 
@@ -666,10 +776,24 @@ export class ExecutionCoordinator {
     return `Recent conversation history:\n${summary}\n\nCurrent user request:\n${content}`;
   }
 
-  private updateStatus(run: TaskRun, now: string, errorMessage?: string): void {
+  private isActive({ run, leaseOwner }: Execution): boolean {
+    if (!this.active.has(run.id)) return false;
+    if (!leaseOwner) return true;
+    const task = this.database.getTask(run.taskId);
+    return task?.leaseOwner === leaseOwner && !!task.leaseExpiresAt && Date.parse(task.leaseExpiresAt) > Date.now();
+  }
+
+  private updateStatus(
+    run: TaskRun, now: string, append: AppendEvent, errorMessage?: string,
+  ): void {
     this.database.upsertTaskRun(run);
     const task = this.database.getTask(run.taskId)!;
-    this.database.upsertTask({ ...task, status: run.status, updatedAt: now, errorMessage: errorMessage ?? null });
+    const next = this.database.upsertTask({
+      ...task, status: run.status, updatedAt: now, errorMessage: errorMessage ?? null,
+      leaseOwner: run.finishedAt ? null : task.leaseOwner,
+      leaseExpiresAt: run.finishedAt ? null : task.leaseExpiresAt,
+    });
+    append(taskUpdatedEvent(next, run.id));
   }
 
   private fail(execution: Execution, error: unknown): void {

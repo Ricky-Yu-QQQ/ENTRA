@@ -1,14 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
-  DreamAgent, MemoryAccessError, MemoryService, MemoryVersionConflictError, OpenAICompatibleDreamProvider,
-  RuleAssistedDreamProvider, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput, type MemoryLocation,
+  DreamAgent, MemoryAccessError, MemoryService, MemoryVersionConflictError, OpenAICompatibleDreamProvider, OutcomeManager,
+  RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
+  type MemoryLocation,
 } from "@entra/cognition";
-import { AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema } from "@entra/contracts";
+import {
+  AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema, OutcomeSchema, RoutineSchema, SkillSchema,
+  TaskSchema, type TaskEvent,
+} from "@entra/contracts";
 import {
   AgentService, containsPath, ConversationService, EventJournal, ExecutionCoordinator, InvalidPairingCodeError,
-  isPairCode, localUserId, maxPairingTtlSeconds, PairingService, RunArtifacts, ServiceError, TailscaleService,
+  isPairCode, localUserId, maxPairingTtlSeconds, PairingService, RunArtifacts, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import cors from "@fastify/cors";
@@ -32,6 +37,7 @@ export interface EntraServerOptions {
   dreamProvider?: DreamModelProvider;
   dreamOnRunFinished?: boolean;
   dreamIntervalMs?: number;
+  routinePollIntervalMs?: number;
 }
 
 declare module "fastify" {
@@ -96,6 +102,37 @@ const triggerDreamBody = z.object({
   trigger: DreamRunSchema.shape.trigger.optional(), conversationId: z.string().min(1).optional(), agentId: agentIdField,
   background: z.boolean().default(false),
 });
+const requiredText = z.string().refine((value) => value.trim().length > 0, "Required");
+const idParams = z.object({ id: requiredText }).strict();
+const emptyBody = z.object({}).strict().optional();
+const taskQuery = TaskSchema.pick({ status: true }).partial().extend({ agentId: requiredText.optional() }).strict();
+const createTaskBody = z.object({
+  agentId: requiredText,
+  title: requiredText,
+  description: TaskSchema.shape.description,
+  priority: TaskSchema.shape.priority.optional(),
+  maxAttempts: TaskSchema.shape.maxAttempts.removeDefault().max(Number.MAX_SAFE_INTEGER).optional(),
+  outcomeId: requiredText.nullish(),
+  conversationId: requiredText.nullish(),
+  autoStart: z.boolean().optional(),
+}).strict();
+const skillQuery = SkillSchema.pick({ scope: true }).partial().extend({ ownerId: requiredText.optional() }).strict();
+const createSkillBody = SkillSchema.pick({ slug: true, name: true, description: true, scope: true, markdownContent: true })
+  .extend({ slug: requiredText, name: requiredText, ownerId: requiredText, sourceTaskId: requiredText.nullish() }).strict();
+const validateSkillBody = z.object({ samplePrompt: z.string().optional(), expectedKeyword: z.string().optional() })
+  .strict().optional();
+const installSkillBody = z.object({ agentId: requiredText }).strict();
+const createOutcomeBody = OutcomeSchema.pick({ needs: true, results: true }).partial()
+  .extend({ ownerId: requiredText.optional(), title: requiredText, aim: requiredText }).strict();
+const updateOutcomeBody = OutcomeSchema.pick({ status: true, needs: true, results: true, routineIds: true, taskIds: true })
+  .extend({ title: requiredText, aim: requiredText }).partial().strict();
+const routineFields = RoutineSchema.pick({ enabled: true, intervalMinutes: true }).extend({
+  title: requiredText, prompt: requiredText, intervalMinutes: RoutineSchema.shape.intervalMinutes.max(Number.MAX_SAFE_INTEGER),
+});
+const createRoutineBody = routineFields.extend({
+  agentId: requiredText, outcomeId: requiredText.nullish(), enabled: routineFields.shape.enabled.optional(),
+}).strict();
+const updateRoutineBody = routineFields.partial().strict();
 
 const reservedPath = /^\/(?:api|health|ws)(?:\/|$)/u;
 const authenticatedPath = /^\/(?:api|ws)(?:\/|$)/u;
@@ -144,6 +181,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let journal: EventJournal;
   let agents: AgentService;
   let conversations: ConversationService;
+  let tasks: TaskEngine;
+  let skills: SkillEngine;
+  let outcomes: OutcomeManager;
+  let routines: RoutineScheduler;
+  const publishResource = (type: TaskEvent["type"], payload: TaskEvent["payload"]) => {
+    journal.append({ id: randomUUID(), type, payload, createdAt: new Date().toISOString() });
+  };
   let memories: MemoryService;
   let dream: DreamAgent;
   let dreamTimer: NodeJS.Timeout | undefined;
@@ -153,6 +197,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let auth: LocalAuth;
   app.decorate("authToken", { getter: () => auth?.token ?? "" });
   app.decorateRequest("authPrincipal", null);
+  app.setErrorHandler((error, _request, reply) => {
+    // Service errors, including CognitionServiceError subclasses, expose an HTTP statusCode.
+    if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number"
+      && Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode <= 599) {
+      reply.code(error.statusCode);
+    }
+    return reply.send(error);
+  });
 
   // For each agent, recall after the previous run's changes and audit have committed.
   const queueDream = (input: DreamRunInput) => {
@@ -199,7 +251,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       database = new EntraDatabase(join(files.dataDir, "entra.sqlite"));
       pairing = new PairingService(database, files.dataDir);
       auth = new LocalAuth(token, allowedHosts, (deviceToken) => pairing.verifyDeviceToken(deviceToken)?.id);
-      database.reconcileInterruptedRuns("Daemon restarted while run was active");
+      database.reconcileInterruptedRuns("Daemon restarted while run was active", undefined, { reconcileTasks: false });
       journal = new EventJournal(database);
       agents = new AgentService(database, files, {
         simulatedProviders: options.simulatedProviders, trustedWorkspaces: options.trustedWorkspaces,
@@ -212,12 +264,27 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       dream = new DreamAgent({ database, files, provider });
       dream.reconcileInterruptedRuns();
       const dreamOnRunFinished = options.dreamOnRunFinished ?? process.env.ENTRA_DREAM_ON_RUN_FINISHED === "1";
+      skills = new SkillEngine(database, files, (skill) => publishResource("skill_updated", { skill }));
+      outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
       execution = new ExecutionCoordinator(database, agents, journal, {
-        worktrees: options.worktrees, memoryService: memories,
+        worktrees: options.worktrees, memoryService: memories, skills,
         dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
+        onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
       });
       conversations = new ConversationService(database, agents, execution);
+      tasks = new TaskEngine(database, journal, conversations, outcomes);
+      tasks.reconcileStartup();
+      routines = new RoutineScheduler(database, ({ agentId, outcomeId, title, prompt }) =>
+        tasks.createTask({ agentId, outcomeId, title, description: prompt, autoStart: true },
+          { deferStart: true, outcomeActor: "scheduler" }), {
+        outcomes,
+        startTask: (id) => { tasks.startTask(id); },
+        onUpdated: (routine) => publishResource("routine_updated", { routine }),
+        onDispatchError: (error) => app.log.error({ err: error }, "Could not start a committed routine task"),
+      });
       await Promise.all([agents.initialize(), refreshTailscale()]);
+      tasks.drainQueued();
+      tasks.startLeaseRecovery();
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
       if (Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647) {
         dreamTimer = setInterval(() => {
@@ -227,7 +294,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           }
         }, dreamIntervalMs).unref();
       }
+      const routinePollIntervalMs = options.routinePollIntervalMs ?? Number(process.env.ENTRA_ROUTINE_INTERVAL_MS ?? 60_000);
+      if (Number.isSafeInteger(routinePollIntervalMs) && routinePollIntervalMs > 0 && routinePollIntervalMs <= 2_147_483_647) {
+        routines.start(routinePollIntervalMs);
+      }
     } catch (error) {
+      tasks?.stop();
+      skills?.stop();
       try {
         database?.close();
         database = undefined;
@@ -240,11 +313,19 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   app.addHook("onClose", async () => {
     clearInterval(dreamTimer);
     try {
+      await routines?.stop();
+      tasks?.stop();
       const shutdown = await Promise.allSettled([execution?.shutdown(), tailscale.close()]);
       await Promise.allSettled(dreamJobs.values());
+      try {
+        if (database) skills?.flushMirrors();
+      } catch (error) {
+        app.log.error({ err: error }, "Could not flush skill mirrors at shutdown");
+      }
       const failure = shutdown.find((result) => result.status === "rejected");
       if (failure) throw failure.reason;
     } finally {
+      skills?.stop();
       try {
         database?.close();
       } finally {
@@ -363,6 +444,83 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/agents", () => ({ agents: agents.listAgents() }));
     routes.post("/api/agents", (request, reply) =>
       reply.code(201).send({ agent: agents.createAgent(parseBody(createAgentBody, request.body)) }));
+
+    routes.get("/api/tasks", (request) => ({ tasks: tasks.listTasks(parseBody(taskQuery, request.query)) }));
+    routes.post("/api/tasks", (request, reply) => {
+      const outcomeActor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
+      const task = tasks.createTask(parseBody(createTaskBody, request.body), { outcomeActor });
+      return reply.code(201).send({ task });
+    });
+    routes.post("/api/tasks/:id/start", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return { task: tasks.startTask(id) };
+    });
+    routes.post("/api/tasks/:id/retry", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return { task: tasks.retryTask(id) };
+    });
+    routes.post("/api/tasks/:id/cancel", async (request) => {
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return { task: await tasks.cancelTask(id) };
+    });
+    routes.post("/api/tasks/:id/resume", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return { task: tasks.resumeTask(id) };
+    });
+    routes.get("/api/tasks/:id/events", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      return { events: tasks.getTaskEvents(id) };
+    });
+
+    routes.get("/api/skills", (request) => ({ skills: skills.listSkills(parseBody(skillQuery, request.query)) }));
+    routes.post("/api/skills", (request, reply) => {
+      const skill = skills.createOrUpdateSkill(parseBody(createSkillBody, request.body));
+      return reply.code(201).send({ skill });
+    });
+    routes.post("/api/skills/:id/validate", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const result = skills.validateSkill(id, parseBody(validateSkillBody, request.body));
+      return { ...result, details: result.details.join("; ") || (result.passed ? "Validated" : "Validation failed") };
+    });
+    routes.post("/api/skills/:id/install", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const { agentId } = parseBody(installSkillBody, request.body);
+      return { skill: skills.installSkill(id, agentId) };
+    });
+    routes.get("/api/skills/:id/versions", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      return { versions: skills.listVersions(id) };
+    });
+
+    routes.get("/api/outcomes", () => ({ outcomes: outcomes.listOutcomes() }));
+    routes.post("/api/outcomes", (request, reply) => {
+      const outcome = outcomes.createOutcome(parseBody(createOutcomeBody, request.body));
+      return reply.code(201).send({ outcome });
+    });
+    routes.patch("/api/outcomes/:id", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const input = parseBody(updateOutcomeBody, request.body);
+      const actor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
+      return { outcome: outcomes.updateOutcome(id, { ...input, actor }) };
+    });
+    routes.get("/api/routines", () => ({ routines: routines.listRoutines() }));
+    routes.post("/api/routines", (request, reply) => {
+      const routine = routines.createRoutine(parseBody(createRoutineBody, request.body));
+      return reply.code(201).send({ routine });
+    });
+    routes.patch("/api/routines/:id", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      return { routine: routines.updateRoutine(id, parseBody(updateRoutineBody, request.body)) };
+    });
+    routes.post("/api/routines/:id/trigger", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return routines.triggerRoutine(id);
+    });
 
     routes.get("/api/memories", (request) => {
       const { agentId, q, ...filter } = parseBody(memoryQuery, request.query);

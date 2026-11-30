@@ -1,0 +1,477 @@
+import { randomUUID } from "node:crypto";
+import { checkRoutineTaskRetry, OutcomeManager } from "@entra/cognition";
+import { TaskSchema, type Conversation, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
+import type { EntraDatabase, TaskFilter } from "@entra/storage";
+import type { ConversationService } from "./conversation-service.js";
+import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
+import { ServiceError } from "./service-error.js";
+
+export type CreateTaskInput = Pick<Task, "agentId" | "title" | "description">
+  & Partial<Pick<Task, "priority" | "maxAttempts" | "outcomeId" | "conversationId">>
+  & { autoStart?: boolean };
+
+export interface TaskRunContext {
+  task: Task;
+  run: TaskRun;
+  conversation: Conversation;
+  signal: AbortSignal;
+  resuming: boolean;
+}
+
+type WaitingStatus = "WAITING_USER" | "WAITING_APPROVAL" | "WAITING_EXTERNAL";
+
+export interface TaskRunResult {
+  status: "COMPLETED" | "FAILED" | WaitingStatus;
+  errorMessage?: string;
+  checkpointJson?: string | null;
+}
+
+export type TaskRunner = (context: TaskRunContext) => TaskRunResult | void | Promise<TaskRunResult | void>;
+
+type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun">;
+
+const leaseDurationMs = 5 * 60_000;
+const leasePollMs = 30_000;
+const restartReason = "Daemon restarted while the task was active";
+const legacyRestartReason = "Daemon restarted while run was active";
+const waiting = new Set<Task["status"]>(["WAITING_USER", "WAITING_APPROVAL", "WAITING_EXTERNAL"]);
+const startable = new Set<Task["status"]>(["CREATED", "QUEUED", "RETRYING"]);
+const retryable = new Set<Task["status"]>(["FAILED", "CANCELLED", "WAITING_EXTERNAL"]);
+
+export class TaskEngine {
+  private readonly executions = new Map<string, AbortController>();
+  private readonly renewals = new Map<string, ReturnType<typeof setInterval>>();
+  private recoveryTimer?: ReturnType<typeof setInterval>;
+  private stopped = false;
+
+  constructor(
+    private readonly database: EntraDatabase,
+    private readonly journal: EventJournal,
+    private readonly executor: ConversationExecutor | TaskRunner,
+    private readonly outcomes = new OutcomeManager(database, (outcome) => journal.append({
+      id: randomUUID(), type: "outcome_updated", payload: { outcome }, createdAt: outcome.updatedAt,
+    })),
+  ) {}
+
+  createTask(
+    { autoStart, ...input }: CreateTaskInput,
+    { deferStart = false, outcomeActor = "user" }: { deferStart?: boolean; outcomeActor?: string } = {},
+  ): Task {
+    return this.journal.commit((append) => {
+      this.requireAgent(input.agentId);
+      if (input.conversationId != null) this.requireConversation(input.conversationId, input.agentId);
+      if (input.outcomeId != null && !this.database.getOutcome(input.outcomeId)) {
+        throw new ServiceError(404, `Outcome ${input.outcomeId} was not found`);
+      }
+      const now = new Date().toISOString();
+      const parsed = TaskSchema.safeParse({
+        ...input, id: randomUUID(), status: autoStart ? "QUEUED" : "CREATED",
+        attemptCount: 0, createdAt: now, updatedAt: now,
+      });
+      if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
+      const task = this.saveTask(append, parsed.data);
+      if (task.outcomeId != null) this.outcomes.linkTask(task.outcomeId, task.id, outcomeActor);
+      if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
+      return task;
+    });
+  }
+
+  listTasks(filter?: TaskFilter): Task[] {
+    return this.database.listTasks(filter);
+  }
+
+  getTask(id: string): Task {
+    const task = this.database.getTask(id);
+    if (!task) throw new ServiceError(404, `Task ${id} was not found`);
+    return task;
+  }
+
+  getTaskEvents(taskId: string): TaskEvent[] {
+    this.getTask(taskId);
+    const runIds = new Set(this.database.listTaskRuns(taskId).map(({ id }) => id));
+    const events = this.journal.listEventsSince(0, { taskId }).filter(({ runId }) => !runId || runIds.has(runId));
+    for (const runId of runIds) {
+      events.push(...this.journal.listEventsSince(0, { runId }).filter((event) => event.taskId == null));
+    }
+    return events.sort((left, right) => left.seq - right.seq);
+  }
+
+  /** Claim the task synchronously. Execution starts after the claim commits. */
+  startTask(id: string): Task {
+    return this.journal.commit((append) => {
+      const task = this.getTask(id);
+      if (!startable.has(task.status)) throw this.invalidTransition("start", task);
+      return this.claim(append, task);
+    });
+  }
+
+  retryTask(id: string): Task {
+    return this.journal.commit((append) => {
+      const task = this.getTask(id);
+      if (!retryable.has(task.status)) throw this.invalidTransition("retry", task);
+      this.checkAttemptLimit(task);
+      checkRoutineTaskRetry(this.database, id);
+      const now = new Date().toISOString();
+      this.interruptAttempt(append, task, "FAILED", "The task was retried", now);
+      const retrying = this.saveTask(append, {
+        ...task, status: "RETRYING", leaseOwner: null, leaseExpiresAt: null, errorMessage: null, updatedAt: now,
+      });
+      const queued = this.saveTask(append, { ...retrying, status: "QUEUED" });
+      this.database.afterCommit(() => this.startIfReady(id));
+      return queued;
+    });
+  }
+
+  async cancelTask(id: string): Promise<Task> {
+    const task = this.getTask(id);
+    this.checkCancellable(task);
+    const run = this.currentRun(task);
+    if (typeof this.executor !== "function" && run && !run.finishedAt) {
+      if (this.database.sqlite.isTransaction) {
+        throw new ServiceError(409, "An active conversation run must be cancelled outside a database transaction");
+      }
+      await this.executor.cancelTaskRun(run.id);
+    }
+    return this.journal.commit((append) => {
+      const current = this.getTask(id);
+      this.checkCancellable(current);
+      if (current.status === "CANCELLED") return current;
+      if (current.attemptCount !== task.attemptCount || current.leaseOwner !== task.leaseOwner) {
+        throw new ServiceError(409, "The task changed while cancellation was in progress");
+      }
+      const now = new Date().toISOString();
+      const interrupted = this.interruptAttempt(append, current, "CANCELLED", "The task was cancelled", now);
+      if (interrupted) this.drainAfterCommit(interrupted.conversationId);
+      return this.saveTask(append, {
+        ...current, status: "CANCELLED", leaseOwner: null, leaseExpiresAt: null, errorMessage: null, updatedAt: now,
+      }, interrupted?.id);
+    });
+  }
+
+  resumeTask(id: string): Task {
+    return this.journal.commit((append) => {
+      const task = this.getTask(id);
+      if (task.status === "QUEUED" || task.status === "RETRYING") return this.claim(append, task);
+      if (!waiting.has(task.status)) throw this.invalidTransition("resume", task);
+      const run = this.currentRun(task);
+      if (this.database.listTaskRuns(id).some((attempt) =>
+        this.database.listApprovals(attempt.id).some((approval) => approval.status === "pending"))) {
+        throw new ServiceError(409, "The task still has pending approvals");
+      }
+      if (typeof this.executor === "function" && run && !run.finishedAt) return this.claim(append, task, run);
+      this.checkAttemptLimit(task);
+      this.interruptAttempt(append, task, "FAILED", "The waiting session was interrupted", new Date().toISOString());
+      return this.claim(append, task);
+    });
+  }
+
+  /** Recover interrupted work before draining the queue. */
+  reconcileStartup(): Task[] {
+    return this.journal.commit((append) => {
+      const now = new Date().toISOString();
+      return this.database.listTasks().flatMap((task) => {
+        const { status, leaseOwner, leaseExpiresAt } = task;
+        const hadLease = !!(leaseOwner || leaseExpiresAt);
+        if (!startable.has(status) && status !== "RUNNING" && !waiting.has(status)) return [];
+        if (!hadLease && (status === "CREATED" || status === "QUEUED")) return [];
+        const run = this.currentRun(task);
+        const legacy = !hadLease && (status === "RUNNING" || (waiting.has(status) && run?.status === "FAILED" && !!run.finishedAt));
+        if (!legacy && !hadLease && status !== "RETRYING") return [];
+        const reason = legacy ? legacyRestartReason : restartReason;
+        this.interruptAttempt(append, task, "FAILED", reason, now, run);
+        // Legacy startup cleanup may have already closed the attempt and its approvals.
+        if (run?.status === "FAILED" && run.finishedAt &&
+            !this.journal.listEventsSince(0, { runId: run.id }).some(({ type }) => type === "run_failed")) {
+          for (const approval of this.database.listApprovals(run.id)) {
+            if (approval.resolvedAt === run.finishedAt && approval.resolutionNote === legacyRestartReason) {
+              this.appendRunEvent(append, run, "approval_resolved", run.finishedAt, { approvalId: approval.id, approval });
+            }
+          }
+          this.appendRunEvent(append, run, "run_failed", run.finishedAt, { error: reason });
+        }
+        return [this.saveRecovery(append, task, run, reason, now, !legacy)];
+      });
+    });
+  }
+
+  startLeaseRecovery(): void {
+    if (this.recoveryTimer || this.stopped) return;
+    this.recoveryTimer = setInterval(() => {
+      try {
+        this.recoverExpiredLeases();
+        this.drainQueued();
+      } catch (error) {
+        console.error("Could not recover task leases", error);
+      }
+    }, leasePollMs).unref();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.recoveryTimer);
+    for (const timer of this.renewals.values()) clearInterval(timer);
+    this.renewals.clear();
+  }
+
+  recoverExpiredLeases(): Task[] {
+    const now = new Date().toISOString();
+    return this.journal.commit((append) => {
+      const expired = this.database.sqlite.prepare(`
+        SELECT id, lease_owner, lease_expires_at FROM tasks
+        WHERE status IN ('RUNNING', 'WAITING_APPROVAL', 'WAITING_USER', 'WAITING_EXTERNAL')
+          AND lease_expires_at <= ?
+      `).all(now) as { id: string; lease_owner: string | null; lease_expires_at: string }[];
+      const recovered: Task[] = [];
+      const released = new Set<string | undefined>();
+      for (const candidate of expired) {
+        const task = this.database.getTask(candidate.id);
+        if (!task || task.leaseOwner !== candidate.lease_owner || task.leaseExpiresAt !== candidate.lease_expires_at) continue;
+        const reason = "The task execution lease expired";
+        const run = this.interruptAttempt(append, task, "FAILED", reason, now);
+        recovered.push(this.saveRecovery(append, task, run, reason, now));
+        released.add(task.conversationId ?? undefined);
+      }
+      for (const conversationId of released) this.drainAfterCommit(conversationId);
+      return recovered;
+    });
+  }
+
+  drainQueued(conversationId?: string): void {
+    if (this.stopped) return;
+    const queued = this.database.listTasks({ status: "QUEUED", conversationId })
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    for (const task of queued) this.startIfReady(task.id);
+  }
+
+  private drainAfterCommit(conversationId?: string): void {
+    this.database.afterCommit(() => this.drainQueued(conversationId));
+  }
+
+  private saveRecovery(
+    append: AppendEvent, task: Task, run: TaskRun | undefined, reason: string, now: string, durable = true,
+  ): Task {
+    return this.saveTask(append, {
+      ...task, status: durable && task.attemptCount < task.maxAttempts ? "QUEUED" : "FAILED",
+      leaseOwner: null, leaseExpiresAt: null, errorMessage: reason, updatedAt: now,
+      checkpointJson: task.checkpointJson ?? JSON.stringify({ attempt: task.attemptCount, runId: run?.id, errorMessage: reason }),
+    }, run?.id);
+  }
+
+  private claim(append: AppendEvent, task: Task, resumed?: TaskRun): Task {
+    if (this.stopped) throw new ServiceError(503, "The task engine is shutting down");
+    if (!resumed) this.checkAttemptLimit(task);
+    const agent = this.requireAgent(task.agentId);
+    const now = new Date().toISOString();
+    const conversation = task.conversationId != null
+      ? this.requireConversation(task.conversationId, agent.id)
+      : this.database.upsertConversation({
+        id: randomUUID(), agentId: agent.id, title: task.title.trim() || "New conversation",
+        projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
+        createdAt: now, updatedAt: now,
+      });
+    if (conversation.activeRunId && conversation.activeRunId !== resumed?.id) {
+      throw new ServiceError(409, "This conversation already has an active run");
+    }
+    const leaseOwner = randomUUID();
+    const attempt = resumed ? task.attemptCount : task.attemptCount + 1;
+    const running = this.database.upsertTask({
+      ...task, status: "RUNNING", conversationId: conversation.id, attemptCount: attempt, errorMessage: null,
+      leaseOwner, leaseExpiresAt: new Date(Date.parse(now) + leaseDurationMs).toISOString(), updatedAt: now,
+    });
+    const run = this.database.upsertTaskRun(resumed ? { ...resumed, status: "RUNNING" } : {
+      id: randomUUID(), taskId: task.id, agentId: agent.id, providerId: agent.providerId,
+      conversationId: conversation.id, attempt, status: "RUNNING", startedAt: now,
+    });
+    const linked = this.database.upsertConversation({ ...conversation, activeRunId: run.id, updatedAt: now });
+    append(taskUpdatedEvent(running, run.id));
+    if (!resumed) this.appendRunEvent(append, run, "run_started", now);
+    this.database.afterCommit(() => this.execute(running, run, linked, !!resumed, leaseOwner));
+    return running;
+  }
+
+  private startIfReady(id: string): void {
+    if (this.stopped) return;
+    this.journal.commit((append) => {
+      const task = this.database.getTask(id);
+      if (!task || task.status !== "QUEUED") return;
+      if (task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) return;
+      if (task.attemptCount >= task.maxAttempts) {
+        this.saveRecovery(append, task, this.currentRun(task), "The task has reached its attempt limit", new Date().toISOString());
+        return;
+      }
+      this.claim(append, task);
+    });
+  }
+
+  private execute(task: Task, run: TaskRun, conversation: Conversation, resuming: boolean, leaseOwner: string): void {
+    if (!this.hasLease(this.database.getTask(task.id), leaseOwner)) return;
+    const executor = this.executor;
+    const controller = new AbortController();
+    this.executions.set(leaseOwner, controller);
+    this.renewals.set(leaseOwner, setInterval(() => {
+      try {
+        this.database.transaction(() => {
+          const current = this.database.getTask(task.id);
+          if (!this.hasLease(current, leaseOwner)) {
+            this.clearRenewal(leaseOwner);
+            return;
+          }
+          this.database.upsertTask({
+            ...current, leaseExpiresAt: new Date(Date.now() + leaseDurationMs).toISOString(),
+          });
+        });
+      } catch (error) {
+        console.error("Could not renew task lease", error);
+      }
+    }, leaseDurationMs / 3).unref());
+
+    let work: Promise<void>;
+    if (typeof executor === "function") {
+      work = Promise.resolve().then(async () => {
+        if (controller.signal.aborted || !this.hasLease(this.database.getTask(task.id), leaseOwner)) return;
+        let result: TaskRunResult | void;
+        try {
+          result = await executor({ task, run, conversation, resuming, signal: controller.signal });
+          if (result && result.status !== "COMPLETED" && result.status !== "FAILED" && !waiting.has(result.status)) {
+            throw new Error("Task runner returned an invalid status");
+          }
+        } catch (error) {
+          result = this.failure(error);
+        }
+        this.finishAttempt(task.id, run.id, leaseOwner, result ?? { status: "COMPLETED" });
+      });
+    } else {
+      try {
+        work = executor.startTaskRun(task, run);
+      } catch (error) {
+        this.clearRenewal(leaseOwner);
+        this.executions.delete(leaseOwner);
+        this.finishAttempt(task.id, run.id, leaseOwner, this.failure(error));
+        return;
+      }
+    }
+    void work.finally(() => {
+      this.clearRenewal(leaseOwner);
+      this.executions.delete(leaseOwner);
+    }).catch((error: unknown) => console.error("Could not persist task execution result", error));
+  }
+
+  private clearRenewal(owner: string): void {
+    clearInterval(this.renewals.get(owner));
+    this.renewals.delete(owner);
+  }
+
+  private hasLease(task: Task | undefined, owner: string): task is Task {
+    return task?.leaseOwner === owner && !!task.leaseExpiresAt && Date.parse(task.leaseExpiresAt) > Date.now();
+  }
+
+  private finishAttempt(id: string, runId: string, leaseOwner: string, result: TaskRunResult): void {
+    this.journal.commit((append) => {
+      const task = this.database.getTask(id);
+      const run = this.database.getTaskRun(runId);
+      if (!this.hasLease(task, leaseOwner) || !run || run.finishedAt) return;
+      const now = new Date().toISOString();
+      const hasPendingApproval = this.database.listApprovals(run.id).some((approval) => approval.status === "pending");
+      const status = hasPendingApproval && result.status !== "FAILED" ? "WAITING_APPROVAL" : result.status;
+      if (waiting.has(status)) {
+        this.database.upsertTaskRun({ ...run, status });
+      } else {
+        this.closeAttempt(append, run, status === "COMPLETED" ? "COMPLETED" : "FAILED", now, result.errorMessage);
+        this.drainAfterCommit(run.conversationId);
+      }
+      this.saveTask(append, {
+        ...task, status, leaseOwner: null, leaseExpiresAt: null, updatedAt: now,
+        checkpointJson: result.checkpointJson === undefined ? task.checkpointJson : result.checkpointJson,
+        errorMessage: result.errorMessage ?? null,
+      }, run.id);
+    });
+  }
+
+  private interruptAttempt(
+    append: AppendEvent, task: Task, status: "FAILED" | "CANCELLED", reason: string, now: string,
+    run = this.currentRun(task),
+  ): TaskRun | undefined {
+    const owner = task.leaseOwner;
+    if (owner) this.database.afterCommit(() => {
+      this.clearRenewal(owner);
+      this.executions.get(owner)?.abort(reason);
+      this.executions.delete(owner);
+    });
+    if (run && !run.finishedAt && run.status !== "COMPLETED" && run.status !== "FAILED" && run.status !== "CANCELLED") {
+      this.closeAttempt(append, run, status, now, reason);
+      if (owner && typeof this.executor !== "function") {
+        const executor = this.executor;
+        this.database.afterCommit(() => executor.expireTaskRun(run.id, owner, status));
+      }
+    }
+    return run;
+  }
+
+  private closeAttempt(
+    append: AppendEvent, run: TaskRun, status: "COMPLETED" | "FAILED" | "CANCELLED", now: string, reason?: string,
+  ): void {
+    this.database.upsertTaskRun({ ...run, status, finishedAt: now });
+    const conversation = this.database.getConversation(run.conversationId);
+    if (conversation?.activeRunId === run.id) {
+      this.database.upsertConversation({ ...conversation, activeRunId: null, updatedAt: now });
+    }
+    const session = run.sessionId ? this.database.getAgentSession(run.sessionId) : undefined;
+    if (session?.status === "active") {
+      this.database.upsertAgentSession({ ...session, status: "invalid", updatedAt: now });
+    }
+    for (const item of this.database.listApprovals(run.id)) {
+      if (item.status !== "pending") continue;
+      const approval = this.database.resolveApproval(item.id, "rejected", reason ?? "The run ended", now)!;
+      this.appendRunEvent(append, run, "approval_resolved", now, { approvalId: approval.id, approval });
+    }
+    const type = status === "COMPLETED" ? "run_finished" : status === "FAILED" ? "run_failed" : "run_cancelled";
+    this.appendRunEvent(append, run, type, now, reason ? { error: reason } : {});
+  }
+
+  private currentRun(task: Task): TaskRun | undefined {
+    return this.database.listTaskRuns(task.id).find(({ attempt }) => attempt === task.attemptCount);
+  }
+
+  private saveTask(append: AppendEvent, task: Task, runId?: string): Task {
+    const saved = this.database.upsertTask(task);
+    append(taskUpdatedEvent(saved, runId));
+    return saved;
+  }
+
+  private appendRunEvent(
+    append: AppendEvent, run: TaskRun, type: TaskEvent["type"], createdAt: string, payload: TaskEvent["payload"] = {},
+  ): void {
+    append({ id: randomUUID(), runId: run.id, taskId: run.taskId, conversationId: run.conversationId, type, payload, createdAt });
+  }
+
+  private requireAgent(id: string) {
+    const agent = this.database.getAgent(id);
+    if (!agent) throw new ServiceError(404, `Agent ${id} was not found`);
+    return agent;
+  }
+
+  private requireConversation(id: string, agentId: string): Conversation {
+    const conversation = this.database.getConversation(id);
+    if (!conversation) throw new ServiceError(404, `Conversation ${id} was not found`);
+    if (conversation.agentId !== agentId) throw new ServiceError(403, "The conversation belongs to another agent");
+    return conversation;
+  }
+
+  private checkCancellable(task: Task): void {
+    if (task.status === "COMPLETED" || task.status === "FAILED") throw this.invalidTransition("cancel", task);
+  }
+
+  private checkAttemptLimit(task: Task): void {
+    if (task.attemptCount >= task.maxAttempts) {
+      throw new ServiceError(409, `Task ${task.id} has reached its attempt limit (${task.maxAttempts})`);
+    }
+  }
+
+  private invalidTransition(action: string, task: Task): ServiceError {
+    return new ServiceError(409, `Cannot ${action} task ${task.id} in state ${task.status}`);
+  }
+
+  private failure(error: unknown): TaskRunResult {
+    return { status: "FAILED", errorMessage: error instanceof Error ? error.message : String(error) };
+  }
+}

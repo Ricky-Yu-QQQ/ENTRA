@@ -249,6 +249,9 @@ export const TaskEventTypeSchema = z.enum([
   "a2ui_surface",
   "human_interrupt",
   "task_updated",
+  "skill_updated",
+  "outcome_updated",
+  "routine_updated",
 ]);
 export type TaskEventType = z.infer<typeof TaskEventTypeSchema>;
 

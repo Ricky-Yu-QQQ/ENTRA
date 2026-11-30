@@ -93,7 +93,7 @@ class MessageCard extends StatelessWidget {
                 if (content.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(right: 4, top: 2),
-                    child: _MessageBody(
+                    child: WorkspaceMarkdown(
                       content: content,
                       tool: message.role == 'tool',
                       compact: canExpand,
@@ -433,8 +433,9 @@ List<TextSpan> _inlineSpans(String text, EntraTheme theme) {
   return spans;
 }
 
-class _MessageBody extends StatelessWidget {
-  const _MessageBody({
+class WorkspaceMarkdown extends StatelessWidget {
+  const WorkspaceMarkdown({
+    super.key,
     required this.content,
     this.tool = false,
     this.compact = false,
@@ -620,7 +621,7 @@ class _PreviewButton extends StatelessWidget {
       title: title,
       content: content,
       body: formatted
-          ? _MessageBody(content: content)
+          ? WorkspaceMarkdown(content: content)
           : _CodeText(content: content, diff: diff),
     ),
   );

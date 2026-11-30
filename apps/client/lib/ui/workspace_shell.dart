@@ -10,6 +10,9 @@ import '../theme/entra_theme.dart';
 import 'devices_view.dart';
 import 'dream_view.dart';
 import 'memory_view.dart';
+import 'outcomes_view.dart';
+import 'skills_view.dart';
+import 'tasks_view.dart';
 import 'widgets/command_palette.dart';
 import 'widgets/message_card.dart';
 import 'widgets/trace_waterfall.dart';
@@ -1171,6 +1174,13 @@ class _ContextPanel extends StatelessWidget {
         .where((item) => item.conversationId == controller.activeConversationId)
         .length;
     final memories = controller.activeMemories;
+    final conversationId = controller.activeConversationId;
+    final tasks = controller.tasks
+        .where(
+          (task) =>
+              conversationId != null && task.conversationId == conversationId,
+        )
+        .take(3);
     final status = pending > 0
         ? 'Waiting for approval'
         : controller.runStatus ?? (controller.isStreaming ? 'Running' : 'Idle');
@@ -1237,6 +1247,32 @@ class _ContextPanel extends StatelessWidget {
                           ),
                       ],
                     ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const _SectionLabel(label: 'Conversation tasks'),
+                if (tasks.isEmpty) const _MutedLine('No linked tasks'),
+                for (final task in tasks)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        Text(task.title, style: const TextStyle(fontSize: 12)),
+                        TaskStatusBadge(task.status),
+                      ],
+                    ),
+                  ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () {
+                      final scaffold = Scaffold.of(context);
+                      if (scaffold.isEndDrawerOpen) scaffold.closeEndDrawer();
+                      controller.setTab(WorkspaceTab.tasks);
+                    },
+                    child: const Text('View tasks'),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -1311,14 +1347,21 @@ class _WorkspacePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final tab = controller.activeTab;
     final theme = EntraTheme.of(context);
+    final key = ValueKey((controller, controller.workspaceGeneration));
     if (tab == WorkspaceTab.devices) return DevicesView(controller: controller);
     if (tab == WorkspaceTab.memory) {
-      return MemoryView(
-        key: ValueKey((controller, controller.workspaceGeneration)),
-        controller: controller,
-      );
+      return MemoryView(key: key, controller: controller);
     }
     if (tab == WorkspaceTab.dream) return DreamView(controller: controller);
+    if (tab == WorkspaceTab.tasks) {
+      return TasksView(key: key, controller: controller);
+    }
+    if (tab == WorkspaceTab.skills) {
+      return SkillsView(key: key, controller: controller);
+    }
+    if (tab == WorkspaceTab.outcomes) {
+      return OutcomesView(key: key, controller: controller);
+    }
     if (tab == WorkspaceTab.providers && controller.providers.isNotEmpty) {
       return Align(
         alignment: Alignment.topCenter,
@@ -1354,17 +1397,11 @@ class _WorkspacePage extends StatelessWidget {
         ),
       );
     }
-    final detail = switch (tab) {
-      WorkspaceTab.tasks => 'No tasks yet.',
-      WorkspaceTab.skills => 'No skills installed.',
-      WorkspaceTab.outcomes => 'No outcomes yet.',
-      WorkspaceTab.providers => 'No providers connected.',
-      WorkspaceTab.chat ||
-      WorkspaceTab.devices ||
-      WorkspaceTab.memory ||
-      WorkspaceTab.dream => '',
-    };
-    return _EmptyState(icon: tab.icon, title: tab.label, detail: detail);
+    return _EmptyState(
+      icon: tab.icon,
+      title: tab.label,
+      detail: 'No providers connected.',
+    );
   }
 }
 

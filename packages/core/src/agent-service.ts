@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { installedSkillIds } from "@entra/cognition";
 import type { Agent, ProviderCapabilities, ProviderProfile } from "@entra/contracts";
 import {
   CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver, ensureIsolatedHome,
@@ -25,6 +26,8 @@ export interface CreateAgentInput {
   projectId?: string | null;
   memoryScopes?: Agent["memoryScopes"];
 }
+
+export type AgentWithSkills = Agent & { readonly skillIds: string[] };
 
 const DEFAULT_PROVIDERS = [
   { id: "codex-app-server", name: "Codex App Server", kind: "codex-app-server", command: "codex", args: ["app-server"] },
@@ -70,6 +73,11 @@ function homeSegment(id: string): string {
   return /^[a-z0-9][a-z0-9-]{0,79}$/u.test(id) ? id : `~${digest(id)}`;
 }
 
+function withSkillIds(agent: Agent, skillIds: string[]): AgentWithSkills {
+  // Agent callers can spread the stored fields into EntraDatabase.upsertAgent.
+  return Object.defineProperty(agent, "skillIds", { value: skillIds }) as AgentWithSkills;
+}
+
 export class AgentService {
   private readonly registry: ProviderRegistry;
   private readonly simulatedProviders: boolean;
@@ -106,14 +114,15 @@ export class AgentService {
     return this.database.listProviders();
   }
 
-  listAgents(): Agent[] {
-    return this.database.listAgents();
+  listAgents(): AgentWithSkills[] {
+    const skills = this.database.listSkills();
+    return this.database.listAgents().map((agent) => withSkillIds(agent, installedSkillIds(agent, skills)));
   }
 
-  getAgent(id: string): Agent {
+  getAgent(id: string): AgentWithSkills {
     const agent = this.database.getAgent(id);
     if (!agent) throw new ServiceError(404, `Agent ${id} was not found`);
-    return agent;
+    return withSkillIds(agent, installedSkillIds(agent, this.database.listSkills()));
   }
 
   getProvider(id: string): AgentProvider {
@@ -125,8 +134,8 @@ export class AgentService {
     return provider;
   }
 
-  createAgent(input: CreateAgentInput): Agent {
-    return this.insertAgent(randomUUID(), input);
+  createAgent(input: CreateAgentInput): AgentWithSkills {
+    return withSkillIds(this.insertAgent(randomUUID(), input), []);
   }
 
   getAgentProvider(agent: Agent, projectId: string | null | undefined, accessKey: string) {

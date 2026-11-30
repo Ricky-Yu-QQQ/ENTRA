@@ -91,6 +91,13 @@ class WorkspaceController extends ChangeNotifier {
   bool _loadingDreamRuns = false;
   String? _dreamTargetAgentId;
 
+  final _tasks = _WorkspaceList<TaskModel>();
+  final _skills = _WorkspaceList<SkillModel>();
+  final _outcomes = _WorkspaceList<OutcomeModel>();
+  final _routines = _WorkspaceList<RoutineModel>();
+  final _taskEvents = <String, _WorkspaceList<TaskEventModel>>{};
+  final _workspaceWrites = <Object>{};
+
   List<AgentModel> _agents = const [];
   List<ProviderProfile> _providers = const [];
   List<ConversationModel> _conversations = const [];
@@ -142,6 +149,28 @@ class WorkspaceController extends ChangeNotifier {
   bool get loadingDreamRuns => _loadingDreamRuns;
   bool get triggeringDream => _dreamTargetAgentId != null;
   String? get dreamTargetAgentId => _dreamTargetAgentId;
+  List<TaskModel> get tasks => _tasks.items;
+  List<SkillModel> get skills => _skills.items;
+  List<OutcomeModel> get outcomes => _outcomes.items;
+  List<RoutineModel> get routines => _routines.items;
+  bool get loadingTasks => _tasks.loading;
+  bool get loadingSkills => _skills.loading;
+  bool get loadingOutcomes => _outcomes.loading;
+  bool get loadingRoutines => _routines.loading;
+  String? get taskError => _tasks.error;
+  String? get skillError => _skills.error;
+  String? get outcomeError => _outcomes.error;
+  String? get routineError => _routines.error;
+  bool isUpdatingTask(String id) => _workspaceWrites.contains((_tasks, id));
+  bool isUpdatingSkill(String id) => _workspaceWrites.contains((_skills, id));
+  bool isUpdatingOutcome(String id) =>
+      _workspaceWrites.contains((_outcomes, id));
+  bool isUpdatingRoutine(String id) =>
+      _workspaceWrites.contains((_routines, id));
+  List<TaskEventModel> taskEvents(String id) =>
+      _taskEvents[id]?.items ?? const [];
+  bool loadingTaskEvents(String id) => _taskEvents[id]?.loading ?? false;
+  String? taskEventsError(String id) => _taskEvents[id]?.error;
   bool get isSending => _sending.contains(_activeConversationId);
   bool get isCancelling => _cancelling.contains(_activeConversationId);
 
@@ -330,7 +359,13 @@ class WorkspaceController extends ChangeNotifier {
       _notify();
       _refreshCognition();
       final id = _activeConversationId;
-      if (id != null) await _readMessages(id);
+      await Future.wait([
+        refreshTasks(),
+        refreshSkills(),
+        refreshOutcomes(),
+        refreshRoutines(),
+        if (id != null) _readMessages(id),
+      ]);
     } on ParallelWaitError catch (error) {
       final failures = error.errors as (AsyncError?, AsyncError?, AsyncError?);
       if (_isCurrentWorkspace(generation)) {
@@ -430,6 +465,18 @@ class WorkspaceController extends ChangeNotifier {
       unawaited(refreshDevices());
     }
     _refreshCognition();
+    switch (tab) {
+      case WorkspaceTab.tasks:
+        unawaited(refreshTasks());
+        unawaited(refreshOutcomes());
+      case WorkspaceTab.skills:
+        unawaited(refreshSkills());
+      case WorkspaceTab.outcomes:
+        unawaited(refreshOutcomes());
+        unawaited(refreshRoutines());
+      default:
+        break;
+    }
   }
 
   void _refreshCognition() {
@@ -443,6 +490,318 @@ class WorkspaceController extends ChangeNotifier {
       default:
         break;
     }
+  }
+
+  Future<void> _readWorkspaceList<T>(
+    _WorkspaceList<T> state,
+    String label,
+    Future<List<T>> Function() fetch,
+  ) async {
+    if (_disposed) return;
+    final generation = _workspaceGeneration;
+    final revision = ++state.revision;
+    bool isCurrent() =>
+        _isCurrentWorkspace(generation) && revision == state.revision;
+    state.loading = true;
+    state.error = null;
+    _notify();
+    try {
+      final items = await fetch();
+      if (isCurrent()) state.items = List.unmodifiable(items);
+    } catch (error) {
+      if (isCurrent()) state.error = 'Could not load $label. $error';
+    } finally {
+      if (isCurrent()) {
+        state.loading = false;
+        _notify();
+      }
+    }
+  }
+
+  Future<T> _writeWorkspaceItem<T>(
+    Object key,
+    String action,
+    Future<T> Function() write,
+    void Function(T) apply,
+  ) async {
+    final generation = _workspaceGeneration;
+    _requireCurrentWorkspace(generation);
+    if (!_workspaceWrites.add(key)) {
+      throw const EntraApiException('An update is already in progress.');
+    }
+    _notify();
+    try {
+      final result = await write();
+      _requireCurrentWorkspace(generation);
+      apply(result);
+      return result;
+    } catch (error) {
+      _requireCurrentWorkspace(generation);
+      throw EntraApiException(
+        'Could not $action. $error',
+        statusCode: error is EntraApiException ? error.statusCode : null,
+      );
+    } finally {
+      if (_isCurrentWorkspace(generation)) {
+        _workspaceWrites.remove(key);
+        _notify();
+      }
+    }
+  }
+
+  void _requireCurrentWorkspace(int generation) {
+    if (!_isCurrentWorkspace(generation)) {
+      throw const EntraApiException('The workspace changed. Reopen the form.');
+    }
+  }
+
+  Future<void> refreshTasks() =>
+      _readWorkspaceList(_tasks, 'tasks', client.listTasks);
+  Future<void> refreshSkills() =>
+      _readWorkspaceList(_skills, 'skills', client.listSkills);
+  Future<void> refreshOutcomes() =>
+      _readWorkspaceList(_outcomes, 'outcomes', client.listOutcomes);
+  Future<void> refreshRoutines() =>
+      _readWorkspaceList(_routines, 'routines', client.listRoutines);
+
+  Future<void> loadTaskEvents(String id) => _readWorkspaceList(
+    _taskEvents.putIfAbsent(id, _WorkspaceList<TaskEventModel>.new),
+    'task events',
+    () async {
+      final events = await client.listTaskEvents(id);
+      return [...events]..sort((a, b) => a.seq.compareTo(b.seq));
+    },
+  );
+
+  Future<TaskModel> createTask({
+    required String agentId,
+    required String title,
+    required String description,
+    String? priority,
+    String? outcomeId,
+    String? conversationId,
+    bool autoStart = false,
+    int? maxAttempts,
+  }) => _writeWorkspaceItem(
+    _tasks,
+    'create the task',
+    () => client.createTask(
+      agentId: agentId,
+      title: title,
+      description: description,
+      priority: priority,
+      outcomeId: outcomeId,
+      conversationId: conversationId,
+      autoStart: autoStart,
+      maxAttempts: maxAttempts,
+    ),
+    (task) {
+      _storeTask(task);
+      if (task.outcomeId != null) unawaited(refreshOutcomes());
+    },
+  );
+
+  void _storeTask(TaskModel task) {
+    _tasks.upsert(task, (item) => item.id == task.id);
+    // A worker can advance the task before its mutation response arrives.
+    unawaited(refreshTasks());
+    if (_taskEvents.containsKey(task.id)) unawaited(loadTaskEvents(task.id));
+  }
+
+  Future<TaskModel> startTask(String id) =>
+      _changeTask(id, 'start', client.startTask);
+  Future<TaskModel> retryTask(String id) =>
+      _changeTask(id, 'retry', client.retryTask);
+  Future<TaskModel> cancelTask(String id) =>
+      _changeTask(id, 'cancel', client.cancelTask);
+  Future<TaskModel> resumeTask(String id) =>
+      _changeTask(id, 'resume', client.resumeTask);
+
+  Future<TaskModel> _changeTask(
+    String id,
+    String action,
+    Future<TaskModel> Function(String) write,
+  ) => _writeWorkspaceItem(
+    (_tasks, id),
+    '$action the task',
+    () => write(id),
+    _storeTask,
+  );
+
+  Future<SkillModel> createSkill({
+    required String slug,
+    required String name,
+    required String description,
+    required String scope,
+    required String ownerId,
+    required String markdownContent,
+    String? sourceTaskId,
+  }) => _writeWorkspaceItem(
+    _skills,
+    'create the skill',
+    () => client.createSkill(
+      slug: slug,
+      name: name,
+      description: description,
+      scope: scope,
+      ownerId: ownerId,
+      markdownContent: markdownContent,
+      sourceTaskId: sourceTaskId,
+    ),
+    _storeSkill,
+  );
+
+  void _storeSkill(SkillModel skill) {
+    _skills.upsert(skill, (item) => item.id == skill.id);
+    unawaited(refreshSkills());
+  }
+
+  Future<({SkillModel skill, bool passed, String details})> validateSkill(
+    String id, {
+    String? samplePrompt,
+    String? expectedKeyword,
+  }) => _writeWorkspaceItem(
+    (_skills, id),
+    'validate the skill',
+    () => client.validateSkill(
+      id,
+      samplePrompt: samplePrompt,
+      expectedKeyword: expectedKeyword,
+    ),
+    (result) => _storeSkill(result.skill),
+  );
+
+  Future<SkillModel> installSkill(String id, {required String agentId}) =>
+      _writeWorkspaceItem(
+        (_skills, id),
+        'install the skill',
+        () => client.installSkill(id, agentId: agentId),
+        _storeSkill,
+      );
+
+  Future<List<SkillVersion>> loadSkillVersions(String id) async {
+    final generation = _workspaceGeneration;
+    _requireCurrentWorkspace(generation);
+    try {
+      final versions = await client.listSkillVersions(id);
+      _requireCurrentWorkspace(generation);
+      return [...versions]..sort((a, b) => b.version.compareTo(a.version));
+    } catch (error) {
+      _requireCurrentWorkspace(generation);
+      throw EntraApiException('Could not load skill versions. $error');
+    }
+  }
+
+  Future<OutcomeModel> createOutcome({
+    String? ownerId,
+    required String title,
+    required String aim,
+    List<String>? needs,
+    List<String>? results,
+  }) => _writeWorkspaceItem(
+    _outcomes,
+    'create the outcome',
+    () => client.createOutcome(
+      ownerId: ownerId,
+      title: title,
+      aim: aim,
+      needs: needs,
+      results: results,
+    ),
+    _storeOutcome,
+  );
+
+  Future<OutcomeModel> updateOutcome(
+    String id, {
+    String? title,
+    String? aim,
+    String? status,
+    List<String>? needs,
+    List<String>? results,
+    List<String>? routineIds,
+    List<String>? taskIds,
+  }) => _writeWorkspaceItem(
+    (_outcomes, id),
+    'update the outcome',
+    () => client.updateOutcome(
+      id,
+      title: title,
+      aim: aim,
+      status: status,
+      needs: needs,
+      results: results,
+      routineIds: routineIds,
+      taskIds: taskIds,
+    ),
+    _storeOutcome,
+  );
+
+  void _storeOutcome(OutcomeModel outcome) {
+    _outcomes.upsert(outcome, (item) => item.id == outcome.id);
+    unawaited(refreshOutcomes());
+  }
+
+  Future<RoutineModel> createRoutine({
+    required String agentId,
+    String? outcomeId,
+    required String title,
+    required String prompt,
+    required int intervalMinutes,
+    bool enabled = true,
+  }) => _writeWorkspaceItem(
+    _routines,
+    'create the routine',
+    () => client.createRoutine(
+      agentId: agentId,
+      outcomeId: outcomeId,
+      title: title,
+      prompt: prompt,
+      intervalMinutes: intervalMinutes,
+      enabled: enabled,
+    ),
+    (routine) {
+      _storeRoutine(routine);
+      if (routine.outcomeId != null) unawaited(refreshOutcomes());
+    },
+  );
+
+  Future<RoutineModel> updateRoutine(
+    String id, {
+    String? title,
+    String? prompt,
+    int? intervalMinutes,
+    bool? enabled,
+  }) => _writeWorkspaceItem(
+    (_routines, id),
+    'update the routine',
+    () => client.updateRoutine(
+      id,
+      title: title,
+      prompt: prompt,
+      intervalMinutes: intervalMinutes,
+      enabled: enabled,
+    ),
+    _storeRoutine,
+  );
+
+  Future<RoutineModel> toggleRoutine(String id, {required bool enabled}) =>
+      updateRoutine(id, enabled: enabled);
+
+  Future<({TaskModel task, RoutineModel routine})> triggerRoutine(String id) =>
+      _writeWorkspaceItem(
+        (_routines, id),
+        'run the routine',
+        () => client.triggerRoutine(id),
+        (result) {
+          _storeTask(result.task);
+          _storeRoutine(result.routine);
+          if (result.routine.outcomeId != null) unawaited(refreshOutcomes());
+        },
+      );
+
+  void _storeRoutine(RoutineModel routine) {
+    _routines.upsert(routine, (item) => item.id == routine.id);
+    unawaited(refreshRoutines());
   }
 
   Future<List<MemoryItem>> listMemories({
@@ -953,6 +1312,12 @@ class WorkspaceController extends ChangeNotifier {
     _dreamError = null;
     _loadingDreamRuns = false;
     _dreamTargetAgentId = null;
+    _tasks.clear();
+    _skills.clear();
+    _outcomes.clear();
+    _routines.clear();
+    _taskEvents.clear();
+    _workspaceWrites.clear();
   }
 
   void toggleRightPanel() {
@@ -1171,6 +1536,32 @@ class WorkspaceController extends ChangeNotifier {
 
   void _applyEvent(TaskEventModel event) {
     final payload = event.payload;
+    switch (event.type) {
+      case 'task_updated':
+        final task = payload['task'];
+        final id =
+            event.taskId ?? (task is Map ? task['id'] : payload['taskId']);
+        unawaited(refreshTasks());
+        if (id is String && _taskEvents.containsKey(id)) {
+          unawaited(loadTaskEvents(id));
+        }
+        if (_activeTab == WorkspaceTab.outcomes &&
+            task is Map &&
+            task['outcomeId'] is String) {
+          unawaited(refreshOutcomes());
+          unawaited(refreshRoutines());
+        }
+        return;
+      case 'skill_updated':
+        unawaited(refreshSkills());
+        return;
+      case 'outcome_updated':
+        unawaited(refreshOutcomes());
+        return;
+      case 'routine_updated':
+        unawaited(refreshRoutines());
+        return;
+    }
     final conversationId =
         event.conversationId ??
         payload['conversationId'] as String? ??
@@ -1364,6 +1755,26 @@ class WorkspaceController extends ChangeNotifier {
       unawaited(_tailnet.close().then<void>((_) {}, onError: (Object _) {}));
     }
     super.dispose();
+  }
+}
+
+class _WorkspaceList<T> {
+  List<T> items = const [];
+  int revision = 0;
+  bool loading = false;
+  String? error;
+
+  void upsert(T item, bool Function(T) matches) {
+    items = List.unmodifiable([
+      item,
+      ...items.where((previous) => !matches(previous)),
+    ]);
+  }
+
+  void clear() {
+    items = const [];
+    loading = false;
+    error = null;
   }
 }
 

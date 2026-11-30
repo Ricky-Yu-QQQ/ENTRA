@@ -1,8 +1,16 @@
-import type { TaskEvent } from "@entra/contracts";
+import { randomUUID } from "node:crypto";
+import type { Task, TaskEvent } from "@entra/contracts";
 import type { EntraDatabase, EventReplayOptions } from "@entra/storage";
 
-type AppendEvent = (event: Omit<TaskEvent, "seq">) => TaskEvent;
+export type AppendEvent = (event: Omit<TaskEvent, "seq">) => TaskEvent;
 type EventListener = (event: TaskEvent) => void;
+
+export function taskUpdatedEvent(task: Task, runId?: string): Omit<TaskEvent, "seq"> {
+  return {
+    id: randomUUID(), type: "task_updated", taskId: task.id, conversationId: task.conversationId, runId,
+    payload: { task }, createdAt: task.updatedAt,
+  };
+}
 
 export class EventJournal {
   private readonly listeners = new Set<EventListener>();

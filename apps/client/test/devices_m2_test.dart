@@ -664,6 +664,10 @@ class _Fixture {
         '/health' => {'ok': true},
         '/api/providers' || '/api/agents' || '/api/conversations' => [],
         '/api/memories' => {'memories': []},
+        '/api/tasks' => {'tasks': []},
+        '/api/skills' => {'skills': []},
+        '/api/outcomes' => {'outcomes': []},
+        '/api/routines' => {'routines': []},
         '/api/pairing/sessions' => {
           'sessionId': 'session-1',
           'pairing': payload.toJson(),
