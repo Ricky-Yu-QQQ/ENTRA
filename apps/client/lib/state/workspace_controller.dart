@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../services/device_credentials_store.dart';
 import '../services/entra_api_client.dart';
+import '../services/tailnet_service.dart';
 
 enum WorkspaceTab {
   chat('Chat', Icons.chat_bubble_outline),
@@ -22,14 +25,36 @@ enum WorkspaceTab {
 }
 
 class WorkspaceController extends ChangeNotifier {
-  WorkspaceController(this.client, {this.isDemo = false});
+  WorkspaceController(
+    this.client, {
+    this.isDemo = false,
+    TailnetService? tailnetService,
+    DeviceCredentialsStore? credentialsStore,
+    DateTime Function()? now,
+  }) : _tailnet = tailnetService ?? TailnetService(),
+       _credentials =
+           credentialsStore ??
+           (isDemo
+               ? DeviceCredentialsStore.inMemory()
+               : DeviceCredentialsStore()),
+       now = now ?? DateTime.now;
 
   final EntraClient client;
   final bool isDemo;
+  final TailnetService _tailnet;
+  final DeviceCredentialsStore _credentials;
+  final DateTime Function() now;
 
   StreamSubscription<TaskEventModel>? _subscription;
+  StreamSubscription<void>? _syncSubscription;
+  StreamSubscription<void>? _unauthorizedSubscription;
+  late final Future<void> _startup = _start();
+  Future<void>? _clearingCredentials;
+  bool _restoringCredentials = false;
+  bool _usingPairedCredentials = false;
   bool _disposed = false;
   bool _refreshing = false;
+  bool _refreshAfterSync = false;
   bool _loaded = false;
   bool _creating = false;
   EntraConnection _connection = EntraConnection.disconnected;
@@ -39,6 +64,18 @@ class WorkspaceController extends ChangeNotifier {
   String? _error;
   String? _activeAgentId;
   String? _activeConversationId;
+  int _workspaceGeneration = 0;
+  int _devicesGeneration = 0;
+  List<DeviceModel> _devices = const [];
+  TailscaleStatus? _tailscaleStatus;
+  PairingPayload? _pairingSession;
+  Uri? _tailnetLoginUrl;
+  String? _deviceError;
+  bool _loadingDevices = false;
+  bool _creatingPairing = false;
+  bool _redeemingPairing = false;
+  bool _enablingServe = false;
+  final _revokingDevices = <String>{};
 
   List<AgentModel> _agents = const [];
   List<ProviderProfile> _providers = const [];
@@ -58,6 +95,19 @@ class WorkspaceController extends ChangeNotifier {
   List<ConversationModel> get conversations =>
       List.unmodifiable(_conversations);
   EntraConnection get connection => _connection;
+  int get lastSeq => client.lastSeq;
+  List<DeviceModel> get devices => List.unmodifiable(_devices);
+  TailscaleStatus? get tailscaleStatus => _tailscaleStatus;
+  PairingPayload? get pairingSession => _pairingSession;
+  DeviceCredentials? get deviceCredentials => _credentials.read();
+  Uri? get tailnetLoginUrl => _tailnetLoginUrl;
+  String? get deviceError => _deviceError;
+  bool get loadingDevices => _loadingDevices;
+  bool get creatingPairing => _creatingPairing;
+  bool get redeemingPairing => _redeemingPairing;
+  bool get restoringCredentials => _restoringCredentials;
+  bool get enablingServe => _enablingServe;
+  bool isRevokingDevice(String id) => _revokingDevices.contains(id);
   ThemeMode get themeMode => _themeMode.value;
   ValueListenable<ThemeMode> get themeChanges => _themeMode;
   WorkspaceTab get activeTab => _activeTab;
@@ -106,26 +156,99 @@ class WorkspaceController extends ChangeNotifier {
       _approvalFields[id] ?? const {};
   bool isResolving(String id) => _resolving.contains(id);
 
-  Future<void> start() async {
-    if (_subscription != null || _disposed) return;
+  Future<void> start() => _startup;
+
+  Future<void> _start() async {
+    if (_disposed) return;
+    _restoringCredentials = true;
     _connection = EntraConnection.connecting;
+    try {
+      await _credentials.restore();
+      await _restorePairingRoute();
+    } catch (_) {
+      _activeTab = WorkspaceTab.devices;
+      _deviceError = 'Could not read saved pairing credentials.';
+    } finally {
+      _restoringCredentials = false;
+    }
+    if (_disposed) return;
     client.connection.addListener(_onConnection);
+    _syncSubscription = client.syncRequests.listen((_) {
+      if (_refreshing) {
+        _refreshAfterSync = true;
+      } else {
+        unawaited(refresh());
+      }
+    });
+    _unauthorizedSubscription = client.unauthorized.listen((_) {
+      if (_usingPairedCredentials) _expireDeviceCredentials();
+    });
     _subscription = client.events.listen(_onEvent);
     _connection = client.connection.value;
-    await refresh();
+    await Future.wait([
+      refresh(),
+      if (_activeTab == WorkspaceTab.devices) _refreshDevices(),
+    ]);
+    await _clearingCredentials;
+  }
+
+  Future<void> _restorePairingRoute() async {
+    final saved = deviceCredentials;
+    if (saved == null || _disposed) return;
+    try {
+      // The Android route can allocate a different local proxy port each time.
+      final route = await _tailnet.route(saved.tailnetEndpoint);
+      if (_disposed) return;
+      client.updateBaseUrlAndToken(
+        route.baseUrl,
+        saved.deviceToken,
+        tlsProxyPort: route.tlsProxyPort,
+      );
+      _usingPairedCredentials = true;
+      _tailnetLoginUrl = null;
+    } catch (error) {
+      _activeTab = WorkspaceTab.devices;
+      if (error is TailnetLoginRequired) _tailnetLoginUrl = error.url;
+      _deviceError = 'Could not reconnect to the paired device server. $error';
+    }
+  }
+
+  void _expireDeviceCredentials() {
+    _usingPairedCredentials = false;
+    _clearingCredentials = _credentials.clear().then<void>(
+      (_) {},
+      onError: (Object _) {
+        _deviceError =
+            'Pairing expired. Could not remove the saved credentials.';
+        _notify();
+      },
+    );
+    _activeTab = WorkspaceTab.devices;
+    _deviceError = 'Pairing expired or was revoked. Pair this device again.';
+    _resetWorkspace();
+    client.resetCredentials();
+    if (!_redeemingPairing && !isDemo) {
+      unawaited(
+        _tailnet.stopProxy().then<void>((_) {}, onError: (Object _) {}),
+      );
+    }
+    _notify();
   }
 
   void _onConnection() {
     final wasConnected = _connection == EntraConnection.connected;
     _connection = client.connection.value;
     _notify();
-    if (!wasConnected && _connection == EntraConnection.connected) {
+    if ((!wasConnected && _connection == EntraConnection.connected) ||
+        (_usingPairedCredentials &&
+            _connection == EntraConnection.reconnecting)) {
       unawaited(refresh());
     }
   }
 
   Future<void> refresh() async {
     if (_refreshing || _disposed) return;
+    final generation = _workspaceGeneration;
     _refreshing = true;
     _error = null;
     _notify();
@@ -136,7 +259,7 @@ class WorkspaceController extends ChangeNotifier {
         client.listAgents(),
         client.listConversations(),
       ).wait;
-      if (_disposed) return;
+      if (!_isCurrentWorkspace(generation)) return;
       _providers = profiles;
       _agents = agents;
       _conversations = conversations;
@@ -157,21 +280,35 @@ class WorkspaceController extends ChangeNotifier {
       if (id != null) await _readMessages(id);
     } on ParallelWaitError catch (error) {
       final failures = error.errors as (AsyncError?, AsyncError?, AsyncError?);
-      _error = (failures.$1 ?? failures.$2 ?? failures.$3)?.error.toString();
+      if (_isCurrentWorkspace(generation)) {
+        _error = (failures.$1 ?? failures.$2 ?? failures.$3)?.error.toString();
+      }
     } catch (error) {
-      _error = error.toString();
+      if (_isCurrentWorkspace(generation)) _error = error.toString();
     } finally {
-      _refreshing = false;
-      _notify();
+      if (_isCurrentWorkspace(generation)) {
+        _refreshing = false;
+        _notify();
+        if (_refreshAfterSync) {
+          _refreshAfterSync = false;
+          unawaited(refresh());
+        }
+      }
     }
   }
 
+  bool _isCurrentWorkspace(int generation) =>
+      !_disposed && generation == _workspaceGeneration;
+
   Future<void> _readMessages(String id, {bool reportError = true}) async {
+    final generation = _workspaceGeneration;
     final revision = (_messageReads[id] ?? 0) + 1;
     _messageReads[id] = revision;
     try {
       final remote = await client.listMessages(id);
-      if (_disposed || _messageReads[id] != revision) return;
+      if (!_isCurrentWorkspace(generation) || _messageReads[id] != revision) {
+        return;
+      }
       final remoteIds = remote.map((message) => message.id).toSet();
       final completedRuns = remote
           .where(
@@ -212,7 +349,7 @@ class WorkspaceController extends ChangeNotifier {
       _messages[id] = [...ordered, ...unsequenced.skip(next)];
       _notify();
     } catch (error) {
-      if (!_disposed &&
+      if (_isCurrentWorkspace(generation) &&
           _messageReads[id] == revision &&
           _activeConversationId == id) {
         _messages.putIfAbsent(id, () => const []);
@@ -232,8 +369,332 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void setTab(WorkspaceTab tab) {
+    if (_activeTab == tab) return;
     _activeTab = tab;
     _notify();
+    if (tab == WorkspaceTab.devices && _subscription != null) {
+      unawaited(refreshDevices());
+    }
+  }
+
+  Future<void> _refreshDevices() async {
+    if (_disposed) return;
+    final generation = ++_devicesGeneration;
+    _loadingDevices = true;
+    _notify();
+    bool isCurrent() => !_disposed && generation == _devicesGeneration;
+    Future<void> load<T>(
+      Future<T> Function() read,
+      void Function(T) apply,
+    ) async {
+      try {
+        final value = await read();
+        if (isCurrent()) apply(value);
+      } catch (error) {
+        if (isCurrent()) _deviceError ??= error.toString();
+      } finally {
+        if (isCurrent()) _notify();
+      }
+    }
+
+    await Future.wait([
+      load(listDevices, (devices) {
+        _devices = devices;
+        final deviceId = deviceCredentials?.deviceId;
+        if (_usingPairedCredentials &&
+            deviceId != null &&
+            devices.any((device) => device.id == deviceId && device.revoked)) {
+          _expireDeviceCredentials();
+        }
+      }),
+      load(getTailscaleStatus, (status) => _tailscaleStatus = status),
+    ]);
+    if (isCurrent()) {
+      _loadingDevices = false;
+      _notify();
+    }
+  }
+
+  Future<void> refreshDevices() async {
+    if (_disposed || _restoringCredentials) return;
+    _deviceError = null;
+    if (deviceCredentials != null && !_usingPairedCredentials) {
+      _restoringCredentials = true;
+      _notify();
+      await _restorePairingRoute();
+      _restoringCredentials = false;
+      if (!_disposed && _usingPairedCredentials) {
+        _resetWorkspace();
+        unawaited(refresh());
+      }
+    }
+    await _refreshDevices();
+  }
+
+  Future<List<DeviceModel>> listDevices() => client.listDevices();
+
+  Future<TailscaleStatus> getTailscaleStatus() => client.getTailscaleStatus();
+
+  Future<void> createPairingSession() async {
+    if (_creatingPairing ||
+        _redeemingPairing ||
+        _restoringCredentials ||
+        _tailscaleStatus?.serveTcpActive != true ||
+        _disposed) {
+      return;
+    }
+    _creatingPairing = true;
+    _deviceError = null;
+    _notify();
+    try {
+      final payload = await client.createPairingSession();
+      if (payload.version != 1 ||
+          payload.pairCode.trim().isEmpty ||
+          payload.serverPubKey.trim().isEmpty ||
+          DateTime.tryParse(payload.expiresAt) == null) {
+        throw const FormatException(
+          'The server returned an invalid pairing payload.',
+        );
+      }
+      TailnetService.parseEndpoint(payload.tailnetEndpoint);
+      if (!_disposed) _pairingSession = payload;
+    } catch (error) {
+      _deviceError = error.toString();
+    } finally {
+      _creatingPairing = false;
+      _notify();
+    }
+  }
+
+  Future<void> enableTailscaleServe() async {
+    if (_enablingServe || _redeemingPairing || _disposed) return;
+    _enablingServe = true;
+    _deviceError = null;
+    _notify();
+    try {
+      await client.enableTailscaleServe();
+      await _refreshDevices();
+    } catch (error) {
+      _deviceError = error.toString();
+    } finally {
+      _enablingServe = false;
+      _notify();
+    }
+  }
+
+  Future<void> revokeDevice(String id) async {
+    if (_disposed || _redeemingPairing || !_revokingDevices.add(id)) return;
+    _deviceError = null;
+    _notify();
+    try {
+      await client.revokeDevice(id);
+      _devices = [
+        for (final device in _devices)
+          if (device.id == id && !device.revoked)
+            DeviceModel.fromJson({...device.toJson(), 'revoked': true})
+          else
+            device,
+      ];
+      await _refreshDevices();
+    } catch (error) {
+      _deviceError = error.toString();
+    } finally {
+      _revokingDevices.remove(id);
+      _notify();
+    }
+  }
+
+  Future<bool> redeemPairing(String input, {String? endpoint}) async {
+    if (_redeemingPairing ||
+        _creatingPairing ||
+        _restoringCredentials ||
+        _enablingServe ||
+        _revokingDevices.isNotEmpty ||
+        _disposed) {
+      return false;
+    }
+    _redeemingPairing = true;
+    _tailnetLoginUrl = null;
+    _deviceError = null;
+    _notify();
+
+    final previous = deviceCredentials;
+    var triedRoute = false;
+    Future<TailnetRoute> routeTo(Uri endpoint) {
+      triedRoute = true;
+      return isDemo
+          ? Future.value((baseUrl: endpoint, tlsProxyPort: null))
+          : _tailnet.route(endpoint);
+    }
+
+    try {
+      input = input.trim();
+      PairingPayload? payload;
+      if (input.startsWith('{') || input.startsWith('[')) {
+        try {
+          final json = jsonDecode(input);
+          if (json is! Map<String, dynamic>) throw const FormatException();
+          payload = PairingPayload.fromJson(json);
+        } catch (error) {
+          if (error is! FormatException && error is! TypeError) rethrow;
+          throw const FormatException('The pairing JSON is invalid.');
+        }
+        final expiry = DateTime.tryParse(payload.expiresAt);
+        if (payload.version != 1 ||
+            expiry == null ||
+            payload.serverPubKey.trim().isEmpty) {
+          throw const FormatException('The pairing JSON is invalid.');
+        }
+        if (!expiry.isAfter(now())) {
+          throw const FormatException('This pairing code has expired.');
+        }
+      }
+      final code = (payload?.pairCode ?? input).trim();
+      if (code.isEmpty) throw const FormatException('Enter a pairing code.');
+      final supplied = payload?.tailnetEndpoint ?? endpoint?.trim();
+      final target =
+          supplied != null && (payload != null || supplied.isNotEmpty)
+          ? TailnetService.parseEndpoint(supplied)
+          : null;
+      final redeemEndpoint =
+          target ?? previous?.tailnetEndpoint ?? client.baseUrl;
+      final route = await routeTo(redeemEndpoint);
+      if (_disposed) return false;
+      final platform = kIsWeb ? 'web' : defaultTargetPlatform.name;
+      final name = switch (platform) {
+        'macOS' => 'Mac',
+        'iOS' => 'iOS device',
+        'web' => 'Web browser',
+        _ => '${platform[0].toUpperCase()}${platform.substring(1)} device',
+      };
+      final result = await client.redeemPairing(
+        pairCode: code,
+        name: name,
+        platform: platform.toLowerCase(),
+        baseUrl: route.baseUrl,
+        tlsProxyPort: route.tlsProxyPort,
+        serverPubKey: payload?.serverPubKey,
+      );
+      if (_disposed) return false;
+      if (payload != null &&
+          result.serverPubKey != null &&
+          payload.serverPubKey != result.serverPubKey) {
+        throw const EntraApiException(
+          'The server key differs from the pairing payload.',
+        );
+      }
+      final pairedEndpoint = target == null && result.tailnetEndpoint != null
+          ? TailnetService.parseEndpoint(result.tailnetEndpoint!)
+          : redeemEndpoint;
+      final pairedRoute = pairedEndpoint == redeemEndpoint
+          ? route
+          : await routeTo(pairedEndpoint);
+      if (_disposed) return false;
+      final pendingClear = _clearingCredentials;
+      await pendingClear;
+      if (_disposed) return false;
+      final credentials = DeviceCredentials(
+        deviceToken: result.deviceToken,
+        baseUrl: pairedRoute.baseUrl,
+        tailnetEndpoint: pairedEndpoint,
+        serverPubKey:
+            payload?.serverPubKey ??
+            result.serverPubKey ??
+            (previous?.tailnetEndpoint == pairedEndpoint
+                ? previous?.serverPubKey
+                : null) ??
+            '',
+        deviceId: result.deviceId,
+      );
+      await _credentials.write(credentials);
+      // A late 401 for the previous session can clear its credentials while
+      // the new pairing is being saved.
+      if (_clearingCredentials != pendingClear) {
+        await _clearingCredentials;
+        await _credentials.write(credentials);
+      }
+      if (_disposed) return false;
+      _usingPairedCredentials = true;
+      _deviceError = null;
+      updateBaseUrlAndToken(
+        pairedRoute.baseUrl,
+        result.deviceToken,
+        tlsProxyPort: pairedRoute.tlsProxyPort,
+      );
+      return true;
+    } catch (error) {
+      if (error is TailnetLoginRequired) _tailnetLoginUrl = error.url;
+      _deviceError = error.toString();
+      if (triedRoute && !_disposed && !isDemo) {
+        try {
+          if (previous == null || !_usingPairedCredentials) {
+            await _tailnet.stopProxy();
+          } else {
+            final restored = await _tailnet.route(previous.tailnetEndpoint);
+            if (!_disposed && _usingPairedCredentials) {
+              client.updateBaseUrlAndToken(
+                restored.baseUrl,
+                previous.deviceToken,
+                tlsProxyPort: restored.tlsProxyPort,
+              );
+            }
+          }
+        } catch (_) {
+          // Preserve the original pairing failure for the user to address.
+        }
+      }
+      return false;
+    } finally {
+      _redeemingPairing = false;
+      _notify();
+    }
+  }
+
+  Future<void> openTailnetLogin() async {
+    final url = _tailnetLoginUrl;
+    if (url == null || _disposed) return;
+    try {
+      await _tailnet.openLogin(url);
+    } catch (error) {
+      _deviceError = error.toString();
+      _notify();
+    }
+  }
+
+  void updateBaseUrlAndToken(Uri baseUrl, String token, {int? tlsProxyPort}) {
+    if (_disposed) return;
+    _resetWorkspace();
+    client.updateBaseUrlAndToken(baseUrl, token, tlsProxyPort: tlsProxyPort);
+    unawaited(refresh());
+    unawaited(_refreshDevices());
+    _notify();
+  }
+
+  void _resetWorkspace() {
+    _workspaceGeneration++;
+    _devicesGeneration++;
+    _loaded = false;
+    _refreshing = false;
+    _refreshAfterSync = false;
+    _creating = false;
+    _loadingDevices = false;
+    _error = null;
+    _agents = const [];
+    _providers = const [];
+    _conversations = const [];
+    _activeAgentId = null;
+    _activeConversationId = null;
+    _messages.clear();
+    _messageReads.clear();
+    _runs.clear();
+    _sending.clear();
+    _cancelling.clear();
+    _approvals.clear();
+    _approvalFields.clear();
+    _resolving.clear();
+    _devices = const [];
+    _tailscaleStatus = null;
+    _pairingSession = null;
   }
 
   void toggleRightPanel() {
@@ -279,6 +740,7 @@ class WorkspaceController extends ChangeNotifier {
         name.trim().isEmpty) {
       return false;
     }
+    final generation = _workspaceGeneration;
     _creating = true;
     _error = null;
     _notify();
@@ -287,16 +749,18 @@ class WorkspaceController extends ChangeNotifier {
         name: name.trim(),
         providerId: providerId,
       );
-      if (_disposed) return false;
+      if (!_isCurrentWorkspace(generation)) return false;
       _agents = [..._agents.where((item) => item.id != agent.id), agent];
       selectAgent(agent.id);
       return true;
     } catch (error) {
-      _error = error.toString();
+      if (_isCurrentWorkspace(generation)) _error = error.toString();
       return false;
     } finally {
-      _creating = false;
-      _notify();
+      if (_isCurrentWorkspace(generation)) {
+        _creating = false;
+        _notify();
+      }
     }
   }
 
@@ -319,6 +783,7 @@ class WorkspaceController extends ChangeNotifier {
         _connection != EntraConnection.connected) {
       return (accepted: false, conversationId: null);
     }
+    final generation = _workspaceGeneration;
     var id = _activeConversationId;
     _error = null;
     try {
@@ -333,9 +798,11 @@ class WorkspaceController extends ChangeNotifier {
             title: title,
           );
         } finally {
-          _creating = false;
+          if (_isCurrentWorkspace(generation)) _creating = false;
         }
-        if (_disposed) return (accepted: false, conversationId: null);
+        if (!_isCurrentWorkspace(generation)) {
+          return (accepted: false, conversationId: null);
+        }
         id = conversation.id;
         _messages.putIfAbsent(id, () => const []);
         _conversations = [
@@ -349,28 +816,36 @@ class WorkspaceController extends ChangeNotifier {
       _sending.add(id);
       _notify();
       await client.prompt(id, content);
-      if (!_disposed) unawaited(_readMessages(id));
+      if (!_isCurrentWorkspace(generation)) {
+        return (accepted: false, conversationId: null);
+      }
+      unawaited(_readMessages(id));
       return (accepted: true, conversationId: id);
     } catch (error) {
-      _error = error.toString();
+      if (_isCurrentWorkspace(generation)) _error = error.toString();
       return (accepted: false, conversationId: id);
     } finally {
-      _sending.remove(id);
-      _notify();
+      if (_isCurrentWorkspace(generation)) {
+        _sending.remove(id);
+        _notify();
+      }
     }
   }
 
   Future<void> cancelRun() async {
     final id = _activeConversationId;
     if (id == null || !isStreaming || !_cancelling.add(id)) return;
+    final generation = _workspaceGeneration;
     _notify();
     try {
       await client.cancel(id);
     } catch (error) {
-      _error = error.toString();
+      if (_isCurrentWorkspace(generation)) _error = error.toString();
     } finally {
-      _cancelling.remove(id);
-      _notify();
+      if (_isCurrentWorkspace(generation)) {
+        _cancelling.remove(id);
+        _notify();
+      }
     }
   }
 
@@ -380,6 +855,7 @@ class WorkspaceController extends ChangeNotifier {
     Map<String, String>? parameters,
   }) async {
     if (!_approvals.containsKey(id) || !_resolving.add(id)) return;
+    final generation = _workspaceGeneration;
     _notify();
     try {
       await client.resolveApproval(
@@ -387,12 +863,14 @@ class WorkspaceController extends ChangeNotifier {
         approved: approved,
         parameters: parameters,
       );
-      _removeApproval(id);
+      if (_isCurrentWorkspace(generation)) _removeApproval(id);
     } catch (error) {
-      _error = error.toString();
+      if (_isCurrentWorkspace(generation)) _error = error.toString();
     } finally {
-      _resolving.remove(id);
-      _notify();
+      if (_isCurrentWorkspace(generation)) {
+        _resolving.remove(id);
+        _notify();
+      }
     }
   }
 
@@ -407,6 +885,7 @@ class WorkspaceController extends ChangeNotifier {
     } on TypeError {
       // An invalid event payload must not interrupt the remaining stream.
     }
+    _notify();
   }
 
   void _applyEvent(TaskEventModel event) {
@@ -442,7 +921,6 @@ class WorkspaceController extends ChangeNotifier {
             ),
           );
         }
-        _notify();
       }
       return;
     }
@@ -453,7 +931,6 @@ class WorkspaceController extends ChangeNotifier {
           (rawApproval is Map ? rawApproval['id'] : payload['id']);
       if (id is String) {
         _removeApproval(id);
-        _notify();
       }
       return;
     }
@@ -540,7 +1017,6 @@ class WorkspaceController extends ChangeNotifier {
       case 'run_cancelled':
         _finishRun(conversationId, current, event);
     }
-    _notify();
   }
 
   void _finishRun(String id, _Run run, TaskEventModel event) {
@@ -600,7 +1076,12 @@ class WorkspaceController extends ChangeNotifier {
     _themeMode.dispose();
     client.connection.removeListener(_onConnection);
     unawaited(_subscription?.cancel());
+    unawaited(_syncSubscription?.cancel());
+    unawaited(_unauthorizedSubscription?.cancel());
     client.dispose();
+    if (!isDemo) {
+      unawaited(_tailnet.close().then<void>((_) {}, onError: (Object _) {}));
+    }
     super.dispose();
   }
 }

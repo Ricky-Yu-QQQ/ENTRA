@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  AgentSchema, ApprovalSchema, ConversationSchema, MessageSchema, ProviderProfileSchema,
-  TaskEventSchema, TaskRunSchema, TraceMetricsSchema, TraceStepSchema, type TaskEvent,
+  AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, MessageSchema, PairingPayloadSchema,
+  ProviderProfileSchema, TaskEventSchema, TaskRunSchema, TraceMetricsSchema, TraceStepSchema, type TaskEvent,
 } from "@entra/contracts";
+import { TailscaleService } from "@entra/core";
 import { EntraDatabase } from "@entra/storage";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,8 +14,15 @@ import { createEntraServer, type EntraServerOptions } from "../src/app.js";
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+function unavailableTailscale() {
+  return new TailscaleService({ platform: "linux", exec: async () => {
+    throw Object.assign(new Error("Tailscale is not installed"), { code: "ENOENT" });
+  } });
+}
 
 async function setup(web = false, options: EntraServerOptions = {}) {
   const directory = await mkdtemp(join(import.meta.dirname, ".entra-server-"));
@@ -28,7 +36,9 @@ async function setup(web = false, options: EntraServerOptions = {}) {
     await mkdir(join(webDir, "api"));
     await writeFile(join(webDir, "api", "missing"), "This path belongs to the API.");
   }
-  return createApp({ dataDir: join(directory, "data"), simulatedProviders: true, webDir, ...options });
+  return createApp({
+    dataDir: join(directory, "data"), simulatedProviders: true, webDir, tailscale: unavailableTailscale(), ...options,
+  });
 }
 
 function createApp(options: EntraServerOptions) {
@@ -206,7 +216,9 @@ describe("Entra server", () => {
   });
 
   it("serves SPA routes and assets alongside JSON API errors", async () => {
-    const app = await setup(true);
+    const app = await setup(true, {
+      tailscale: new TailscaleService({ exec: async () => ({ stdout: "{}" }) }),
+    });
     for (const url of ["/", "/workspaces/conversation", "/workspaces/conversation?open=1"]) {
       const response = await app.inject(url);
       expect(response.statusCode).toBe(200);
@@ -217,6 +229,7 @@ describe("Entra server", () => {
     expect(session).toContain("entra_session=");
     expect(session).toContain("HttpOnly");
     expect(session).toContain("SameSite=Strict");
+    expect((await app.inject({ url: "/", remoteAddress: "192.0.2.1" })).headers["set-cookie"]).toBeUndefined();
     const headers = { cookie: session.split(";", 1)[0] };
     expect((await app.inject({ url: "/api/providers", headers })).statusCode).toBe(200);
     const socket = await app.injectWS("/ws", { headers: { ...headers, host: "localhost", origin: "http://localhost" } });
@@ -268,6 +281,238 @@ describe("Entra server", () => {
     })).rejects.toThrow("403");
     const socket = await app.injectWS("/ws", { headers: { ...headers, host, origin } });
     socket.terminate();
+  });
+
+  it("requires explicit admin authentication when Serve status is unknown", async () => {
+    const app = await setup(true);
+    await app.ready();
+    for (const headers of [{}, { authorization: `Bearer ${app.authToken}` }]) {
+      expect((await app.inject({ url: "/", headers })).headers["set-cookie"]).toBeUndefined();
+    }
+    const login = (token: string, origin?: string) => app.inject({
+      method: "POST", url: "/api/auth/session", headers: { host: "localhost", ...(origin && { origin }) }, payload: { token },
+    });
+    const invalid = await login("wrong-token");
+    expect(invalid.statusCode).toBe(401);
+    expect(invalid.headers["set-cookie"]).toBeUndefined();
+    expect((await login(app.authToken, "http://untrusted.example")).statusCode).toBe(403);
+    const session = await login(app.authToken);
+    expect(session.statusCode).toBe(204);
+    expect(session.headers["cache-control"]).toBe("no-store");
+    const cookie = (session.headers["set-cookie"] as string).split(";", 1)[0];
+    expect(cookie).toBe(`entra_session=${app.authToken}`);
+    expect((await app.inject({ url: "/api/devices", headers: { cookie } })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/", headers: { cookie } })).headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("pairs without local credentials and revokes HTTP and WebSocket access immediately", async () => {
+    const app = await setup();
+    await app.ready();
+    const headers = { authorization: `Bearer ${app.authToken}` };
+    const endpoint = "100.64.0.1:3192";
+    const input = { tailnetEndpoint: endpoint, tailscaleAuthKey: "tskey-auth-test" };
+    expect((await app.inject({ method: "POST", url: "/api/pairing/sessions", payload: input })).statusCode).toBe(401);
+    const session = await app.inject({ method: "POST", url: "/api/pairing/sessions", headers, payload: input });
+    expect(session.statusCode, session.body).toBe(201);
+    expect(session.headers["cache-control"]).toBe("no-store");
+    expect(session.json().sessionId).toEqual(expect.any(String));
+    const pairing = PairingPayloadSchema.parse(session.json().pairing);
+    expect(pairing).toMatchObject({ version: 1, tailnetEndpoint: endpoint, tailscaleAuthKey: "tskey-auth-test" });
+
+    const identityUrl = "/api/pairing/identity";
+    expect((await app.inject(identityUrl)).statusCode).toBe(400);
+    const nonce = "phone + challenge";
+    const identity = await app.inject(`${identityUrl}?nonce=${encodeURIComponent(nonce)}`);
+    expect(identity.statusCode).toBe(200);
+    expect(identity.headers["cache-control"]).toBe("no-store");
+    const challenge = identity.json();
+    expect(challenge).toMatchObject({ serverPubKey: pairing.serverPubKey, nonce });
+    expect(Buffer.from(challenge.publicKeyRaw, "base64url")).toHaveLength(32);
+    const key = createPublicKey({ key: Buffer.from(pairing.serverPubKey, "base64url"), format: "der", type: "spki" });
+    expect(key.export({ format: "jwk" }).x).toBe(challenge.publicKeyRaw);
+    expect(verify(null, Buffer.from(`entra-pair-v1:${nonce}`), key, Buffer.from(challenge.signature, "base64url"))).toBe(true);
+
+    const payload = { pairCode: pairing.pairCode, name: "Phone", platform: "android", tailnetNodeName: "phone" };
+    const redeem = () => app.inject({ method: "POST", url: "/api/pairing/redeem", payload });
+    const results = await Promise.all([redeem(), redeem()]);
+    expect(results.map((response) => response.statusCode).sort()).toEqual([200, 400]);
+    const redeemed = results.find((response) => response.statusCode === 200)!;
+    expect(redeemed.headers["cache-control"]).toBe("no-store");
+    const { device: rawDevice, deviceToken, serverPubKey } = redeemed.json();
+    const device = DeviceSchema.parse(rawDevice);
+    expect(rawDevice).toEqual(device);
+    expect(device).toMatchObject({ name: "Phone", platform: "android", tailnetNodeName: "phone", revoked: false });
+    expect(serverPubKey).toBe(pairing.serverPubKey);
+    expect(deviceToken).toEqual(expect.any(String));
+
+    const deviceHeaders = { authorization: `Bearer ${deviceToken}`, host: "localhost" };
+    expect((await app.inject({ url: "/api/providers", headers: deviceHeaders })).statusCode).toBe(200);
+    expect((await app.inject(`/api/providers?token=${deviceToken}`)).statusCode).toBe(401);
+    expect((await app.inject({ url: "/api/providers", headers: { cookie: `entra_session=${deviceToken}` } })).statusCode)
+      .toBe(401);
+    const listed = await app.inject({ url: "/api/devices", headers: deviceHeaders });
+    expect(listed.json()).toEqual({ devices: [{ ...device, lastSeenAt: expect.any(String) }] });
+    expect((await app.inject({ method: "DELETE", url: "/api/devices/missing", headers })).statusCode).toBe(404);
+    const deviceWithAdminCookie = { ...deviceHeaders, cookie: `entra_session=${app.authToken}` };
+    const deviceUrl = `/api/devices/${device.id}`;
+    for (const route of [
+      { method: "POST", url: "/api/pairing/sessions", payload: input },
+      { method: "POST", url: "/api/network/tailscale/serve" },
+      { method: "DELETE", url: deviceUrl },
+    ] as const) {
+      expect((await app.inject({ ...route, headers: deviceWithAdminCookie })).statusCode).toBe(403);
+    }
+    expect((await app.inject({
+      method: "POST", url: "/api/auth/session", payload: { token: deviceToken },
+    })).statusCode).toBe(401);
+
+    const wsUrl = `/ws?token=${deviceToken}`;
+    const wsHeaders = { host: "localhost" };
+    const connectDevice = async (path: string, headers: Record<string, string>) => {
+      const events: TaskEvent[] = [];
+      const socket = await app.injectWS(path, { headers }, {
+        onInit: (client) => client.on("message", (data) => {
+          events.push(TaskEventSchema.parse(JSON.parse(data.toString()).event));
+        }),
+      });
+      cleanups.push(async () => { socket.terminate(); });
+      const closed = new Promise<number>((resolve) => socket.once("close", resolve));
+      return { events, closed };
+    };
+    const sockets = [await connectDevice(wsUrl, wsHeaders), await connectDevice("/ws", deviceHeaders)];
+    const admin = await connect(app, 0);
+    const agentId = (await app.inject({ url: "/api/agents", headers })).json().agents[0].id;
+    const conversation = await app.inject({
+      method: "POST", url: "/api/conversations", headers: deviceHeaders, payload: { agentId, title: "Device session" },
+    });
+    expect(conversation.statusCode).toBe(201);
+    const url = `/api/conversations/${conversation.json().conversation.id}/prompt`;
+    const prompt = (headers: Record<string, string>) =>
+      app.inject({ method: "POST", url, headers, payload: { content: "Review the workspace" } });
+    const before = await prompt(deviceHeaders);
+    expect(before.statusCode).toBe(202);
+    await vi.waitFor(() => {
+      for (const { events } of sockets) {
+        expect(events.at(-1)).toMatchObject({ type: "run_finished", runId: before.json().runId });
+      }
+    });
+    const counts = sockets.map(({ events }) => events.length);
+
+    const revoked = await app.inject({ method: "DELETE", url: deviceUrl, headers });
+    expect(revoked.statusCode).toBe(200);
+    expect(app.websocketServer.clients.size).toBe(1);
+    expect(await Promise.all(sockets.map(({ closed }) => closed))).toEqual([4003, 4003]);
+    const after = await prompt(headers);
+    expect(after.statusCode).toBe(202);
+    await admin.wait(after.json().runId, "run_finished");
+    expect(sockets.map(({ events }) => events.length)).toEqual(counts);
+    expect(revoked.json()).toEqual({ device: { ...device, revoked: true, lastSeenAt: expect.any(String) } });
+    expect((await app.inject({ url: "/api/providers", headers: deviceHeaders })).statusCode).toBe(401);
+    await expect(app.injectWS(wsUrl, { headers: wsHeaders })).rejects.toThrow("401");
+    await expect(app.injectWS("/ws", { headers: deviceHeaders })).rejects.toThrow("401");
+    expect((await app.inject({ url: "/api/devices", headers })).json()).toEqual({ devices: [revoked.json().device] });
+  });
+
+  it("limits redeem bodies to 4096 bytes and throttles malformed pairing codes", async () => {
+    const app = await setup();
+    const redeem = (pairCode: string) => app.inject({
+      method: "POST", url: "/api/pairing/redeem", payload: { pairCode, name: "Phone", platform: "android" },
+    });
+    expect((await redeem("A".repeat(4096))).statusCode).toBe(413);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      expect((await redeem("A".repeat(42) + "B")).statusCode).toBe(400);
+    }
+    const limited = await redeem("A".repeat(43));
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json().message).toBe("Too many invalid pairing codes");
+  });
+
+  it("rejects expired pairing codes and rate-limits anonymous redemption", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-01T10:00:00Z"));
+    const app = await setup();
+    await app.ready();
+    const headers = { authorization: `Bearer ${app.authToken}` };
+    const response = await app.inject({
+      method: "POST", url: "/api/pairing/sessions", headers,
+      payload: { tailnetEndpoint: "100.64.0.1:3192", ttlSeconds: 1 },
+    });
+    expect(response.statusCode).toBe(201);
+    const { pairCode, expiresAt } = PairingPayloadSchema.parse(response.json().pairing);
+    const valid = await app.inject({
+      method: "POST", url: "/api/pairing/sessions", headers, payload: { tailnetEndpoint: "100.64.0.1:3192" },
+    });
+    vi.setSystemTime(new Date(expiresAt));
+    const redeem = (remoteAddress = "192.0.2.1") => app.inject({
+      method: "POST", url: "/api/pairing/redeem", remoteAddress, payload: { pairCode, name: "Phone", platform: "android" },
+    });
+    const expired = await redeem();
+    expect(expired.statusCode).toBe(400);
+    expect(expired.json().message).toMatch(/expired/u);
+    for (let attempt = 1; attempt < 9; attempt++) expect((await redeem()).statusCode).toBe(400);
+    const success = await app.inject({
+      method: "POST", url: "/api/pairing/redeem", remoteAddress: "192.0.2.1",
+      payload: { pairCode: valid.json().pairing.pairCode, name: "Phone", platform: "android" },
+    });
+    expect(success.statusCode).toBe(200);
+    expect((await redeem()).statusCode).toBe(400);
+    const limited = await redeem();
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBe("60");
+    expect((await redeem("192.0.2.2")).statusCode).toBe(400);
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await redeem()).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/devices", headers })).json()).toEqual({ devices: [success.json().device] });
+  });
+
+  it("registers discovered Tailnet hosts and exposes only raw TCP Serve", async () => {
+    let active = false;
+    const port = 4321;
+    const args = ["serve", `--tcp=${port}`, `tcp://127.0.0.1:${port}`];
+    const command = ["tailscale", ...args].join(" ");
+    const exec = vi.fn(async (_file: string, cliArgs: string[]) => {
+      if (cliArgs[0] === "status") return { stdout: JSON.stringify({
+        BackendState: "Running", TailscaleIPs: ["100.64.0.1"], Self: { DNSName: "desktop.example.ts.net." },
+      }) };
+      if (cliArgs[1] === "status") return { stdout: JSON.stringify(
+        active ? { TCP: { [port]: { TCPForward: `127.0.0.1:${port}` } } } : {},
+      ) };
+      expect(cliArgs).toEqual(args);
+      active = true;
+      return { stdout: "TCP available\n" };
+    });
+    const app = await setup(true, { port, tailscale: new TailscaleService({ platform: "linux", exec }) });
+    await app.ready();
+    const headers = { authorization: `Bearer ${app.authToken}` };
+    for (const host of [`100.64.0.1:${port}`, `desktop.example.ts.net:${port}`]) {
+      expect((await app.inject({ url: "/api/providers", headers: { ...headers, host } })).statusCode).toBe(200);
+    }
+    expect((await app.inject({ url: "/health", headers: { host: "100.64.0.1:9999" } })).statusCode).toBe(403);
+    const status = () => app.inject({ url: "/api/network/tailscale", headers });
+    expect((await status()).json()).toEqual({
+      installed: true, running: true, tailnetIp: "100.64.0.1", magicDns: "desktop.example.ts.net",
+      serveTcpActive: false, port, commandHint: command,
+    });
+    const createSession = (payload?: { tailnetEndpoint: string }) =>
+      app.inject({ method: "POST", url: "/api/pairing/sessions", headers, payload });
+    expect((await createSession()).statusCode).toBe(409);
+    expect((await createSession({ tailnetEndpoint: `100.64.0.1:${port}` })).statusCode).toBe(201);
+    const url = "/api/network/tailscale/serve";
+    expect((await app.inject({ method: "POST", url })).statusCode).toBe(401);
+    expect((await app.inject("/")).headers["set-cookie"]).toContain("entra_session=");
+    const serve = await app.inject({ method: "POST", url, headers });
+    expect(serve.statusCode).toBe(200);
+    expect(serve.json()).toEqual({ active: true, command, output: "TCP available" });
+    expect(exec).toHaveBeenCalledWith("tailscale", args);
+    expect((await status()).json().serveTcpActive).toBe(true);
+    const session = await createSession();
+    expect(session.statusCode).toBe(201);
+    expect(PairingPayloadSchema.parse(session.json().pairing).tailnetEndpoint).toBe(`100.64.0.1:${port}`);
+    expect((await app.inject("/")).headers["set-cookie"]).toBeUndefined();
+    expect((await app.inject({ url: "/", headers })).headers["set-cookie"]).toBeUndefined();
+    expect((await app.inject({
+      method: "POST", url: "/api/auth/session", payload: { token: app.authToken },
+    })).headers["set-cookie"]).toContain("entra_session=");
   });
 
   it("persists the token, excludes another daemon, and reconciles interrupted work", async () => {

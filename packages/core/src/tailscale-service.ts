@@ -1,0 +1,229 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { isIP } from "node:net";
+import { promisify } from "node:util";
+import { ServiceError } from "./service-error.js";
+
+const exec = promisify(execFile);
+const macCli = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+const cliTimeout = 5000;
+const maxOutput = 1024 * 1024;
+
+interface CliOutput {
+  stdout: string;
+  stderr?: string;
+}
+
+export interface TailscaleServiceOptions {
+  platform?: NodeJS.Platform;
+  exec?: (file: string, args: string[]) => Promise<CliOutput>;
+}
+
+export interface TailscaleStatus {
+  installed: boolean;
+  running: boolean;
+  tailnetIp: string | null;
+  magicDns: string | null;
+  serveTcpActive: boolean | null;
+  port: number;
+  commandHint: string;
+}
+
+interface StatusJson {
+  BackendState?: string;
+  TailscaleIPs?: unknown[];
+  Self?: { DNSName?: string; TailscaleIPs?: unknown[] };
+  CurrentTailnet?: { MagicDNSEnabled?: boolean };
+}
+
+interface TcpForward {
+  listenPort: string;
+  target: string;
+  targetPort: number;
+  raw: boolean;
+}
+
+interface TcpServeResult {
+  active: boolean;
+  command: string;
+  output: string;
+}
+
+function tcpServeArgs(port: number): string[] {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ServiceError(400, "Invalid TCP port");
+  // The Android tsnet loopback proxy sends Host: 127.0.0.1:<localPort>.
+  // Raw TCP preserves the header and avoids a 404 from Serve's HTTP mode.
+  return ["serve", `--tcp=${port}`, `tcp://127.0.0.1:${port}`];
+}
+
+function outputForError(error: unknown): string {
+  const cliError = error as Partial<CliOutput> | null | undefined;
+  return [cliError?.stdout, cliError?.stderr].filter(Boolean).join("\n").trim() || String(error);
+}
+
+function isMissingCli(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+}
+
+function serveObject(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid Tailscale Serve status");
+  }
+  return value as Record<string, unknown>;
+}
+
+function tcpForwards(value: unknown): TcpForward[] {
+  const config = serveObject(value);
+  const forwards = Object.entries(serveObject(config.TCP ?? {})).flatMap(([listenPort, entry]) => {
+    const { TCPForward, TerminateTLS, ProxyProtocol } = serveObject(entry);
+    if (TCPForward === undefined) return [];
+    const port = typeof TCPForward === "string" ? /:(\d+)$/u.exec(TCPForward)?.[1] : undefined;
+    const targetPort = Number(port);
+    if (typeof TCPForward !== "string" || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+      throw new Error("Invalid Tailscale TCP forward");
+    }
+    return [{ listenPort, target: TCPForward, targetPort, raw: !TerminateTLS && !ProxyProtocol }];
+  });
+  return forwards.concat(
+    Object.values(serveObject(config.Foreground ?? {})).flatMap(tcpForwards),
+    Object.values(serveObject(config.Services ?? {})).flatMap(tcpForwards),
+  );
+}
+
+export class TailscaleService {
+  private readonly commands: readonly [string, string];
+  private readonly run: NonNullable<TailscaleServiceOptions["exec"]>;
+  private readonly injectedExec: TailscaleServiceOptions["exec"];
+  private readonly serving = new Map<number, Promise<TcpServeResult>>();
+  private readonly children = new Set<ChildProcess>();
+
+  constructor(options: TailscaleServiceOptions = {}) {
+    this.commands = (options.platform ?? process.platform) === "darwin" ? [macCli, "tailscale"] : ["tailscale", macCli];
+    this.run = options.exec ?? ((file, args) => exec(file, args, { timeout: cliTimeout, maxBuffer: maxOutput }));
+    this.injectedExec = options.exec;
+  }
+
+  async getStatus(port: number): Promise<TailscaleStatus> {
+    const args = tcpServeArgs(port);
+    const status: TailscaleStatus = {
+      installed: true, running: false, tailnetIp: null, magicDns: null, serveTcpActive: null,
+      port, commandHint: [this.commands[0], ...args].join(" "),
+    };
+    let node: StatusJson | null;
+    let cli = this.commands[0];
+    try {
+      node = await this.withCli(async (file) => {
+        const { stdout } = await this.run(file, ["status", "--json"]);
+        cli = file;
+        status.commandHint = [file, ...args].join(" ");
+        return JSON.parse(stdout);
+      });
+    } catch (error) {
+      status.installed = !isMissingCli(error);
+      return status;
+    }
+    if (node?.BackendState !== "Running") return status;
+
+    status.running = true;
+    const addresses = [node.TailscaleIPs, node.Self?.TailscaleIPs].flatMap((ips) => Array.isArray(ips) ? ips : []);
+    const ips = addresses.filter((ip): ip is string => typeof ip === "string" && isIP(ip) !== 0);
+    status.tailnetIp = ips.find((ip) => isIP(ip) === 4) ?? ips[0] ?? null;
+    const dns = node.Self?.DNSName;
+    if (typeof dns === "string" && node.CurrentTailnet?.MagicDNSEnabled !== false) {
+      status.magicDns = dns.replace(/\.$/u, "") || null;
+    }
+    // The automatic endpoint and its forward must belong to the same Tailscale node.
+    status.serveTcpActive = await this.checkTcpServe(cli, ({ listenPort, target, raw }) =>
+      listenPort === String(port) && target === `127.0.0.1:${port}` && raw) ?? null;
+    return status;
+  }
+
+  async canBootstrapLocalSession(port: number): Promise<boolean> {
+    if (this.serving.has(port)) return false;
+    // Both CLIs may be installed. Only a successful check can establish that Serve is inactive.
+    const results = await Promise.all(this.commands.map((file) =>
+      this.checkTcpServe(file, ({ targetPort }) => targetPort === port)));
+    return results.includes(false) && !results.includes(true) && !results.includes(null) && !this.serving.has(port);
+  }
+
+  enableTcpServe(port: number): Promise<TcpServeResult> {
+    const args = tcpServeArgs(port);
+    const current = this.serving.get(port);
+    if (current) return current;
+    let command = "";
+    const run = this.withCli(async (file) => {
+      command = [file, ...args].join(" ");
+      return this.injectedExec ? this.run(file, args) : this.startForeground(file, port, args);
+    });
+    const pending = run.then(
+      ({ stdout, stderr }) => ({ active: true, command, output: [stdout, stderr].filter(Boolean).join("\n").trim() }),
+      (error: unknown) => {
+        this.serving.delete(port);
+        return { active: false, command, output: outputForError(error) };
+      },
+    );
+    this.serving.set(port, pending);
+    return pending;
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([...this.children].map((child) => new Promise<void>((resolve) => {
+      child.once("close", () => resolve());
+      child.kill("SIGINT");
+    })));
+    this.serving.clear();
+  }
+
+  private async withCli<T>(run: (file: string) => Promise<T>): Promise<T> {
+    try {
+      return await run(this.commands[0]);
+    } catch (error) {
+      if (!isMissingCli(error)) throw error;
+      return run(this.commands[1]);
+    }
+  }
+
+  private async checkTcpServe(file: string, matches: (forward: TcpForward) => boolean): Promise<boolean | null | undefined> {
+    try {
+      const { stdout } = await this.run(file, ["serve", "status", "--json"]);
+      const config: unknown = JSON.parse(stdout);
+      return config !== null && tcpForwards(config).some(matches);
+    } catch (error) {
+      return isMissingCli(error) ? undefined : null;
+    }
+  }
+
+  private startForeground(file: string, port: number, args: string[]): Promise<CliOutput> {
+    // The exact TCP command stays running in the foreground. Keep it alive after it reports readiness.
+    return new Promise((resolve, reject) => {
+      const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"] });
+      this.children.add(child);
+      let stdout = "";
+      let stderr = "";
+      let ready = false;
+      let startError: Error | undefined;
+      const timeout = setTimeout(() => {
+        startError = new Error(stderr.trim() || "Tailscale Serve startup timed out");
+        child.kill("SIGKILL");
+      }, cliTimeout);
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        if (ready) return;
+        stdout = (stdout + chunk).slice(-maxOutput);
+        if (!startError && stdout.includes("Press Ctrl+C to exit.")) {
+          ready = true;
+          clearTimeout(timeout);
+          resolve({ stdout, stderr });
+        }
+      });
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr = (stderr + chunk).slice(-maxOutput);
+      });
+      child.once("error", (error) => { startError = error; });
+      child.once("close", () => {
+        clearTimeout(timeout);
+        this.children.delete(child);
+        if (ready) this.serving.delete(port);
+        else reject(startError ?? new Error(stderr.trim() || stdout.trim() || "Tailscale Serve stopped before it was ready"));
+      });
+    });
+  }
+}

@@ -8,6 +8,13 @@ const sessionCookie = "entra_session";
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const authorityPattern = /^([a-z\d](?:[a-z\d.-]*[a-z\d])?|\[[a-f\d:.]+\])(?::(\d{1,5}))?$/iu;
 
+export type AuthPrincipal = { kind: "admin" } | { kind: "device"; deviceId: string };
+
+export function formatAuthority(hostname: string, port?: number): string {
+  const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+  return port === undefined ? host : `${host}:${port}`;
+}
+
 function parseAuthority(value: string): { hostname: string; authority: string } | undefined {
   const match = authorityPattern.exec(value);
   const url = match && URL.parse(`http://${value}`);
@@ -48,8 +55,13 @@ export function loadLocalToken(dataDir: string): string {
 export class LocalAuth {
   private readonly digest: Buffer;
   private readonly allowedHosts: ReadonlySet<string>;
+  private tailnetHosts = new Set<string>();
 
-  constructor(readonly token: string, allowedHosts: readonly string[]) {
+  constructor(
+    readonly token: string,
+    allowedHosts: readonly string[],
+    private readonly verifyDeviceToken: (token: string) => string | undefined,
+  ) {
     if (!/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new Error("Invalid local access token");
     this.digest = createHash("sha256").update(token).digest();
     this.allowedHosts = new Set(allowedHosts.map((host) => {
@@ -59,10 +71,19 @@ export class LocalAuth {
     }));
   }
 
-  guard(request: FastifyRequest): void {
+  updateTailnetHosts(...hostnames: (string | null)[]): void {
+    this.tailnetHosts = new Set(hostnames.flatMap((hostname) => {
+      const host = hostname && parseAuthority(formatAuthority(hostname));
+      return host ? [host.hostname] : [];
+    }));
+  }
+
+  guard(request: FastifyRequest, port: number): void {
     const host = parseAuthority(request.host);
+    const tailnetHost = host && this.tailnetHosts.has(host.hostname)
+      && (host.authority === host.hostname || host.authority === formatAuthority(host.hostname, port));
     if ((request.raw.headersDistinct?.host?.length ?? 0) > 1
-      || !host || !(loopback.has(host.hostname) || this.allowedHosts.has(host.authority))) {
+      || !host || !(loopback.has(host.hostname) || this.allowedHosts.has(host.authority) || tailnetHost)) {
       throw new ServiceError(403, "Host is not allowed");
     }
     const { origin } = request.headers;
@@ -76,27 +97,45 @@ export class LocalAuth {
     }
   }
 
-  authenticate(request: FastifyRequest, queryToken?: unknown): boolean {
-    const bearer = /^Bearer (\S+)$/iu.exec(request.headers.authorization ?? "")?.[1];
-    return this.matches(bearer) || this.matches(queryToken)
-      || (request.headers.cookie ?? "").split(";").some((part) => {
-        const cookie = part.trim();
-        if (!cookie.startsWith(`${sessionCookie}=`)) return false;
-        try {
-          return this.matches(decodeURIComponent(cookie.slice(sessionCookie.length + 1)));
-        } catch {
-          return false;
-        }
-      });
+  authenticate(request: FastifyRequest, queryToken?: unknown): AuthPrincipal | undefined {
+    const { authorization } = request.headers;
+    if (authorization === undefined && queryToken === undefined) {
+      return this.authenticateCookie(request) ? { kind: "admin" } : undefined;
+    }
+    const token = authorization === undefined ? queryToken : /^Bearer (\S+)$/iu.exec(authorization)?.[1];
+    if (typeof token !== "string" || token.length === 0 || token.length > 4096) return;
+    if (this.matches(token)) return { kind: "admin" };
+    const deviceId = this.verifyDeviceToken(token);
+    if (deviceId !== undefined) return { kind: "device", deviceId };
   }
 
-  session(request: FastifyRequest): string | undefined {
+  async bootstrapSession(request: FastifyRequest, canBootstrap: () => Promise<boolean>): Promise<string | undefined> {
     const isLoopback = loopback.has(parseAuthority(request.host)?.hostname ?? "")
       && /^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/iu.test(request.ip ?? "");
-    if (isLoopback || this.authenticate(request)) {
-      return `${sessionCookie}=${encodeURIComponent(this.token)}; Path=/; HttpOnly; SameSite=Strict`
-        + (request.protocol === "https" ? "; Secure" : "");
-    }
+    // Raw TCP forwarding can also arrive from 127.0.0.1. Only bootstrap if the listener is private.
+    if (isLoopback && await canBootstrap()) return this.serializeCookie(request);
+  }
+
+  establishSession(request: FastifyRequest, token: string): string {
+    if (!this.matches(token)) throw new ServiceError(401, "Local access token required");
+    return this.serializeCookie(request);
+  }
+
+  private serializeCookie(request: FastifyRequest): string {
+    return `${sessionCookie}=${encodeURIComponent(this.token)}; Path=/; HttpOnly; SameSite=Strict`
+      + (request.protocol === "https" ? "; Secure" : "");
+  }
+
+  private authenticateCookie(request: FastifyRequest): boolean {
+    return (request.headers.cookie ?? "").split(";").some((part) => {
+      const cookie = part.trim();
+      if (!cookie.startsWith(`${sessionCookie}=`)) return false;
+      try {
+        return this.matches(decodeURIComponent(cookie.slice(sessionCookie.length + 1)));
+      } catch {
+        return false;
+      }
+    });
   }
 
   private matches(value: unknown): boolean {

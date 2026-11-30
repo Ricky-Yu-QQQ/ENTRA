@@ -7,6 +7,7 @@ import '../contracts/entra_contracts.g.dart';
 import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'devices_view.dart';
 import 'widgets/command_palette.dart';
 import 'widgets/message_card.dart';
 import 'widgets/trace_waterfall.dart';
@@ -21,6 +22,12 @@ class WorkspaceShell extends StatefulWidget {
 }
 
 class _WorkspaceShellState extends State<WorkspaceShell> {
+  static const _mobileTabs = [
+    WorkspaceTab.chat,
+    WorkspaceTab.tasks,
+    WorkspaceTab.devices,
+  ];
+
   final _scaffold = GlobalKey<ScaffoldState>();
   bool _sidebarOpen = true;
   bool _paletteOpen = false;
@@ -103,6 +110,33 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             autofocus: true,
             child: Scaffold(
               key: _scaffold,
+              bottomNavigationBar: desktop
+                  ? null
+                  : NavigationBar(
+                      height: 62,
+                      backgroundColor: tokens.bgSidebar,
+                      selectedIndex: _mobileTabs.contains(controller.activeTab)
+                          ? _mobileTabs.indexOf(controller.activeTab)
+                          : _mobileTabs.length,
+                      onDestinationSelected: (index) {
+                        if (index < _mobileTabs.length) {
+                          controller.setTab(_mobileTabs[index]);
+                        } else {
+                          _scaffold.currentState?.openDrawer();
+                        }
+                      },
+                      destinations: [
+                        for (final tab in _mobileTabs)
+                          NavigationDestination(
+                            icon: Icon(tab.icon),
+                            label: tab.label,
+                          ),
+                        const NavigationDestination(
+                          icon: Icon(Icons.more_horiz),
+                          label: 'More',
+                        ),
+                      ],
+                    ),
               drawer: desktop
                   ? null
                   : Drawer(
@@ -144,6 +178,14 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                               }
                             },
                     ),
+                    if (!desktop)
+                      Container(
+                        width: double.infinity,
+                        color: tokens.bgSidebar,
+                        alignment: Alignment.centerLeft,
+                        padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
+                        child: _ConnectionBadge(controller: controller),
+                      ),
                     Expanded(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -315,7 +357,7 @@ class _TopBar extends StatelessWidget {
               tooltip: 'Search workspace',
               icon: const Icon(Icons.search, size: 20),
             ),
-          _ConnectionBadge(controller: controller, showLabel: desktop),
+          if (desktop) Flexible(child: _ConnectionBadge(controller: controller)),
           _TopBarIconButton(
             desktop: desktop,
             onPressed: onTheme,
@@ -391,10 +433,9 @@ class _Brand extends StatelessWidget {
 }
 
 class _ConnectionBadge extends StatelessWidget {
-  const _ConnectionBadge({required this.controller, required this.showLabel});
+  const _ConnectionBadge({required this.controller});
 
   final WorkspaceController controller;
-  final bool showLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -409,25 +450,27 @@ class _ConnectionBadge extends StatelessWidget {
       EntraConnection.reconnecting => ('Reconnecting', theme.warning),
       EntraConnection.disconnected => ('Offline', theme.danger),
     };
-    return Tooltip(
-      message: label,
-      child: Semantics(
-        label: showLabel ? null : label,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Row(
-            children: [
-              Icon(Icons.circle, size: 7, color: color),
-              if (showLabel) ...[
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(color: theme.textMuted, fontSize: 11),
-                ),
-              ],
-            ],
+    return Container(
+      key: const ValueKey('workspace-connection-status'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .11),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.circle, size: 7, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              '$label · Seq ${controller.lastSeq}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: theme.textSecondary, fontSize: 11),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -1234,6 +1277,7 @@ class _WorkspacePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final tab = controller.activeTab;
     final theme = EntraTheme.of(context);
+    if (tab == WorkspaceTab.devices) return DevicesView(controller: controller);
     if (tab == WorkspaceTab.providers && controller.providers.isNotEmpty) {
       return Align(
         alignment: Alignment.topCenter,
@@ -1275,9 +1319,8 @@ class _WorkspacePage extends StatelessWidget {
       WorkspaceTab.dream => 'No Dream runs yet.',
       WorkspaceTab.skills => 'No skills installed.',
       WorkspaceTab.outcomes => 'No outcomes yet.',
-      WorkspaceTab.devices => 'No paired devices.',
       WorkspaceTab.providers => 'No providers connected.',
-      WorkspaceTab.chat => '',
+      WorkspaceTab.chat || WorkspaceTab.devices => '',
     };
     return _EmptyState(icon: tab.icon, title: tab.label, detail: detail);
   }

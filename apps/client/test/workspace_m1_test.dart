@@ -682,7 +682,7 @@ void main() {
         httpClient: MockClient((request) async {
           expect(request.method, 'GET');
           expect(request.url.pathSegments, ['api', 'artifacts', 'a/b']);
-          expect(request.url.queryParameters, {'token': token});
+          expect(request.url.hasQuery, isFalse);
           expect(request.headers['authorization'], 'Bearer $token');
           return http.Response.bytes(utf8.encode('+你好\n'), 200);
         }),

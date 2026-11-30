@@ -52,12 +52,38 @@ class DemoEntraClient implements EntraClient {
   ];
   int _id = 0;
   int _seq = 0;
+  Uri _baseUrl = Uri.parse('http://127.0.0.1:3192');
+  bool _serveEnabled = false;
+  final _pairingSessions = <String, DateTime>{};
+  final _devices = [
+    DeviceModel(
+      id: 'demo-host',
+      name: 'Workspace Mac',
+      platform: 'macos',
+      tailnetNodeName: 'entra-demo',
+      revoked: false,
+      lastSeenAt: _now,
+      createdAt: _now,
+    ),
+  ];
+
+  @override
+  Uri get baseUrl => _baseUrl;
+
+  @override
+  int get lastSeq => _seq;
 
   @override
   ValueListenable<EntraConnection> get connection => _connection;
 
   @override
   Stream<TaskEventModel> get events => _events.stream;
+
+  @override
+  Stream<void> get syncRequests => const Stream.empty();
+
+  @override
+  Stream<void> get unauthorized => const Stream.empty();
 
   @override
   Future<void> health() async {}
@@ -225,6 +251,88 @@ class DemoEntraClient implements EntraClient {
     required bool approved,
     Map<String, String>? parameters,
   }) async {}
+
+  @override
+  Future<PairingPayload> createPairingSession() async {
+    final now = DateTime.now().toUtc();
+    _pairingSessions.removeWhere((_, expiry) => !expiry.isAfter(now));
+    final expiry = now.add(const Duration(minutes: 5));
+    final code = 'DEMO-${++_id}';
+    _pairingSessions[code] = expiry;
+    return PairingPayload(
+      tailnetEndpoint: 'http://entra-demo.example.ts.net:3192',
+      pairCode: code,
+      serverPubKey: 'demo-server-key',
+      expiresAt: expiry.toIso8601String(),
+    );
+  }
+
+  @override
+  Future<PairingRedemption> redeemPairing({
+    required String pairCode,
+    required String name,
+    required String platform,
+    Uri? baseUrl,
+    int? tlsProxyPort,
+    String? serverPubKey,
+  }) async {
+    final expiry = _pairingSessions.remove(pairCode);
+    if (expiry == null || !expiry.isAfter(DateTime.now())) {
+      throw const EntraApiException('This pairing code is invalid or expired.');
+    }
+    final id = 'demo-device-${++_id}';
+    _devices.add(
+      DeviceModel(
+        id: id,
+        name: name,
+        platform: platform,
+        revoked: false,
+        lastSeenAt: _now,
+        createdAt: _now,
+      ),
+    );
+    return PairingRedemption(
+      deviceToken: '$id-token',
+      tailnetEndpoint: 'http://entra-demo.example.ts.net:3192',
+      serverPubKey: 'demo-server-key',
+      deviceId: id,
+    );
+  }
+
+  @override
+  Future<List<DeviceModel>> listDevices() async => List.of(_devices);
+
+  @override
+  Future<void> revokeDevice(String id) async {
+    final index = _devices.indexWhere((device) => device.id == id);
+    if (index == -1) throw const EntraApiException('Device not found.');
+    _devices[index] = DeviceModel.fromJson({
+      ..._devices[index].toJson(),
+      'revoked': true,
+    });
+  }
+
+  @override
+  Future<TailscaleStatus> getTailscaleStatus() async => TailscaleStatus(
+    tailnetIp: '100.64.0.10',
+    magicDns: 'entra-demo.example.ts.net',
+    serveTcpActive: _serveEnabled,
+  );
+
+  @override
+  Future<void> enableTailscaleServe() async {
+    _serveEnabled = true;
+  }
+
+  @override
+  void updateBaseUrlAndToken(Uri baseUrl, String token, {int? tlsProxyPort}) {
+    _baseUrl = baseUrl;
+  }
+
+  @override
+  void resetCredentials() {
+    _baseUrl = Uri.parse('http://127.0.0.1:3192');
+  }
 
   @override
   void dispose() {
