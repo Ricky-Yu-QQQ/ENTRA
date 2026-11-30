@@ -7,7 +7,8 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { A2uiSurfaceSchema, ArtifactRefSchema, TraceMetricsSchema } from "@entra/contracts";
 import {
-  buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver, ensureIsolatedHome,
+  AcpDriver, buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver,
+  DockerSandboxExecutor, ensureIsolatedHome,
   GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
   type AgentProvider, type ProviderEvent, type StdioProviderOptions,
 } from "../src/index.js";
@@ -247,6 +248,9 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
     case "initialize":
       assert.equal(params.protocolVersion, 1);
       assert.deepEqual(params.clientCapabilities, {});
+      if (process.env.ACP_GENERIC) {
+        assert.deepEqual(process.argv.slice(3), ["--sandbox-home", process.env.HOME]);
+      }
       if (process.env.ACP_EXPECT_DEFAULT) {
         assert.deepEqual(process.argv.slice(2), ["agent", "stdio", "--leader-socket", join(process.env.HOME, "leader.sock")]);
         assert.equal(process.env.TMPDIR, join(process.env.HOME, "tmp"));
@@ -266,7 +270,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
     case "session/load":
       if (process.env.ACP_AUTH && !authenticated) { error(id, "Authentication required", -32000); return; }
       assert.equal(params.cwd, process.cwd());
-      assert.ok(process.env.GROK_HOME === process.env.HOME);
+      assert.equal(process.env.GROK_HOME, process.env.ACP_GENERIC ? join(process.env.HOME, ".grok") : process.env.HOME);
       assert.ok(!process.env.ANTHROPIC_TEST_HOST && !process.env.GROK_TEST_HOST);
       assert.ok(Array.isArray(params.mcpServers));
       sessionId = params.sessionId || "acp-" + process.pid;
@@ -826,7 +830,201 @@ describe("Grok ACP", () => {
   });
 });
 
+describe("Generic ACP provider", () => {
+  it("builds argv using its isolated home, authenticates, streams, cancels and resumes", async () => {
+    vi.stubEnv("ANTHROPIC_TEST_HOST", "host-secret");
+    const options = await fakeOptions("acp");
+    const buildArgs = vi.fn((home: string) => [...options.args!, "--sandbox-home", home]);
+    const provider = keep(new AcpDriver({
+      ...options, command: process.execPath, id: "external", name: "External Agent", buildArgs, authMethodId: "grok.com",
+      providerEnv: { ACP_GENERIC: "1", ACP_AUTH: "1", XAI_API_KEY: "isolated-test-key" },
+    }));
+    expect(provider.name).toBe("External Agent");
+    expect(new ProviderRegistry([provider]).get("external")).toBe(provider);
+    expect(await provider.initialize()).toMatchObject({
+      authStatus: "ready", supportsResume: true, supportsMediaInput: true, nativeSystemPrompt: false,
+    });
+    const session = await provider.createSession({ workspacePath: workspace });
+    expect(session.providerId).toBe("external");
+    expect(buildArgs).toHaveBeenCalledWith(session.isolatedHomeDir);
+    const stream = await track(provider, session.id);
+    await provider.prompt(session.id, { text: "approval", runId: "cancel" });
+    await stream.next("approval_requested", "cancel");
+    await provider.cancel(session.id);
+    await stream.next("run_cancelled", "cancel");
+    await provider.close(session.id);
+    expect(await provider.resume(session.id)).toEqual(session);
+    const resumed = await track(provider, session.id);
+    await provider.prompt(session.id, { text: "continue", runId: "resumed" });
+    await resumed.next("run_finished", "resumed");
+    expect(resumed.text("resumed")).toBe("Review ");
+  });
+});
+
+describe("Docker sandbox executor", () => {
+  const dockerOptions = () => ({ workspacePath: workspace, image: "alpine:3.22", command: "printf", args: ["%s", "a b"] });
+
+  async function fakeDocker() {
+    const path = join(root, "docker.cjs");
+    await writeFile(path, "#!" + process.execPath + "\n" + String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, "docker.log"), JSON.stringify(args) + "\n");
+if (process.env.DOCKER_TEST_SECRET) process.exit(5);
+if (args[0] === "run") {
+  if (args.includes("hang")) setInterval(() => {}, 250);
+  else process.stdout.write(JSON.stringify(args));
+}
+`, { mode: 0o700 });
+    return new DockerSandboxExecutor({ dockerCommand: path });
+  }
+
+  it("sets hardened argv, canonicalizes the bind mount and forwards explicit values", async () => {
+    const docker = new DockerSandboxExecutor();
+    const alias = join(root, "shared");
+    await symlink(workspace, alias);
+    const args = docker.buildRunArgs({
+      ...dockerOptions(), workspacePath: alias, env: { HELLO: "a=b c;$(echo test)", DOCKER_TEST_SECRET: undefined },
+    });
+    expect(args).toEqual([
+      "run", "--rm", "--init", "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m", "--network=none",
+      "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--user", expect.stringMatching(/^[1-9]\d*:[1-9]\d*$/u),
+      "--pids-limit", "128", "--memory", "512m", "--cpus", "1",
+      "--mount", `type=bind,src=${workspace},dst=/workspace`, "-w", "/workspace",
+      "-e", "HELLO=a=b c;$(echo test)", "--", "alpine:3.22", "printf", "%s", "a b",
+    ]);
+    expect(docker.buildRunArgs({
+      ...dockerOptions(), allowNetwork: true, network: "private-net", pidsLimit: 12, memoryMb: 64, cpus: 0.5,
+    })).toEqual(expect.arrayContaining(["--network=private-net", "12", "64m", "0.5"]));
+  });
+
+  it("rejects invalid mounts, injected Docker options and disabled or unsafe networks", async () => {
+    const docker = new DockerSandboxExecutor();
+    const invalidMount = join(workspace, "flags,dst=/tmp");
+    await mkdir(join(workspace, "flags,dst="), { recursive: true });
+    await mkdir(invalidMount);
+    const directFile = join(workspace, "file");
+    await writeFile(directFile, "");
+    for (const workspacePath of ["", "relative", "/", homedir(), invalidMount, directFile, join(root, "missing")]) {
+      expect(() => docker.buildRunArgs({ ...dockerOptions(), workspacePath })).toThrow();
+    }
+    for (const invalid of [
+      { image: "--privileged" }, { env: { "BAD=KEY": "secret" } }, { env: { OK: "\0" } }, { network: "bridge" },
+      { allowNetwork: true, network: "host" }, { allowNetwork: true, network: "container:other" },
+      { pidsLimit: 0 }, { memoryMb: -1 }, { cpus: Infinity },
+    ]) {
+      expect(() => docker.buildRunArgs({ ...dockerOptions(), ...invalid })).toThrow();
+    }
+  });
+
+  it("executes the fake binary using literal argv and detects missing Docker", async () => {
+    vi.stubEnv("DOCKER_TEST_SECRET", "host-secret");
+    const docker = await fakeDocker();
+    expect(await docker.isAvailable()).toBe(true);
+    const { stdout, stderr } = await docker.runCommand({ ...dockerOptions(), args: ["with spaces", ";", "$(false)"] });
+    expect(JSON.parse(stdout).slice(-5)).toEqual(["alpine:3.22", "printf", "with spaces", ";", "$(false)"]);
+    expect(stderr).toBe("");
+    const missing = new DockerSandboxExecutor({ dockerCommand: join(root, "docker-missing") });
+    expect(await missing.isAvailable()).toBe(false);
+    await expect(missing.runCommand(dockerOptions())).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("times out or aborts the Docker process and removes its container", async () => {
+    const docker = await fakeDocker();
+    await expect(docker.runCommand({ ...dockerOptions(), command: "hang", timeoutMs: 1000 })).rejects.toThrow("timed out");
+    const controller = new AbortController();
+    const log = async () => (await readFile(join(root, "docker.log"), "utf8")).trim().split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    const running = docker.runCommand({ ...dockerOptions(), command: "hang", signal: controller.signal });
+    const aborted = expect(running).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(async () => expect((await log()).filter(([verb]) => verb === "run")).toHaveLength(2));
+    controller.abort();
+    await aborted;
+    const commands = await log();
+    const names = commands.filter(([verb]) => verb === "run").map((argv) => argv[argv.indexOf("--name") + 1]);
+    expect(new Set(names).size).toBe(2);
+    expect(names.every((name) => /^entra-sbx-[a-f0-9-]{36}$/u.test(name))).toBe(true);
+    expect(commands.filter(([verb]) => verb === "run").every((args) => args.includes("entra.sandbox=1"))).toBe(true);
+    expect(commands.filter(([verb]) => verb === "rm")).toEqual(names.map((name) => ["rm", "-f", name]));
+    await expect(docker.runCommand({ ...dockerOptions(), signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(await log()).toEqual(commands);
+  });
+
+  it("retries removal by container ID and reconciles labeled leftovers without removing a live owner's containers", async () => {
+    const path = join(root, "docker-state.cjs");
+    const stale = "a".repeat(64);
+    const active = "b".repeat(64);
+    const runId = "c".repeat(64);
+    await writeFile(path, "#!" + process.execPath + "\n" + String.raw`
+const fs = require("node:fs");
+const { join } = require("node:path");
+const args = process.argv.slice(2);
+const stateFile = join(__dirname, "containers.json");
+const log = join(__dirname, "removals");
+const state = JSON.parse(fs.readFileSync(stateFile));
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
+if (args[0] === "run") {
+  const id = "c".repeat(64);
+  state[id] = { failures: 1 };
+  fs.writeFileSync(args[args.indexOf("--cidfile") + 1], id);
+  save();
+  setInterval(() => {}, 100);
+}
+if (args[0] === "ps") {
+  if (args.includes("--format")) {
+    for (const [id, { owner }] of Object.entries(state)) console.log(id, owner ?? "");
+  } else {
+    const id = args.find((arg) => arg.startsWith("id="))?.slice(3);
+    if (state[id]) console.log(id);
+  }
+}
+if (args[0] === "rm") {
+  const id = args[2];
+  fs.appendFileSync(log, id + "\n");
+  if (!state[id]) process.exit(1);
+  if (state[id].failures-- > 0) { save(); process.exit(1); }
+  delete state[id];
+  save();
+}
+`, { mode: 0o700 });
+    const file = join(root, "containers.json");
+    await writeFile(file, JSON.stringify({ [stale]: { failures: 1 }, [active]: { failures: 0, owner: process.pid } }));
+    const docker = new DockerSandboxExecutor({ dockerCommand: path });
+    await docker.reconcileContainers();
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ [active]: { failures: 0, owner: process.pid } });
+
+    const controller = new AbortController();
+    const command = docker.runCommand({ ...dockerOptions(), signal: controller.signal });
+    const rejection = expect(command).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(async () => expect(JSON.parse(await readFile(file, "utf8"))).toHaveProperty(runId));
+    controller.abort();
+    await rejection;
+    expect(await readFile(join(root, "removals"), "utf8")).toBe([stale, stale, runId, runId, ""].join("\n"));
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ [active]: { failures: 0, owner: process.pid } });
+  });
+
+});
+
 describe("Simulated provider", () => {
+  it("shows the full A2UI catalog demo with a connected form, even when a chart is requested", async () => {
+    const driver = keep(new SimulatedProviderDriver({ isolatedHomeDir: join(root, "simulation"), tokenDelayMs: 1 }));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "Show an A2UI form and chart" });
+    const { surface } = await stream.next("a2ui_surface");
+    await stream.next("run_finished");
+    expect(A2uiSurfaceSchema.parse(surface)).toMatchObject({ version: "0.9.1", submitted: false });
+    expect(surface.components.map(({ type }) => type).sort()).toEqual([
+      "Button", "Card", "Chart", "FileList", "Form", "Input", "Markdown", "Progress", "Select", "Table", "Text",
+    ]);
+    const components = new Map(surface.components.map((component) => [component.id, component]));
+    const visit = (id: string): string[] => [id, ...(components.get(id)?.children ?? []).flatMap(visit)];
+    expect(visit(surface.rootId).sort()).toEqual([...components.keys()].sort());
+    expect(components.get("submit")?.props.actionName).toBe(components.get("review-form")?.props.actionName);
+    expect(stream.events.filter(({ type }) => type === "a2ui_surface")).toHaveLength(1);
+  });
+
   it("streams, waits for approval, writes a diff and emits valid form and chart surfaces", async () => {
     const driver = keep(new SimulatedProviderDriver({ isolatedHomeDir: join(root, "simulation"), tokenDelayMs: 1 }));
     const registry = new ProviderRegistry([driver]);

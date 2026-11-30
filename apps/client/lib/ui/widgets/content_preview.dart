@@ -92,3 +92,79 @@ Future<void> showContentPreview(
     ),
   ),
 );
+
+class MarkdownProse extends StatelessWidget {
+  const MarkdownProse({super.key, required this.content, this.maxLines});
+
+  final String content;
+  final int? maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Text.rich(
+      _proseSpan(content, theme),
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
+      style: TextStyle(color: theme.textSecondary, height: 1.55, fontSize: 13),
+    );
+  }
+}
+
+final _heading = RegExp(r'^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$');
+final _bullet = RegExp(r'^ {0,3}[-+*][ \t]+(.+)$');
+final _inlineMarkdown = RegExp(
+  r'\\([\\*`])|`([^`]+)`|\*\*(?!\s)(.+?)(?<!\s)\*\*|\*(?![\s*])([^*]+?)(?<!\s)\*',
+);
+
+TextSpan _proseSpan(String prose, EntraTheme theme) {
+  final lines = prose.split('\n');
+  return TextSpan(
+    children: [
+      for (final (index, line) in lines.indexed) ...[
+        if (index > 0) const TextSpan(text: '\n'),
+        if (_heading.firstMatch(line) case final heading?)
+          TextSpan(
+            style: TextStyle(
+              color: theme.textPrimary,
+              fontSize: (23 - 2 * heading.group(1)!.length)
+                  .clamp(14, 21)
+                  .toDouble(),
+              fontWeight: FontWeight.w700,
+            ),
+            children: _inlineSpans(heading.group(2)!, theme),
+          )
+        else if (_bullet.firstMatch(line) case final bullet?) ...[
+          const TextSpan(text: '•  '),
+          ..._inlineSpans(bullet.group(1)!, theme),
+        ] else
+          ..._inlineSpans(line, theme),
+      ],
+    ],
+  );
+}
+
+List<TextSpan> _inlineSpans(String text, EntraTheme theme) {
+  final spans = <TextSpan>[];
+  var cursor = 0;
+  for (final match in _inlineMarkdown.allMatches(text)) {
+    if (match.start > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, match.start)));
+    }
+    spans.add(switch ((match.group(1), match.group(2), match.group(3))) {
+      (final escaped?, _, _) => TextSpan(text: escaped),
+      (_, final code?, _) => TextSpan(text: code, style: theme.monospace),
+      (_, _, final bold?) => TextSpan(
+        children: _inlineSpans(bold, theme),
+        style: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+      _ => TextSpan(
+        children: _inlineSpans(match.group(4)!, theme),
+        style: const TextStyle(fontStyle: FontStyle.italic),
+      ),
+    });
+    cursor = match.end;
+  }
+  if (cursor < text.length) spans.add(TextSpan(text: text.substring(cursor)));
+  return spans;
+}

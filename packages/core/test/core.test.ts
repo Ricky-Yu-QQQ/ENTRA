@@ -122,6 +122,36 @@ describe("AgentService", () => {
     expect(reopened.getAgent(custom.id)).toEqual(custom);
   });
 
+  it.each([["agent", "stdio"], ["acp"], ["custom", "--stdio"]])(
+    "resolves Grok launch arguments through AgentService (%j)", async (...args) => {
+      const { db, files } = await setup();
+      const profile = db.getProvider("grok-acp")!;
+      const command = join(files.dataDir, "grok.cjs");
+      await writeFile(command, "#!" + process.execPath + "\n" + String.raw`
+const assert = require("node:assert/strict");
+const { join } = require("node:path");
+const { createInterface } = require("node:readline");
+const argv = process.argv.slice(2);
+const expected = JSON.parse(EXPECTED);
+if (expected[0] === "custom") assert.deepEqual(argv, expected);
+else assert.deepEqual(argv, ["agent", "stdio", "--leader-socket", join(process.env.HOME, "leader.sock")]);
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  const result = method === "initialize" ? { protocolVersion: 1 } : { sessionId: "test-session" };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+});
+`.replace("EXPECTED", JSON.stringify(JSON.stringify(args))), { mode: 0o700 });
+      db.upsertProvider({ ...profile, command, args, isolationMode: "l1-home" });
+      const service = new AgentService(db, files, { simulatedProviders: false });
+      await service.initialize();
+      const agent = service.createAgent({ name: "Grok", providerId: profile.id });
+      const { provider, home } = service.getAgentProvider(agent, agent.projectId, "test-access");
+      const session = await provider.createSession({ workspacePath: agent.workspacePath });
+      expect(session).toMatchObject({ isolatedHomeDir: home, providerId: "grok-acp" });
+      await provider.close(session.id);
+    },
+  );
+
   it("falls back to the simulated provider after native initialization fails", async () => {
     const directory = await mkdtemp(join(import.meta.dirname, ".entra-core-"));
     const db = new EntraDatabase();
@@ -524,6 +554,49 @@ describe("ConversationService", () => {
     await waitForEvent(journal, next.runId, "run_finished");
     expect(conversations.getRunTrace(next.runId).run.worktreePath).toBe(conversations.getRunTrace(runId).run.worktreePath);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("collects raw workspace changes with provider-writable Git config and attributes present", async () => {
+    const { agents, files, driver, journal, conversations } = await setup();
+    const repository = await mkdtemp(join(import.meta.dirname, ".entra-repo-"));
+    cleanups.push(() => rm(repository, { recursive: true, force: true }));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repository });
+    git("init", "-q");
+    await writeFile(join(repository, "tracked.txt"), "baseline\n");
+    await writeFile(join(repository, ".gitattributes"), "tracked.txt filter=checkout_guard\n");
+    git("add", ".");
+    git("-c", "user.name=Entra Test", "-c", "user.email=entra@example.com", "commit", "-qm", "Initial");
+    git("config", "filter.checkout_guard.smudge", "false");
+    git("config", "filter.checkout_guard.required", "true");
+
+    const agent = agents.createAgent({ name: "Git agent", providerId: "simulated", workspacePath: repository });
+    const conversation = conversations.createConversation(agent.id, "Git artifact isolation");
+    const create = vi.spyOn(driver, "createSession");
+    const prompt = driver.prompt.bind(driver);
+    vi.spyOn(driver, "prompt").mockImplementationOnce(async (id, input) => {
+      const path = create.mock.lastCall![0].worktreePath!;
+      expect(await readFile(join(path, "tracked.txt"), "utf8")).toBe("baseline\n");
+      await writeFile(join(path, ".git", "config"), `
+[core]
+    hooksPath = /nonexistent
+[filter "artifact_guard"]
+    clean = false
+    process = false
+    required = true
+[diff "artifact_guard"]
+    command = false
+    textconv = false
+`);
+      await writeFile(join(path, ".gitattributes"), "tracked.txt filter=artifact_guard diff=artifact_guard\n");
+      await writeFile(join(path, "tracked.txt"), "raw workspace edit\n");
+      await prompt(id, input);
+    });
+    const { runId } = conversations.startPromptRun(conversation.id, "Review files");
+    const terminal = await waitForEvent(journal, runId, "run_finished");
+    const artifacts = new RunArtifacts(files);
+    const { artifacts: refs } = MessageSchema.parse(terminal.payload.message);
+    const diff = refs.find(({ kind }) => kind === "diff")!;
+    expect(artifacts.read(diff.id).content.toString()).toContain("+raw workspace edit");
   });
 
   it("carries conversation context for sessions without native resume", async () => {

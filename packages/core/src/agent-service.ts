@@ -289,6 +289,7 @@ export class AgentService {
   }
 
   private async initializeProfile(profile: ProviderProfile): Promise<ProviderProfile> {
+    if (profile.kind === "acp-generic" && !this.registry.get(profile.id)) return { ...profile, status: "unavailable" };
     const directory = `${homeSegment(profile.id)}/.profile`;
     const isolatedHomeDir = await ensureIsolatedHome(this.files.ensureDirectory("homes", directory));
     const updatedAt = new Date().toISOString();
@@ -339,7 +340,11 @@ export class AgentService {
     const options = { id, command, args, isolatedHomeDir, isolationMode };
     switch (profile.kind) {
       case "codex-app-server": return new CodexAppServerDriver(options);
-      case "grok-acp": return new GrokAcpDriver(options);
+      case "grok-acp": {
+        const preset = (args.length === 1 && args[0] === "acp")
+          || (args.length === 2 && args[0] === "agent" && args[1] === "stdio");
+        return new GrokAcpDriver({ ...options, args: preset ? undefined : args });
+      }
       case "simulated": return new SimulatedProviderDriver({ id, isolatedHomeDir });
     }
   }

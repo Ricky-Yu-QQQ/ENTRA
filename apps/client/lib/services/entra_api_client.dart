@@ -124,6 +124,15 @@ abstract interface class EntraClient {
   Future<({TaskModel task, RoutineModel routine})> triggerRoutine(String id);
   Future<String> fetchArtifactContent(String artifactId);
   Future<void> prompt(String conversationId, String content);
+  Future<({bool accepted, String? runId})> submitA2uiAction(
+    String conversationId, {
+    required String surfaceId,
+    required String componentId,
+    required String actionName,
+    required Map<String, Object?> payload,
+    String? instanceId,
+    String? messageId,
+  });
   Future<void> cancel(String conversationId);
   Future<void> resolveApproval(
     String approvalId, {
@@ -142,6 +151,7 @@ abstract interface class EntraClient {
   Future<List<DeviceModel>> listDevices();
   Future<void> revokeDevice(String id);
   Future<TailscaleStatus> getTailscaleStatus();
+  Future<EdgeRelayStatus> getEdgeRelayStatus();
   Future<void> enableTailscaleServe();
   void updateBaseUrlAndToken(Uri baseUrl, String token, {int? tlsProxyPort});
   void resetCredentials();
@@ -218,6 +228,30 @@ class TailscaleStatus {
   final String? commandHint;
 }
 
+class EdgeRelayStatus {
+  const EdgeRelayStatus({
+    this.enabled = false,
+    this.relayUrl,
+    this.lastSyncAt,
+    this.status = 'disabled',
+  });
+
+  factory EdgeRelayStatus.fromJson(Map<dynamic, dynamic> json) =>
+      EdgeRelayStatus(
+        enabled: json['enabled'] == true,
+        relayUrl: json['relayUrl'] as String?,
+        lastSyncAt: json['lastSyncAt'] as String?,
+        status:
+            json['status'] as String? ??
+            (json['enabled'] == true ? 'unknown' : 'disabled'),
+      );
+
+  final bool enabled;
+  final String? relayUrl;
+  final String? lastSyncAt;
+  final String status;
+}
+
 class EntraApiException implements Exception {
   const EntraApiException(this.message, {this.statusCode});
 
@@ -250,6 +284,7 @@ class HttpEntraApiClient implements EntraClient {
     _initialBaseUrl = _baseUrl;
     _initialToken = _token;
     _events = StreamController<TaskEventModel>.broadcast(
+      sync: true,
       onListen: _connect,
       onCancel: _disconnect,
     );
@@ -267,12 +302,14 @@ class HttpEntraApiClient implements EntraClient {
   final WebSocketChannel Function(Uri) _connectSocket;
   final _connection = ValueNotifier(EntraConnection.disconnected);
   late final StreamController<TaskEventModel> _events;
-  final _syncRequests = StreamController<void>.broadcast();
+  final _syncRequests = StreamController<void>.broadcast(sync: true);
   final _unauthorized = StreamController<void>.broadcast(sync: true);
   WebSocketChannel? _socket;
   StreamSubscription<dynamic>? _socketSubscription;
   Timer? _retry;
   int _lastSeq = 0;
+  String? _lastEventId;
+  String? _journalGeneration;
   int _failures = 0;
   int _authGeneration = 0;
   bool _disposed = false;
@@ -456,8 +493,13 @@ class HttpEntraApiClient implements EntraClient {
   }
 
   @override
-  Future<List<ProviderProfile>> listProviders() =>
-      _list(['api', 'providers'], ProviderProfile.fromJson);
+  Future<List<ProviderProfile>> listProviders() => _list(
+    ['api', 'providers'],
+    (json) => ProviderProfile.fromJson({
+      ...json,
+      'status': json['authStatus'] ?? json['status'],
+    }),
+  );
 
   @override
   Future<List<AgentModel>> listAgents() =>
@@ -821,6 +863,41 @@ class HttpEntraApiClient implements EntraClient {
   }
 
   @override
+  Future<({bool accepted, String? runId})> submitA2uiAction(
+    String conversationId, {
+    required String surfaceId,
+    required String componentId,
+    required String actionName,
+    required Map<String, Object?> payload,
+    String? instanceId,
+    String? messageId,
+  }) async {
+    final result = _value(
+      await _request(
+        ['api', 'conversations', conversationId, 'a2ui-action'],
+        body: {
+          'surfaceId': surfaceId,
+          'componentId': componentId,
+          'actionName': actionName,
+          'payload': payload,
+          'instanceId': ?instanceId,
+          'messageId': ?messageId,
+          'targetRunId': ?instanceId,
+          'targetMessageId': ?messageId,
+        },
+      ),
+      'action',
+    );
+    if (result is! Map || result['accepted'] is! bool) {
+      throw const EntraApiException('Expected an A2UI action result.');
+    }
+    return (
+      accepted: result['accepted'] as bool,
+      runId: result['runId'] as String?,
+    );
+  }
+
+  @override
   Future<void> cancel(String conversationId) async {
     await _request(
       ['api', 'conversations', conversationId, 'cancel'],
@@ -987,6 +1064,25 @@ class HttpEntraApiClient implements EntraClient {
   }
 
   @override
+  Future<EdgeRelayStatus> getEdgeRelayStatus() async {
+    final Object? result;
+    try {
+      result = _value(
+        await _request(['api', 'network', 'edge-relay']),
+        'edgeRelay',
+      );
+    } on EntraApiException catch (error) {
+      // Hosts predating the optional relay have no status endpoint.
+      if (error.statusCode == 404) return const EdgeRelayStatus();
+      rethrow;
+    }
+    if (result is! Map) {
+      throw const EntraApiException('Expected Edge Relay status.');
+    }
+    return EdgeRelayStatus.fromJson(result);
+  }
+
+  @override
   Future<void> enableTailscaleServe() => _request(
     ['api', 'network', 'tailscale', 'serve'],
     body: {},
@@ -1015,7 +1111,11 @@ class HttpEntraApiClient implements EntraClient {
     _tlsTransport?.client.close();
     _tlsTransport = tlsTransport;
     _tlsProxyPort = tlsProxyPort;
-    if (baseUrl != _baseUrl || token != _token) _lastSeq = 0;
+    if (baseUrl != _baseUrl || token != _token) {
+      _lastSeq = 0;
+      _lastEventId = null;
+      _journalGeneration = null;
+    }
     _failures = 0;
     _baseUrl = baseUrl;
     _token = token;
@@ -1029,7 +1129,12 @@ class HttpEntraApiClient implements EntraClient {
         : EntraConnection.reconnecting;
     final uri = _uri(['ws']).replace(
       scheme: baseUrl.scheme == 'https' ? 'wss' : 'ws',
-      queryParameters: {'lastSeq': '$_lastSeq', 'token': ?_token},
+      queryParameters: {
+        'lastSeq': '$_lastSeq',
+        'token': ?_token,
+        'journalGeneration': ?_journalGeneration,
+        if (_journalGeneration != null) 'lastEventId': ?_lastEventId,
+      },
     );
     WebSocketChannel? channel;
     try {
@@ -1058,10 +1163,25 @@ class HttpEntraApiClient implements EntraClient {
       final json = jsonDecode(
         frame is String ? frame : utf8.decode(frame as List<int>),
       );
-      if (json is Map && json['type'] == 'sync_required') {
-        _lastSeq = 0;
-        _syncRequests.add(null);
-        return;
+      if (json is Map) {
+        final generation = switch (json['journalGeneration']) {
+          String value when value.isNotEmpty && value.length <= 128 => value,
+          int value => value.toString(),
+          _ => null,
+        };
+        final changed =
+            generation != null &&
+            _journalGeneration != null &&
+            generation != _journalGeneration;
+        _journalGeneration = generation ?? _journalGeneration;
+        final syncRequired = json['type'] == 'sync_required';
+        if (changed || syncRequired) {
+          // Deliver the reset between events from the old and new journals.
+          _lastSeq = 0;
+          _lastEventId = null;
+          _syncRequests.add(null);
+        }
+        if (syncRequired) return;
       }
       final payload = json is Map && json.containsKey('event')
           ? json['event']
@@ -1079,6 +1199,9 @@ class HttpEntraApiClient implements EntraClient {
       // Replayed events can overlap.
       if (event.seq <= _lastSeq) return;
       _lastSeq = event.seq;
+      _lastEventId = event.id.isNotEmpty && event.id.length <= 128
+          ? event.id
+          : null;
       _events.add(event);
     } on FormatException {
       // Ignore non-event frames.

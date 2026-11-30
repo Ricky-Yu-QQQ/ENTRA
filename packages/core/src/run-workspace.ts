@@ -1,15 +1,12 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import { ArtifactRefSchema, type ArtifactRef } from "@entra/contracts";
-import { WorktreeManager } from "@entra/providers";
+import { isolatedGit as git, WorktreeManager } from "@entra/providers";
 import type { LocalFileStore } from "@entra/storage";
 import { containsPath } from "./agent-service.js";
 import { ServiceError } from "./service-error.js";
 
-const exec = promisify(execFile);
 const maxArtifactBytes = 1024 * 1024;
 const maxArtifacts = 16;
 const artifactId = /^[a-f0-9-]{36}$/u;
@@ -19,12 +16,6 @@ const fileTypes = new Map([
   [".html", "text/html"], [".css", "text/css"], [".js", "text/javascript"], [".ts", "text/plain"],
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".pdf", "application/pdf"],
 ]);
-
-function git(cwd: string, args: string[]): Promise<Buffer> {
-  return exec("git", ["-c", "core.fsmonitor=false", ...args], {
-    cwd, encoding: "buffer", maxBuffer: maxArtifactBytes, timeout: 5000,
-  }).then(({ stdout }) => stdout);
-}
 
 async function gitDirectory(cwd: string): Promise<string | undefined> {
   try {
@@ -39,6 +30,7 @@ export interface RunWorktree {
   manager: WorktreeManager;
   path: string;
   base: string;
+  remove(): Promise<void>;
 }
 
 export async function openWorktree(
@@ -60,22 +52,43 @@ export async function openWorktree(
     if (error instanceof ServiceError) return;
     throw error;
   }
-  const manager = new WorktreeManager(repository);
+  const manager = new WorktreeManager(repository, files.ensureDirectory("worktrees", "metadata"));
+  const managed = (id: string, path: string, base: string): RunWorktree => ({
+    manager, path, base,
+    async remove() {
+      await manager.remove(path, { force: true });
+      files.remove("worktrees", `metadata/${id}.json`);
+    },
+  });
   if (savedPath) {
     const parent = files.resolvePath("worktrees", "sessions");
     const id = relative(parent, savedPath);
     if (!artifactId.test(id) || files.resolvePath("worktrees", `sessions/${id}`) !== savedPath) return;
-    if (await gitDirectory(savedPath) !== gitDir) return;
-    const base = await git(savedPath, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined);
-    if (base) return { manager, path: savedPath, base: base.toString("utf8").trim() };
+    try {
+      const saved = JSON.parse(files.readText("worktrees", `metadata/${id}.json`));
+      if (saved.repository === repository && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(saved.base)
+          && realpathSync.native(savedPath) === savedPath) {
+        manager.adopt(savedPath, saved.base);
+        return managed(id, savedPath, saved.base);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     return;
   }
   const base = await git(repository, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined);
   if (!base) return;
   const revision = base.toString("utf8").trim();
   files.ensureDirectory("worktrees", "sessions");
-  const path = await manager.add(files.resolvePath("worktrees", `sessions/${randomUUID()}`), revision);
-  return { manager, path, base: revision };
+  const id = randomUUID();
+  const path = await manager.add(files.resolvePath("worktrees", `sessions/${id}`), revision);
+  try {
+    files.write("worktrees", `metadata/${id}.json`, JSON.stringify({ repository, base: revision }));
+  } catch (error) {
+    await manager.remove(path, { force: true });
+    throw error;
+  }
+  return managed(id, path, revision);
 }
 
 export class RunArtifacts {
@@ -114,12 +127,8 @@ export class RunArtifacts {
     }
     if (!worktree) return artifacts;
 
-    const diffOptions = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
-    const [diff, tracked, untracked] = await Promise.all([
-      git(root, [...diffOptions, "--binary", worktree.base, "--"]).catch(() => undefined),
-      git(root, [...diffOptions, "--name-only", "-z", worktree.base, "--"]).catch(() => undefined),
-      git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).catch(() => undefined),
-    ]);
+    const changes = await worktree.manager.collectChanges(root, worktree.base, maxArtifactBytes);
+    const { diff, tracked, untracked } = changes;
     if (diff?.length) artifacts.push(this.write("Workspace changes.diff", "diff", diff, "text/x-diff"));
     const names = new Set([tracked, untracked].flatMap((result) => result?.toString("utf8").split("\0") ?? []));
     for (const name of names) {

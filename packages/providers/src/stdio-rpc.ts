@@ -45,7 +45,8 @@ export class StdioRpc {
   onDisconnect?: (error: Error) => void;
 
   constructor(target: SpawnCommand, cwd: string, env: NodeJS.ProcessEnv,
-    private readonly versioned: boolean, private readonly requestTimeoutMs: number) {
+    private readonly versioned: boolean, private readonly requestTimeoutMs: number,
+    private readonly cleanup?: () => Promise<void>) {
     this.child = spawn(target.command, target.args, { cwd, env, stdio: "pipe" });
     this.child.stderr.resume();
     const lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
@@ -109,6 +110,7 @@ export class StdioRpc {
     } finally {
       clearTimeout(terminate);
       clearTimeout(kill);
+      await this.cleanup?.();
     }
   }
 

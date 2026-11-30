@@ -30,6 +30,7 @@ class DemoEntraClient implements EntraClient {
   final _events = StreamController<TaskEventModel>.broadcast();
   final _timers = <String, Timer>{};
   final _runs = <String, String>{};
+  final _liveSurfaces = <String, List<A2uiSurface>>{};
   final _messages = <String, List<MessageModel>>{};
   final _memories = <String, MemoryItem>{};
   final _dreamRuns = <DreamRun>[];
@@ -42,15 +43,39 @@ class DemoEntraClient implements EntraClient {
   final _providers = [
     ProviderProfile.fromJson({
       'id': 'codex',
-      'name': 'Codex',
+      'name': 'Codex CLI',
       'kind': 'codex-app-server',
       'status': 'ready',
+      'isolationMode': 'l2-sandbox',
+      'capabilities': {
+        'supportsResume': true,
+        'supportsSteer': true,
+        'supportsMcp': true,
+        'supportsMediaInput': true,
+        'reportsCacheMetrics': true,
+      },
     }),
     ProviderProfile.fromJson({
       'id': 'grok',
-      'name': 'Grok',
+      'name': 'Grok Build',
       'kind': 'grok-acp',
       'status': 'ready',
+      'isolationMode': 'l2-sandbox',
+      'capabilities': {'supportsResume': true, 'reportsCacheMetrics': true},
+    }),
+    ProviderProfile.fromJson({
+      'id': 'acp',
+      'name': 'Generic ACP',
+      'kind': 'acp-generic',
+      'status': 'auth_required',
+      'isolationMode': 'l1-home',
+    }),
+    ProviderProfile.fromJson({
+      'id': 'simulated',
+      'name': 'Simulated',
+      'kind': 'simulated',
+      'status': 'ready',
+      'isolationMode': 'l1-home',
     }),
   ];
   final _agents = [
@@ -992,6 +1017,56 @@ class DemoEntraClient implements EntraClient {
     _emit('tool_call', conversationId, runId, {
       'step': {...step, 'status': 'running'},
     });
+    final surfaces = _liveSurfaces[conversationId] = [
+      if (RegExp(r'\bform\b', caseSensitive: false).hasMatch(content))
+        A2uiSurface(
+          surfaceId: '$runId-form',
+          rootId: 'review-form',
+          title: 'Review notes',
+          components: const [
+            A2uiComponent(
+              id: 'review-form',
+              type: 'Form',
+              props: {'actionName': 'submit_review'},
+              children: ['notes', 'submit'],
+            ),
+            A2uiComponent(
+              id: 'notes',
+              type: 'Input',
+              props: {'label': 'Notes', 'name': 'notes'},
+            ),
+            A2uiComponent(
+              id: 'submit',
+              type: 'Button',
+              props: {'label': 'Save', 'actionName': 'submit_review'},
+            ),
+          ],
+        ),
+      if (RegExp(r'\bchart\b', caseSensitive: false).hasMatch(content))
+        A2uiSurface(
+          surfaceId: '$runId-chart',
+          rootId: 'review-chart',
+          title: 'Workspace review',
+          components: const [
+            A2uiComponent(
+              id: 'review-chart',
+              type: 'Chart',
+              props: {
+                'chartType': 'bar',
+                'data': [
+                  {'label': 'Reviewed', 'value': 4},
+                  {'label': 'Follow-up', 'value': 1},
+                ],
+              },
+            ),
+          ],
+        ),
+    ];
+    for (final surface in surfaces) {
+      _emit('a2ui_surface', conversationId, runId, {
+        'surface': surface.toJson(),
+      });
+    }
     const chunks = [
       'The demo received your message. ',
       'You can expand the trace to inspect each step, ',
@@ -1022,6 +1097,10 @@ class DemoEntraClient implements EntraClient {
               {...step, 'status': 'completed', 'durationMs': 214},
             ],
             'traceMetrics': metrics,
+            'a2uiSurfaces': _liveSurfaces
+                .remove(conversationId)
+                ?.map((surface) => surface.toJson())
+                .toList(),
             'createdAt': _now,
           });
           messages.add(message);
@@ -1034,9 +1113,58 @@ class DemoEntraClient implements EntraClient {
   }
 
   @override
+  Future<({bool accepted, String? runId})> submitA2uiAction(
+    String conversationId, {
+    required String surfaceId,
+    required String componentId,
+    required String actionName,
+    required Map<String, Object?> payload,
+    String? instanceId,
+    String? messageId,
+  }) async {
+    int findSurface(List<A2uiSurface> surfaces) => surfaces.indexWhere(
+      (surface) =>
+          surface.surfaceId == surfaceId &&
+          surface.components.any((component) => component.id == componentId),
+    );
+    A2uiSurface submit(A2uiSurface surface) =>
+        A2uiSurface.fromJson({...surface.toJson(), 'submitted': true});
+
+    final live =
+        messageId == null &&
+            (instanceId == null || _runs[conversationId] == instanceId)
+        ? _liveSurfaces[conversationId]
+        : null;
+    final liveIndex = live == null ? -1 : findSurface(live);
+    if (live != null && liveIndex >= 0) {
+      live[liveIndex] = submit(live[liveIndex]);
+      return (accepted: true, runId: null);
+    }
+    final messages = _messages[conversationId] ?? const [];
+    for (final (index, message) in messages.indexed) {
+      if (messageId != null
+          ? message.id != messageId
+          : instanceId != null && message.runId != instanceId) {
+        continue;
+      }
+      final surfaces = message.a2uiSurfaces.toList();
+      final surfaceIndex = findSurface(surfaces);
+      if (surfaceIndex < 0) continue;
+      surfaces[surfaceIndex] = submit(surfaces[surfaceIndex]);
+      messages[index] = MessageModel.fromJson({
+        ...message.toJson(),
+        'a2uiSurfaces': surfaces.map((surface) => surface.toJson()).toList(),
+      });
+      return (accepted: true, runId: null);
+    }
+    return (accepted: false, runId: null);
+  }
+
+  @override
   Future<void> cancel(String conversationId) async {
     _timers.remove(conversationId)?.cancel();
     final runId = _runs.remove(conversationId);
+    _liveSurfaces.remove(conversationId);
     if (runId != null) _emit('run_cancelled', conversationId, runId);
   }
 
@@ -1106,6 +1234,9 @@ class DemoEntraClient implements EntraClient {
       'revoked': true,
     });
   }
+
+  @override
+  Future<EdgeRelayStatus> getEdgeRelayStatus() async => const EdgeRelayStatus();
 
   @override
   Future<TailscaleStatus> getTailscaleStatus() async => TailscaleStatus(

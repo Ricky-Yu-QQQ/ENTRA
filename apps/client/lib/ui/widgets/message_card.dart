@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../a2ui/a2ui_renderer.dart';
 import '../../contracts/entra_contracts.g.dart';
 import '../../theme/entra_theme.dart';
 import 'content_preview.dart';
@@ -11,11 +12,13 @@ class MessageCard extends StatelessWidget {
     required this.message,
     this.author,
     this.streaming = false,
+    this.onA2uiAction,
   });
 
   final MessageModel message;
   final String? author;
   final bool streaming;
+  final A2uiActionCallback? onA2uiAction;
 
   @override
   Widget build(BuildContext context) {
@@ -99,10 +102,19 @@ class MessageCard extends StatelessWidget {
                       compact: canExpand,
                     ),
                   )
-                else if (streaming)
+                else if (streaming && message.a2uiSurfaces.isEmpty)
                   Text(
                     'Waiting for a response…',
                     style: TextStyle(color: tokens.textMuted),
+                  ),
+                for (final surface in message.a2uiSurfaces)
+                  Padding(
+                    key: ValueKey(surface.surfaceId),
+                    padding: const EdgeInsets.only(top: 10),
+                    child: A2uiSurfaceView(
+                      surface: surface,
+                      onAction: onA2uiAction,
+                    ),
                   ),
                 if (hasTrace) ...[
                   const SizedBox(height: 12),
@@ -375,63 +387,6 @@ class _Card extends StatelessWidget {
 }
 
 final _fencedCode = RegExp(r'```([^\n`]*)\n([\s\S]*?)(?:```|$)');
-final _heading = RegExp(r'^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$');
-final _bullet = RegExp(r'^ {0,3}[-+*][ \t]+(.+)$');
-final _inlineMarkdown = RegExp(
-  r'\\([\\*`])|`([^`]+)`|\*\*(?!\s)(.+?)(?<!\s)\*\*|\*(?![\s*])([^*]+?)(?<!\s)\*',
-);
-
-TextSpan _proseSpan(String prose, EntraTheme theme) {
-  final lines = prose.split('\n');
-  return TextSpan(
-    children: [
-      for (final (index, line) in lines.indexed) ...[
-        if (index > 0) const TextSpan(text: '\n'),
-        if (_heading.firstMatch(line) case final heading?)
-          TextSpan(
-            style: TextStyle(
-              color: theme.textPrimary,
-              fontSize: (23 - 2 * heading.group(1)!.length)
-                  .clamp(14, 21)
-                  .toDouble(),
-              fontWeight: FontWeight.w700,
-            ),
-            children: _inlineSpans(heading.group(2)!, theme),
-          )
-        else if (_bullet.firstMatch(line) case final bullet?) ...[
-          const TextSpan(text: '•  '),
-          ..._inlineSpans(bullet.group(1)!, theme),
-        ] else
-          ..._inlineSpans(line, theme),
-      ],
-    ],
-  );
-}
-
-List<TextSpan> _inlineSpans(String text, EntraTheme theme) {
-  final spans = <TextSpan>[];
-  var cursor = 0;
-  for (final match in _inlineMarkdown.allMatches(text)) {
-    if (match.start > cursor) {
-      spans.add(TextSpan(text: text.substring(cursor, match.start)));
-    }
-    spans.add(switch ((match.group(1), match.group(2), match.group(3))) {
-      (final escaped?, _, _) => TextSpan(text: escaped),
-      (_, final code?, _) => TextSpan(text: code, style: theme.monospace),
-      (_, _, final bold?) => TextSpan(
-        children: _inlineSpans(bold, theme),
-        style: const TextStyle(fontWeight: FontWeight.w700),
-      ),
-      _ => TextSpan(
-        children: _inlineSpans(match.group(4)!, theme),
-        style: const TextStyle(fontStyle: FontStyle.italic),
-      ),
-    });
-    cursor = match.end;
-  }
-  if (cursor < text.length) spans.add(TextSpan(text: text.substring(cursor)));
-  return spans;
-}
 
 class WorkspaceMarkdown extends StatelessWidget {
   const WorkspaceMarkdown({
@@ -447,7 +402,6 @@ class WorkspaceMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
     if (tool) {
       return _CodeBlock(
         content: content,
@@ -459,16 +413,7 @@ class WorkspaceMarkdown extends StatelessWidget {
     void addText(String value) {
       if (value.trim().isEmpty) return;
       blocks.add(
-        Text.rich(
-          _proseSpan(value.trim(), theme),
-          maxLines: compact ? 12 : null,
-          overflow: compact ? TextOverflow.ellipsis : null,
-          style: TextStyle(
-            color: theme.textSecondary,
-            height: 1.55,
-            fontSize: 13,
-          ),
-        ),
+        MarkdownProse(content: value.trim(), maxLines: compact ? 12 : null),
       );
     }
 

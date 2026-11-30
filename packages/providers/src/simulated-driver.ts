@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { A2uiSurface, ProviderCapabilities } from "@entra/contracts";
+import type { A2uiComponent, A2uiSurface, ProviderCapabilities } from "@entra/contracts";
 import { ensureIsolatedHome } from "./env-isolation.js";
 import { ProviderRun, dispatch, type RunEvent, type TerminalEvent } from "./provider-run.js";
 import { errorMessage } from "./stdio-rpc.js";
@@ -203,8 +203,12 @@ export class SimulatedProviderDriver implements AgentProvider {
         sizeBytes: Buffer.byteLength(SAMPLE_DIFF), preview: SAMPLE_DIFF, createdAt: new Date().toISOString() });
     }
     signal.throwIfAborted();
-    if (matches("form")) this.emit(session, run, { type: "a2ui_surface", surface: sampleForm() });
-    if (matches("chart")) this.emit(session, run, { type: "a2ui_surface", surface: sampleChart() });
+    if (/\ba2ui\b/iu.test(text)) {
+      this.emit(session, run, { type: "a2ui_surface", surface: sampleRichReview() });
+    } else {
+      if (matches("form")) this.emit(session, run, { type: "a2ui_surface", surface: sampleForm() });
+      if (matches("chart")) this.emit(session, run, { type: "a2ui_surface", surface: sampleChart() });
+    }
     await stream("The simulated review is complete. I found one follow-up item and added it to the summary.");
     this.emit(session, run, { type: "plan_updated", plan: [
       { content: "Inspect the workspace", status: "completed" }, { content: "Summarize findings", status: "completed" },
@@ -228,9 +232,40 @@ function sampleForm(): A2uiSurface {
 function sampleChart(): A2uiSurface {
   return {
     surfaceId: randomUUID(), version: "0.9.1", rootId: "review-chart", title: "Workspace review", submitted: false,
-    components: [{
-      id: "review-chart", type: "Chart",
-      props: { chartType: "bar", data: [{ label: "Reviewed", value: 4 }, { label: "Follow-up", value: 1 }] },
-    }],
+    components: [reviewChart()],
+  };
+}
+
+function reviewChart(): A2uiComponent {
+  return {
+    id: "review-chart", type: "Chart",
+    props: { chartType: "bar", data: [{ label: "Reviewed", value: 4 }, { label: "Follow-up", value: 1 }] },
+  };
+}
+
+function sampleRichReview(): A2uiSurface {
+  const actionName = "submit_review";
+  return {
+    surfaceId: randomUUID(), version: "0.9.1", rootId: "workspace-review", title: "Workspace review", submitted: false,
+    components: [
+      { id: "workspace-review", type: "Card", props: {},
+        children: ["summary", "findings", "progress", "results", "review-chart", "files", "review-form"] },
+      { id: "summary", type: "Text", props: { text: "Four files reviewed. One follow-up needs a decision." } },
+      { id: "findings", type: "Markdown", props: { text: "**Follow-up:** Update the setup steps in `README.md`." } },
+      { id: "progress", type: "Progress", props: { label: "Review progress", value: 0.8 } },
+      { id: "results", type: "Table", props: {
+        columns: ["Area", "Status"], rows: [["Documentation", "Needs follow-up"], ["Tests", "Reviewed"]],
+      } },
+      reviewChart(),
+      { id: "files", type: "FileList", props: { files: [
+        { name: "README.md", path: "README.md" }, { name: "package.json", path: "package.json" },
+      ] } },
+      { id: "review-form", type: "Form", props: { actionName }, children: ["notes", "decision", "submit"] },
+      { id: "notes", type: "Input", props: { label: "Notes", name: "notes" } },
+      { id: "decision", type: "Select", props: { label: "Decision", name: "decision", options: [
+        { label: "Request follow-up", value: "follow_up" }, { label: "Mark reviewed", value: "reviewed" },
+      ] } },
+      { id: "submit", type: "Button", props: { label: "Submit review", actionName } },
+    ],
   };
 }

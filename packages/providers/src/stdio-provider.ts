@@ -3,6 +3,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { delimiter, isAbsolute, resolve, sep } from "node:path";
 import type { ProviderCapabilities } from "@entra/contracts";
+import { DockerSandboxExecutor, dockerIsolatedHome, dockerWorkspace } from "./docker-sandbox.js";
 import { buildIsolatedEnv, ensureIsolatedHome, protectConfigPaths } from "./env-isolation.js";
 import { ProviderRun, dispatch, type RunEvent, type TerminalEvent } from "./provider-run.js";
 import { buildSandboxCommand, type SpawnCommand } from "./sandbox.js";
@@ -27,9 +28,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   private readonly resuming = new Map<string, Promise<AgentSessionHandle>>();
   private initializing?: Promise<InitializeResult>;
 
-  protected constructor(protected readonly options: StdioProviderOptions, private readonly provider: "codex" | "grok",
+  protected constructor(protected readonly options: StdioProviderOptions, private readonly provider: "codex" | "grok" | "acp",
     private readonly defaultArgs: readonly string[] | ((home: string) => readonly string[])) {
-    this.id = options.id ?? (provider === "codex" ? "codex-app-server" : "grok-acp");
+    const defaults = { codex: "codex-app-server", grok: "grok-acp", acp: "acp-generic" };
+    this.id = options.id ?? defaults[provider];
   }
 
   initialize(): Promise<InitializeResult> {
@@ -195,18 +197,33 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   protected async connect(workspace?: string) {
     const home = await ensureIsolatedHome(this.options.isolatedHomeDir);
     await protectConfigPaths(home);
-    const cwd = workspace === undefined ? home : await realpath(workspace);
-    const env = buildIsolatedEnv(home, { provider: this.provider, providerEnv: this.options.providerEnv });
+    const hostCwd = workspace === undefined ? home : await realpath(workspace);
+    const provider = this.provider === "acp" ? undefined : this.provider;
     const mode = this.options.isolationMode ?? "l2-sandbox";
+    const providerHome = mode === "l3-docker" ? dockerIsolatedHome : home;
+    const envOptions = { provider, providerEnv: this.options.providerEnv };
+    let env = buildIsolatedEnv(home, envOptions);
+    let cwd = hostCwd;
+    let cleanup: (() => Promise<void>) | undefined;
     const command = this.options.command ?? this.provider;
-    const args = this.options.args ?? (typeof this.defaultArgs === "function" ? this.defaultArgs(home) : this.defaultArgs);
+    const args = this.options.args ?? (typeof this.defaultArgs === "function" ? this.defaultArgs(providerHome) : this.defaultArgs);
     let target: SpawnCommand = { command, args };
-    if (mode === "l3-docker") throw new Error("Docker isolation is unavailable for stdio providers");
-    if (mode === "l2-sandbox") {
+    if (mode === "l3-docker") {
+      const docker = this.options.docker;
+      if (!docker) throw new Error("Docker isolation requires a provider image");
+      const containerEnv = buildIsolatedEnv(providerHome, { ...envOptions, hostEnv: {} });
+      const attached = new DockerSandboxExecutor(docker).prepareStdio({
+        ...docker, command, args, workspacePath: hostCwd, env: { ...containerEnv, TMPDIR: "/tmp" },
+      }, home);
+      target = attached;
+      env = attached.env;
+      cleanup = attached.cleanup;
+      cwd = dockerWorkspace;
+    } else if (mode === "l2-sandbox") {
       target = buildSandboxCommand({ workspacePath: cwd, isolatedHomeDir: home },
         { ...target, command: findExecutable(command, cwd, env.PATH) });
     }
-    const rpc = new StdioRpc(target, cwd, env, this.provider === "grok", this.options.requestTimeoutMs ?? 30_000);
+    const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000, cleanup);
     try {
       const capabilities = await this.handshake(rpc);
       return { rpc, capabilities, cwd, home };

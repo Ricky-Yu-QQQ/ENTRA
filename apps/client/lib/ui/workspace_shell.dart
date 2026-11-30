@@ -11,6 +11,7 @@ import 'devices_view.dart';
 import 'dream_view.dart';
 import 'memory_view.dart';
 import 'outcomes_view.dart';
+import 'providers_view.dart';
 import 'skills_view.dart';
 import 'tasks_view.dart';
 import 'widgets/command_palette.dart';
@@ -787,23 +788,18 @@ class _ConversationPane extends StatelessWidget {
     final provider = controller.providerFor(agent?.providerId);
     final messages = controller.messages;
     final liveRunId = controller.activeRunId;
-    final lastReply = liveRunId == null
-        ? null
-        : messages.reversed
-              .where(
-                (message) =>
-                    message.role == 'assistant' && message.runId == liveRunId,
-              )
-              .firstOrNull;
+    final replay = controller.replayGeneration;
+    Key runKey(String? runId) =>
+        ValueKey((replay, conversation?.id, 'run', runId));
     final entries = <({Key key, Widget child})>[
       for (final message in messages)
-        if (!(controller.isStreaming && message == lastReply))
+        if (!(controller.isStreaming &&
+            message.runId == liveRunId &&
+            controller.isStreamedReply(message)))
           (
-            key: ValueKey(
-              message == lastReply
-                  ? 'live-${message.runId}'
-                  : 'message-${message.id}',
-            ),
+            key: controller.isStreamedReply(message)
+                ? runKey(message.runId)
+                : ValueKey((replay, conversation?.id, 'message', message.id)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 8,
@@ -811,6 +807,16 @@ class _ConversationPane extends StatelessWidget {
                 MessageCard(
                   message: message,
                   author: message.role == 'assistant' ? agent?.name : null,
+                  onA2uiAction: (surfaceId, componentId, actionName, payload) =>
+                      controller.submitA2uiAction(
+                        surfaceId,
+                        componentId,
+                        actionName,
+                        payload,
+                        conversationId: conversation?.id,
+                        messageId: message.id,
+                        runId: message.runId,
+                      ),
                 ),
                 for (final artifact in message.artifacts)
                   ArtifactDiffCard(
@@ -822,13 +828,22 @@ class _ConversationPane extends StatelessWidget {
           ),
       if (controller.isStreaming)
         (
-          key: ValueKey('live-${controller.activeRunId}'),
+          key: runKey(liveRunId),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               MessageCard(
                 streaming: true,
                 author: agent?.name,
+                onA2uiAction: (surfaceId, componentId, actionName, payload) =>
+                    controller.submitA2uiAction(
+                      surfaceId,
+                      componentId,
+                      actionName,
+                      payload,
+                      conversationId: conversation?.id,
+                      runId: liveRunId,
+                    ),
                 message: MessageModel(
                   id: 'live',
                   conversationId: conversation?.id ?? '',
@@ -837,7 +852,7 @@ class _ConversationPane extends StatelessWidget {
                   traceSteps: controller.traceSteps,
                   traceMetrics: controller.traceMetrics,
                   artifacts: const [],
-                  a2uiSurfaces: const [],
+                  a2uiSurfaces: controller.streamingA2uiSurfaces,
                   createdAt: '',
                 ),
               ),
@@ -1346,7 +1361,6 @@ class _WorkspacePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tab = controller.activeTab;
-    final theme = EntraTheme.of(context);
     final key = ValueKey((controller, controller.workspaceGeneration));
     if (tab == WorkspaceTab.devices) return DevicesView(controller: controller);
     if (tab == WorkspaceTab.memory) {
@@ -1362,46 +1376,7 @@ class _WorkspacePage extends StatelessWidget {
     if (tab == WorkspaceTab.outcomes) {
       return OutcomesView(key: key, controller: controller);
     }
-    if (tab == WorkspaceTab.providers && controller.providers.isNotEmpty) {
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 830),
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              Text(tab.label, style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 14),
-              for (final provider in controller.providers)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 9),
-                  decoration: theme.group(),
-                  child: ListTile(
-                    leading: Icon(
-                      Icons.extension_outlined,
-                      color: theme.providerColor(provider.kind),
-                    ),
-                    title: Text(provider.name),
-                    subtitle: Text(
-                      provider.version ?? provider.kind,
-                      style: theme.monospace,
-                    ),
-                    trailing: Text(
-                      provider.status.replaceAll('_', ' '),
-                      style: TextStyle(color: theme.textMuted, fontSize: 12),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      );
-    }
-    return _EmptyState(
-      icon: tab.icon,
-      title: tab.label,
-      detail: 'No providers connected.',
-    );
+    return ProvidersView(key: key, controller: controller);
   }
 }
 
@@ -1561,7 +1536,9 @@ class _ErrorBarState extends State<_ErrorBar> {
                     ),
                     const SizedBox(width: 8),
                     FilledButton(
-                      onPressed: _submitting ? null : () => unawaited(_submit()),
+                      onPressed: _submitting
+                          ? null
+                          : () => unawaited(_submit()),
                       child: const Text('Sign in'),
                     ),
                   ],

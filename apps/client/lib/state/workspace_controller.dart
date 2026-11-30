@@ -54,7 +54,7 @@ class WorkspaceController extends ChangeNotifier {
   bool _usingPairedCredentials = false;
   bool _disposed = false;
   bool _refreshing = false;
-  bool _refreshAfterSync = false;
+  bool _waitingForJournalSnapshot = false;
   bool _loaded = false;
   bool _creating = false;
   EntraConnection _connection = EntraConnection.disconnected;
@@ -65,6 +65,7 @@ class WorkspaceController extends ChangeNotifier {
   String? _activeAgentId;
   String? _activeConversationId;
   int _workspaceGeneration = 0;
+  int _replayGeneration = 0;
   int _devicesGeneration = 0;
   List<DeviceModel> _devices = const [];
   TailscaleStatus? _tailscaleStatus;
@@ -100,11 +101,17 @@ class WorkspaceController extends ChangeNotifier {
 
   List<AgentModel> _agents = const [];
   List<ProviderProfile> _providers = const [];
+  EdgeRelayStatus _edgeRelayStatus = const EdgeRelayStatus();
+  String? _edgeRelayError;
+  bool _loadingEdgeRelay = false;
   List<ConversationModel> _conversations = const [];
 
   final _messages = <String, List<MessageModel>>{};
   final _messageReads = <String, int>{};
   final _runs = <String, _Run>{};
+  final _submittedA2uiSurfaces = <_A2uiKey>{};
+  final _submittingA2uiSurfaces = <_A2uiKey>{};
+  final _runReplyIds = <(String, String), String>{};
   final _sending = <String>{};
   final _cancelling = <String>{};
   final _approvals = <String, ApprovalModel>{};
@@ -113,6 +120,9 @@ class WorkspaceController extends ChangeNotifier {
 
   List<AgentModel> get agents => List.unmodifiable(_agents);
   List<ProviderProfile> get providers => List.unmodifiable(_providers);
+  EdgeRelayStatus get edgeRelayStatus => _edgeRelayStatus;
+  String? get edgeRelayError => _edgeRelayError;
+  bool get loadingEdgeRelay => _loadingEdgeRelay;
   List<ConversationModel> get conversations =>
       List.unmodifiable(_conversations);
   EntraConnection get connection => _connection;
@@ -139,6 +149,7 @@ class WorkspaceController extends ChangeNotifier {
   String? get activeAgentId => _activeAgentId;
   String? get activeConversationId => _activeConversationId;
   int get workspaceGeneration => _workspaceGeneration;
+  int get replayGeneration => _replayGeneration;
   List<MemoryItem> get memories => List.unmodifiable(_memories);
   String? get memoryScope => _memoryScope;
   String? get memoryQuery => _memoryQuery;
@@ -213,8 +224,7 @@ class WorkspaceController extends ChangeNotifier {
 
   _Run? get _activeRun => _runs[_activeConversationId];
 
-  bool get isStreaming =>
-      _activeRun?.running ?? (activeConversation?.activeRunId != null);
+  bool get isStreaming => _activeRun?.running ?? (activeRunId != null);
 
   bool get loadingMessages =>
       _activeConversationId != null &&
@@ -224,11 +234,17 @@ class WorkspaceController extends ChangeNotifier {
       List.unmodifiable(_messages[_activeConversationId] ?? const []);
 
   String get streamingContent => _activeRun?.content.toString() ?? '';
+  List<A2uiSurface> get streamingA2uiSurfaces =>
+      List.unmodifiable(_activeRun?.surfaces.values ?? const []);
   List<TraceStep> get traceSteps =>
       List.unmodifiable(_activeRun?.steps.values ?? const []);
   TraceMetrics? get traceMetrics => _activeRun?.metrics;
   String? get runStatus => _activeRun?.status;
-  String? get activeRunId => _activeRun?.id ?? activeConversation?.activeRunId;
+  String? get activeRunId =>
+      _activeRun?.id ??
+      (_waitingForJournalSnapshot ? null : activeConversation?.activeRunId);
+  bool isStreamedReply(MessageModel message) =>
+      _runReplyIds[(_activeConversationId, message.runId)] == message.id;
 
   List<ApprovalModel> get pendingApprovals =>
       List.unmodifiable(_approvals.values);
@@ -254,13 +270,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (_disposed) return;
     client.connection.addListener(_onConnection);
-    _syncSubscription = client.syncRequests.listen((_) {
-      if (_refreshing) {
-        _refreshAfterSync = true;
-      } else {
-        unawaited(refresh());
-      }
-    });
+    _syncSubscription = client.syncRequests.listen((_) => _onSyncRequired());
     _unauthorizedSubscription = client.unauthorized.listen((_) {
       if (_usingPairedCredentials) _expireDeviceCredentials();
     });
@@ -327,9 +337,17 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  void _onSyncRequired() {
+    _resetReplay();
+    _waitingForJournalSnapshot = true;
+    _refreshing = false;
+    unawaited(refresh());
+  }
+
   Future<void> refresh() async {
     if (_refreshing || _disposed) return;
     final generation = _workspaceGeneration;
+    final replay = _replayGeneration;
     _refreshing = true;
     _error = null;
     _notify();
@@ -340,10 +358,13 @@ class WorkspaceController extends ChangeNotifier {
         client.listAgents(),
         client.listConversations(),
       ).wait;
-      if (!_isCurrentWorkspace(generation)) return;
+      if (!_isCurrentWorkspace(generation) || replay != _replayGeneration) {
+        return;
+      }
       _providers = profiles;
       _agents = agents;
       _conversations = conversations;
+      _waitingForJournalSnapshot = false;
       final visible = activeConversation;
       if (visible != null) {
         _activeAgentId = visible.agentId;
@@ -360,6 +381,7 @@ class WorkspaceController extends ChangeNotifier {
       _refreshCognition();
       final id = _activeConversationId;
       await Future.wait([
+        refreshEdgeRelayStatus(),
         refreshTasks(),
         refreshSkills(),
         refreshOutcomes(),
@@ -368,19 +390,17 @@ class WorkspaceController extends ChangeNotifier {
       ]);
     } on ParallelWaitError catch (error) {
       final failures = error.errors as (AsyncError?, AsyncError?, AsyncError?);
-      if (_isCurrentWorkspace(generation)) {
+      if (_isCurrentWorkspace(generation) && replay == _replayGeneration) {
         _error = (failures.$1 ?? failures.$2 ?? failures.$3)?.error.toString();
       }
     } catch (error) {
-      if (_isCurrentWorkspace(generation)) _error = error.toString();
+      if (_isCurrentWorkspace(generation) && replay == _replayGeneration) {
+        _error = error.toString();
+      }
     } finally {
-      if (_isCurrentWorkspace(generation)) {
+      if (_isCurrentWorkspace(generation) && replay == _replayGeneration) {
         _refreshing = false;
         _notify();
-        if (_refreshAfterSync) {
-          _refreshAfterSync = false;
-          unawaited(refresh());
-        }
       }
     }
   }
@@ -388,30 +408,91 @@ class WorkspaceController extends ChangeNotifier {
   bool _isCurrentWorkspace(int generation) =>
       !_disposed && generation == _workspaceGeneration;
 
+  Future<void> refreshEdgeRelayStatus() async {
+    if (_disposed || _loadingEdgeRelay) return;
+    final generation = _workspaceGeneration;
+    _loadingEdgeRelay = true;
+    _edgeRelayError = null;
+    _notify();
+    try {
+      final status = await client.getEdgeRelayStatus();
+      if (_isCurrentWorkspace(generation)) _edgeRelayStatus = status;
+    } catch (error) {
+      if (_isCurrentWorkspace(generation)) _edgeRelayError = error.toString();
+    } finally {
+      if (_isCurrentWorkspace(generation)) {
+        _loadingEdgeRelay = false;
+        _notify();
+      }
+    }
+  }
+
   Future<void> _readMessages(String id, {bool reportError = true}) async {
     final generation = _workspaceGeneration;
+    final replay = _replayGeneration;
     final revision = (_messageReads[id] ?? 0) + 1;
     _messageReads[id] = revision;
     try {
       final remote = await client.listMessages(id);
-      if (!_isCurrentWorkspace(generation) || _messageReads[id] != revision) {
+      if (!_isCurrentWorkspace(generation) ||
+          replay != _replayGeneration ||
+          _messageReads[id] != revision) {
         return;
       }
       final remoteIds = remote.map((message) => message.id).toSet();
-      final completedRuns = remote
-          .where(
-            (message) => message.role == 'assistant' && message.runId != null,
-          )
-          .map((message) => message.runId)
-          .toSet();
       final local = _messages[id] ?? const [];
+      final localById = {for (final message in local) message.id: message};
+      final promoted = <String, MessageModel>{};
+      final replaced = <String>{};
+      final repliesByRun = <String, List<MessageModel>>{};
+      for (final message in remote) {
+        final runId = message.runId;
+        if (message.role != 'assistant' || runId == null) continue;
+        final provisionalId = 'stream-$runId';
+        if (_runReplyIds[(id, runId)] != provisionalId ||
+            remoteIds.contains(provisionalId) ||
+            !localById.containsKey(provisionalId)) {
+          continue;
+        }
+        repliesByRun.putIfAbsent(runId, () => []).add(message);
+      }
+      for (final MapEntry(key: runId, value: replies) in repliesByRun.entries) {
+        final provisional = localById['stream-$runId']!;
+        // Legacy completion events may omit a message ID. Transfer the live
+        // state only when the snapshot identifies a single matching reply.
+        final surfaceIds = provisional.a2uiSurfaces
+            .map((surface) => surface.surfaceId)
+            .toSet();
+        final reply =
+            replies.singleOrNull ??
+            replies
+                .where(
+                  (message) => message.a2uiSurfaces.any(
+                    (surface) => surfaceIds.contains(surface.surfaceId),
+                  ),
+                )
+                .singleOrNull;
+        if (reply == null) continue;
+        _runReplyIds[(id, runId)] = reply.id;
+        promoted[reply.id] = provisional;
+        replaced.add(provisional.id);
+      }
       final merged = [
-        ...remote,
+        for (final message in remote)
+          _withA2uiSurfaces(
+            message,
+            _mergeA2uiSurfaces(
+              id,
+              (localById[message.id] ?? promoted[message.id])?.a2uiSurfaces ??
+                  const [],
+              message.a2uiSurfaces,
+              messageId: message.id,
+              runId: message.runId,
+            ),
+          ),
         ...local.where(
           (message) =>
-              !remoteIds.contains(message.id) &&
-              (message.role != 'assistant' ||
-                  !completedRuns.contains(message.runId)),
+              !remoteIds.contains(message.id) && !replaced.contains(message.id),
         ),
       ];
       final sequenced = merged.where((message) => message.seq != null).toList()
@@ -438,6 +519,7 @@ class WorkspaceController extends ChangeNotifier {
       _notify();
     } catch (error) {
       if (_isCurrentWorkspace(generation) &&
+          replay == _replayGeneration &&
           _messageReads[id] == revision &&
           _activeConversationId == id) {
         _messages.putIfAbsent(id, () => const []);
@@ -474,6 +556,8 @@ class WorkspaceController extends ChangeNotifier {
       case WorkspaceTab.outcomes:
         unawaited(refreshOutcomes());
         unawaited(refreshRoutines());
+      case WorkspaceTab.providers:
+        unawaited(refreshEdgeRelayStatus());
       default:
         break;
     }
@@ -1282,23 +1366,21 @@ class WorkspaceController extends ChangeNotifier {
     _devicesGeneration++;
     _loaded = false;
     _refreshing = false;
-    _refreshAfterSync = false;
+    _waitingForJournalSnapshot = false;
     _creating = false;
     _loadingDevices = false;
     _error = null;
     _agents = const [];
     _providers = const [];
+    _edgeRelayStatus = const EdgeRelayStatus();
+    _edgeRelayError = null;
+    _loadingEdgeRelay = false;
     _conversations = const [];
     _activeAgentId = null;
     _activeConversationId = null;
-    _messages.clear();
-    _messageReads.clear();
-    _runs.clear();
+    _resetReplay();
     _sending.clear();
     _cancelling.clear();
-    _approvals.clear();
-    _approvalFields.clear();
-    _resolving.clear();
     _devices = const [];
     _tailscaleStatus = null;
     _pairingSession = null;
@@ -1318,6 +1400,19 @@ class WorkspaceController extends ChangeNotifier {
     _routines.clear();
     _taskEvents.clear();
     _workspaceWrites.clear();
+  }
+
+  void _resetReplay() {
+    _replayGeneration++;
+    _messages.clear();
+    _messageReads.clear();
+    _runs.clear();
+    _runReplyIds.clear();
+    _submittedA2uiSurfaces.clear();
+    _submittingA2uiSurfaces.clear();
+    _approvals.clear();
+    _approvalFields.clear();
+    _resolving.clear();
   }
 
   void toggleRightPanel() {
@@ -1478,6 +1573,194 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  Future<void> submitA2uiAction(
+    String surfaceId,
+    String componentId,
+    String actionName,
+    Map<String, Object?> payload, {
+    String? conversationId,
+    String? messageId,
+    String? runId,
+  }) async {
+    final id = conversationId ?? _activeConversationId;
+    if (id == null) {
+      throw const EntraApiException(
+        'Select a conversation to submit an action.',
+      );
+    }
+    if (messageId == null && runId == null) {
+      final run = _runs[id];
+      if (run != null && run.running && run.surfaces.containsKey(surfaceId)) {
+        runId = run.id;
+      } else {
+        final message = _messages[id]?.reversed
+            .where(
+              (message) => message.a2uiSurfaces.any(
+                (surface) => surface.surfaceId == surfaceId,
+              ),
+            )
+            .firstOrNull;
+        messageId = message?.id;
+        runId = message?.runId;
+      }
+    }
+    if (runId != null &&
+        messageId == 'stream-$runId' &&
+        _runReplyIds[(id, runId)] == messageId) {
+      // A provisional reply still addresses the streamed run on the server.
+      messageId = null;
+    }
+    if (messageId == null && runId == null) {
+      throw const EntraApiException('This surface is no longer available.');
+    }
+    final key = _a2uiKey(id, surfaceId, messageId: messageId, runId: runId);
+    final streamedKey = _linkedA2uiKey(id, surfaceId, messageId, runId);
+    if (_submittedA2uiSurfaces.contains(key) ||
+        _submittedA2uiSurfaces.contains(streamedKey)) {
+      return;
+    }
+    if (_submittingA2uiSurfaces.contains(streamedKey) ||
+        !_submittingA2uiSurfaces.add(key)) {
+      throw const EntraApiException('This action is already being submitted.');
+    }
+    final replay = _replayGeneration;
+    try {
+      final result = await client.submitA2uiAction(
+        id,
+        surfaceId: surfaceId,
+        componentId: componentId,
+        actionName: actionName,
+        payload: payload,
+        instanceId: runId,
+        messageId: messageId,
+      );
+      if (_disposed || replay != _replayGeneration) return;
+      if (!result.accepted) {
+        throw const EntraApiException('The server did not accept this action.');
+      }
+      _submittedA2uiSurfaces.add(key);
+      final run = _runs[id];
+      run?.surfaces.updateAll(
+        (_, surface) => _withA2uiSubmission(id, surface, runId: run.id),
+      );
+      final messages = _messages[id];
+      if (messages != null) {
+        _messages[id] = [
+          for (final message in messages)
+            _withA2uiSurfaces(message, [
+              for (final surface in message.a2uiSurfaces)
+                _withA2uiSubmission(
+                  id,
+                  surface,
+                  messageId: message.id,
+                  runId: message.runId,
+                ),
+            ]),
+        ];
+      }
+      _notify();
+    } finally {
+      if (!_disposed && replay == _replayGeneration) {
+        _submittingA2uiSurfaces.remove(key);
+      }
+    }
+  }
+
+  _A2uiKey _a2uiKey(
+    String id,
+    String surfaceId, {
+    String? messageId,
+    String? runId,
+  }) => (
+    conversationId: id,
+    surfaceId: surfaceId,
+    messageId: messageId,
+    runId: messageId == null ? runId : null,
+  );
+
+  _A2uiKey? _linkedA2uiKey(
+    String id,
+    String surfaceId,
+    String? messageId,
+    String? runId,
+  ) {
+    if (runId == null) return null;
+    final reply = _runReplyIds[(id, runId)];
+    if (reply == null) return null;
+    if (messageId == null) return _a2uiKey(id, surfaceId, messageId: reply);
+    if (reply == messageId) return _a2uiKey(id, surfaceId, runId: runId);
+    return null;
+  }
+
+  A2uiSurface _withA2uiSubmission(
+    String id,
+    A2uiSurface surface, {
+    String? messageId,
+    String? runId,
+  }) {
+    final key = _a2uiKey(
+      id,
+      surface.surfaceId,
+      messageId: messageId,
+      runId: runId,
+    );
+    if (surface.submitted) {
+      _submittedA2uiSurfaces.add(key);
+      return surface;
+    }
+    if (!_submittedA2uiSurfaces.contains(key) &&
+        !_submittedA2uiSurfaces.contains(
+          _linkedA2uiKey(id, surface.surfaceId, messageId, runId),
+        )) {
+      return surface;
+    }
+    return A2uiSurface(
+      surfaceId: surface.surfaceId,
+      version: surface.version,
+      rootId: surface.rootId,
+      title: surface.title,
+      components: surface.components,
+      submitted: true,
+    );
+  }
+
+  List<A2uiSurface> _mergeA2uiSurfaces(
+    String id,
+    Iterable<A2uiSurface> previous,
+    Iterable<A2uiSurface> incoming, {
+    required String messageId,
+    String? runId,
+  }) {
+    final byId = {
+      for (final surface in previous) surface.surfaceId: surface,
+      for (final surface in incoming) surface.surfaceId: surface,
+    };
+    return [
+      for (final surface in byId.values)
+        _withA2uiSubmission(id, surface, messageId: messageId, runId: runId),
+    ];
+  }
+
+  static MessageModel _withA2uiSurfaces(
+    MessageModel message,
+    List<A2uiSurface> surfaces,
+  ) {
+    if (listEquals(surfaces, message.a2uiSurfaces)) return message;
+    return MessageModel(
+      id: message.id,
+      conversationId: message.conversationId,
+      runId: message.runId,
+      seq: message.seq,
+      role: message.role,
+      content: message.content,
+      traceMetrics: message.traceMetrics,
+      traceSteps: message.traceSteps,
+      artifacts: message.artifacts,
+      a2uiSurfaces: surfaces,
+      createdAt: message.createdAt,
+    );
+  }
+
   Future<void> cancelRun() async {
     final id = _activeConversationId;
     if (id == null || !isStreaming || !_cancelling.add(id)) return;
@@ -1501,7 +1784,7 @@ class WorkspaceController extends ChangeNotifier {
     Map<String, String>? parameters,
   }) async {
     if (!_approvals.containsKey(id) || !_resolving.add(id)) return;
-    final generation = _workspaceGeneration;
+    final replay = _replayGeneration;
     _notify();
     try {
       await client.resolveApproval(
@@ -1509,11 +1792,11 @@ class WorkspaceController extends ChangeNotifier {
         approved: approved,
         parameters: parameters,
       );
-      if (_isCurrentWorkspace(generation)) _removeApproval(id);
+      if (!_disposed && replay == _replayGeneration) _removeApproval(id);
     } catch (error) {
-      if (_isCurrentWorkspace(generation)) _error = error.toString();
+      if (!_disposed && replay == _replayGeneration) _error = error.toString();
     } finally {
-      if (_isCurrentWorkspace(generation)) {
+      if (!_disposed && replay == _replayGeneration) {
         _resolving.remove(id);
         _notify();
       }
@@ -1607,12 +1890,33 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     if (conversationId == null) return;
+    final A2uiSurface? surface;
+    if (event.type == 'a2ui_surface') {
+      final raw = payload['surface'];
+      if (raw is! Map) return;
+      surface = A2uiSurface.fromJson(Map<String, dynamic>.from(raw));
+      if (surface.surfaceId.isEmpty) return;
+      if (payload['messageId'] case final String messageId) {
+        _applyMessageSurface(conversationId, messageId, surface);
+        return;
+      }
+    } else {
+      surface = null;
+    }
     final runId =
         event.runId ?? payload['runId'] as String? ?? _runs[conversationId]?.id;
     if (runId == null) return;
+    if (surface != null) {
+      final replyId = _runReplyIds[(conversationId, runId)];
+      if (replyId != null) {
+        _applyMessageSurface(conversationId, replyId, surface);
+        return;
+      }
+    }
     const supported = {
       'run_started',
       'message_delta',
+      'a2ui_surface',
       'trace_metrics',
       'trace_step',
       'tool_call',
@@ -1634,6 +1938,14 @@ class WorkspaceController extends ChangeNotifier {
       case 'message_delta':
         final delta = payload['delta'] ?? payload['content'] ?? payload['text'];
         if (delta is String) current.content.write(delta);
+      case 'a2ui_surface':
+        if (surface != null) {
+          current.surfaces[surface.surfaceId] = _withA2uiSubmission(
+            conversationId,
+            surface,
+            runId: runId,
+          );
+        }
       case 'trace_metrics':
         final metrics =
             payload['metrics'] ?? payload['traceMetrics'] ?? payload;
@@ -1691,6 +2003,32 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  void _applyMessageSurface(String id, String messageId, A2uiSurface surface) {
+    if (surface.submitted) {
+      _submittedA2uiSurfaces.add(
+        _a2uiKey(id, surface.surfaceId, messageId: messageId),
+      );
+    }
+    final messages = _messages[id];
+    if (messages == null) return;
+    _messages[id] = [
+      for (final message in messages)
+        if (message.id == messageId)
+          _withA2uiSurfaces(
+            message,
+            _mergeA2uiSurfaces(
+              id,
+              message.a2uiSurfaces,
+              [surface],
+              messageId: messageId,
+              runId: message.runId,
+            ),
+          )
+        else
+          message,
+    ];
+  }
+
   void _finishRun(String id, _Run run, TaskEventModel event) {
     run.status = switch (event.type) {
       'run_failed' => 'Failed',
@@ -1705,7 +2043,7 @@ class WorkspaceController extends ChangeNotifier {
       _removeApproval(approval);
     }
     final rawMessage = event.payload['message'];
-    final message = MessageModel.fromJson({
+    final finished = MessageModel.fromJson({
       'id': 'stream-${run.id}',
       'conversationId': id,
       'runId': run.id,
@@ -1717,16 +2055,37 @@ class WorkspaceController extends ChangeNotifier {
       'createdAt': event.createdAt,
       if (rawMessage is Map) ...Map<String, dynamic>.from(rawMessage),
     });
+    _runReplyIds[(id, run.id)] = finished.id;
+    final message = _withA2uiSurfaces(
+      finished,
+      _mergeA2uiSurfaces(
+        id,
+        run.surfaces.values,
+        finished.a2uiSurfaces,
+        messageId: finished.id,
+        runId: run.id,
+      ),
+    );
     final existing = _messages[id] ?? const [];
-    if ((message.content.isNotEmpty ||
-            message.traceSteps.isNotEmpty ||
-            message.traceMetrics != null ||
-            message.artifacts.isNotEmpty) &&
-        !existing.any(
-          (item) =>
-              item.id == message.id ||
-              (item.role == 'assistant' && item.runId == run.id),
-        )) {
+    final index = existing.indexWhere((item) => item.id == message.id);
+    if (index >= 0) {
+      final saved = existing[index];
+      _messages[id] = List.of(existing)
+        ..[index] = _withA2uiSurfaces(
+          saved,
+          _mergeA2uiSurfaces(
+            id,
+            message.a2uiSurfaces,
+            saved.a2uiSurfaces,
+            messageId: saved.id,
+            runId: run.id,
+          ),
+        );
+    } else if (message.content.isNotEmpty ||
+        message.traceSteps.isNotEmpty ||
+        message.traceMetrics != null ||
+        message.artifacts.isNotEmpty ||
+        message.a2uiSurfaces.isNotEmpty) {
       _messages[id] = [...existing, message];
     }
     if (_loaded && id == _activeConversationId) {
@@ -1784,7 +2143,15 @@ class _Run {
   final String id;
   final content = StringBuffer();
   final steps = <String, TraceStep>{};
+  final surfaces = <String, A2uiSurface>{};
   TraceMetrics? metrics;
   String status = 'Running';
   bool get running => status == 'Running';
 }
+
+typedef _A2uiKey = ({
+  String conversationId,
+  String surfaceId,
+  String? messageId,
+  String? runId,
+});

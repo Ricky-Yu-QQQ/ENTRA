@@ -8,19 +8,23 @@ import {
   type MemoryLocation,
 } from "@entra/cognition";
 import {
-  AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema, OutcomeSchema, RoutineSchema, SkillSchema,
+  A2uiActionSchema, AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema, OutcomeSchema, RoutineSchema, SkillSchema,
   TaskSchema, type TaskEvent,
 } from "@entra/contracts";
 import {
-  AgentService, containsPath, ConversationService, EventJournal, ExecutionCoordinator, InvalidPairingCodeError,
+  type AgentService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, localUserId, maxPairingTtlSeconds, PairingService, RunArtifacts, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
+import { DockerSandboxExecutor } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import cors from "@fastify/cors";
 import serveStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
+import { A2uiActionJournal } from "./a2ui-actions.js";
+import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
+import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 
 export interface EntraServerOptions {
@@ -38,6 +42,9 @@ export interface EntraServerOptions {
   dreamOnRunFinished?: boolean;
   dreamIntervalMs?: number;
   routinePollIntervalMs?: number;
+  acpProviders?: readonly ExternalAcpProvider[];
+  edgeRelay?: EdgeRelayAdapterOptions;
+  edgeRelayTaskMap?: EdgeRelayTaskMap;
 }
 
 declare module "fastify" {
@@ -164,6 +171,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const files = new LocalFileStore(resolve(options.dataDir ?? process.env.ENTRA_DATA_DIR ?? ".entra-data"));
   const artifacts = new RunArtifacts(files);
   const tailscale = options.tailscale ?? new TailscaleService();
+  const edgeRelay = new EdgeRelayAdapter(options.edgeRelay);
   const getPort = () => {
     const address = app.server.address();
     return address && typeof address === "object" ? address.port : options.port || 3192;
@@ -178,7 +186,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const deviceSockets = new Map<string, Set<websocket.WebSocket>>();
   let database: EntraDatabase | undefined;
   let execution: ExecutionCoordinator | undefined;
-  let journal: EventJournal;
+  let journal: A2uiActionJournal;
   let agents: AgentService;
   let conversations: ConversationService;
   let tasks: TaskEngine;
@@ -252,10 +260,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       pairing = new PairingService(database, files.dataDir);
       auth = new LocalAuth(token, allowedHosts, (deviceToken) => pairing.verifyDeviceToken(deviceToken)?.id);
       database.reconcileInterruptedRuns("Daemon restarted while run was active", undefined, { reconcileTasks: false });
-      journal = new EventJournal(database);
-      agents = new AgentService(database, files, {
-        simulatedProviders: options.simulatedProviders, trustedWorkspaces: options.trustedWorkspaces,
-      });
+      journal = new A2uiActionJournal(database, files);
+      const acpProviders = options.acpProviders ?? readExternalAcpProviders();
+      agents = createAgentService(database, files, { ...options, acpProviders });
       memories = new MemoryService(database, files);
       const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
       const provider = options.dreamProvider ?? (baseURL ? new OpenAICompatibleDreamProvider({
@@ -282,6 +289,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         onUpdated: (routine) => publishResource("routine_updated", { routine }),
         onDispatchError: (error) => app.log.error({ err: error }, "Could not start a committed routine task"),
       });
+      const dockerCommands = new Set(["docker", ...acpProviders.flatMap(({ docker }) =>
+        docker?.dockerCommand ? [docker.dockerCommand] : [])]);
+      await Promise.all([...dockerCommands].map((dockerCommand) =>
+        new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
+          app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
       await Promise.all([agents.initialize(), refreshTailscale()]);
       tasks.drainQueued();
       tasks.startLeaseRecovery();
@@ -298,6 +310,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (Number.isSafeInteger(routinePollIntervalMs) && routinePollIntervalMs > 0 && routinePollIntervalMs <= 2_147_483_647) {
         routines.start(routinePollIntervalMs);
       }
+      if (edgeRelay.getStatus().enabled) {
+        edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
+      }
     } catch (error) {
       tasks?.stop();
       skills?.stop();
@@ -311,6 +326,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   });
   app.addHook("onClose", async () => {
+    await edgeRelay.stop();
     clearInterval(dreamTimer);
     try {
       await routines?.stop();
@@ -433,6 +449,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { device };
     });
     routes.get("/api/network/tailscale", refreshTailscale);
+    routes.get("/api/network/edge-relay", () => edgeRelay.getStatus());
     routes.post("/api/network/tailscale/serve", async (request, reply) => {
       requireAdmin(request);
       const result = await tailscale.enableTcpServe(getPort());
@@ -592,10 +609,20 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return reply.code(201).send({ conversation: conversations.createConversation(agentId, title) });
     });
     routes.get<{ Params: { id: string } }>("/api/conversations/:id/messages", ({ params }) =>
-      ({ messages: conversations.listMessages(params.id) }));
+      ({ messages: conversations.listMessages(params.id), ...journal.snapshot() }));
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", (request, reply) => {
       const { content } = parseBody(promptBody, request.body);
       return reply.code(202).send(conversations.startPromptRun(request.params.id, content));
+    });
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/a2ui-action", (request, reply) => {
+      const action = parseBody(A2uiActionSchema, request.body);
+      const conversationId = request.params.id;
+      const result = journal.submit(conversationId, action, (content) =>
+        conversations.dispatchA2uiAction(conversationId, content, (conversation) => tasks.createTask({
+          agentId: conversation.agentId, conversationId, title: conversation.title, description: content, autoStart: true,
+        }, { deferStart: true })));
+      return reply.code(202).send({ accepted: true, ...(result.runId
+        ? { runId: result.runId } : { taskId: result.taskId, queued: result.queued }) });
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/cancel", async ({ params }) =>
       ({ cancelled: await conversations.cancelRun(params.id) }));
@@ -609,13 +636,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post<{ Params: { id: string } }>("/api/approvals/:id/resolve", async (request) =>
       ({ approval: await conversations.resolveApproval(request.params.id, parseBody(resolveApprovalBody, request.body)) }));
 
-    routes.get<{ Querystring: { lastSeq?: number; token?: string } }>("/ws", {
+    routes.get<{ Querystring: { lastSeq?: number; token?: string; journalGeneration?: string; lastEventId?: string } }>("/ws", {
       websocket: true,
       schema: {
         querystring: {
           type: "object",
           properties: {
             lastSeq: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+            journalGeneration: { type: "string", maxLength: 128 },
+            lastEventId: { type: "string", maxLength: 128 },
             token: { type: "string", maxLength: 4096 },
           },
         },
@@ -632,6 +661,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       let cursor = request.query.lastSeq ?? 0;
       let streaming = false;
+      let initial = true;
       const send = (frame: object) => new Promise<void>((resolve, reject) => {
         socket.send(JSON.stringify(frame), (error?: Error) => error ? reject(error) : resolve());
       });
@@ -639,17 +669,27 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (streaming || socket.readyState !== socket.OPEN) return;
         streaming = true;
         try {
-          const maxSeq = journal.maxSeq();
-          if (cursor > maxSeq) {
-            cursor = 0;
-            await send({ type: "sync_required", reason: "cursor_ahead", lastSeq: cursor, maxSeq });
+          if (initial) {
+            const { journalGeneration, maxSeq } = journal.snapshot();
+            const { journalGeneration: previous, lastEventId } = request.query;
+            const reason = previous && previous !== journalGeneration ? "journal_changed"
+              : cursor > maxSeq ? "cursor_ahead"
+              : cursor && lastEventId && journal.eventIdAt(cursor) !== lastEventId ? "cursor_mismatch" : undefined;
+            if (reason) {
+              cursor = 0;
+              await send({ type: "sync_required", reason, lastSeq: cursor, maxSeq, journalGeneration });
+            }
+            await send({ type: "journal", lastSeq: cursor, maxSeq, journalGeneration });
+            initial = false;
           }
           while (socket.readyState === socket.OPEN) {
             const events = journal.listEventsSince(cursor, { limit: 100 });
-            if (!events.length) break;
+            const last = events.at(-1);
+            if (!last) break;
+            journal.checkpoint(last.seq, last.id);
             for (const event of events) {
               if (socket.readyState !== socket.OPEN) return;
-              await send({ event });
+              await send({ event, journalGeneration: journal.generation });
               cursor = event.seq;
             }
             await yieldTurn();

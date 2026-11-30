@@ -1,0 +1,11 @@
+name = "entra-edge-relay"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+
+[[durable_objects.bindings]]
+name = "RELAY_STORE"
+class_name = "EdgeRelayDurableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EdgeRelayDurableObject"]

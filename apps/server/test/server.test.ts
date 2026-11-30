@@ -1,14 +1,17 @@
 import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { DreamAgent, type DreamChange, type DreamModelContext } from "@entra/cognition";
 import {
-  AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MessageSchema, PairingPayloadSchema,
+  A2uiSurfaceSchema, AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema,
+  MessageSchema, PairingPayloadSchema,
   OutcomeSchema, ProviderProfileSchema, RoutineSchema, SkillSchema, TaskEventSchema, TaskRunSchema, TaskSchema,
   TraceMetricsSchema, TraceStepSchema, type Task, type TaskEvent,
 } from "@entra/contracts";
-import { TailscaleService } from "@entra/core";
-import { SimulatedProviderDriver } from "@entra/providers";
+import { ConversationService, TailscaleService } from "@entra/core";
+import { AcpDriver, DockerSandboxExecutor, SimulatedProviderDriver } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -88,11 +91,14 @@ async function startTransport(app: FastifyInstance) {
   };
 }
 
-async function connect(app: FastifyInstance, lastSeq: number, base?: string) {
-  const path = `/ws?lastSeq=${lastSeq}&token=${encodeURIComponent(app.authToken)}`;
+async function connect(app: FastifyInstance, lastSeq: number, base?: string, journalGeneration?: string) {
+  const params = new URLSearchParams({ lastSeq: String(lastSeq), token: app.authToken });
+  if (journalGeneration) params.set("journalGeneration", journalGeneration);
+  const path = `/ws?${params}`;
   const events: TaskEvent[] = [];
   const notices: unknown[] = [];
   const errors: unknown[] = [];
+  const metadata: { journalGeneration: string; maxSeq: number; lastSeq: number }[] = [];
   const attach = (socket: WebSocket) => {
     const disconnected = new Promise<void>((resolve) => socket.addEventListener("close", () => resolve(), { once: true }));
     const close = async () => {
@@ -103,7 +109,11 @@ async function connect(app: FastifyInstance, lastSeq: number, base?: string) {
       try {
         const json = JSON.parse(String(frame.data));
         if (json.type === "sync_required") notices.push(json);
-        else events.push(TaskEventSchema.parse(json.event));
+        else if (json.type === "journal") metadata.push(json);
+        else {
+          expect(json.journalGeneration).toBe(metadata[0]?.journalGeneration);
+          events.push(TaskEventSchema.parse(json.event));
+        }
       } catch (error) {
         errors.push(error);
       }
@@ -131,7 +141,7 @@ async function connect(app: FastifyInstance, lastSeq: number, base?: string) {
     expect(event).toBeDefined();
     return event!;
   }, { interval: 5, timeout: 3000 });
-  return { events, notices, wait, close: close! };
+  return { events, notices, metadata, wait, close: close! };
 }
 
 async function cognitionHttp(app: FastifyInstance) {
@@ -670,6 +680,439 @@ describe("M4 API", () => {
   });
 });
 
+describe("M5 API", () => {
+  it("registers an external ACP profile and runs a scoped session using its explicit Docker backend", async () => {
+    const directory = await mkdtemp(join(import.meta.dirname, ".entra-acp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const docker = join(directory, "docker.cjs");
+    await writeFile(docker, "#!" + process.execPath + "\n" + String.raw`
+const assert = require("node:assert/strict");
+const { createInterface } = require("node:readline");
+const args = process.argv.slice(2);
+if (["info", "rm", "ps"].includes(args[0])) process.exit(0);
+assert.equal(args[0], "run");
+assert.ok(args.includes("--read-only") && args.includes("--network=none") && args.includes("-i"));
+assert.deepEqual(args.slice(args.indexOf("--") + 1), ["external-acp:test", "external-agent", "start", "/entra-home"]);
+assert.ok(args.includes("HOME=/entra-home"));
+assert.ok(args.includes("EXPLICIT=provider"));
+assert.ok(!args.some((arg) => arg.includes("M5_HOST_SECRET")));
+const workspace = args.find((arg) => arg.endsWith("dst=/workspace"));
+const home = args.find((arg) => arg.endsWith("dst=/entra-home")).split(",")[1].slice(4);
+let authenticated = false;
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { jsonrpc, id, method, params } = JSON.parse(line);
+  assert.equal(jsonrpc, "2.0");
+  const reply = (result) => send({ id, result });
+  switch (method) {
+    case "initialize":
+      assert.equal(params.protocolVersion, 1);
+      reply({ protocolVersion: 1, agentCapabilities: { loadSession: true },
+        authMethods: [{ id: "external-auth" }] });
+      break;
+    case "authenticate":
+      assert.equal(params.methodId, "external-auth");
+      authenticated = true;
+      reply({});
+      break;
+    case "session/new":
+      assert.ok(authenticated && workspace.includes("/worktrees/"));
+      assert.equal(params.cwd, "/workspace");
+      assert.deepEqual(params.mcpServers, []);
+      assert.equal(params._meta, undefined);
+      reply({ sessionId: "external-session" });
+      break;
+    case "session/prompt":
+      assert.equal(params.sessionId, "external-session");
+      assert.match(params.prompt[0].text, /Follow authoritative project rules/);
+      assert.match(params.prompt.at(-1).text, /Review the workspace/);
+      const update = (value) => send({ method: "session/update", params: { sessionId: "external-session", update: value } });
+      const a2ui = (envelope) => update({ sessionUpdate: "_a2ui", message: { version: "v0.9.1", ...envelope } });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: home } });
+      a2ui({ createSurface: { surfaceId: "review", catalogId: "https://a2ui.org/catalog" } });
+      a2ui({ updateComponents: { surfaceId: "review", components: [
+        { id: "root", component: "Column", children: ["title", "confirm"] },
+        { id: "title", component: "Text", text: { path: "/title" } },
+        { id: "confirm", component: "Button", text: "Confirm",
+          action: { event: { name: "confirm", context: { record: { path: "/record" } } } } },
+        { id: "unsupported", component: "Video", url: "https://example.test/video" },
+      ] } });
+      a2ui({ updateDataModel: { surfaceId: "review", value: { title: "Review ready", record: 42 } } });
+      a2ui({ createSurface: { surfaceId: "temporary" } });
+      a2ui({ updateComponents: { surfaceId: "temporary", components: [{ id: "root", component: "Text", text: "Temporary" }] } });
+      a2ui({ deleteSurface: { surfaceId: "temporary" } });
+      reply({ stopReason: "end_turn" });
+      break;
+    default:
+      throw Error(method);
+  }
+});
+`, { mode: 0o700 });
+    vi.stubEnv("M5_HOST_SECRET", "host-secret");
+    expect(typeof AcpDriver).toBe("function");
+    expect(await new DockerSandboxExecutor({ dockerCommand: docker }).isAvailable()).toBe(true);
+    const dataDir = join(directory, "data");
+    const app = createApp({
+      dataDir, simulatedProviders: false, worktrees: false, tailscale: unavailableTailscale(), routinePollIntervalMs: 0,
+      acpProviders: [{
+        id: "external", name: "External Agent", command: "external-agent",
+        buildArgs: (home) => ["start", home], authMethodId: "external-auth",
+        isolationMode: "l3-docker", docker: { image: "external-acp:test", dockerCommand: docker },
+        providerEnv: { EXPLICIT: "provider" },
+      }],
+    });
+    const http = await cognitionHttp(app);
+    const { providers } = await http(200, { url: "/api/providers" });
+    expect(providers).toContainEqual(expect.objectContaining({
+      id: "external", name: "External Agent", kind: "acp-generic", isolationMode: "l3-docker", status: "ready",
+    }));
+    const { agent } = await http(201, {
+      method: "POST", url: "/api/agents", payload: { name: "External QA", providerId: "external" },
+    });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "External ACP" },
+    });
+    const stream = await connect(app, 0);
+    const { runId } = await http(202, {
+      method: "POST", url: `/api/conversations/${conversation.id}/prompt`, payload: { content: "Review the workspace" },
+    });
+    const finished = await stream.wait(runId, "run_finished");
+    const message = MessageSchema.parse(finished.payload.message);
+    expect(message.content).toMatch(/\/homes\/external\/[a-f0-9]{64}$/u);
+    expect(message.content).not.toBe(providers.find(({ id }: { id: string }) => id === "external").isolatedHomeDir);
+    expect(message.a2uiSurfaces).toEqual([expect.objectContaining({
+      surfaceId: "review", instanceKey: expect.any(String),
+      components: [
+        { id: "root", type: "Card", props: {}, children: ["title", "confirm"] },
+        { id: "title", type: "Text", props: { text: "Review ready" } },
+        { id: "confirm", type: "Button", props: { label: "Confirm", text: "Confirm", actionName: "confirm", payload: { record: 42 } } },
+      ],
+    })]);
+    expect(stream.events).toContainEqual(expect.objectContaining({ runId, type: "a2ui_surface",
+      payload: expect.objectContaining({ surfaceId: "temporary", deleted: true }) }));
+
+    const { run } = await http(200, { url: `/api/runs/${runId}/trace` });
+    expect(run).toMatchObject({ providerId: "external", status: "COMPLETED" });
+  });
+
+  it("retains removed external ACP profiles for history without launching their stored commands", async () => {
+    const directory = await mkdtemp(join(import.meta.dirname, ".entra-acp-removed-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const command = join(directory, "acp.cjs");
+    const starts = join(directory, "starts");
+    await writeFile(command, "#!" + process.execPath + "\n" + String.raw`
+require("node:fs").appendFileSync(require("node:path").join(__dirname, "starts"), "started\n");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id } = JSON.parse(line);
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }) + "\n");
+});
+`, { mode: 0o700 });
+    const options = { dataDir: join(directory, "data"), simulatedProviders: false,
+      tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
+    vi.stubEnv("ENTRA_ACP_PROVIDERS", JSON.stringify([{ id: "removed", command }]));
+    const first = createApp(options);
+    const http = await cognitionHttp(first);
+    const { agent } = await http(201, { method: "POST", url: "/api/agents", payload: { name: "Retained", providerId: "removed" } });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Retained conversation" },
+    });
+    await first.close();
+    expect(await readFile(starts, "utf8")).toBe("started\n");
+
+    vi.stubEnv("ENTRA_ACP_PROVIDERS", "[]");
+    const reopened = await cognitionHttp(createApp(options));
+    expect((await reopened(200, { url: "/api/providers" })).providers).toContainEqual(expect.objectContaining({
+      id: "removed", status: "unavailable", command,
+    }));
+    await reopened(503, { method: "POST", url: `/api/conversations/${conversation.id}/prompt`, payload: { content: "Run" } });
+    expect(await readFile(starts, "utf8")).toBe("started\n");
+  });
+
+  it("persists a completed surface submission, broadcasts it and starts exactly one follow-up run", async () => {
+    const app = await setup();
+    const http = await cognitionHttp(app);
+    const stream = await connect(app, 0);
+    const { agents } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agents[0].id, title: "Workspace review" },
+    });
+    const base = `/api/conversations/${conversation.id}`;
+    const { runId } = await http(202, { method: "POST", url: `${base}/prompt`, payload: { content: "Show A2UI" } });
+    const message = MessageSchema.parse((await stream.wait(runId, "run_finished")).payload.message);
+    const [surface] = message.a2uiSurfaces;
+    expect(surface.submitted).toBe(false);
+    const action = { surfaceId: surface.surfaceId, componentId: "submit", actionName: "submit_review", payload: { notes: "Looks good" } };
+    const submit = { method: "POST", url: `${base}/a2ui-action`, payload: action } as const;
+    expect((await app.inject(submit)).statusCode).toBe(401);
+    await http(400, { ...submit, payload: { surfaceId: surface.surfaceId } });
+    await http(404, { ...submit, url: "/api/conversations/missing/a2ui-action" });
+    await http(404, { ...submit, payload: { ...action, targetMessageId: "wrong-message" } });
+    await http(400, { ...submit, payload: { ...action, componentId: "review-chart" } });
+    await http(400, { ...submit, payload: { ...action, actionName: "undeclared" } });
+    await http(400, { ...submit, payload: { ...action, payload: { links: [{ nested: { redirectUrl: "file:///tmp" } }] } } });
+    vi.spyOn(ConversationService.prototype, "dispatchA2uiAction").mockImplementationOnce(() => {
+      throw new Error("Dispatch unavailable");
+    });
+    await http(503, submit);
+    expect((await http(200, { url: `${base}/messages` })).messages).toContainEqual(message);
+
+    const headers = { Authorization: `Bearer ${app.authToken}` };
+    const responses = await Promise.all([app.inject({ ...submit, headers }), app.inject({ ...submit, headers })]);
+    responses.sort((left, right) => left.statusCode - right.statusCode);
+    const [accepted, duplicate] = responses;
+    expect(accepted.statusCode).toBe(202);
+    const result = accepted.json();
+    expect(result).toEqual({ accepted: true, runId: expect.any(String) });
+    expect(result.runId).not.toBe(runId);
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json().message).toBe("A2UI surface already submitted");
+    await stream.wait(result.runId, "run_finished");
+
+    const { messages } = await http(200, { url: `${base}/messages` });
+    expect(messages.find(({ id }: { id: string }) => id === message.id)).toEqual({
+      ...message, a2uiSurfaces: [{ ...surface, submitted: true }],
+    });
+    const confirmation = stream.events.find(({ type, payload }) =>
+      type === "a2ui_surface" && payload.messageId === message.id);
+    expect(confirmation).toMatchObject({
+      runId, conversationId: conversation.id, payload: { action, surface: { ...surface, submitted: true } },
+    });
+    expect(messages).toContainEqual(expect.objectContaining({
+      runId: result.runId, role: "user", content: expect.stringContaining('"context":{"notes":"Looks good"}'),
+    }));
+  });
+
+  it("rejects unknown surfaces and delivers a queued live submission after its originating run finishes", async () => {
+    const app = await setup();
+    const http = await cognitionHttp(app);
+    const stream = await connect(app, 0);
+    const { agents } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agents[0].id, title: "Live review" },
+    });
+    const base = `/api/conversations/${conversation.id}`;
+    const standalone = { surfaceId: "standalone", componentId: "confirm", actionName: "confirm", payload: {} };
+    const submit = (payload: typeof standalone, status = 202) =>
+      http(status, { method: "POST", url: `${base}/a2ui-action`, payload });
+    await submit(standalone, 404);
+
+    const { runId } = await http(202, { method: "POST", url: `${base}/prompt`, payload: { content: "Show A2UI" } });
+    const live = await stream.wait(runId, "a2ui_surface");
+    const surface = A2uiSurfaceSchema.parse(live.payload.surface);
+    const action = { ...standalone, surfaceId: surface.surfaceId, componentId: "submit", actionName: "submit_review" };
+    await submit(standalone, 404);
+    const queued = await submit({ ...action, payload: { instanceKey: surface.instanceKey } });
+    expect(queued).toEqual({ accepted: true, queued: true, taskId: expect.any(String) });
+    expect((await submit(action, 409)).message).toBe("A2UI surface already submitted");
+    const finished = await stream.wait(runId, "run_finished");
+    const message = MessageSchema.parse(finished.payload.message);
+    expect(message.a2uiSurfaces).toEqual([{ ...surface, submitted: true }]);
+    expect((await http(200, { url: `${base}/messages` })).messages).toContainEqual(message);
+    await vi.waitFor(() => {
+      expect(stream.events).toContainEqual(expect.objectContaining({
+        type: "run_finished", taskId: queued.taskId,
+        payload: expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) }),
+      }));
+    });
+    const delivered = stream.events.find((event) => event.type === "run_started" && event.taskId === queued.taskId)!;
+    expect(delivered.seq).toBeGreaterThan(finished.seq);
+    expect((await http(200, { url: `${base}/messages` })).messages).toContainEqual(expect.objectContaining({
+      runId: delivered.runId, role: "user", content: expect.stringContaining('"name":"submit_review"'),
+    }));
+  });
+
+  it("binds reused surface IDs to distinct messages and rejects unreachable components", async () => {
+    const directory = await mkdtemp(join(import.meta.dirname, ".entra-a2ui-instances-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const app = createApp({ dataDir: directory, simulatedProviders: true, tailscale: unavailableTailscale() });
+    const http = await cognitionHttp(app);
+    const stream = await connect(app, 0);
+    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Reused surface" },
+    });
+    const db = new EntraDatabase(join(directory, "entra.sqlite"));
+    try {
+      for (const [id, instanceKey] of [["old-message", "old-key"], ["new-message", "new-key"]]) {
+        db.upsertMessage(MessageSchema.parse({
+          id, conversationId: conversation.id, role: "assistant", content: "", createdAt: new Date().toISOString(),
+          a2uiSurfaces: [{
+            surfaceId: "shared", instanceKey, rootId: "root", components: [
+              { id: "root", type: "Card", props: {}, children: ["confirm"] },
+              { id: "confirm", type: "Button", props: { actionName: "confirm" } },
+              { id: "hidden", type: "Button", props: { actionName: "confirm" } },
+            ],
+          }],
+        }));
+      }
+    } finally {
+      db.close();
+    }
+    const url = `/api/conversations/${conversation.id}/a2ui-action`;
+    const action = { surfaceId: "shared", componentId: "confirm", actionName: "confirm", payload: {} };
+    await http(400, { method: "POST", url, payload: { ...action, componentId: "hidden" } });
+    await http(404, { method: "POST", url, payload: { ...action, targetMessageId: "old-message", instanceKey: "new-key" } });
+    const newest = await http(202, { method: "POST", url, payload: action });
+    await stream.wait(newest.runId, "run_finished");
+    await http(409, { method: "POST", url, payload: action });
+    const older = await http(202, { method: "POST", url, payload: { ...action, targetMessageId: "old-message" } });
+    await stream.wait(older.runId, "run_finished");
+    const { messages } = await http(200, { url: `/api/conversations/${conversation.id}/messages` });
+    expect(messages.filter((message: { id: string }) => ["old-message", "new-message"].includes(message.id))).toMatchObject([
+      { id: "old-message", a2uiSurfaces: [{ instanceKey: "old-key", submitted: true }] },
+      { id: "new-message", a2uiSurfaces: [{ instanceKey: "new-key", submitted: true }] },
+    ]);
+  });
+
+  it("keeps the authenticated edge-relay status dormant unless both settings are supplied", async () => {
+    vi.stubEnv("ENTRA_EDGE_RELAY_URL", "https://relay.example.test");
+    vi.stubEnv("ENTRA_EDGE_RELAY_SECRET", undefined);
+    const fetchRelay = vi.fn();
+    vi.stubGlobal("fetch", fetchRelay);
+    const app = await setup();
+    const http = await cognitionHttp(app);
+    const url = "/api/network/edge-relay";
+    expect((await app.inject(url)).statusCode).toBe(401);
+    expect(await http(200, { url })).toEqual({ enabled: false, relayUrl: null, lastSyncAt: null, status: "disabled" });
+    expect(fetchRelay).not.toHaveBeenCalled();
+  });
+
+  it("polls a configured local relay with auth, advances its cursor and stops when the server closes", async () => {
+    const calls: { path: string; authorization: string | null }[] = [];
+    const event = { id: "event-1", source: "push", payload: { wake: true }, receivedAt: new Date().toISOString() };
+    const respond = (path: string, authorization: string | null) => {
+      calls.push({ path, authorization });
+      if (authorization !== "Bearer local-relay-secret") return Response.json({}, { status: 401 });
+      if (calls.length === 1) return Response.json({}, { status: 503 });
+      return Response.json({ events: calls.length === 2 ? [event] : [], nextCursor: "cursor-1" });
+    };
+    const mock = createServer((request, response) => {
+      const result = respond(request.url!, request.headers.authorization ?? null);
+      response.writeHead(result.status, { "Content-Type": "application/json" });
+      void result.text().then((body) => response.end(body));
+    });
+    const bound = await new Promise<boolean>((resolve, reject) => {
+      mock.once("error", (error: NodeJS.ErrnoException) =>
+        error.code === "EPERM" || error.code === "EACCES" ? resolve(false) : reject(error));
+      mock.listen(0, "127.0.0.1", () => resolve(true));
+    });
+    const address = mock.address();
+    const relayUrl = `http://127.0.0.1:${address && typeof address === "object" ? address.port : 4321}`;
+    if (bound) {
+      cleanups.push(() => new Promise<void>((resolve, reject) => mock.close((error) => error ? reject(error) : resolve())));
+    } else {
+      // Managed workspaces may deny loopback binds. Exercise the same HTTP handler through fetch.
+      vi.stubGlobal("fetch", async (input: URL, options: RequestInit) =>
+        respond(input.pathname + input.search, new Headers(options.headers).get("Authorization")));
+    }
+    vi.stubEnv("ENTRA_EDGE_RELAY_URL", relayUrl);
+    vi.stubEnv("ENTRA_EDGE_RELAY_SECRET", "local-relay-secret");
+    const onEvents = vi.fn();
+    const app = await setup(false, { edgeRelay: { pollIntervalMs: 20, onEvents } });
+    const http = await cognitionHttp(app);
+    const url = "/api/network/edge-relay";
+    await vi.waitFor(async () => {
+      expect(await http(200, { url })).toEqual({
+        enabled: true, relayUrl, status: "connected", lastSyncAt: expect.any(String),
+      });
+      expect(calls.slice(0, 3)).toEqual([
+        { path: "/relay/poll", authorization: "Bearer local-relay-secret" },
+        { path: "/relay/poll", authorization: "Bearer local-relay-secret" },
+        { path: "/relay/poll?cursor=cursor-1", authorization: "Bearer local-relay-secret" },
+      ]);
+    });
+    expect(onEvents).toHaveBeenCalledExactlyOnceWith([event], expect.any(AbortSignal));
+    await app.close();
+    const count = calls.length;
+    await delay(60);
+    expect(calls).toHaveLength(count);
+  });
+
+  it("commits relay dispatch and audit with the cursor, retries a failed commit and resumes after restart", async () => {
+    const directory = await mkdtemp(join(import.meta.dirname, ".entra-relay-dispatch-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const appOptions = { dataDir: directory, simulatedProviders: true, tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
+    const seed = createApp(appOptions);
+    const seedHttp = await cognitionHttp(seed);
+    const { agents: [agent] } = await seedHttp(200, { url: "/api/agents" });
+    const { task } = await seedHttp(201, { method: "POST", url: "/api/tasks",
+      payload: { agentId: agent.id, title: "Relay task", description: "Review the task" } });
+    const { routine } = await seedHttp(201, { method: "POST", url: "/api/routines",
+      payload: { agentId: agent.id, title: "Relay routine", prompt: "Review the routine", intervalMinutes: 60 } });
+    await seed.close();
+
+    const key = "https://relay.example.test";
+    const created = new Date().toISOString();
+    const events = [
+      { id: "event-task", source: "github", payload: { repository: "entra" }, receivedAt: created },
+      { id: "event-routine", source: "push", payload: null, receivedAt: created },
+      { id: "event-audit", source: "unmapped", payload: [1, 2], receivedAt: created },
+    ];
+    let deliver = false;
+    const cursors: (string | null)[] = [];
+    vi.stubEnv("ENTRA_EDGE_RELAY_TASK_MAP", JSON.stringify({ github: { taskId: task.id }, push: { routineId: routine.id } }));
+    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      if (deliver && cursor !== "epoch:3") return Response.json({ events, nextCursor: "epoch:3" });
+      return Response.json({ events: [], nextCursor: cursor ?? "epoch:0" });
+    }));
+    const options = { ...appOptions, edgeRelay: { relayUrl: key, secret: "key", pollIntervalMs: 15 } };
+    const app = createApp(options);
+    await app.ready();
+    const db = new EntraDatabase(join(directory, "entra.sqlite"));
+    try {
+      const cursor = () => db.sqlite.prepare("SELECT cursor FROM edge_relay_cursor WHERE relay_url = ?").get(key)?.cursor;
+      const records = () => db.sqlite.prepare(`
+        SELECT relay_event_id, cursor, disposition, task_id, routine_id FROM edge_relay_events ORDER BY cursor
+      `).all();
+      await vi.waitFor(() => expect(cursor()).toBe("epoch:0"));
+      db.sqlite.exec(`
+        CREATE TRIGGER fail_relay_commit BEFORE INSERT ON edge_relay_events
+        WHEN NEW.relay_event_id = 'event-audit' BEGIN SELECT RAISE(ABORT, 'test write failure'); END
+      `);
+      const previous = cursors.length;
+      deliver = true;
+      await vi.waitFor(() => expect(cursors.length).toBeGreaterThan(previous + 1));
+      expect(cursor()).toBe("epoch:0");
+      expect(records()).toEqual([]);
+      expect(db.getTask(task.id)?.status).toBe("CREATED");
+      expect(db.listTasks()).toHaveLength(1);
+
+      db.sqlite.exec("DROP TRIGGER fail_relay_commit");
+      await vi.waitFor(() => expect(cursor()).toBe("epoch:3"));
+      expect(records()).toEqual([
+        { relay_event_id: "event-task", cursor: "epoch:1", disposition: "dispatched", task_id: task.id, routine_id: null },
+        { relay_event_id: "event-routine", cursor: "epoch:2", disposition: "dispatched", task_id: expect.any(String), routine_id: routine.id },
+        { relay_event_id: "event-audit", cursor: "epoch:3", disposition: "audited", task_id: null, routine_id: null },
+      ]);
+      await vi.waitFor(() => expect(db.listTasks().every(({ status }) => status === "COMPLETED")).toBe(true));
+      await app.close();
+      cursors.length = 0;
+      const restarted = createApp(options);
+      await restarted.ready();
+      await vi.waitFor(() => expect(cursors[0]).toBe("epoch:3"));
+      expect(db.listTasks()).toHaveLength(2);
+      expect(records()).toHaveLength(3);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reports invalid edge-relay URLs without polling or exposing URL credentials", async () => {
+    const fetchRelay = vi.fn();
+    vi.stubGlobal("fetch", fetchRelay);
+    for (const relayUrl of ["not a URL", "http://example.test", "https://user:password@example.test"]) {
+      const app = await setup(false, { edgeRelay: { relayUrl, secret: "relay-key" } });
+      const http = await cognitionHttp(app);
+      expect(await http(200, { url: "/api/network/edge-relay" })).toEqual({
+        enabled: true, relayUrl: null, lastSyncAt: null, status: "error",
+      });
+    }
+    expect(fetchRelay).not.toHaveBeenCalled();
+  });
+});
+
 describe("Entra server", () => {
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
@@ -693,7 +1136,7 @@ describe("Entra server", () => {
     })).conversation);
     expect(await http("/api/conversations", 200)).toEqual({ conversations: [conversation] });
     const path = `/api/conversations/${conversation.id}`;
-    expect(await http(`${path}/messages`, 200)).toEqual({ messages: [] });
+    expect(await http(`${path}/messages`, 200)).toEqual({ messages: [], journalGeneration: expect.any(String), maxSeq: 0 });
 
     const content = "Review the workspace and show a diff and form";
     const run = await http(`${path}/prompt`, 202, { content });
@@ -923,7 +1366,8 @@ describe("Entra server", () => {
       const events: TaskEvent[] = [];
       const socket = await app.injectWS(path, { headers }, {
         onInit: (client) => client.on("message", (data) => {
-          events.push(TaskEventSchema.parse(JSON.parse(data.toString()).event));
+          const frame = JSON.parse(data.toString());
+          if (frame.event) events.push(TaskEventSchema.parse(frame.event));
         }),
       });
       cleanups.push(async () => { socket.terminate(); });
@@ -1196,7 +1640,51 @@ describe("Entra server", () => {
     const conversation = (await http("/api/conversations", 201, { agentId: agent.id, title: "Replay" })).conversation;
     const run = await http(`/api/conversations/${conversation.id}/prompt`, 202, { content: "Review" });
     const finished = await stream.wait(run.runId, "run_finished");
-    expect(stream.notices).toEqual([{ type: "sync_required", reason: "cursor_ahead", lastSeq: 0, maxSeq: 225 }]);
+    expect(stream.notices).toEqual([{
+      type: "sync_required", reason: "cursor_ahead", lastSeq: 0, maxSeq: 225,
+      journalGeneration: stream.metadata[0].journalGeneration,
+    }]);
+    expect(stream.metadata[0]).toMatchObject({ journalGeneration: expect.any(String), lastSeq: 0, maxSeq: 225 });
     expect(stream.events.map(({ seq }) => seq)).toEqual(Array.from({ length: finished.seq }, (_, index) => index + 1));
   });
+
+  it("keeps the journal generation across a restart and rotates it when an observed sequence is restored", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-generation-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const path = join(dataDir, "entra.sqlite");
+    const options = { dataDir, simulatedProviders: true, tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
+    const first = createApp(options);
+    await first.ready();
+    const db = new EntraDatabase(path);
+    const observed = db.appendEvent({ id: randomUUID(), type: "task_updated", payload: {}, createdAt: new Date().toISOString() });
+    db.close();
+    const initial = await connect(first, 0);
+    await vi.waitFor(() => expect(initial.events).toContainEqual(observed));
+    const generation = initial.metadata[0].journalGeneration;
+    await initial.close();
+    await first.close();
+
+    const second = createApp(options);
+    await second.ready();
+    const resumed = await connect(second, observed.seq, undefined, generation);
+    await vi.waitFor(() => expect(resumed.metadata[0]).toMatchObject({ journalGeneration: generation, lastSeq: observed.seq }));
+    expect(resumed.notices).toEqual([]);
+    await resumed.close();
+    await second.close();
+
+    const restored = new EntraDatabase(path);
+    restored.sqlite.prepare("UPDATE task_events SET id = ? WHERE seq = ?").run(randomUUID(), observed.seq);
+    restored.close();
+    const third = createApp(options);
+    await third.ready();
+    const reset = await connect(third, observed.seq, undefined, generation);
+    await vi.waitFor(() => expect(reset.notices).toEqual([expect.objectContaining({
+      type: "sync_required", reason: "journal_changed", maxSeq: observed.seq, journalGeneration: expect.any(String),
+    })]));
+    await vi.waitFor(() => expect(reset.metadata[0]).toMatchObject({
+      journalGeneration: expect.any(String), lastSeq: 0, maxSeq: observed.seq,
+    }));
+    expect(reset.metadata[0].journalGeneration).not.toBe(generation);
+  });
+
 });

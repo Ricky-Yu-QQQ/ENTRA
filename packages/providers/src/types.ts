@@ -1,4 +1,5 @@
 import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, TraceMetrics } from "@entra/contracts";
+import type { DockerRunOptions, DockerSandboxOptions } from "./docker-sandbox.js";
 
 export interface SessionConfig {
   workspacePath: string;
@@ -85,6 +86,7 @@ export type ProviderEvent = { sessionId: string; runId: string } & (
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }
   | { type: "a2ui_surface"; surface: A2uiSurface }
+  | { type: "a2ui_surface_deleted"; surfaceId: string }
 );
 
 export type ProviderEventHandler = (event: ProviderEvent) => void;
@@ -114,6 +116,7 @@ export interface StdioProviderOptions {
   isolationMode?: IsolationMode;
   providerEnv?: Readonly<Record<string, string | undefined>>;
   requestTimeoutMs?: number;
+  docker?: DockerSandboxOptions & Pick<DockerRunOptions, "image" | "allowNetwork" | "network" | "pidsLimit" | "memoryMb" | "cpus">;
 }
 
 export class ProviderRegistry {

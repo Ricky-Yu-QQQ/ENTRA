@@ -5,7 +5,7 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  MessageSchema, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation, type Message,
+  maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation, type Message,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
@@ -61,6 +61,7 @@ interface Execution {
   startup?: Promise<void>;
   cancellation?: Promise<boolean>;
   completion?: Promise<void>;
+  closing?: Promise<void>;
   submitted?: boolean;
   recall?: PromptMemory[];
   recallChanged?: boolean;
@@ -121,6 +122,13 @@ export class ConversationService {
 
   startPromptRun(conversationId: string, content: string): PromptRun {
     return this.execution.startPromptRun(this.getConversation(conversationId), content);
+  }
+
+  dispatchA2uiAction(conversationId: string, content: string, enqueue: (conversation: Conversation) => Task) {
+    const conversation = this.getConversation(conversationId);
+    if (!conversation.activeRunId) return this.startPromptRun(conversationId, content);
+    this.execution.checkPrompt(conversation, content);
+    return { taskId: enqueue(conversation).id, queued: true as const };
   }
 
   startTaskRun(task: Task, run: TaskRun): Promise<void> {
@@ -205,26 +213,22 @@ export class ExecutionCoordinator {
       attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
     };
     const execution: Execution = { run, provider, home, workspacePath, chunks: [], surfaces: new Map() };
-    this.active.set(run.id, execution);
-    try {
-      const current = this.journal.commit((append) => {
-        // Re-read under the write lock so stale callers cannot start a second run.
-        const current = this.database.getConversation(conversation.id);
-        if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
-        if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
-        const savedTask = this.database.upsertTask(task);
-        this.database.upsertTaskRun(run);
-        this.savePrompt(run, content);
-        this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
-        append(runEvent(run, "run_started", {}, now));
-        append(taskUpdatedEvent(savedTask, run.id));
-        return current;
+    this.journal.commit((append) => {
+      // Re-read under the write lock so stale callers cannot start a second run.
+      const current = this.database.getConversation(conversation.id);
+      if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
+      if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
+      const savedTask = this.database.upsertTask(task);
+      this.database.upsertTaskRun(run);
+      this.savePrompt(run, content);
+      this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
+      append(runEvent(run, "run_started", {}, now));
+      append(taskUpdatedEvent(savedTask, run.id));
+      this.database.afterCommit(() => {
+        this.active.set(run.id, execution);
+        this.launch(execution, agent, current, accessKey, content);
       });
-      this.launch(execution, agent, current, accessKey, content);
-    } catch (error) {
-      this.active.delete(run.id);
-      throw error;
-    }
+    });
     return { runId: run.id, taskId: task.id, conversationId: conversation.id };
   }
 
@@ -265,7 +269,7 @@ export class ExecutionCoordinator {
     this.closeSession(execution, false, false);
   }
 
-  private prepareExecution(conversation: Conversation, content: string) {
+  checkPrompt(conversation: Conversation, content: string) {
     if (this.stopping) throw new ServiceError(503, "The server is shutting down");
     if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
     const agent = this.agents.getAgent(conversation.agentId);
@@ -273,6 +277,12 @@ export class ExecutionCoordinator {
       throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
     }
     const workspacePath = this.agents.getWorkspacePath(agent, conversation.workspacePath);
+    this.agents.getProvider(agent.providerId);
+    return { agent, workspacePath };
+  }
+
+  private prepareExecution(conversation: Conversation, content: string) {
+    const { agent, workspacePath } = this.checkPrompt(conversation, content);
     const accessKey = createHash("sha256").update(JSON.stringify([
       this.userId, agent.id, agent.providerId, agent.projectId ?? null, conversation.projectId ?? null,
       workspacePath, [...new Set(agent.memoryScopes)].sort(), [...new Set(agent.skillScopes)].sort(),
@@ -494,18 +504,24 @@ export class ExecutionCoordinator {
     if (!this.active.has(execution.run.id)) return false;
     if (execution.completion) {
       await execution.completion;
+      await this.waitForProviderCleanup(execution);
       return false;
     }
     if (execution.submitted && execution.handle) await execution.provider.cancel(execution.handle.id);
     if (!execution.completion && this.active.has(execution.run.id)) this.complete(execution, { type: "run_cancelled" });
-    if (execution.completion) {
-      await execution.completion;
-    }
+    await execution.completion;
+    await this.waitForProviderCleanup(execution);
     return true;
   }
 
+  private async waitForProviderCleanup(execution: Execution): Promise<void> {
+    if (execution.handle || this.database.getProvider(execution.provider.id)?.isolationMode === "l3-docker") {
+      await execution.closing;
+    }
+  }
+
   private onProviderEvent(execution: Execution, event: ProviderEvent): void {
-    const { type, runId: _runId, sessionId: _sessionId, ...payload } = event;
+    const { runId: _runId, sessionId: _sessionId, ...payload } = event;
     const now = new Date().toISOString();
     const { run } = execution;
     let steps: StepUpdate[] | undefined;
@@ -532,9 +548,25 @@ export class ExecutionCoordinator {
       case "message_delta":
         execution.chunks.push(event.delta);
         break;
-      case "a2ui_surface":
-        execution.surfaces.set(event.surface.surfaceId, event.surface);
-        break;
+      case "a2ui_surface": {
+        const surface = validateA2uiSurface(event.surface);
+        if (!surface || !this.isActive(execution)) return;
+        const previous = execution.surfaces.get(surface.surfaceId);
+        if (!previous && execution.surfaces.size >= maxA2uiSurfaces) return;
+        const live = { ...surface, instanceKey: previous?.instanceKey ?? randomUUID(), submitted: false };
+        this.journal.append(runEvent(run, event.type, { surface: live }, now));
+        execution.surfaces.set(surface.surfaceId, live);
+        return;
+      }
+      case "a2ui_surface_deleted": {
+        const previous = execution.surfaces.get(event.surfaceId);
+        if (!previous || !this.isActive(execution)) return;
+        this.journal.append(runEvent(run, "a2ui_surface", {
+          surfaceId: event.surfaceId, instanceKey: previous.instanceKey, deleted: true,
+        }, now));
+        execution.surfaces.delete(event.surfaceId);
+        return;
+      }
       case "trace_metrics":
         if (event.contextUsage && event.contextUsage.size > 0 && event.contextUsage.used >= event.contextUsage.size) {
           execution.contextFull = true;
@@ -575,6 +607,7 @@ export class ExecutionCoordinator {
       }
     }
 
+    const { type } = event;
     this.journal.commit((append) => {
       if (!this.isActive(execution)) return;
       let trace: TaskEvent["payload"] = type === "trace_metrics" ? { metrics: traceMetrics } : {};
@@ -586,7 +619,8 @@ export class ExecutionCoordinator {
           trace = type === "plan_updated" ? { traceSteps: changed } : { step: changed[0] };
         }
       }
-      append(runEvent(run, type, { ...payload, ...trace }, now));
+      const { type: _type, ...detail } = payload;
+      append(runEvent(run, type, { ...detail, ...trace }, now));
     });
   }
 
@@ -739,14 +773,15 @@ export class ExecutionCoordinator {
           (!blocking || (previousSession && previousSession.status !== "invalid"));
         if (!keepSession && !preserveWorktree) {
           if (execution.handle) this.openedSessions.delete(execution.handle.id);
-          if (execution.worktree) await execution.worktree.manager.remove(execution.worktree.path, { force: true });
+          await execution.worktree?.remove();
         }
       }
     }).finally(() => {
       if (this.closing.get(conversationId) === close) this.closing.delete(conversationId);
     });
+    execution.closing = close;
     if (blocking) this.closing.set(conversationId, close);
-    void close.catch(() => undefined);
+    void close.catch((error: unknown) => console.error("Could not close provider session", error));
   }
 
   private findSession(run: TaskRun, epoch: number): AgentSession | undefined {

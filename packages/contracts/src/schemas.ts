@@ -134,6 +134,7 @@ export type A2uiComponent = z.infer<typeof A2uiComponentSchema>;
 
 export const A2uiSurfaceSchema = z.object({
   surfaceId: z.string(),
+  instanceKey: z.string().optional(),
   version: z.literal("0.9.1").default("0.9.1"),
   rootId: z.string(),
   title: z.string().nullable().optional(),
@@ -143,9 +144,12 @@ export const A2uiSurfaceSchema = z.object({
 export type A2uiSurface = z.infer<typeof A2uiSurfaceSchema>;
 
 export const A2uiActionSchema = z.object({
-  surfaceId: z.string(),
-  componentId: z.string(),
-  actionName: z.string(),
+  surfaceId: z.string().min(1).max(128),
+  componentId: z.string().min(1).max(128),
+  actionName: z.string().min(1).max(128),
+  instanceKey: z.string().min(1).max(128).optional(),
+  targetMessageId: z.string().min(1).max(128).optional(),
+  targetRunId: z.string().min(1).max(128).optional(),
   payload: z.record(z.unknown()),
 });
 export type A2uiAction = z.infer<typeof A2uiActionSchema>;
