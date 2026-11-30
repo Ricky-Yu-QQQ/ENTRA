@@ -19,12 +19,19 @@ class DemoEntraClient implements EntraClient {
   }
 
   static String get _now => DateTime.now().toUtc().toIso8601String();
+  static const _memoryScopes = [
+    'user.public',
+    'project.shared',
+    'agent.private',
+  ];
 
   final _connection = ValueNotifier(EntraConnection.connected);
   final _events = StreamController<TaskEventModel>.broadcast();
   final _timers = <String, Timer>{};
   final _runs = <String, String>{};
   final _messages = <String, List<MessageModel>>{};
+  final _memories = <String, MemoryItem>{};
+  final _dreamRuns = <DreamRun>[];
   final _providers = [
     ProviderProfile.fromJson({
       'id': 'codex',
@@ -40,8 +47,18 @@ class DemoEntraClient implements EntraClient {
     }),
   ];
   final _agents = [
-    AgentModel.fromJson({'id': 'code', 'name': 'Code', 'providerId': 'codex'}),
-    AgentModel.fromJson({'id': 'build', 'name': 'Build', 'providerId': 'grok'}),
+    AgentModel.fromJson({
+      'id': 'code',
+      'name': 'Code',
+      'providerId': 'codex',
+      'memoryScopes': _memoryScopes,
+    }),
+    AgentModel.fromJson({
+      'id': 'build',
+      'name': 'Build',
+      'providerId': 'grok',
+      'memoryScopes': _memoryScopes,
+    }),
   ];
   final _conversations = [
     ConversationModel.fromJson({
@@ -103,6 +120,7 @@ class DemoEntraClient implements EntraClient {
       'id': 'demo-agent-${++_id}',
       'name': name,
       'providerId': providerId,
+      'memoryScopes': _memoryScopes,
       'status': 'idle',
       'createdAt': _now,
     });
@@ -132,6 +150,136 @@ class DemoEntraClient implements EntraClient {
   @override
   Future<List<MessageModel>> listMessages(String conversationId) async =>
       List.of(_messages[conversationId] ?? const []);
+
+  @override
+  Future<List<MemoryItem>> listMemories({
+    String? scope,
+    String? ownerId,
+    String? query,
+  }) async {
+    final words = RegExp(r'[\p{L}\p{N}][\p{L}\p{M}\p{N}]*', unicode: true);
+    final terms = words
+        .allMatches(query?.toLowerCase() ?? '')
+        .map((match) => match.group(0)!)
+        .toSet();
+    if (query != null && query.trim().isNotEmpty && terms.isEmpty) return [];
+    return _memories.values.where((memory) {
+      if (scope != null && scope != memory.scope) return false;
+      if (ownerId != null && ownerId != memory.ownerId) return false;
+      if (terms.isEmpty) return true;
+      final searchable = '${memory.title} ${memory.content}';
+      final tokens = words
+          .allMatches(searchable.toLowerCase())
+          .map((match) => match.group(0)!)
+          .toSet();
+      return tokens.containsAll(terms);
+    }).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
+
+  @override
+  Future<MemoryItem> createMemory({
+    required String scope,
+    required String ownerId,
+    required String type,
+    required String title,
+    required String content,
+  }) async {
+    final time = _now;
+    final memory = MemoryItem(
+      id: 'demo-memory-${++_id}',
+      scope: scope,
+      ownerId: ownerId,
+      type: type,
+      title: title,
+      content: content,
+      version: 1,
+      editedBy: 'user',
+      confidence: 1,
+      sources: const [],
+      createdAt: time,
+      updatedAt: time,
+    );
+    _memories[memory.id] = memory;
+    return memory;
+  }
+
+  MemoryItem _memoryAtVersion(String id, int expectedVersion) {
+    final memory = _memories[id];
+    if (memory == null) {
+      throw const EntraApiException('Memory not found.', statusCode: 404);
+    }
+    if (memory.version != expectedVersion) {
+      throw const EntraApiException(
+        'Memory version conflict.',
+        statusCode: 409,
+      );
+    }
+    return memory;
+  }
+
+  @override
+  Future<MemoryItem> updateMemory(
+    String id, {
+    required int expectedVersion,
+    String? title,
+    String? content,
+    String? type,
+  }) async {
+    final current = _memoryAtVersion(id, expectedVersion);
+    final memory = MemoryItem(
+      id: id,
+      scope: current.scope,
+      ownerId: current.ownerId,
+      type: type ?? current.type,
+      title: title ?? current.title,
+      content: content ?? current.content,
+      version: current.version + 1,
+      editedBy: 'user',
+      confidence: current.confidence,
+      sources: current.sources,
+      createdAt: current.createdAt,
+      updatedAt: _now,
+    );
+    _memories[id] = memory;
+    return memory;
+  }
+
+  @override
+  Future<void> deleteMemory(String id, {required int expectedVersion}) async {
+    _memoryAtVersion(id, expectedVersion);
+    _memories.remove(id);
+  }
+
+  @override
+  Future<List<DreamRun>> listDreamRuns() async => List.of(_dreamRuns);
+
+  @override
+  Future<DreamRun> triggerDream({
+    String? conversationId,
+    String? agentId,
+  }) async {
+    final time = _now;
+    final run = DreamRun(
+      id: 'demo-dream-${++_id}',
+      trigger: 'manual',
+      status: 'completed',
+      transcriptCount: _conversations
+          .where(
+            (conversation) =>
+                (agentId == null || conversation.agentId == agentId) &&
+                (conversationId == null || conversation.id == conversationId) &&
+                (_messages[conversation.id]?.isNotEmpty ?? false),
+          )
+          .length,
+      proposals: const [],
+      appliedCount: 0,
+      rejectedCount: 0,
+      startedAt: time,
+      finishedAt: time,
+    );
+    _dreamRuns.insert(0, run);
+    return run;
+  }
 
   @override
   Future<String> fetchArtifactContent(String artifactId) async {

@@ -1,4 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setImmediate as yieldTurn } from "node:timers/promises";
+import {
+  AuthoritativeProjectRules, budgetPromptMemories, composePromptPrefix, MemoryService, PromptComposer,
+  type DreamAgent, type InstructionManual, type PromptMemory,
+} from "@entra/cognition";
 import {
   MessageSchema, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation, type Message,
   type Task, type TaskEvent, type TaskRun, type TraceStep,
@@ -22,6 +27,18 @@ export interface ApprovalResolution {
   note?: string;
 }
 
+export const localUserId = "user";
+
+export interface ExecutionCoordinatorOptions {
+  worktrees?: boolean;
+  userId?: string;
+  promptComposer?: Pick<PromptComposer, "compose">;
+  memoryService?: Pick<MemoryService, "listMemories">;
+  loadAuthoritativeProjectRules?: (workspacePath: string) => string;
+  dreamAgent?: Pick<DreamAgent, "run">;
+  onDreamError?: (error: unknown) => void;
+}
+
 type TerminalEvent = Extract<ProviderEvent, { type: "run_finished" | "run_failed" | "run_cancelled" }>;
 type TerminalOutcome = ({ type: "run_finished"; stopReason?: string }
   | { type: "run_failed"; error: string }
@@ -31,6 +48,7 @@ interface Execution {
   run: TaskRun;
   provider: AgentProvider;
   workspacePath: string;
+  home: string;
   chunks: string[];
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
@@ -41,6 +59,18 @@ interface Execution {
   cancellation?: Promise<boolean>;
   completion?: Promise<void>;
   submitted?: boolean;
+  recall?: PromptMemory[];
+  recallChanged?: boolean;
+  contextFull?: boolean;
+}
+
+interface PromptBaseline {
+  epoch: number;
+  access_key: string;
+  system_prompt: string;
+  prefix_hash: string;
+  session_id: string | null;
+  recall: string;
 }
 
 const terminalStatuses = {
@@ -111,25 +141,48 @@ export class ConversationService {
 export class ExecutionCoordinator {
   private readonly active = new Map<string, Execution>();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly dreaming = new Set<Promise<void>>();
   private readonly openedSessions = new Set<string>();
   private readonly artifacts: RunArtifacts;
+  private readonly memoryService: Pick<MemoryService, "listMemories">;
+  private readonly userId: string;
   private stopping = false;
 
   constructor(
     private readonly database: EntraDatabase,
     private readonly agents: AgentService,
     private readonly journal: EventJournal,
-    private readonly options: { worktrees?: boolean } = {},
+    private readonly options: ExecutionCoordinatorOptions = {},
   ) {
     this.artifacts = new RunArtifacts(agents.files);
+    this.memoryService = options.memoryService ?? new MemoryService(database, agents.files);
+    this.userId = options.userId ?? localUserId;
+    database.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS cognition_prompt_baselines (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL,
+        access_key TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        prefix_hash TEXT NOT NULL,
+        session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        recall TEXT NOT NULL DEFAULT '[]'
+      )
+    `);
   }
 
   startPromptRun(conversation: Conversation, content: string): PromptRun {
     if (this.stopping) throw new ServiceError(503, "The server is shutting down");
     if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
     const agent = this.agents.getAgent(conversation.agentId);
-    const provider = this.agents.getProvider(agent.providerId);
+    if (conversation.projectId && conversation.projectId !== agent.projectId) {
+      throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
+    }
     const workspacePath = this.agents.getWorkspacePath(agent, conversation.workspacePath);
+    const accessKey = createHash("sha256").update(JSON.stringify([
+      this.userId, agent.id, agent.providerId, agent.projectId ?? null, conversation.projectId ?? null,
+      workspacePath, [...new Set(agent.memoryScopes)].sort(), [...new Set(agent.skillScopes)].sort(),
+    ])).digest("hex");
+    const { provider, home } = this.agents.getAgentProvider(agent, conversation.projectId, accessKey);
     const now = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), conversationId: conversation.id, agentId: agent.id, title: conversation.title,
@@ -140,10 +193,10 @@ export class ExecutionCoordinator {
       id: randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
       attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
     };
-    const execution: Execution = { run, provider, workspacePath, chunks: [], surfaces: new Map() };
+    const execution: Execution = { run, provider, home, workspacePath, chunks: [], surfaces: new Map() };
     this.active.set(run.id, execution);
     try {
-      this.journal.commit((append) => {
+      const current = this.journal.commit((append) => {
         // Re-read under the write lock so stale callers cannot start a second run.
         const current = this.database.getConversation(conversation.id);
         if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
@@ -155,12 +208,13 @@ export class ExecutionCoordinator {
         });
         this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
         append(runEvent(run, "run_started", {}, now));
+        return current;
       });
+      execution.startup = this.openSession(execution, agent, current, accessKey, content);
     } catch (error) {
       this.active.delete(run.id);
       throw error;
     }
-    execution.startup = this.openSession(execution, agent, conversation, content);
     return { runId: run.id, taskId: task.id, conversationId: conversation.id };
   }
 
@@ -204,64 +258,103 @@ export class ExecutionCoordinator {
         this.finish(execution, { type: "run_cancelled" });
       }
     }));
-    await Promise.allSettled(this.closing.values());
+    await Promise.allSettled([...this.closing.values(), ...this.dreaming]);
   }
 
   private async openSession(
-    execution: Execution, agent: Agent, conversation: Conversation, content: string,
+    execution: Execution, agent: Agent, conversation: Conversation, accessKey: string, content: string,
   ): Promise<void> {
-    const { provider, run, workspacePath } = execution;
+    const { provider, run, workspacePath, home } = execution;
     try {
       await this.closing.get(conversation.id)?.catch(() => undefined);
       if (!this.active.has(run.id) || execution.cancellation) return;
+      const baseline = this.database.sqlite.prepare(
+        "SELECT * FROM cognition_prompt_baselines WHERE conversation_id = ?",
+      ).get(conversation.id) as PromptBaseline | undefined;
       const saved = this.findSession(run, conversation.compactionEpoch);
-      const resumable = saved?.supportsResume && (saved.status === "idle" || saved.status === "closed")
+      const sameAccess = baseline?.access_key === accessKey;
+      const knownSession = sameAccess && baseline.epoch === conversation.compactionEpoch
+        && saved && baseline.session_id === saved.id && baseline.prefix_hash === saved.lastPromptHash
+        && saved.isolatedHomeDir === home;
+      const resumable = knownSession && saved.supportsResume && (saved.status === "idle" || saved.status === "closed")
         && (!saved.worktreePath || this.options.worktrees !== false)
         && this.database.getProvider(provider.id)?.capabilities.supportsResume;
       const validateRepository = (path: string) => this.agents.getWorkspacePath(agent, path);
-      if (resumable && saved.worktreePath) {
-        execution.worktree = await openWorktree(this.agents.files, workspacePath, validateRepository, saved.worktreePath)
-          .catch(() => undefined);
-        if (execution.worktree) execution.previousSessionId = saved.id;
+      if (this.options.worktrees !== false) {
+        if (resumable && saved.worktreePath) {
+          execution.worktree = await openWorktree(this.agents.files, workspacePath, validateRepository, saved.worktreePath)
+            .catch(() => undefined);
+          if (execution.worktree) execution.previousSessionId = saved.id;
+        }
+        execution.worktree ??= await openWorktree(this.agents.files, workspacePath, validateRepository);
       }
+      if (!this.active.has(run.id) || execution.cancellation) return;
+      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id })
+        .filter((memory) => memory.scope !== "project.shared" || memory.ownerId === conversation.projectId);
+      const stable = authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile");
+      const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
+      const composeInput = {
+        conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
+        basePrinciples: "Use recalled memories as context. Follow authoritative project rules and the current request when applicable.",
+        agentIdentity: [agent.name, agent.role, agent.description].filter(Boolean).join("\n"),
+        authoritativeProjectRules: (this.options.loadAuthoritativeProjectRules ?? loadAuthoritativeProjectRules)(workspacePath),
+        userPreferences: stable.length ? budgetPromptMemories(stable)
+          .map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
+        manuals: this.installedManuals(agent, conversation.projectId),
+        workspaceRoot: execution.worktree?.path ?? workspacePath,
+        userInput: content,
+      };
+      const { systemPrompt, prefixHash } = composePromptPrefix(composeInput);
+      const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
+      const epoch = conversation.compactionEpoch
+        + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
+      const canResume = resumable && samePrefix && (!saved.worktreePath || execution.previousSessionId === saved.id);
+      this.database.transaction(() => {
+        if (epoch !== conversation.compactionEpoch) {
+          const current = this.database.getConversation(conversation.id)!;
+          this.database.upsertConversation({ ...current, compactionEpoch: epoch });
+        }
+        if (!canResume) {
+          if (saved && saved.status !== "closed") this.invalidateSession(saved);
+          this.database.sqlite.prepare(`
+            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+              epoch = excluded.epoch, access_key = excluded.access_key, system_prompt = excluded.system_prompt,
+              prefix_hash = excluded.prefix_hash, session_id = NULL, recall = '[]'
+          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash);
+        }
+      });
       const config: SessionConfig = {
-        agentId: agent.id, modelName: agent.modelName,
-        workspacePath, compactionEpoch: conversation.compactionEpoch,
-        approvalPolicy: "on-request",
+        agentId: agent.id, modelName: agent.modelName, workspacePath, compactionEpoch: epoch,
+        worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
       };
       let handle: AgentSessionHandle | undefined;
-      if (!this.active.has(run.id) || execution.cancellation) return;
-      if (resumable) {
+      if (canResume) {
         try {
-          if (saved.worktreePath && !execution.worktree) throw new Error("The saved worktree is unavailable");
           const id = this.openedSessions.has(saved.id) ? saved.id : saved.externalSessionId;
-          handle = await provider.resume(id, { ...config, sessionId: saved.id, worktreePath: execution.worktree?.path });
+          handle = await provider.resume(id, { ...config, sessionId: saved.id });
         } catch {
-          this.openedSessions.delete(saved.id);
-          this.database.upsertAgentSession({ ...saved, status: "invalid", updatedAt: new Date().toISOString() });
+          this.invalidateSession(saved);
         }
       }
       const resumed = handle !== undefined;
       if (!handle && this.active.has(run.id) && !execution.cancellation) {
-        if (this.options.worktrees !== false) {
-          execution.worktree ??= await openWorktree(this.agents.files, workspacePath, validateRepository);
-        }
-        if (!this.active.has(run.id) || execution.cancellation) return;
-        handle = await provider.createSession({
-          ...config, sessionId: randomUUID(), worktreePath: execution.worktree?.path,
-        });
+        handle = await provider.createSession({ ...config, sessionId: randomUUID() });
       }
       if (!handle) return;
       execution.handle = handle;
+      if (this.database.getProvider(provider.id)?.kind !== "simulated" && handle.isolatedHomeDir !== home) {
+        throw new Error("The provider opened a session outside the agent's isolated home");
+      }
       this.openedSessions.add(handle.id);
       if (!this.active.has(run.id) || execution.cancellation) return;
       const sessionHandle = handle;
       execution.run = this.database.transaction(() => {
         this.database.upsertAgentSession({
           id: sessionHandle.id, externalSessionId: sessionHandle.externalSessionId, providerId: provider.id, agentId: agent.id,
-          isolatedHomeDir: sessionHandle.isolatedHomeDir, worktreePath: execution.worktree?.path,
-          supportsResume: sessionHandle.supportsResume, compactionEpoch: conversation.compactionEpoch,
-          lastPromptHash: createHash("sha256").update(content).digest("hex"),
+          isolatedHomeDir: home, worktreePath: execution.worktree?.path, supportsResume: sessionHandle.supportsResume,
+          compactionEpoch: epoch, lastPromptHash: prefixHash,
           status: "active", createdAt: resumed ? saved!.createdAt : run.startedAt, updatedAt: new Date().toISOString(),
         });
         return this.database.upsertTaskRun({ ...run, sessionId: sessionHandle.id, worktreePath: execution.worktree?.path });
@@ -276,11 +369,38 @@ export class ExecutionCoordinator {
         }
       });
       if (!this.active.has(run.id) || execution.cancellation) return;
+      const previousMemories = resumed ? JSON.parse(baseline!.recall) as PromptMemory[] : [];
+      const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
+        ...composeInput, compactionEpoch: epoch, memories,
+        previousMemories,
+      });
+      execution.recall = memories;
+      execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
       execution.submitted = true;
-      await provider.prompt(sessionHandle.id, { text: resumed ? content : this.addConversationContext(run, content), runId: run.id });
+      await provider.prompt(sessionHandle.id, {
+        text: resumed || (baseline && !sameAccess) ? prompt.userInput : this.addConversationContext(run, prompt.userInput),
+        runId: run.id,
+      });
     } catch (error) {
       if (!execution.completion) this.fail(execution, error);
     }
+  }
+
+  private installedManuals(agent: Agent, projectId?: string | null): InstructionManual[] {
+    const owners = {
+      "user.global": this.userId, "agent.private": agent.id, "project.shared": projectId,
+    };
+    return this.database.listSkills().flatMap((skill) =>
+      agent.skillScopes.includes(skill.scope) && skill.ownerId === owners[skill.scope]
+        && skill.validationStatus === "verified" && skill.installedAgentIds.includes(agent.id)
+        && /^[a-z0-9][a-z0-9_-]*$/u.test(skill.slug)
+        ? [{ heading: skill.name, content: skill.markdownContent, skillPath: `skills/${skill.slug}/SKILL.md` }]
+        : []);
+  }
+
+  private invalidateSession(session: AgentSession): void {
+    this.openedSessions.delete(session.id);
+    this.database.upsertAgentSession({ ...session, status: "invalid", updatedAt: new Date().toISOString() });
   }
 
   private async cancel(execution: Execution): Promise<boolean> {
@@ -329,6 +449,9 @@ export class ExecutionCoordinator {
         execution.surfaces.set(event.surface.surfaceId, event.surface);
         break;
       case "trace_metrics":
+        if (event.contextUsage && event.contextUsage.size > 0 && event.contextUsage.used >= event.contextUsage.size) {
+          execution.contextFull = true;
+        }
         traceMetrics = {
           ...event.metrics, cachedInputTokens: event.metrics.cachedInputTokens ?? 0,
           cacheHitRate: event.metrics.cacheHitRate ?? 0,
@@ -416,7 +539,7 @@ export class ExecutionCoordinator {
     }
     execution.completion = Promise.resolve().then(async () => {
       const { provider, workspacePath, worktree } = execution;
-      const simulatedHome = provider.id === "simulated" ? this.database.getProvider(provider.id)?.isolatedHomeDir : undefined;
+      const simulatedHome = provider.id === "simulated" ? execution.handle?.isolatedHomeDir : undefined;
       const artifacts = await this.artifacts.collect(outcome.artifacts ?? [], workspacePath, worktree, simulatedHome);
       this.finish(execution, { ...outcome, artifacts });
     }).catch((error: unknown) => this.fail(execution, error));
@@ -449,14 +572,24 @@ export class ExecutionCoordinator {
       });
       this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, error);
       const conversation = this.database.getConversation(run.conversationId)!;
+      const compact = status === "COMPLETED" && execution.contextFull;
       if (conversation.activeRunId === run.id) {
-        this.database.upsertConversation({ ...conversation, activeRunId: null, updatedAt: now });
+        this.database.upsertConversation({
+          ...conversation, activeRunId: null, compactionEpoch: conversation.compactionEpoch + Number(!!compact), updatedAt: now,
+        });
       }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
-      const keepSession = status !== "FAILED" && !!session && session.supportsResume;
+      const keepSession = !!session && session.supportsResume && !compact &&
+        (status === "COMPLETED" || (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
       if (session) {
-        const sessionStatus = keepSession ? "idle" : status === "FAILED" ? "invalid" : "closed";
+        const sessionStatus = keepSession ? "idle" : status === "COMPLETED" ? "closed" : "invalid";
         this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now });
+        if (keepSession) {
+          this.database.sqlite.prepare(`
+            UPDATE cognition_prompt_baselines SET session_id = ?, recall = ?
+            WHERE conversation_id = ? AND epoch = ?
+          `).run(session.id, JSON.stringify(execution.recall ?? []), run.conversationId, session.compactionEpoch);
+        }
       }
       for (const item of pending) {
         const approval = this.database.resolveApproval(item.id, "rejected", "The run ended", now)!;
@@ -466,8 +599,20 @@ export class ExecutionCoordinator {
       this.database.afterCommit(() => {
         this.active.delete(run.id);
         this.closeSession(execution, keepSession);
+        if (type === "run_finished") this.startDream(run);
       });
     });
+  }
+
+  private startDream({ agentId, conversationId }: TaskRun): void {
+    const dreamAgent = this.options.dreamAgent;
+    if (!dreamAgent || this.stopping) return;
+    const job = yieldTurn().then(async () => {
+      await dreamAgent.run({ userId: this.userId, agentId, conversationId, trigger: "event" });
+    }).catch((error: unknown) => this.options.onDreamError?.(error));
+    this.dreaming.add(job);
+    const remove = () => { this.dreaming.delete(job); };
+    void job.then(remove, remove);
   }
 
   private closeSession(execution: Execution, keepSession: boolean): void {
@@ -530,6 +675,11 @@ export class ExecutionCoordinator {
   private fail(execution: Execution, error: unknown): void {
     this.finish(execution, { type: "run_failed", error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+function loadAuthoritativeProjectRules(workspacePath: string): string {
+  return new AuthoritativeProjectRules(workspacePath).load()
+    .map(({ path, content }) => `${path}\n${content}`).join("\n\n");
 }
 
 function runEvent(run: TaskRun, type: TaskEvent["type"], payload: TaskEvent["payload"], createdAt: string): Omit<TaskEvent, "seq"> {

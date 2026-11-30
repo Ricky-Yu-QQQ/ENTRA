@@ -8,6 +8,8 @@ import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
 import 'devices_view.dart';
+import 'dream_view.dart';
+import 'memory_view.dart';
 import 'widgets/command_palette.dart';
 import 'widgets/message_card.dart';
 import 'widgets/trace_waterfall.dart';
@@ -202,6 +204,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                                     error: error,
                                     onRetry: controller.refresh,
                                     onDismiss: controller.dismissError,
+                                    onSignInToken: _isAuthError(error)
+                                        ? controller.signInWithLocalToken
+                                        : null,
                                   ),
                                 Expanded(
                                   child:
@@ -261,8 +266,7 @@ class _TopBar extends StatelessWidget {
     final theme = EntraTheme.of(context);
     final mac = Theme.of(context).platform == TargetPlatform.macOS;
     final conversation = controller.activeConversation;
-    final projectId =
-        conversation?.projectId ?? controller.activeAgent?.projectId;
+    final projectId = controller.activeProjectId;
     final workspacePath =
         conversation?.workspacePath ??
         controller.activeAgent?.workspacePath ??
@@ -357,7 +361,8 @@ class _TopBar extends StatelessWidget {
               tooltip: 'Search workspace',
               icon: const Icon(Icons.search, size: 20),
             ),
-          if (desktop) Flexible(child: _ConnectionBadge(controller: controller)),
+          if (desktop)
+            Flexible(child: _ConnectionBadge(controller: controller)),
           _TopBarIconButton(
             desktop: desktop,
             onPressed: onTheme,
@@ -1165,6 +1170,7 @@ class _ContextPanel extends StatelessWidget {
     final pending = controller.pendingApprovals
         .where((item) => item.conversationId == controller.activeConversationId)
         .length;
+    final memories = controller.activeMemories;
     final status = pending > 0
         ? 'Waiting for approval'
         : controller.runStatus ?? (controller.isStreaming ? 'Running' : 'Idle');
@@ -1243,6 +1249,37 @@ class _ContextPanel extends StatelessWidget {
                 else
                   const _MutedLine('No trace metrics'),
                 const SizedBox(height: 10),
+                const _SectionLabel(label: 'Active Memory'),
+                if (memories.isEmpty)
+                  const _MutedLine('No active memory')
+                else
+                  Container(
+                    decoration: theme.group(),
+                    padding: const EdgeInsets.all(11),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final memory in memories.take(3))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              memory.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        if (memories.length > 3)
+                          Text(
+                            '+${memories.length - 3} more',
+                            style: theme.monospace.copyWith(
+                              color: theme.textMuted,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 10),
                 const _SectionLabel(label: 'Artifacts / Files'),
                 if (artifacts.isEmpty) const _MutedLine('No artifacts'),
                 for (final artifact in artifacts)
@@ -1253,9 +1290,6 @@ class _ContextPanel extends StatelessWidget {
                       loadContent: controller.client.fetchArtifactContent,
                     ),
                   ),
-                const SizedBox(height: 10),
-                const _SectionLabel(label: 'Active memory'),
-                const _MutedLine('No active memory'),
                 const SizedBox(height: 10),
                 const _SectionLabel(label: 'Loaded skills'),
                 const _MutedLine('No loaded skills'),
@@ -1278,6 +1312,13 @@ class _WorkspacePage extends StatelessWidget {
     final tab = controller.activeTab;
     final theme = EntraTheme.of(context);
     if (tab == WorkspaceTab.devices) return DevicesView(controller: controller);
+    if (tab == WorkspaceTab.memory) {
+      return MemoryView(
+        key: ValueKey((controller, controller.workspaceGeneration)),
+        controller: controller,
+      );
+    }
+    if (tab == WorkspaceTab.dream) return DreamView(controller: controller);
     if (tab == WorkspaceTab.providers && controller.providers.isNotEmpty) {
       return Align(
         alignment: Alignment.topCenter,
@@ -1315,12 +1356,13 @@ class _WorkspacePage extends StatelessWidget {
     }
     final detail = switch (tab) {
       WorkspaceTab.tasks => 'No tasks yet.',
-      WorkspaceTab.memory => 'No memory entries yet.',
-      WorkspaceTab.dream => 'No Dream runs yet.',
       WorkspaceTab.skills => 'No skills installed.',
       WorkspaceTab.outcomes => 'No outcomes yet.',
       WorkspaceTab.providers => 'No providers connected.',
-      WorkspaceTab.chat || WorkspaceTab.devices => '',
+      WorkspaceTab.chat ||
+      WorkspaceTab.devices ||
+      WorkspaceTab.memory ||
+      WorkspaceTab.dream => '',
     };
     return _EmptyState(icon: tab.icon, title: tab.label, detail: detail);
   }
@@ -1371,16 +1413,50 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-class _ErrorBar extends StatelessWidget {
+bool _isAuthError(String error) {
+  final lower = error.toLowerCase();
+  return lower.contains('local access or device token required') ||
+      lower.contains('local access token required') ||
+      lower.contains('unauthorized');
+}
+
+class _ErrorBar extends StatefulWidget {
   const _ErrorBar({
     required this.error,
     required this.onRetry,
     required this.onDismiss,
+    this.onSignInToken,
   });
 
   final String error;
   final VoidCallback onRetry;
   final VoidCallback onDismiss;
+  final Future<void> Function(String token)? onSignInToken;
+
+  @override
+  State<_ErrorBar> createState() => _ErrorBarState();
+}
+
+class _ErrorBarState extends State<_ErrorBar> {
+  final _tokenController = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _tokenController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final onSignIn = widget.onSignInToken;
+    if (onSignIn == null || _submitting) return;
+    setState(() => _submitting = true);
+    try {
+      await onSignIn(_tokenController.text);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1388,28 +1464,72 @@ class _ErrorBar extends StatelessWidget {
     return ColoredBox(
       color: theme.danger.withValues(alpha: .1),
       child: Padding(
-        padding: const EdgeInsets.only(left: 12, right: 4),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.error_outline, color: theme.danger, size: 16),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Tooltip(
-                message: error,
-                child: Text(
-                  error,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: theme.textPrimary, fontSize: 12),
+            Row(
+              children: [
+                Icon(Icons.error_outline, color: theme.danger, size: 16),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Tooltip(
+                    message: widget.error,
+                    child: Text(
+                      widget.error,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: theme.textPrimary, fontSize: 12),
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: widget.onRetry,
+                  child: const Text('Retry'),
+                ),
+                IconButton(
+                  tooltip: 'Dismiss error',
+                  icon: const Icon(Icons.close, size: 17),
+                  onPressed: widget.onDismiss,
+                ),
+              ],
+            ),
+            if (widget.onSignInToken != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, right: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 34,
+                        child: TextField(
+                          controller: _tokenController,
+                          obscureText: true,
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: 12,
+                          ),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            hintText: 'Local access token',
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                          ),
+                          onSubmitted: (_) => unawaited(_submit()),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: _submitting ? null : () => unawaited(_submit()),
+                      child: const Text('Sign in'),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            TextButton(onPressed: onRetry, child: const Text('Retry')),
-            IconButton(
-              tooltip: 'Dismiss error',
-              icon: const Icon(Icons.close, size: 17),
-              onPressed: onDismiss,
-            ),
           ],
         ),
       ),

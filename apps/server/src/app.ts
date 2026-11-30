@@ -1,10 +1,14 @@
 import { realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import { DeviceSchema } from "@entra/contracts";
+import {
+  DreamAgent, MemoryAccessError, MemoryService, MemoryVersionConflictError, OpenAICompatibleDreamProvider,
+  RuleAssistedDreamProvider, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput, type MemoryLocation,
+} from "@entra/cognition";
+import { AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema } from "@entra/contracts";
 import {
   AgentService, containsPath, ConversationService, EventJournal, ExecutionCoordinator, InvalidPairingCodeError,
-  isPairCode, maxPairingTtlSeconds, PairingService, RunArtifacts, ServiceError, TailscaleService,
+  isPairCode, localUserId, maxPairingTtlSeconds, PairingService, RunArtifacts, ServiceError, TailscaleService,
 } from "@entra/core";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import cors from "@fastify/cors";
@@ -25,6 +29,9 @@ export interface EntraServerOptions {
   worktrees?: boolean;
   port?: number;
   tailscale?: TailscaleService;
+  dreamProvider?: DreamModelProvider;
+  dreamOnRunFinished?: boolean;
+  dreamIntervalMs?: number;
 }
 
 declare module "fastify" {
@@ -42,6 +49,8 @@ const createAgentBody = z.object({
   role: z.string().optional(),
   description: z.string().optional(),
   workspacePath: z.string().trim().min(1).optional(),
+  projectId: z.string().trim().min(1).nullish(),
+  memoryScopes: AgentSchema.shape.memoryScopes.optional(),
 });
 const createConversationBody = z.object({ agentId: z.string().min(1), title: z.string() });
 const promptBody = z.object({ content: z.string().refine((content) => content.trim().length > 0, "Content is required") });
@@ -62,6 +71,31 @@ const redeemPairingBody = DeviceSchema.pick({ platform: true }).extend({
 });
 const establishSessionBody = z.object({ token: z.string().min(1).max(4096) });
 const identityQuery = z.object({ nonce: z.string().min(1).max(256) });
+const agentIdField = z.string().min(1).optional();
+const memoryLocation = MemoryItemSchema.pick({ scope: true, ownerId: true }).extend({ ownerId: z.string().min(1) });
+const memoryFields = MemoryItemSchema.pick({ type: true, title: true, content: true }).extend({
+  title: z.string().min(1), content: z.string().min(1),
+});
+const memoryQuery = memoryLocation.partial().extend({ q: z.string().trim().optional(), agentId: agentIdField });
+const humanMemoryEditor = z.literal("user").default("user");
+const createMemoryBody = memoryLocation.merge(memoryFields).extend({
+  agentId: agentIdField,
+  editedBy: humanMemoryEditor,
+  confidence: MemoryItemSchema.shape.confidence.optional(),
+  sources: MemorySourceSchema.pick({ transcriptId: true, messageId: true, quote: true }).array().optional(),
+});
+const memoryVersion = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const updateMemoryBody = memoryFields.partial().extend({
+  expectedVersion: memoryVersion, agentId: agentIdField, editedBy: humanMemoryEditor,
+});
+const deleteMemoryQuery = z.object({
+  expectedVersion: z.string().regex(/^\d+$/u).refine((value) => memoryVersion.safeParse(Number(value)).success),
+  agentId: agentIdField,
+});
+const triggerDreamBody = z.object({
+  trigger: DreamRunSchema.shape.trigger.optional(), conversationId: z.string().min(1).optional(), agentId: agentIdField,
+  background: z.boolean().default(false),
+});
 
 const reservedPath = /^\/(?:api|health|ws)(?:\/|$)/u;
 const authenticatedPath = /^\/(?:api|ws)(?:\/|$)/u;
@@ -110,10 +144,51 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let journal: EventJournal;
   let agents: AgentService;
   let conversations: ConversationService;
+  let memories: MemoryService;
+  let dream: DreamAgent;
+  let dreamTimer: NodeJS.Timeout | undefined;
+  const dreamJobs = new Map<string, Promise<AuditedDreamRun>>();
+  const dreamRequests = new Map<string, { run: AuditedDreamRun; completion: Promise<AuditedDreamRun> }>();
   let pairing: PairingService;
   let auth: LocalAuth;
   app.decorate("authToken", { getter: () => auth?.token ?? "" });
   app.decorateRequest("authPrincipal", null);
+
+  // For each agent, recall after the previous run's changes and audit have committed.
+  const queueDream = (input: DreamRunInput) => {
+    const key = JSON.stringify([input.userId, input.agentId, agents.getAgent(input.agentId).projectId,
+      input.conversationId, input.trigger, input.since]);
+    const existing = dreamRequests.get(key);
+    if (existing) return existing;
+    const run = dream.startRun(input);
+    const previous = dreamJobs.get(input.agentId);
+    const completion = Promise.resolve(previous).catch(() => undefined).then(() => dream.run(input, run));
+    const job = { run, completion };
+    dreamRequests.set(key, job);
+    dreamJobs.set(input.agentId, completion);
+    const remove = () => {
+      dreamRequests.delete(key);
+      if (dreamJobs.get(input.agentId) === completion) dreamJobs.delete(input.agentId);
+    };
+    void completion.then(remove, remove);
+    return job;
+  };
+  const runDream = async (input: DreamRunInput) => queueDream(input).completion;
+  const logDreamError = (err: unknown) => { app.log.warn({ err }, "Background Dream run failed"); };
+
+  // Admin and paired devices are credentials for the same local workspace user.
+  const memoryContexts = (agentId?: string) => agentId === undefined
+    ? [{ userId: localUserId }, ...agents.listAgents().map(({ id }) => ({ userId: localUserId, agentId: id }))]
+    : [{ userId: localUserId, agentId }];
+  const memoryContextFor = ({ scope, ownerId }: MemoryLocation, agentId?: string) =>
+    memoryContexts(agentId).find((context) => memories.authorizedOwners(context)
+      .some((owner) => owner.scope === scope && owner.ownerId === ownerId));
+  const writableMemoryContext = (id: string, agentId?: string) => {
+    const memory = database?.getMemory(id);
+    const context = memory && memoryContextFor(memory, agentId);
+    if (!context) throw new ServiceError(404, `Memory ${id} was not found`);
+    return context;
+  };
 
   app.addHook("onReady", async () => {
     files.acquireDaemonLock();
@@ -129,9 +204,29 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       agents = new AgentService(database, files, {
         simulatedProviders: options.simulatedProviders, trustedWorkspaces: options.trustedWorkspaces,
       });
-      execution = new ExecutionCoordinator(database, agents, journal, { worktrees: options.worktrees });
+      memories = new MemoryService(database, files);
+      const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
+      const provider = options.dreamProvider ?? (baseURL ? new OpenAICompatibleDreamProvider({
+        baseURL, model: process.env.ENTRA_DREAM_MODEL ?? "gpt-4o-mini", apiKey: process.env.ENTRA_DREAM_API_KEY,
+      }) : new RuleAssistedDreamProvider());
+      dream = new DreamAgent({ database, files, provider });
+      dream.reconcileInterruptedRuns();
+      const dreamOnRunFinished = options.dreamOnRunFinished ?? process.env.ENTRA_DREAM_ON_RUN_FINISHED === "1";
+      execution = new ExecutionCoordinator(database, agents, journal, {
+        worktrees: options.worktrees, memoryService: memories,
+        dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
+      });
       conversations = new ConversationService(database, agents, execution);
       await Promise.all([agents.initialize(), refreshTailscale()]);
+      const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
+      if (Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647) {
+        dreamTimer = setInterval(() => {
+          for (const { id: agentId } of agents.listAgents()) {
+            if (dreamJobs.has(agentId)) continue;
+            void runDream({ userId: localUserId, agentId, trigger: "schedule" }).catch(logDreamError);
+          }
+        }, dreamIntervalMs).unref();
+      }
     } catch (error) {
       try {
         database?.close();
@@ -143,8 +238,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   });
   app.addHook("onClose", async () => {
+    clearInterval(dreamTimer);
     try {
-      await Promise.all([execution?.shutdown(), tailscale.close()]);
+      const shutdown = await Promise.allSettled([execution?.shutdown(), tailscale.close()]);
+      await Promise.allSettled(dreamJobs.values());
+      const failure = shutdown.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
     } finally {
       try {
         database?.close();
@@ -191,13 +290,6 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return false;
       }
     };
-    app.addHook("onSend", async (request, reply, payload) => {
-      if (request.method === "GET" && requestPath(request.url) === "/" && reply.statusCode < 400) {
-        const cookie = await auth.bootstrapSession(request, () => tailscale.canBootstrapLocalSession(getPort()));
-        if (cookie) reply.header("Set-Cookie", cookie).header("Cache-Control", "no-store");
-      }
-      return payload;
-    });
     app.register(serveStatic, { root, allowedPath: (path, _root, request) => isWebPath(request.url) && canServe(path) });
     app.setNotFoundHandler((request, reply) => {
       const isPage = (request.method === "GET" || request.method === "HEAD")
@@ -271,6 +363,70 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/agents", () => ({ agents: agents.listAgents() }));
     routes.post("/api/agents", (request, reply) =>
       reply.code(201).send({ agent: agents.createAgent(parseBody(createAgentBody, request.body)) }));
+
+    routes.get("/api/memories", (request) => {
+      const { agentId, q, ...filter } = parseBody(memoryQuery, request.query);
+      const matches = memoryContexts(agentId).flatMap((context) => q
+        ? memories.searchMemories(context, q, filter)
+        : memories.listMemories(context, filter));
+      const unique = [...new Map(matches.map((memory) => [memory.id, memory])).values()];
+      if (!q) unique.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
+      return { memories: unique };
+    });
+    routes.post("/api/memories", (request, reply) => {
+      const { agentId, ...input } = parseBody(createMemoryBody, request.body);
+      const context = memoryContextFor(input, agentId);
+      if (!context) throw new MemoryAccessError("Memory scope or owner is outside the caller's access");
+      for (const { messageId } of input.sources ?? []) {
+        if (messageId != null && !database?.getMessage(messageId)) {
+          throw new ServiceError(400, `Memory source message ${messageId} was not found`);
+        }
+      }
+      const memory = mutateMemory(() => memories.createMemory(context, input));
+      return reply.code(201).send({ memory });
+    });
+    routes.patch<{ Params: { id: string } }>("/api/memories/:id", (request) => {
+      const { id } = request.params;
+      const { expectedVersion, agentId, ...input } = parseBody(updateMemoryBody, request.body);
+      const context = writableMemoryContext(id, agentId);
+      return { memory: mutateMemory(() => memories.updateMemory(context, id, expectedVersion, input)) };
+    });
+    routes.delete<{ Params: { id: string } }>("/api/memories/:id", (request) => {
+      const { id } = request.params;
+      const { expectedVersion, agentId } = parseBody(deleteMemoryQuery, request.query);
+      const context = writableMemoryContext(id, agentId);
+      mutateMemory(() => memories.deleteMemory(context, id, Number(expectedVersion)));
+      return { deleted: true };
+    });
+    routes.get("/api/dream/runs", () => ({
+      runs: agents.listAgents().flatMap(({ id: agentId }) => dream.listRuns({ userId: localUserId, agentId }))
+        .sort((left, right) => right.startedAt.localeCompare(left.startedAt)),
+    }));
+    routes.post("/api/dream/trigger", async (request, reply) => {
+      const { agentId, conversationId, trigger = "manual", background } = parseBody(
+        triggerDreamBody, request.body === undefined ? {} : request.body,
+      );
+      const conversation = conversationId === undefined ? undefined : database?.getConversation(conversationId);
+      if (conversationId !== undefined && !conversation) throw new ServiceError(404, "Conversation was not found");
+      const targetAgentId = agentId ?? conversation?.agentId ?? conversations.listConversations()[0]?.agentId
+        ?? agents.listAgents()[0]?.id;
+      if (!targetAgentId) throw new ServiceError(404, "No agent is registered");
+      const agent = agents.getAgent(targetAgentId);
+      if (conversation && (conversation.agentId !== agent.id || (conversation.projectId ?? null) !== (agent.projectId ?? null))) {
+        throw new ServiceError(403, "The agent does not have access to this conversation");
+      }
+      const { run, completion } = queueDream({ userId: localUserId, agentId: agent.id, conversationId, trigger });
+      if (background) {
+        void completion.catch(logDreamError);
+        return reply.code(202).send({ run });
+      }
+      try {
+        return { run: await completion };
+      } catch (error) {
+        request.log.warn({ err: error, runId: run.id }, "Dream run failed");
+        throw new ServiceError(502, `Dream run ${run.id} failed`);
+      }
+    });
 
     routes.get("/api/conversations", () => ({ conversations: conversations.listConversations() }));
     routes.post("/api/conversations", (request, reply) => {
@@ -375,6 +531,18 @@ function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
 function invalidBody(error: z.ZodError): ServiceError {
   const message = error.issues.map((issue) => [...issue.path, issue.message].join(" ")).join(", ");
   return new ServiceError(400, message);
+}
+
+function mutateMemory<T>(action: () => T): T {
+  try {
+    return action();
+  } catch (error) {
+    if (error instanceof z.ZodError) throw invalidBody(error);
+    if (error instanceof MemoryVersionConflictError && error.actualVersion === undefined) {
+      throw new ServiceError(404, `Memory ${error.memoryId} was not found`);
+    }
+    throw error;
+  }
 }
 
 function requireAdmin(request: FastifyRequest): void {

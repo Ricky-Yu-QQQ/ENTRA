@@ -1,21 +1,27 @@
 import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DreamAgent, type DreamChange, type DreamModelContext } from "@entra/cognition";
 import {
-  AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, MessageSchema, PairingPayloadSchema,
+  AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MessageSchema, PairingPayloadSchema,
   ProviderProfileSchema, TaskEventSchema, TaskRunSchema, TraceMetricsSchema, TraceStepSchema, type TaskEvent,
 } from "@entra/contracts";
 import { TailscaleService } from "@entra/core";
-import { EntraDatabase } from "@entra/storage";
-import type { FastifyInstance } from "fastify";
+import { EntraDatabase, LocalFileStore } from "@entra/storage";
+import type { FastifyInstance, InjectOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEntraServer, type EntraServerOptions } from "../src/app.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
-  vi.useRealTimers();
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  try {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
 });
 
 function unavailableTailscale() {
@@ -124,6 +130,260 @@ async function connect(app: FastifyInstance, lastSeq: number, base?: string) {
   return { events, notices, wait, close: close! };
 }
 
+async function cognitionHttp(app: FastifyInstance) {
+  await app.ready();
+  return async (status: number, request: InjectOptions, token = app.authToken) => {
+    const response = await app.inject({ ...request, headers: { authorization: `Bearer ${token}`, ...request.headers } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  };
+}
+
+async function pairDevice(http: Awaited<ReturnType<typeof cognitionHttp>>): Promise<string> {
+  const { pairing } = await http(201, {
+    method: "POST", url: "/api/pairing/sessions", payload: { tailnetEndpoint: "100.64.0.2:3192" },
+  });
+  const { pairCode } = PairingPayloadSchema.parse(pairing);
+  const { deviceToken } = await http(200, {
+    method: "POST", url: "/api/pairing/redeem", payload: { pairCode, name: "Phone", platform: "android" },
+  });
+  return deviceToken;
+}
+
+async function promptForDream(http: Awaited<ReturnType<typeof cognitionHttp>>, conversationId: string, content: string) {
+  const { runId } = await http(202, {
+    method: "POST", url: `/api/conversations/${conversationId}/prompt`, payload: { content },
+  });
+  await vi.waitFor(async () => {
+    const { run } = await http(200, { url: `/api/runs/${runId}/trace` });
+    expect(run.status).toBe("COMPLETED");
+  }, { interval: 10, timeout: 3000 });
+}
+
+describe("Cognition API", () => {
+  it("authenticates memory CRUD, searches the FTS index, and enforces scope and edit precedence", async () => {
+    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const http = await cognitionHttp(app);
+    const phone = await pairDevice(http);
+    const { agents: [agent, otherAgent] } = await http(200, { url: "/api/agents" });
+    const url = "/api/memories";
+    const fields = { type: "note", title: "Café preferences", content: "Choose toasted cardamom." };
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Memory source" },
+    });
+    await promptForDream(http, conversation.id, fields.content);
+    const { messages: [source] } = await http(200, { url: `/api/conversations/${conversation.id}/messages` });
+    const payload = {
+      scope: "user.public", ownerId: "user", ...fields, confidence: 0.75,
+      sources: [{ transcriptId: conversation.id, messageId: source.id, quote: fields.content }],
+    };
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await app.inject({ method: "POST", url, payload })).statusCode).toBe(401);
+    await http(403, { method: "POST", url, payload: { ...payload, ownerId: "another-user" } }, phone);
+    await http(403, { method: "POST", url, payload: { ...payload, scope: "project.shared", ownerId: "unknown-project" } });
+    await http(400, { method: "POST", url, payload: { ...payload, confidence: 2 } });
+    await http(400, { method: "POST", url, payload: { ...payload, editedBy: "dream" } });
+    await http(400, { method: "POST", url, payload: { ...payload, sources: [{ transcriptId: "missing-quote" }] } });
+    await http(400, { method: "POST", url, payload: { ...payload, sources: [{ ...payload.sources[0], messageId: "missing" }] } });
+    await http(400, { url: `${url}?scope=invalid` });
+
+    const created = MemoryItemSchema.parse((await http(201, { method: "POST", url, payload }, phone)).memory);
+    expect(created).toMatchObject({ ...fields, ownerId: "user", version: 1, editedBy: "user", confidence: 0.75 });
+    expect(created.sources).toMatchObject([{ ...payload.sources[0], memoryId: created.id }]);
+    expect(await http(200, { url }, phone)).toEqual({ memories: [created] });
+    expect(await http(200, { url: `${url}?scope=user.public&ownerId=user&q=cafe%20cardamom&agentId=${agent.id}` }))
+      .toEqual({ memories: [created] });
+    expect(await http(200, { url: `${url}?scope=user.public&ownerId=another-user&q=cardamom` })).toEqual({ memories: [] });
+    expect(await http(200, { url: `${url}?q=%20%20` })).toEqual({ memories: [created] });
+    expect(await http(200, { url: `${url}?q=card` })).toEqual({ memories: [] });
+
+    const privateFields = { ...fields, scope: "agent.private", ownerId: agent.id, title: "Private cardamom" };
+    await http(403, { method: "POST", url, payload: { ...privateFields, agentId: otherAgent.id } }, phone);
+    const privateMemory = MemoryItemSchema.parse((await http(201, { method: "POST", url, payload: privateFields })).memory);
+    expect(await http(200, { url: `${url}?scope=agent.private&ownerId=${agent.id}&q=cardamom` }, phone))
+      .toEqual({ memories: [privateMemory] });
+    expect(await http(200, { url: `${url}?scope=agent.private&ownerId=${agent.id}&q=cardamom&agentId=${otherAgent.id}` }))
+      .toEqual({ memories: [] });
+    await http(404, {
+      method: "PATCH", url: `${url}/${privateMemory.id}`, payload: { expectedVersion: 1, agentId: otherAgent.id, title: "Hidden" },
+    });
+
+    const item = `${url}/${created.id}`;
+    const patch = (expectedVersion: number, content: string, editedBy?: string) => ({
+      method: "PATCH" as const, url: item, payload: { expectedVersion, content, ...(editedBy ? { editedBy } : {}) },
+    });
+    await http(400, patch(0, "Invalid version"));
+    await http(400, patch(1, "Automatic edit", "dream"));
+    const updated = MemoryItemSchema.parse((await http(200, patch(1, "Choose fresh ginger."), phone)).memory);
+    expect(updated).toMatchObject({ id: created.id, title: created.title, content: "Choose fresh ginger.", version: 2, sources: created.sources });
+    await http(409, patch(1, "Stale edit"));
+    await http(409, { method: "DELETE", url: `${item}?expectedVersion=1` });
+    await http(400, { method: "DELETE", url: `${item}?expectedVersion=2.1` });
+    expect(await http(200, { url: `${url}?q=ginger` })).toEqual({ memories: [updated] });
+    expect(await http(200, { url: `${url}?q=cardamom` })).toEqual({ memories: [privateMemory] });
+    expect(await http(200, { method: "DELETE", url: `${item}?expectedVersion=2` }, phone)).toEqual({ deleted: true });
+    expect(await http(200, { url: `${url}?q=ginger` })).toEqual({ memories: [] });
+    await http(404, { method: "DELETE", url: `${item}?expectedVersion=2` });
+    await http(404, patch(2, "Missing item"));
+  });
+
+  it("lets a paired device trigger the default Dream provider and records verified transcript citations", async () => {
+    vi.stubEnv("ENTRA_DREAM_MODEL_URL", "");
+    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const http = await cognitionHttp(app);
+    const phone = await pairDevice(http);
+    const { agents: [agent, otherAgent] } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Writing preferences" },
+    });
+    const stable = "I prefer concise release notes.";
+    const temporary = "I prefer long release notes for this turn only.";
+    const payload = { conversationId: conversation.id };
+    const trigger = { method: "POST" as const, url: "/api/dream/trigger", payload };
+    expect((await app.inject(trigger)).statusCode).toBe(401);
+    expect((await app.inject("/api/dream/runs")).statusCode).toBe(401);
+    expect(await http(200, { url: "/api/dream/runs" }, phone)).toEqual({ runs: [] });
+    await http(400, { ...trigger, payload: { trigger: "unknown" } });
+    await http(404, { ...trigger, payload: { conversationId: "missing" } });
+    await http(403, { ...trigger, payload: { ...payload, agentId: otherAgent.id } });
+    await promptForDream(http, conversation.id, stable);
+    await promptForDream(http, conversation.id, temporary);
+
+    const { messages: [source] } = await http(200, { url: `/api/conversations/${conversation.id}/messages` });
+    const { run: record } = await http(200, trigger, phone);
+    const run = DreamRunSchema.parse(record);
+    expect(run).toMatchObject({ trigger: "manual", status: "completed", transcriptCount: 1, appliedCount: 2, rejectedCount: 0 });
+    expect(run.proposals).toHaveLength(2);
+    for (const proposal of run.proposals) {
+      expect(proposal).toMatchObject({ content: stable, evidenceQuote: stable, evidenceTranscriptId: conversation.id, verified: true, applied: true });
+    }
+    expect(record).toMatchObject({
+      agentId: agent.id,
+      proposals: run.proposals.map(() => ({ createdMemoryId: expect.any(String), evidenceMessageId: source.id })),
+    });
+    expect(await http(200, { url: "/api/dream/runs" })).toEqual({ runs: [record] });
+    const { memories } = await http(200, { url: "/api/memories?scope=user.public&q=concise" }, phone);
+    expect(MemoryItemSchema.array().parse(memories)).toMatchObject([{
+      content: stable, editedBy: "dream", version: 1, sources: [{ transcriptId: conversation.id, messageId: source.id, quote: stable }],
+    }]);
+    expect(await http(200, { url: "/api/memories?q=long" })).toEqual({ memories: [] });
+    const repeated = DreamRunSchema.parse((await http(200, { method: "POST", url: trigger.url, payload: {} })).run);
+    expect(repeated).toMatchObject({ trigger: "manual", transcriptCount: 1, appliedCount: 0, proposals: [] });
+  });
+
+  it("shares project-scoped memories between agents registered on the same workspace", async () => {
+    const workspace = await mkdtemp(join(import.meta.dirname, ".entra-m3-project-"));
+    cleanups.push(() => rm(workspace, { recursive: true, force: true }));
+    const primary = join(workspace, "primary");
+    const outsider = join(workspace, "outsider");
+    await Promise.all([mkdir(primary), mkdir(outsider)]);
+    const http = await cognitionHttp(await setup());
+    const create = async (name: string, workspacePath: string, projectId?: string) =>
+      AgentSchema.parse((await http(201, {
+        method: "POST", url: "/api/agents", payload: { name, providerId: "simulated", workspacePath, projectId },
+      })).agent);
+    const a = await create("First", primary);
+    const b = await create("Second", primary);
+    const c = await create("Third", outsider, "separate-project");
+    expect(a.projectId).toBeTruthy();
+    expect(b.projectId).toBe(a.projectId);
+    expect(c.projectId).toBe("separate-project");
+    const { memory } = await http(201, {
+      method: "POST", url: "/api/memories",
+      payload: { agentId: a.id, scope: "project.shared", ownerId: a.projectId, type: "note", title: "Project", content: "Project fact" },
+    });
+    expect(await http(200, { url: `/api/memories?agentId=${b.id}` })).toEqual({ memories: [memory] });
+    expect(await http(200, { url: `/api/memories?agentId=${c.id}` })).toEqual({ memories: [] });
+  });
+
+  it("accepts one background Dream run per active request and audits provider failures", async () => {
+    let failProvider: (reason: Error) => void = () => undefined;
+    const model = vi.fn(() => new Promise<never>((_, reject) => { failProvider = reject; }));
+    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0, dreamProvider: { proposeChanges: model } });
+    const http = await cognitionHttp(app);
+    const { agents: [, agent] } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Background" },
+    });
+    await promptForDream(http, conversation.id, "I prefer short summaries.");
+    const request = {
+      method: "POST" as const, url: "/api/dream/trigger", payload: { agentId: agent.id, background: true },
+    };
+    try {
+      const { run } = await http(202, request);
+      expect(run).toMatchObject({ agentId: agent.id, status: "running" });
+      expect((await http(202, request)).run.id).toBe(run.id);
+      expect(model).toHaveBeenCalledTimes(1);
+      failProvider(new Error("Internal provider failure"));
+      await vi.waitFor(async () => {
+        expect((await http(200, { url: "/api/dream/runs" })).runs).toMatchObject([
+          { id: run.id, status: "failed", failureReason: "run_failed" },
+        ]);
+      });
+      model.mockRejectedValueOnce(new Error("Private provider diagnostic"));
+      const response = await http(502, { ...request, payload: { agentId: agent.id, background: false } });
+      expect(response.message).toMatch(/^Dream run .+ failed$/u);
+    } finally {
+      failProvider(new Error("Test done"));
+    }
+  });
+
+  it("audits unsupported and one-off model proposals without writing them to memory", async () => {
+    vi.stubEnv("ENTRA_DREAM_MODEL_URL", "https://dream.example.test/v1/");
+    vi.stubEnv("ENTRA_DREAM_MODEL", "test-dream-model");
+    const modelFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      const { model, messages } = JSON.parse(String(init?.body));
+      expect(model).toBe("test-dream-model");
+      const { destination, transcripts: [transcript] } = JSON.parse(messages[1].content) as DreamModelContext;
+      const [stable, temporary] = transcript.messages.filter(({ role }) => role === "user");
+      const base = { ...destination, action: "create", type: "profile", evidenceTranscriptId: transcript.id } as const;
+      const proposals: DreamChange[] = [
+        { ...base, id: "verified", title: stable.content, content: stable.content, evidenceMessageId: stable.id, evidenceQuote: stable.content },
+        { ...base, id: "invented", title: "Invented preference", content: "Invented preference", evidenceMessageId: stable.id, evidenceQuote: "Invented quote" },
+        { ...base, id: "one-off", title: "Long summaries", content: "Always use long summaries.", evidenceMessageId: temporary.id, evidenceQuote: temporary.content },
+      ];
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ proposals }) } }] });
+    });
+    vi.stubGlobal("fetch", modelFetch);
+    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const http = await cognitionHttp(app);
+    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Evidence review" },
+    });
+    await promptForDream(http, conversation.id, "I prefer short summaries.");
+    await promptForDream(http, conversation.id, "I prefer long summaries just this once.");
+    const { run: record } = await http(200, {
+      method: "POST", url: "/api/dream/trigger", payload: { agentId: agent.id, conversationId: conversation.id, trigger: "event" },
+    });
+    const run = DreamRunSchema.parse(record);
+    expect(modelFetch).toHaveBeenCalledTimes(2);
+    expect(modelFetch).toHaveBeenCalledWith("https://dream.example.test/v1/chat/completions", expect.objectContaining({ method: "POST" }));
+    expect(run).toMatchObject({ trigger: "event", transcriptCount: 1, appliedCount: 2, rejectedCount: 4 });
+    expect(run.proposals.filter(({ applied }) => !applied).map(({ rejectionReason }) => rejectionReason).sort())
+      .toEqual(["temporary_request", "temporary_request", "unverified_evidence", "unverified_evidence"]);
+    expect(run.proposals.filter(({ applied }) => !applied).every(({ verified }) => !verified)).toBe(true);
+    expect(await http(200, { url: "/api/dream/runs" })).toEqual({ runs: [record] });
+    const { memories } = await http(200, { url: "/api/memories" });
+    expect(MemoryItemSchema.array().parse(memories).map(({ content }) => content))
+      .toEqual(["I prefer short summaries.", "I prefer short summaries."]);
+  });
+
+  it("schedules Dream runs and clears its interval when the app closes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const app = await setup(false, { dreamIntervalMs: 100 });
+    const http = await cognitionHttp(app);
+    expect(await http(200, { url: "/api/dream/runs" })).toEqual({ runs: [] });
+    await vi.advanceTimersByTimeAsync(100);
+    const { runs } = await http(200, { url: "/api/dream/runs" });
+    expect(DreamRunSchema.array().parse(runs)).toMatchObject([
+      { trigger: "schedule", status: "completed" }, { trigger: "schedule", status: "completed" },
+    ]);
+    await app.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("Entra server", () => {
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
@@ -225,7 +485,10 @@ describe("Entra server", () => {
       expect(response.headers["content-type"]).toContain("text/html");
       expect(response.body).toContain("ENTRA SPA");
     }
-    const session = (await app.inject("/")).headers["set-cookie"] as string;
+    expect((await app.inject("/")).headers["set-cookie"]).toBeUndefined();
+    const session = (await app.inject({
+      method: "POST", url: "/api/auth/session", payload: { token: app.authToken },
+    })).headers["set-cookie"] as string;
     expect(session).toContain("entra_session=");
     expect(session).toContain("HttpOnly");
     expect(session).toContain("SameSite=Strict");
@@ -499,7 +762,7 @@ describe("Entra server", () => {
     expect((await createSession({ tailnetEndpoint: `100.64.0.1:${port}` })).statusCode).toBe(201);
     const url = "/api/network/tailscale/serve";
     expect((await app.inject({ method: "POST", url })).statusCode).toBe(401);
-    expect((await app.inject("/")).headers["set-cookie"]).toContain("entra_session=");
+    expect((await app.inject("/")).headers["set-cookie"]).toBeUndefined();
     const serve = await app.inject({ method: "POST", url, headers });
     expect(serve.statusCode).toBe(200);
     expect(serve.json()).toEqual({ active: true, command, output: "TCP available" });
@@ -547,6 +810,8 @@ describe("Entra server", () => {
       attempt: 1, status: "RUNNING", startedAt: now,
     });
     db.upsertConversation({ ...conversation, activeRunId: runId });
+    const interruptedDream = new DreamAgent({ database: db, files: new LocalFileStore(dataDir) })
+      .startRun({ agentId: agent.id, userId: "user", trigger: "manual" });
     db.close();
     const restarted = createApp(options);
     await restarted.ready();
@@ -556,6 +821,8 @@ describe("Entra server", () => {
       .toMatchObject({ status: "FAILED", finishedAt: expect.any(String) });
     expect((await restarted.inject({ url: "/api/conversations", headers })).json().conversations)
       .toMatchObject([{ id: conversationId, activeRunId: null }]);
+    expect((await restarted.inject({ url: "/api/dream/runs", headers })).json().runs)
+      .toMatchObject([{ id: interruptedDream.id, status: "failed", failureReason: "daemon_restarted", finishedAt: expect.any(String) }]);
   });
 
   it("resets an ahead cursor and replays more than one batch in order", async () => {

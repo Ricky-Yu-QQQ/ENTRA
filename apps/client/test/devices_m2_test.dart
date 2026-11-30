@@ -663,6 +663,7 @@ class _Fixture {
       final body = switch (path) {
         '/health' => {'ok': true},
         '/api/providers' || '/api/agents' || '/api/conversations' => [],
+        '/api/memories' => {'memories': []},
         '/api/pairing/sessions' => {
           'sessionId': 'session-1',
           'pairing': payload.toJson(),

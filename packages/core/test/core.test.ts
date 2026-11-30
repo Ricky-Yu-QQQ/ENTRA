@@ -1,13 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MessageSchema, TaskEventSchema, type TaskEvent } from "@entra/contracts";
+import { MemoryService } from "@entra/cognition";
+import { MessageSchema, TaskEventSchema, type DreamRun, type TaskEvent } from "@entra/contracts";
 import { ProviderRegistry, SimulatedProviderDriver, type SessionConfig } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts } from "../src/index.js";
+import {
+  AgentService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, type ExecutionCoordinatorOptions,
+} from "../src/index.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -15,7 +19,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function setup() {
+async function setup(options?: ExecutionCoordinatorOptions) {
   const directory = await mkdtemp(join(import.meta.dirname, ".entra-core-"));
   const files = new LocalFileStore(directory);
   const db = new EntraDatabase(join(directory, "test.sqlite"));
@@ -26,7 +30,7 @@ async function setup() {
     simulatedProviders: true, registry: new ProviderRegistry([driver]),
   });
   const journal = new EventJournal(db);
-  const execution = new ExecutionCoordinator(db, agents, journal);
+  const execution = new ExecutionCoordinator(db, agents, journal, options);
   const conversations = new ConversationService(db, agents, execution);
   cleanups.push(async () => {
     try {
@@ -99,7 +103,7 @@ describe("AgentService", () => {
     ]);
     expect(new Set(profiles.map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(3);
     for (const profile of profiles) {
-      expect(profile.isolatedHomeDir).toBe(files.resolvePath("homes", profile.id));
+      expect(profile.isolatedHomeDir).toBe(files.resolvePath("homes", `${profile.id}/.profile`));
       expect(statSync(join(profile.isolatedHomeDir, ".codex")).isDirectory()).toBe(true);
       expect(statSync(join(profile.isolatedHomeDir, ".grok")).isDirectory()).toBe(true);
     }
@@ -186,6 +190,237 @@ describe("AgentService", () => {
 });
 
 describe("ConversationService", () => {
+  it("isolates native homes by agent and project and resumes only with the persisted prompt baseline", async () => {
+    const root = await mkdtemp(join(import.meta.dirname, ".entra-native-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const files = new LocalFileStore(join(root, "data"));
+    const filename = join(files.dataDir, "entra.sqlite");
+    const workspace = join(root, "workspace");
+    const alias = join(root, "alias");
+    const otherWorkspace = join(root, "other");
+    await Promise.all([mkdir(workspace), mkdir(otherWorkspace)]);
+    await symlink(workspace, alias);
+    const rules = join(workspace, "AGENTS.md");
+    await writeFile(rules, "Keep the old rule.");
+    const script = join(root, "codex-fixture.mjs");
+    await writeFile(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+      import { randomUUID } from "node:crypto";
+      import { join } from "node:path";
+      const home = process.env.CODEX_HOME;
+      let session;
+      const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        const reply = (result) => send({ id, result });
+        if (method === "initialize") reply({});
+        if (method === "account/read") {
+          reply({ requiresOpenaiAuth: true, account: existsSync(join(home, "auth.json")) ? { type: "apiKey" } : null });
+        }
+        if (method === "thread/start" || method === "thread/resume") {
+          const threadId = params.threadId ?? randomUUID();
+          session = join(home, "sessions", threadId);
+          if (method === "thread/resume" && !existsSync(session)) {
+            send({ id, error: { code: -1, message: "Missing session" } });
+            return;
+          }
+          mkdirSync(join(home, "sessions"), { recursive: true });
+          appendFileSync(session, params.developerInstructions + "\\n");
+          reply({ thread: { id: threadId } });
+        }
+        if (method === "turn/start") {
+          const turnId = randomUUID();
+          appendFileSync(session, params.input[0].text + "\\n");
+          reply({ turn: { id: turnId } });
+          send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: turnId, status: "completed" } } });
+        }
+      });
+    `);
+    const providerId = "codex-app-server";
+    const legacyHome = files.ensureDirectory("homes", providerId);
+    files.write("homes", `${providerId}/auth.json`, "{}");
+    files.write("homes", `${providerId}/sessions/legacy`, "legacy session");
+    const seed = new EntraDatabase(filename);
+    seed.upsertProvider({
+      id: providerId, kind: providerId, name: "Codex fixture", command: process.execPath, args: [script],
+      isolatedHomeDir: legacyHome, isolationMode: "l1-home", status: "ready", updatedAt: new Date().toISOString(),
+      capabilities: await new SimulatedProviderDriver().initialize(),
+    });
+    seed.close();
+
+    const boot = async () => {
+      const db = new EntraDatabase(filename);
+      const agents = new AgentService(db, files, { simulatedProviders: false });
+      const journal = new EventJournal(db);
+      const execution = new ExecutionCoordinator(db, agents, journal, { worktrees: false });
+      const conversations = new ConversationService(db, agents, execution);
+      let closed = false;
+      const stop = async () => {
+        if (closed) return;
+        closed = true;
+        try { await execution.shutdown(); } finally { db.close(); }
+      };
+      cleanups.push(stop);
+      await agents.initialize();
+      const submit = async (id: string, content: string) => {
+        const { runId } = conversations.startPromptRun(id, content);
+        await waitForEvent(journal, runId, "run_finished");
+        return db.getAgentSession(conversations.getRunTrace(runId).run.sessionId!)!;
+      };
+      return { db, agents, conversations, stop, submit };
+    };
+    const first = await boot();
+    const [a, b, outsider] = [workspace, alias, otherWorkspace].map((workspacePath) => first.agents.createAgent({
+      name: workspacePath, providerId, workspacePath,
+    }));
+    expect(a.projectId).toBeTruthy();
+    expect(a.projectId).toBe(b.projectId);
+    expect(outsider.projectId).not.toBe(a.projectId);
+    const memories = new MemoryService(first.db, files);
+    const access = { userId: "user", agentId: a.id };
+    const shared = memories.createMemory(access, {
+      scope: "project.shared", ownerId: a.projectId!, type: "note", title: "Project cue", content: "Shared native recall",
+    });
+    const secret = memories.createMemory(access, {
+      scope: "agent.private", ownerId: a.id, type: "note", title: "Private cue", content: "Private native recall",
+    });
+    const [thread, peer, external] = [a, b, outsider].map((agent) => first.conversations.createConversation(agent.id, "Review"));
+    const [session, peerSession, externalSession] = await Promise.all([thread, peer, external].map(({ id }) => first.submit(id, "Review")));
+    const history = (saved: typeof session) => readFile(join(saved.isolatedHomeDir, "sessions", saved.externalSessionId), "utf8");
+    expect(session.isolatedHomeDir).toBe(join(legacyHome, `${a.id}-${a.projectId}`));
+    expect(new Set([session, peerSession, externalSession].map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(3);
+    expect(await readFile(join(session.isolatedHomeDir, "auth.json"), "utf8")).toBe("{}");
+    await expect(readFile(join(session.isolatedHomeDir, "sessions", "legacy"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await history(session)).toContain(secret.content);
+    expect(await history(peerSession)).toContain(shared.content);
+    expect(await history(peerSession)).not.toContain(secret.content);
+    expect(await history(externalSession)).not.toContain(shared.content);
+    await first.stop();
+
+    const reopened = await boot();
+    new MemoryService(reopened.db, files).deleteMemory(access, secret.id, secret.version);
+    const resumed = await reopened.submit(thread.id, "After restart");
+    expect(resumed.id).toBe(session.id);
+    expect((await history(resumed)).split("After restart").at(-1)).toContain(`"removed_memories":["${secret.id}"]`);
+    await reopened.stop();
+
+    await writeFile(rules, "Apply the updated rule.");
+    const changed = await boot();
+    const replacement = await changed.submit(thread.id, "After rules changed");
+    expect(replacement).toMatchObject({ compactionEpoch: 1, isolatedHomeDir: session.isolatedHomeDir });
+    expect(replacement.id).not.toBe(session.id);
+    expect(changed.db.getAgentSession(session.id)?.status).toBe("invalid");
+    expect(await history(replacement)).toContain("Apply the updated rule.");
+    expect(await history(replacement)).not.toContain("Keep the old rule.");
+  });
+
+  it("freezes the system prefix by conversation epoch and sends authorized memory changes only to the provider", async () => {
+    const workspacePath = await mkdtemp(join(import.meta.dirname, ".entra-rules-"));
+    cleanups.push(() => rm(workspacePath, { recursive: true, force: true }));
+    const rulesPath = join(workspacePath, "AGENTS.md");
+    await mkdir(join(workspacePath, "docs"));
+    await Promise.all([
+      writeFile(rulesPath, "Use SQLite for durable state.\n"),
+      writeFile(join(workspacePath, "docs", "ARCHITECTURE.md"), "Start with small transactions.\n"),
+    ]);
+    const { db, files, agents, driver, journal, conversations } = await setup({ worktrees: false });
+    const agent = db.upsertAgent({
+      ...agents.createAgent({ name: "Project assistant", providerId: "simulated", workspacePath }), projectId: "project-a",
+    });
+    const otherAgent = db.upsertAgent({ ...agents.listAgents().find(({ id }) => id !== agent.id)!, projectId: "project-b" });
+    const conversation = conversations.createConversation(agent.id, "Review");
+    const memories = new MemoryService(db, files);
+    const access = { userId: "user", agentId: agent.id };
+    const publicMemory = memories.createMemory(access, {
+      scope: "user.public", ownerId: "user", type: "profile", title: "Summary style", content: "Use short paragraphs.",
+    });
+    const projectMemory = memories.createMemory(access, {
+      scope: "project.shared", ownerId: agent.projectId!, type: "note", title: "Project note", content: "Weekly sync on Tuesday.",
+    });
+    const privateMemory = memories.createMemory(access, {
+      scope: "agent.private", ownerId: agent.id, type: "note", title: "Agent note", content: "Read the index first.",
+    });
+    memories.createMemory({ userId: "user", agentId: otherAgent.id }, {
+      scope: "project.shared", ownerId: otherAgent.projectId!, type: "note", title: "Other project", content: "Unrelated detail.",
+    });
+    memories.createMemory({ userId: "different-user" }, {
+      scope: "user.public", ownerId: "different-user", type: "note", title: "Other user", content: "Unrelated preference.",
+    });
+    const create = vi.spyOn(driver, "createSession");
+    const resume = vi.spyOn(driver, "resume");
+    const prompt = vi.spyOn(driver, "prompt");
+    const submit = async (content: string) => {
+      const { runId } = conversations.startPromptRun(conversation.id, content);
+      await waitForEvent(journal, runId, "run_finished");
+      return db.getAgentSession(conversations.getRunTrace(runId).run.sessionId!)!;
+    };
+    const update = () => JSON.parse(prompt.mock.lastCall![1].text.split("<instructions_update>\n")[1].split("\n</instructions_update>")[0]);
+    const first = await submit("Review the workspace");
+    const systemPrompt = create.mock.lastCall![0].systemPrompt!;
+    expect(systemPrompt).toContain("Project assistant");
+    expect(systemPrompt).toContain("Use SQLite for durable state.");
+    expect(systemPrompt).toContain("Start with small transactions.");
+    expect(systemPrompt).toContain(publicMemory.content);
+    expect(first.lastPromptHash).toBe(createHash("sha256").update(systemPrompt).digest("hex"));
+    const initialUpdate = update();
+    expect(initialUpdate.memories).toEqual(expect.arrayContaining([projectMemory, privateMemory]
+      .map(({ id, title, content }) => ({ id, title, content }))));
+    expect(initialUpdate.memories).toHaveLength(2);
+
+    const { id, title, content } = memories.updateMemory(access, projectMemory.id, 1, { content: "Weekly sync on Friday." });
+    memories.deleteMemory(access, privateMemory.id, 1);
+    const second = await submit("Continue reviewing");
+    expect(second).toMatchObject({ id: first.id, lastPromptHash: first.lastPromptHash });
+    expect(resume).toHaveBeenLastCalledWith(first.id, expect.objectContaining({ systemPrompt, compactionEpoch: 0 }));
+    expect(update()).toEqual({ memories: [{ id, title, content }], removed_memories: [privateMemory.id] });
+
+    expect((await submit("Keep going")).lastPromptHash).toBe(first.lastPromptHash);
+    expect(prompt.mock.lastCall![1].text).toBe("Keep going");
+    resume.mockRejectedValueOnce(new Error("Provider session expired"));
+    const replacement = await submit("Try again");
+    expect(replacement.id).not.toBe(first.id);
+    expect(replacement.lastPromptHash).toBe(first.lastPromptHash);
+    expect(create.mock.lastCall![0].systemPrompt).toBe(systemPrompt);
+    expect(update().memories).toHaveLength(1);
+    expect(prompt.mock.lastCall![1].text).toContain("user: Keep going");
+
+    await writeFile(rulesPath, "Use a new rule in the next epoch.\n");
+    memories.updateMemory(access, publicMemory.id, 1, { content: "Use short bullet points." });
+    const nextEpoch = await submit("Review the new rules");
+    const newSystemPrompt = create.mock.lastCall![0].systemPrompt!;
+    expect(newSystemPrompt).toContain("Use a new rule in the next epoch.");
+    expect(nextEpoch.lastPromptHash).toBe(createHash("sha256").update(newSystemPrompt).digest("hex"));
+    expect(nextEpoch.lastPromptHash).not.toBe(first.lastPromptHash);
+    expect(nextEpoch.compactionEpoch).toBe(1);
+    expect(newSystemPrompt).toContain("Use short bullet points.");
+    expect(update().memories).toHaveLength(1);
+    expect(conversations.listMessages(conversation.id).filter(({ role }) => role === "user").map((message) => message.content))
+      .toEqual(["Review the workspace", "Continue reviewing", "Keep going", "Try again", "Review the new rules"]);
+    expect(await readFile(rulesPath, "utf8")).toBe("Use a new rule in the next epoch.\n");
+  });
+
+  it("runs optional Dream work after the transcript commits and contains background failures", async () => {
+    let rejectDream: ((error: Error) => void) | undefined;
+    const onDreamError = vi.fn();
+    const run = vi.fn(() => new Promise<DreamRun>((_, reject) => { rejectDream = reject; }));
+    const { db, agents, journal, conversations } = await setup({ dreamAgent: { run }, onDreamError });
+    const agent = agents.listAgents()[0];
+    const conversation = conversations.createConversation(agent.id, "Dream after review");
+    const { runId } = conversations.startPromptRun(conversation.id, "I prefer short paragraphs.");
+    try {
+      await waitForEvent(journal, runId, "run_finished");
+      await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith({
+        userId: "user", agentId: agent.id, conversationId: conversation.id, trigger: "event",
+      }));
+      expect(db.listMessages(conversation.id).map(({ role }) => role)).toEqual(["user", "assistant"]);
+    } finally {
+      rejectDream?.(new Error("Dream provider unavailable"));
+    }
+    await vi.waitFor(() => expect(onDreamError).toHaveBeenCalledWith(expect.objectContaining({ message: "Dream provider unavailable" })));
+    expect(conversations.getRunTrace(runId).run.status).toBe("COMPLETED");
+  });
+
   it("persists the run, session, streaming trace, and final assistant message", async () => {
     const { db, agents, journal, conversations } = await setup();
     const agent = agents.listAgents()[0];

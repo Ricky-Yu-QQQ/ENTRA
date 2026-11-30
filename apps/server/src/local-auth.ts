@@ -109,13 +109,6 @@ export class LocalAuth {
     if (deviceId !== undefined) return { kind: "device", deviceId };
   }
 
-  async bootstrapSession(request: FastifyRequest, canBootstrap: () => Promise<boolean>): Promise<string | undefined> {
-    const isLoopback = loopback.has(parseAuthority(request.host)?.hostname ?? "")
-      && /^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/iu.test(request.ip ?? "");
-    // Raw TCP forwarding can also arrive from 127.0.0.1. Only bootstrap if the listener is private.
-    if (isLoopback && await canBootstrap()) return this.serializeCookie(request);
-  }
-
   establishSession(request: FastifyRequest, token: string): string {
     if (!this.matches(token)) throw new ServiceError(401, "Local access token required");
     return this.serializeCookie(request);

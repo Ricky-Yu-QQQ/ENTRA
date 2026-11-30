@@ -32,6 +32,28 @@ abstract interface class EntraClient {
     required String title,
   });
   Future<List<MessageModel>> listMessages(String conversationId);
+  Future<List<MemoryItem>> listMemories({
+    String? scope,
+    String? ownerId,
+    String? query,
+  });
+  Future<MemoryItem> createMemory({
+    required String scope,
+    required String ownerId,
+    required String type,
+    required String title,
+    required String content,
+  });
+  Future<MemoryItem> updateMemory(
+    String id, {
+    required int expectedVersion,
+    String? title,
+    String? content,
+    String? type,
+  });
+  Future<void> deleteMemory(String id, {required int expectedVersion});
+  Future<List<DreamRun>> listDreamRuns();
+  Future<DreamRun> triggerDream({String? conversationId, String? agentId});
   Future<String> fetchArtifactContent(String artifactId);
   Future<void> prompt(String conversationId, String content);
   Future<void> cancel(String conversationId);
@@ -102,9 +124,10 @@ class TailscaleStatus {
 }
 
 class EntraApiException implements Exception {
-  const EntraApiException(this.message);
+  const EntraApiException(this.message, {this.statusCode});
 
   final String message;
+  final int? statusCode;
 
   @override
   String toString() => message;
@@ -209,10 +232,20 @@ class HttpEntraApiClient implements EntraClient {
   Future<Object?> _request(
     List<String> path, {
     Map<String, Object?>? body,
+    Map<String, String>? queryParameters,
     String? method,
     bool decodeResponse = true,
+    Duration? timeout,
   }) async {
-    final response = await _send(_uri(path), body: body, method: method);
+    final uri = _uri(path);
+    final response = await _send(
+      queryParameters == null || queryParameters.isEmpty
+          ? uri
+          : uri.replace(queryParameters: queryParameters),
+      body: body,
+      method: method,
+      timeout: timeout,
+    );
     if (!decodeResponse) return null;
     return _decode(response);
   }
@@ -230,6 +263,7 @@ class HttpEntraApiClient implements EntraClient {
     bool sendToken = true,
     bool followRedirects = true,
     http.Client? transport,
+    Duration? timeout,
   }) async {
     final authGeneration = _authGeneration;
     final token = sendToken ? _token : null;
@@ -245,7 +279,7 @@ class HttpEntraApiClient implements EntraClient {
     final response = await client
         .send(request)
         .then(http.Response.fromStream)
-        .timeout(const Duration(seconds: 12));
+        .timeout(timeout ?? const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (response.statusCode == 401 &&
           token != null &&
@@ -265,6 +299,7 @@ class HttpEntraApiClient implements EntraClient {
       }
       throw EntraApiException(
         detail ?? '${uri.path} returned HTTP ${response.statusCode}.',
+        statusCode: response.statusCode,
       );
     }
     return response;
@@ -278,24 +313,34 @@ class HttpEntraApiClient implements EntraClient {
 
   Future<List<T>> _list<T>(
     List<String> path,
-    T Function(Map<String, dynamic>) decode,
-  ) async {
-    final json = _value(await _request(path), path.last);
+    T Function(Map<String, dynamic>) decode, {
+    Map<String, String>? queryParameters,
+  }) async {
+    final collection = path.last;
+    final json = _value(
+      await _request(path, queryParameters: queryParameters),
+      collection,
+    );
     if (json is! List) {
-      throw EntraApiException('Expected a list of ${path.last}.');
+      throw EntraApiException('Expected a list of $collection.');
     }
     return json
         .map((item) => decode(Map<String, dynamic>.from(item as Map)))
         .toList(growable: false);
   }
 
-  Future<T> _create<T>(
-    String collection,
+  Future<T> _writeItem<T>(
+    List<String> path,
     String key,
     Map<String, Object?> body,
-    T Function(Map<String, dynamic>) decode,
-  ) async {
-    final json = _value(await _request(['api', collection], body: body), key);
+    T Function(Map<String, dynamic>) decode, {
+    String? method,
+    Duration? timeout,
+  }) async {
+    final json = _value(
+      await _request(path, body: body, method: method, timeout: timeout),
+      key,
+    );
     if (json is! Map || json['id'] is! String) {
       throw EntraApiException('Expected a $key from the server.');
     }
@@ -319,10 +364,12 @@ class HttpEntraApiClient implements EntraClient {
   Future<AgentModel> createAgent({
     required String name,
     required String providerId,
-  }) => _create('agents', 'agent', {
-    'name': name,
-    'providerId': providerId,
-  }, AgentModel.fromJson);
+  }) => _writeItem(
+    ['api', 'agents'],
+    'agent',
+    {'name': name, 'providerId': providerId},
+    AgentModel.fromJson,
+  );
 
   @override
   Future<List<ConversationModel>> listConversations() =>
@@ -332,10 +379,12 @@ class HttpEntraApiClient implements EntraClient {
   Future<ConversationModel> createConversation({
     required String agentId,
     required String title,
-  }) => _create('conversations', 'conversation', {
-    'agentId': agentId,
-    'title': title,
-  }, ConversationModel.fromJson);
+  }) => _writeItem(
+    ['api', 'conversations'],
+    'conversation',
+    {'agentId': agentId, 'title': title},
+    ConversationModel.fromJson,
+  );
 
   @override
   Future<List<MessageModel>> listMessages(String conversationId) => _list([
@@ -344,6 +393,81 @@ class HttpEntraApiClient implements EntraClient {
     conversationId,
     'messages',
   ], MessageModel.fromJson);
+
+  @override
+  Future<List<MemoryItem>> listMemories({
+    String? scope,
+    String? ownerId,
+    String? query,
+  }) => _list(
+    ['api', 'memories'],
+    MemoryItem.fromJson,
+    queryParameters: {'scope': ?scope, 'ownerId': ?ownerId, 'q': ?query},
+  );
+
+  @override
+  Future<MemoryItem> createMemory({
+    required String scope,
+    required String ownerId,
+    required String type,
+    required String title,
+    required String content,
+  }) => _writeItem(
+    ['api', 'memories'],
+    'memory',
+    {
+      'scope': scope,
+      'ownerId': ownerId,
+      'type': type,
+      'title': title,
+      'content': content,
+    },
+    MemoryItem.fromJson,
+  );
+
+  @override
+  Future<MemoryItem> updateMemory(
+    String id, {
+    required int expectedVersion,
+    String? title,
+    String? content,
+    String? type,
+  }) => _writeItem(
+    ['api', 'memories', id],
+    'memory',
+    {
+      'expectedVersion': expectedVersion,
+      'title': ?title,
+      'content': ?content,
+      'type': ?type,
+    },
+    MemoryItem.fromJson,
+    method: 'PATCH',
+  );
+
+  @override
+  Future<void> deleteMemory(String id, {required int expectedVersion}) async {
+    await _request(
+      ['api', 'memories', id],
+      queryParameters: {'expectedVersion': '$expectedVersion'},
+      method: 'DELETE',
+      decodeResponse: false,
+    );
+  }
+
+  @override
+  Future<List<DreamRun>> listDreamRuns() =>
+      _list(['api', 'dream', 'runs'], DreamRun.fromJson);
+
+  @override
+  Future<DreamRun> triggerDream({String? conversationId, String? agentId}) =>
+      _writeItem(
+        ['api', 'dream', 'trigger'],
+        'run',
+        {'conversationId': ?conversationId, 'agentId': ?agentId},
+        DreamRun.fromJson,
+        timeout: const Duration(seconds: 45),
+      );
 
   @override
   Future<String> fetchArtifactContent(String artifactId) async {

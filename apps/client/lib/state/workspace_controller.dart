@@ -77,6 +77,20 @@ class WorkspaceController extends ChangeNotifier {
   bool _enablingServe = false;
   final _revokingDevices = <String>{};
 
+  List<MemoryItem> _memories = const [];
+  List<MemoryItem> _contextMemories = const [];
+  String? _memoryScope;
+  String? _memoryQuery;
+  String? _memoryError;
+  int _memoryRead = 0;
+  int _contextMemoryRead = 0;
+  bool _loadingMemories = false;
+  List<DreamRun> _dreamRuns = const [];
+  String? _dreamError;
+  int _dreamRead = 0;
+  bool _loadingDreamRuns = false;
+  String? _dreamTargetAgentId;
+
   List<AgentModel> _agents = const [];
   List<ProviderProfile> _providers = const [];
   List<ConversationModel> _conversations = const [];
@@ -117,6 +131,17 @@ class WorkspaceController extends ChangeNotifier {
   String? get error => _error;
   String? get activeAgentId => _activeAgentId;
   String? get activeConversationId => _activeConversationId;
+  int get workspaceGeneration => _workspaceGeneration;
+  List<MemoryItem> get memories => List.unmodifiable(_memories);
+  String? get memoryScope => _memoryScope;
+  String? get memoryQuery => _memoryQuery;
+  String? get memoryError => _memoryError;
+  bool get loadingMemories => _loadingMemories;
+  List<DreamRun> get dreamRuns => List.unmodifiable(_dreamRuns);
+  String? get dreamError => _dreamError;
+  bool get loadingDreamRuns => _loadingDreamRuns;
+  bool get triggeringDream => _dreamTargetAgentId != null;
+  String? get dreamTargetAgentId => _dreamTargetAgentId;
   bool get isSending => _sending.contains(_activeConversationId);
   bool get isCancelling => _cancelling.contains(_activeConversationId);
 
@@ -126,6 +151,33 @@ class WorkspaceController extends ChangeNotifier {
 
   AgentModel? get activeAgent =>
       _agents.where((item) => item.id == _activeAgentId).firstOrNull;
+
+  String? get activeProjectId {
+    final conversation = activeConversation;
+    return conversation == null
+        ? activeAgent?.projectId
+        : conversation.projectId;
+  }
+
+  List<MemoryItem> get activeMemories {
+    final agent = activeAgent;
+    final scopes = agent?.memoryScopes ?? const ['user.public'];
+    final projectId = activeProjectId;
+    return _contextMemories
+        .where((memory) {
+          if (!scopes.contains(memory.scope)) return false;
+          return switch (memory.scope) {
+            'user.public' => true,
+            'project.shared' =>
+              projectId != null &&
+                  projectId == agent?.projectId &&
+                  memory.ownerId == projectId,
+            'agent.private' => memory.ownerId == agent?.id,
+            _ => false,
+          };
+        })
+        .toList(growable: false);
+  }
 
   ProviderProfile? providerFor(String? id) =>
       _providers.where((item) => item.id == id).firstOrNull;
@@ -276,6 +328,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       _loaded = true;
       _notify();
+      _refreshCognition();
       final id = _activeConversationId;
       if (id != null) await _readMessages(id);
     } on ParallelWaitError catch (error) {
@@ -372,8 +425,203 @@ class WorkspaceController extends ChangeNotifier {
     if (_activeTab == tab) return;
     _activeTab = tab;
     _notify();
-    if (tab == WorkspaceTab.devices && _subscription != null) {
+    if (_subscription == null) return;
+    if (tab == WorkspaceTab.devices) {
       unawaited(refreshDevices());
+    }
+    _refreshCognition();
+  }
+
+  void _refreshCognition() {
+    switch (_activeTab) {
+      case WorkspaceTab.chat:
+        unawaited(_refreshActiveMemory());
+      case WorkspaceTab.memory:
+        unawaited(refreshMemories(scope: _memoryScope, query: _memoryQuery));
+      case WorkspaceTab.dream:
+        unawaited(refreshDreamRuns());
+      default:
+        break;
+    }
+  }
+
+  Future<List<MemoryItem>> listMemories({
+    String? scope,
+    String? ownerId,
+    String? query,
+  }) => client.listMemories(scope: scope, ownerId: ownerId, query: query);
+
+  Future<void> refreshMemories({String? scope, String? query}) async {
+    if (_disposed) return;
+    final generation = _workspaceGeneration;
+    final read = ++_memoryRead;
+    if (scope != _memoryScope || query != _memoryQuery) _memories = const [];
+    _memoryScope = scope;
+    _memoryQuery = query;
+    _loadingMemories = true;
+    _memoryError = null;
+    _notify();
+    try {
+      final memories = await listMemories(scope: scope, query: query);
+      if (!_isCurrentWorkspace(generation) || read != _memoryRead) return;
+      _memories = memories;
+    } catch (error) {
+      if (!_isCurrentWorkspace(generation) || read != _memoryRead) return;
+      _memoryError = error.toString();
+    } finally {
+      if (_isCurrentWorkspace(generation) && read == _memoryRead) {
+        _loadingMemories = false;
+        _notify();
+      }
+    }
+  }
+
+  Future<void> _refreshActiveMemory() async {
+    final generation = _workspaceGeneration;
+    final read = ++_contextMemoryRead;
+    try {
+      final memories = await listMemories();
+      if (!_isCurrentWorkspace(generation) || read != _contextMemoryRead) {
+        return;
+      }
+      _contextMemories = memories;
+      _notify();
+    } catch (_) {
+      // The context summary is supplemental to Chat.
+    }
+  }
+
+  Future<T> _changeMemory<T>(Future<T> Function() write) async {
+    final generation = _workspaceGeneration;
+    try {
+      final result = await write();
+      if (_isCurrentWorkspace(generation)) _refreshCognition();
+      return result;
+    } on EntraApiException catch (error) {
+      if ((error.statusCode == 409 || error.statusCode == 404) &&
+          _isCurrentWorkspace(generation)) {
+        await refreshMemories(scope: _memoryScope, query: _memoryQuery);
+        if (_isCurrentWorkspace(generation) &&
+            _activeTab == WorkspaceTab.chat) {
+          unawaited(_refreshActiveMemory());
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<MemoryItem> createMemory({
+    required String scope,
+    required String ownerId,
+    required String type,
+    required String title,
+    required String content,
+  }) => _changeMemory(
+    () => client.createMemory(
+      scope: scope,
+      ownerId: ownerId,
+      type: type,
+      title: title,
+      content: content,
+    ),
+  );
+
+  Future<MemoryItem> updateMemory(
+    String id, {
+    required int expectedVersion,
+    String? title,
+    String? content,
+    String? type,
+  }) => _changeMemory(
+    () => client.updateMemory(
+      id,
+      expectedVersion: expectedVersion,
+      title: title,
+      content: content,
+      type: type,
+    ),
+  );
+
+  Future<void> deleteMemory(String id, {required int expectedVersion}) =>
+      _changeMemory(
+        () => client.deleteMemory(id, expectedVersion: expectedVersion),
+      );
+
+  Future<List<DreamRun>> listDreamRuns() => client.listDreamRuns();
+
+  Future<void> refreshDreamRuns() async {
+    if (_disposed) return;
+    final generation = _workspaceGeneration;
+    final read = ++_dreamRead;
+    final previousRuns = _dreamRuns;
+    _loadingDreamRuns = true;
+    _dreamError = null;
+    _notify();
+    try {
+      final runs = await listDreamRuns();
+      if (!_isCurrentWorkspace(generation) || read != _dreamRead) return;
+      // A run returned by Trigger may be newer than this history snapshot.
+      if (!identical(previousRuns, _dreamRuns)) {
+        final previousById = {for (final run in previousRuns) run.id: run};
+        final triggered = {
+          for (final run in _dreamRuns)
+            if (!identical(previousById[run.id], run)) run.id: run,
+        };
+        _dreamRuns = [
+          ...triggered.values,
+          ...runs.where((run) => !triggered.containsKey(run.id)),
+        ];
+      } else {
+        _dreamRuns = runs;
+      }
+    } catch (error) {
+      if (!_isCurrentWorkspace(generation) || read != _dreamRead) return;
+      _dreamError = error.toString();
+    } finally {
+      if (_isCurrentWorkspace(generation) && read == _dreamRead) {
+        _loadingDreamRuns = false;
+        _notify();
+      }
+    }
+  }
+
+  Future<DreamRun> triggerDream({
+    String? conversationId,
+    String? agentId,
+  }) async {
+    if (triggeringDream) {
+      throw const EntraApiException('A Dream run is already in progress.');
+    }
+    final targetAgentId = agentId ?? activeAgentId;
+    if (targetAgentId == null) {
+      throw const EntraApiException('Select an agent to run Dream.');
+    }
+    final generation = _workspaceGeneration;
+    _dreamTargetAgentId = targetAgentId;
+    _notify();
+    try {
+      final run = await client.triggerDream(
+        conversationId: conversationId,
+        agentId: targetAgentId,
+      );
+      if (_isCurrentWorkspace(generation)) {
+        _dreamRuns = [run, ..._dreamRuns.where((item) => item.id != run.id)];
+        if (_activeTab == WorkspaceTab.chat ||
+            _activeTab == WorkspaceTab.memory) {
+          _refreshCognition();
+        }
+      }
+      return run;
+    } catch (_) {
+      if (_isCurrentWorkspace(generation) && _activeTab == WorkspaceTab.dream) {
+        unawaited(refreshDreamRuns());
+      }
+      rethrow;
+    } finally {
+      if (_isCurrentWorkspace(generation)) {
+        _dreamTargetAgentId = null;
+        _notify();
+      }
     }
   }
 
@@ -695,6 +943,16 @@ class WorkspaceController extends ChangeNotifier {
     _devices = const [];
     _tailscaleStatus = null;
     _pairingSession = null;
+    _memories = const [];
+    _contextMemories = const [];
+    _memoryScope = null;
+    _memoryQuery = null;
+    _memoryError = null;
+    _loadingMemories = false;
+    _dreamRuns = const [];
+    _dreamError = null;
+    _loadingDreamRuns = false;
+    _dreamTargetAgentId = null;
   }
 
   void toggleRightPanel() {
@@ -707,15 +965,32 @@ class WorkspaceController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> signInWithLocalToken(String token) async {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) {
+      _error = 'Local access token is required.';
+      _notify();
+      return;
+    }
+    client.updateBaseUrlAndToken(client.baseUrl, trimmed);
+    await Future.wait([
+      refresh(),
+      if (_activeTab == WorkspaceTab.devices) _refreshDevices(),
+    ]);
+  }
+
   void selectAgent(String id) {
     _activeAgentId = id;
     _activeConversationId = null;
-    _activeTab = WorkspaceTab.chat;
     final conversation = _conversations
         .where((item) => item.agentId == id)
         .firstOrNull;
     if (conversation == null) {
-      _notify();
+      if (_activeTab == WorkspaceTab.chat) {
+        _notify();
+      } else {
+        setTab(WorkspaceTab.chat);
+      }
     } else {
       unawaited(selectConversation(conversation.id));
     }
@@ -728,9 +1003,12 @@ class WorkspaceController extends ChangeNotifier {
     if (conversation == null) return;
     _activeConversationId = id;
     _activeAgentId = conversation.agentId;
-    _activeTab = WorkspaceTab.chat;
     _error = null;
-    _notify();
+    if (_activeTab == WorkspaceTab.chat) {
+      _notify();
+    } else {
+      setTab(WorkspaceTab.chat);
+    }
     await _readMessages(id);
   }
 
@@ -766,8 +1044,11 @@ class WorkspaceController extends ChangeNotifier {
 
   void newConversation() {
     _activeConversationId = null;
-    _activeTab = WorkspaceTab.chat;
-    _notify();
+    if (_activeTab == WorkspaceTab.chat) {
+      _notify();
+    } else {
+      setTab(WorkspaceTab.chat);
+    }
   }
 
   Future<({bool accepted, String? conversationId})> sendPrompt(
