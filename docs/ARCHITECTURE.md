@@ -1,0 +1,349 @@
+# ENTRA 1.0 架构设计与实施规格书
+
+**版本**：1.0  
+**日期**：2026-12-01  
+**项目定位**：个人自主可控的多 Agent 工作平台（Personal & Multi-Agent Workspace）  
+**目标平台**：macOS / Linux / Android（全端统一 Flutter） + 单机常驻 TypeScript Daemon 后端
+
+---
+
+## 1. 项目定位与核心原则
+
+ENTRA 1.0 是一个**全新、自主可控、面向个人长期使用的多 Agent 工作平台**。它吸收了多 CLI 协同、认知记忆体系、开放 Agent 协议以及低噪声工作台交互的工程实践。核心服务在本机运行，界面采用 ENTRA 的设计系统。
+
+### 四大架构原则
+1. **认知与执行分离**：Agent 的逻辑身份、记忆、Skills 和长期目标由平台统一持有；切换底层 CLI / 模型运行器（如从 Grok Build 切到 Codex CLI）不丢失 Agent 身份与历史经验。
+2. **记忆与运行器分离**：三层记忆与知识资产独立于原生 CLI 会话持久化，原生 Session 仅作为单次运行上下文。
+3. **任务状态与聊天记录分离**：严格区分 `Conversation`（连续对话）、`Task`（业务目标）、`Run`（一次执行）、`Attempt`（失败重试）与 `AgentSession`（CLI 原生会话），任务状态绝不依赖聊天记录推测。
+4. **本地环境强隔离**：Agent 运行器默认无法读取或污染宿主机个人配置（`~/.codex`、`~/.grok`）与未授权文件（`~/.ssh`、个人文档等）。
+
+---
+
+## 2. 总体技术栈（收口基线）
+
+面向个人单机常驻与 Mac / Linux / Android 多端直连场景，去掉了多租户 SaaS 冗余组件，技术栈收口如下：
+
+| 层次 | 技术选型 | 说明 |
+|---|---|---|
+| **全端前端（Mac / Linux / Android）** | **Flutter + Dart** | 单一代码库覆盖桌面（macOS / Linux）与移动端（Android）；桌面采用响应式三栏工作台，移动端采用单栏紧凑布局 |
+| **设计系统** | **`entra_theme`（独立 `ThemeExtension`）** | 通过统一的设计变量定义配色、布局密度与排版。 |
+| **移动端内网穿透** | **Go `tsnet` AAR + Kotlin `MethodChannel`** | 复用已验证的无 `VpnService` 内置 Tailnet 传输方案，不占 Android 系统 VPN 槽位，可与 Clash 等代理工具共存 |
+| **后端服务** | **TypeScript + Node.js（或 Bun）+ Fastify + WebSocket** | 模块化单体常驻 Daemon；统一承担编排、协议适配、隔离沙箱、认知记忆、事件推送与设备配对 |
+| **TS ↔ Dart 契约同步** | **`packages/contracts`（JSON Schema / OpenAPI）** | 作为唯一事实源，自动生成 TS 运行时校验器与 Dart Model，避免双语言模型手写漂移 |
+| **数据与文件存储** | **SQLite（WAL + FTS5）+ Drizzle ORM + 本地文件系统** | 零外部运维依赖、一键备份；Markdown 记忆、`SKILL.md`、Transcript JSONL 与 Artifacts 直接落盘；Drizzle 保留后续平滑迁移 PostgreSQL 的能力 |
+| **执行驱动（首版）** | **`GrokAcpDriver`（ACP） + `CodexAppServerDriver`（JSON-RPC）** | 对外统一为内部 `AgentProvider` 接口，不强迫 Codex 退化为 ACP；预留通用 `AcpDriver` 扩展更多 CLI |
+| **事件与动态 UI** | **AG-UI 兼容超集事件流 + 原生交互卡（M5 接 A2UI v0.9.1）** | 首版内置 4 个高价值原生结构化组件与 `TraceWaterfall`，M5 接入官方 A2UI v0.9.1 Flutter GenUI Renderer |
+| **组网与认证** | **Tailscale（`tailscale serve --tcp`）+ 一次性二维码配对** | 零邮箱、零 SMTP、零域名、零 VPS；通过一次性 `pairCode` 换取可吊销的持久化 `deviceToken` |
+| **边缘预留（可选）** | **`EdgeRelayAdapter`（Cloudflare Workers Free）** | 解耦预留外部 Webhook、离线推送唤醒或临时公网入口，不启用时零依赖 |
+
+### 核心数据库实体（收口至 ~10 张核心表）
+
+基于 SQLite（WAL + FTS5）与 Drizzle ORM，核心实体聚焦个人工作流必要模型，全部使用 UUID 主键并保留来源与版本追踪：
+
+| 表名 | 核心职责 |
+|---|---|
+| `devices` | 已配对客户端设备、`deviceToken` 哈希、Tailnet 节点信息、吊销状态 |
+| `providers` | 运行器配置（`grok-acp`、`codex-app-server` 等）、Profile 目录、能力声明 |
+| `agents` | Agent 长期逻辑身份、角色、绑定 Provider、记忆/Skill 作用域、工具权限 |
+| `conversations` | 用户与 Agent 的连续对话线程、所属 Workspace、当前 `compactionEpoch` |
+| `messages` | 对话消息、结构化组件载荷、附件引用与顺序号 |
+| `tasks` | 业务任务、持久化状态机（`CREATED` → `QUEUED` → `RUNNING` / `WAITING_*` → `COMPLETED` / `FAILED` / `CANCELLED`） |
+| `task_runs` | 单次 Run 与 Attempt 记录、关联 `agent_sessions`、Trace 汇总指标（TTFT / 速度 / Cache 命中率）、产物清单 |
+| `agent_sessions` | CLI 原生 Session ID、断点恢复能力、隔离 Home 路径与 Worktree 绑定 |
+| `task_events` | 按 `seq` 单调递增的事件日志，支持断线补拉与全链路审计 |
+| `memories` | `user.public` / `project.shared` / `agent.private` 三层记忆（含版本与 `memory_sources` 证据溯源） |
+| `outcomes` | 长期目标（`active` / `blocked` / `completed` / `paused`）、关联 Routines 与 Tasks |
+| `skills` | 技能元数据、作用域、`skill_versions` 版本历史、验证状态与使用观测指标 |
+| `approvals` | 人工审批与参数确认记录（关联 Task / Run / 外部动作幂等键） |
+
+---
+
+## 3. 系统架构总览
+
+```mermaid
+flowchart TB
+    subgraph CLIENT["Client Layer (全端统一 Flutter + Dart)"]
+        FLUTTER_DESKTOP["Flutter Desktop (macOS / Linux)<br/>三栏工作台 · entra_theme · Cmd+K"]
+        FLUTTER_ANDROID["Flutter Android<br/>单栏响应式 · 原生语音/扫码"]
+        TSNET_BRIDGE["Kotlin MethodChannel + Go tsnet AAR<br/>(无 VpnService 冲突)"]
+        FLUTTER_ANDROID --> TSNET_BRIDGE
+    end
+
+    subgraph TRANSPORT["Transport & Pairing Layer"]
+        TS_SERVE["tailscale serve --tcp=<port><br/>(WireGuard 加密直连 · 免邮箱/域名/VPS)"]
+        PAIRING["一次性二维码配对<br/>pairCode -> deviceToken"]
+        CF_RELAY["(可选预留) EdgeRelayAdapter<br/>Cloudflare Workers Free (Webhook/推送)"]
+        FLUTTER_DESKTOP <--> TS_SERVE
+        TSNET_BRIDGE <--> TS_SERVE
+        TS_SERVE <--> PAIRING
+        CF_RELAY -.->|"仅公网回调/唤醒时启用"| CORE
+    end
+
+    subgraph CORE["Platform Core (TypeScript + Fastify + WebSocket)"]
+        GW["API & WS Gateway (seq 断线补拉)"]
+        AUTH["Device Auth & Token Registry"]
+        REGISTRY["Agent Registry"]
+        CONV["Conversation Service"]
+        TASK["Task & Run State Machine"]
+        APPROVAL["Approval & Policy Gate"]
+        TS_SERVE --> GW
+        GW --> AUTH
+        GW --> REGISTRY
+        GW --> CONV
+        GW --> TASK
+        TASK --> APPROVAL
+    end
+
+    subgraph COG["Cognitive Layer"]
+        COMPOSER["PromptComposer<br/>(compactionEpoch 冻结保 Cache + Skill 指针)"]
+        MEM["Memory Service<br/>(user.public / project.shared / agent.private)"]
+        DREAM["Dream Agent<br/>(独立轻量模型 · 证据复核 · 版本防覆盖)"]
+        OUTCOME["Outcome & Routine Manager"]
+        SKILL["Skill Engine<br/>(生成 / 版本 / 验证 / 观测)"]
+        CORE --> COMPOSER
+        CORE --> MEM
+        CORE --> OUTCOME
+        CORE --> SKILL
+        MEM --> DREAM
+    end
+
+    subgraph EXEC["Execution Layer (统一 AgentProvider + 本地强隔离)"]
+        GROK["GrokAcpDriver (ACP)"]
+        CODEX["CodexAppServerDriver (JSON-RPC)"]
+        ACP_GEN["AcpDriver (预留扩展)"]
+        ISO["L1 Home/Env 隔离 + L2 Seatbelt/bwrap + git worktree<br/>(L3 Docker 可选)"]
+        CORE --> GROK
+        CORE --> CODEX
+        CORE -.-> ACP_GEN
+        GROK --> ISO
+        CODEX --> ISO
+    end
+
+    subgraph STORAGE["Storage Layer (单机零运维)"]
+        SQLITE[("SQLite (WAL + FTS5)<br/>Drizzle ORM")]
+        FS[("Local FS<br/>Memory MD / SKILL.md / Transcript / Artifacts")]
+        CORE --> SQLITE
+        COG --> SQLITE
+        COG --> FS
+        EXEC --> FS
+    end
+```
+
+---
+
+## 4. UI 与设计系统规范
+
+Flutter 各端通过 `entra_theme`（`ThemeExtension<EntraTheme>`）共用配色、排版与控件样式。
+
+### 4.1 色彩与视觉 Token
+
+| Token 角色 | Dark 模式 | Light 模式 | 用途说明 |
+|---|---|---|---|
+| `bgCanvas` | `#1a1a1a` | `#f5f5f6` | 主对话与内容区背景 |
+| `bgNativeCanvas` / `bgSidebar` | `#141414` | `#f5f5f6` | 左侧导航与原生侧栏底色 |
+| `bgSurface` | `#212121` | `#ffffff` | 消息卡片、输入区、分组容器 |
+| `bgSurfaceRaised` | `#242424` | `#fcfcfc` | 浮层、Trace 展开面板、命令面板 |
+| `bgControlActive` | `#2a2a2a` | `#e8e8eb` | 选中态、按钮按压态 |
+| `border` / `borderStrong` | `rgba(255,255,255,0.035)` / `0.045` | `rgba(20,20,20,0.07)` / `0.10` | 低噪声超细分割线 |
+| `textPrimary` | `#ffffff` | `#141414` | 标题与主正文 |
+| `textSecondary` | `#dcdcdc` | `#3a3a3c` | 次级正文、工具摘要 |
+| `textMuted` | `#979797` | `#6b6b70` | 时间戳、元数据、弱提示 |
+| `accent` / `accentText` | `#007cf7` / `#0064c8` | `#007cf7` / `#0064c8` | 主交互强调色 |
+| `providerCodex` / `providerGrok` | `#8e4fc0` / `#16849b` | `#8e4fc0` / `#16849b` | Provider 区分标签与图表系列色 |
+| `success` / `warning` / `danger` | `#1fa85a` / `#f08a00` / `#e8222d` | `#1fa85a` / `#f08a00` / `#e8222d` | 完成、待审批、错误与危险操作 |
+
+- **排版与圆角**：正文使用 `Inter`，代码/日志/Trace 指标使用系统等宽字体；分组卡片圆角固定 `16px`，保持紧凑、高信息密度的专业工作台手感。
+
+### 4.2 工作台布局与 Flutter 桌面体验增强
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ ENTRA   Workspace / Project   [Cmd+K Search]   Providers   Device    │
+├────────────────┬─────────────────────────────────┬───────────────────┤
+│ Agents         │ Conversation                    │ Task & Context    │
+│ • Build (Grok) │ User Message                    │ Status / Run      │
+│ • Code (Codex) │                                 │                   │
+│                │ Agent Response (Streaming)      │ Trace Summary     │
+│ Conversations  │ ├─ TraceWaterfall (Inline)      │ • TTFT / tok/s    │
+│ Projects       │ │  TTFT · tok/s · Cache Hit %   │ • Cache Hit %     │
+│ Tasks          │ └─ Native Cards (Approval/Diff) │                   │
+│ Memory / Dream │                                 │ Artifacts / Files │
+│ Skills         │                                 │ Active Memory     │
+│ Outcomes       │ Composer (Attachments / Mode)   │ Loaded Skills     │
+└────────────────┴─────────────────────────────────┴───────────────────┘
+```
+
+- **桌面端（macOS / Linux）**：三栏可折叠布局 + `Cmd+K`（Linux `Ctrl+K`）全局命令面板（快速切 Agent、搜索会话/Task/Memory、触发指令）。
+- **移动端（Android）**：单栏底导/抽屉导航，侧重快速对话、审批处理、查看实时 `TraceWaterfall`、语音输入与扫码配对。
+- **针对 Flutter 桌面文本选择的专项增强**：为所有回复气泡、Markdown 代码块、工具输出及 Diff 视图内置显式「一键复制」与「独立展开/全屏预览弹窗」，规避 Flutter 跨多个 `SelectableText` 块划词复制不便的问题。
+
+---
+
+## 5. 双 CLI 首版接入与协议分工
+
+### 5.1 统一内部 `AgentProvider` 接口（不强塞 Codex 进 ACP）
+
+平台对上层暴露统一的 `AgentProvider` 抽象，但底层允许各运行器使用最保真的原生协议：
+
+| 运行器 | 优先级 | 底层驱动 | 关键能力与保留特性 |
+|---|---|---|---|
+| **Grok Build** | **P0** | `GrokAcpDriver`（原生 **ACP**） | 对接 `GROK_ACP_FLAVOR`，支持 ACP 初始化能力协商、流式 chunk、tool_call、plan、mode 更新与审批回调 |
+| **Codex CLI** | **P0** | `CodexAppServerDriver`（原生 **`codex app-server` JSON-RPC**） | 保留原生线程恢复（Resume）、Turn Steering、精准 Token/Cache 指标、Device Login 与 `-c` 运行配置注入 |
+| **通用 ACP Agent** | **P1/预留** | `AcpDriver` | 后续低成本扩展 Claude Code ACP、Antigravity ACP、OpenCode ACP |
+
+```ts
+export interface ProviderCapabilities {
+  nativeSystemPrompt: boolean;
+  projectInstructions: boolean;
+  supportsResume: boolean;
+  supportsSteer: boolean;
+  supportsMcp: boolean;
+  supportsMediaInput: boolean;
+  reportsCacheMetrics: boolean;
+}
+
+export interface AgentProvider {
+  readonly id: string;
+  initialize(): Promise<ProviderCapabilities>;
+  createSession(config: SessionConfig): Promise<AgentSession>;
+  prompt(sessionId: string, input: AgentInput): Promise<void>;
+  steer?(sessionId: string, input: AgentInput): Promise<void>;
+  subscribe(sessionId: string, handler: ProviderEventHandler): Promise<Unsubscribe>;
+  cancel(sessionId: string): Promise<void>;
+  resume(sessionId: string): Promise<AgentSession>;
+  close(sessionId: string): Promise<void>;
+}
+```
+
+> **能力诚实原则**：若某驱动或会话不支持无损 `resume`，必须在 `ProviderCapabilities` 显式声明 `false`，由平台层在恢复失败时通过「Task 摘要 + 相关记忆」重建新会话，禁止伪造成功。
+
+### 5.2 事件流与动态界面（AG-UI 超集 + 原生交互卡 → A2UI）
+
+- **传输层**：WebSocket 双向通道，所有 Run 事件携带单调递增 `seq`，支持移动端切后台或断网重连后按 `lastSeq` 补拉。
+- **事件模型**：兼容 AG-UI 核心语义（`run_started` / `run_finished` / `message_delta` / `tool_call` / `tool_update` / `plan_updated` / `human_interrupt`），并扩展平台核心可观测事件：
+  - `trace_metrics`：实时上报 `ttftMs`、`outputTokensPerSec`、`inputTokens`、`cachedInputTokens`、`cacheHitRate`。
+  - `approval_requested` / `approval_resolved`：绑定幂等 `approvalId` 的工具/变更审批。
+- **交互界面演进**：
+  - **1.0（M1–M4）**：在 Flutter 端原生实现 4 个高价值结构化组件：**`ApprovalCard`**（操作/命令审批）、**`ParamFormCard`**（结构化参数确认）、**`ArtifactDiffCard`**（文件产物与 Diff 审阅）、**`TraceWaterfall`**（内联步骤耗时、TTFT、Token 速度与缓存命中率瀑布图）。
+  - **M5**：接入官方 **A2UI v0.9.1 Flutter GenUI Renderer**，严格限制在已注册 Catalog 组件白名单内，禁止任意 HTML/JS 执行。
+
+---
+
+## 6. 本地环境隔离设计（L1 + L2 首版落盘，L3 可选）
+
+针对「不污染本机个人 CLI 配置」与「防止 Agent 越权改动宿主文件」的目标，采用三层渐进隔离，首版默认开启 **L1 + L2**：
+
+| 隔离层级 | 目标 | 具体实现（针对 Grok Build & Codex CLI） | 阶段 |
+|---|---|---|---|
+| **L1：Home 与环境变量彻底隔离** | 绝不读取或污染宿主机个人 `~/.codex`、`~/.grok` 的登录态、历史会话、MCP、Hooks 与全局配置 | • 为每个 Provider Profile 分配独立目录：<br>  `CODEX_HOME=<dataDir>/homes/codex/<profile>`<br>  `GROK_HOME=<dataDir>/homes/grok/<profile>`<br>  并覆盖 `XDG_CONFIG_HOME`、`XDG_CACHE_HOME`；<br>• 子进程 spawn 使用**环境变量白名单**，剔除宿主 `OPENAI_*`、`GROK_*` 等全局变量；<br>• `config.toml`、`managed_config.toml`、`hooks`、`skills` 等关键路径在隔离 Home 内设为只读受保护路径。 | **M1（P0）** |
+| **L2：OS 沙箱 + Git Worktree 隔离** | 禁止 Agent 越权访问 `~/.ssh`、`~/.aws`、宿主真实 Home 及未授权目录；防止代码任务弄乱当前开发分支 | • **macOS** 使用 `sandbox-exec`（Seatbelt Profile），**Linux** 使用 `bubblewrap (bwrap)`：<br>  仅授予「当前任务 Workspace + 对应隔离 Home + `/tmp`」读写权限，显式拒绝个人敏感目录与宿主 `~/.codex` / `~/.grok`；<br>• 代码修改类 Task 默认创建独立 **`git worktree`** 执行，审批通过后再合并回目标分支。 | **M1/M2（P0/P1）** |
+| **L3：Docker 容器隔离** | 针对不可信仓库、高危命令或需要隔离网络的场景 | 作为可选 `ExecutionBackend: "docker"` 挂载独立 Home Volume 与 Workspace Volume，不强制作为日常默认模式。 | **M5（可选）** |
+
+---
+
+## 7. 认知层与 Prompt Cache 工程体系
+
+保留 Grok-inspired 认知体系的核心价值，同时融入在真实双 CLI 调优中验证过的缓存与提示词纪律：
+
+### 7.1 PromptComposer（保 KV Cache 命中率 + 按需卸载）
+1. **保留原厂 Base Prompt**：不强行清空 Codex CLI 与 Grok Build 的原厂系统指令，避免破坏它们对自家工具（`exec`、`search_tool` 等）的调用策略与并行习惯。
+2. **按 `compactionEpoch` 冻结系统前缀**：
+   - 将稳定的「基础原则 + Agent 身份 + 长期项目约束 + 用户公开偏好」在当前 `compactionEpoch` 内冻结注入原生指令层，保证前缀字节级稳定以最大化 KV Cache 命中率；
+   - 运行期间产生的动态增量变化（如新加载记忆、状态变更）仅以短 **`<instructions_update>`** 追加在最新输入侧，不回改历史前缀。
+3. **重型手册按需卸载（`SKILL.md` 指针）**：参考 `SKILL_BACKED_BASE_HEADINGS` 机制，不把冗长的工具/工作流手册常驻 System Prompt，而是用 1 行路径指针按需引导 Agent 读取对应 `SKILL.md`。
+4. **零 LLM 规则续跑**：不引入额外 LLM 调用去做 `finish-check`，改用纯确定性规则判断续跑条件，节省延迟与 Token 成本。
+
+### 7.2 三层记忆（Memory Service）
+- **三种作用域**：
+  - `user.public`：用户基础信息与稳定全局偏好（用户授权 Agent 可读）。
+  - `project.shared`：项目知识、技术约束、架构决策（仅项目成员 Agent 可读，跨项目隔离）。
+  - `agent.private`：单个 Agent 的独立工作经验与角色习惯（仅当前 Agent 可读）。
+- **记忆类型**：`Profile`（稳定事实/偏好）、`Log`（带日期经历/决定）、`Note`（低优先级笔记）、`OutcomeRef`（长期目标引用）。
+- **权威隔离铁律**：项目级权威约束以版本化项目文件（如 `ARCHITECTURE.md`、`AGENTS.md`）为准，**禁止自动学习或 Dream Agent 覆盖权威约束**。
+
+### 7.3 Dream Agent（后台记忆整理）
+- **运行方式**：事件触发 + 定时触发，使用独立的轻量级后台模型，不启动完整 Coding CLI。
+- **强制闭环**：`收集近期 Transcript` → `检索现有记忆` → `生成变更提案` → **`证据复核`（每条增删改必须附来源 Transcript 引用）** → `乐观锁/版本并发检查` → `写入并记录变更审计`。
+- **安全边界**：复核不通过不写入；人工编辑绝对优先于自动整理；禁止根据时间推测计划已完成；禁止将 `agent.private` 自动升格为 `user.public` 或 `project.shared`。
+
+### 7.4 Outcomes 与 Skill Engine
+- **Outcomes & Routines**：管理持续性长期目标（`aim`、`needs`、`results`、关联 `routineIds` 与 `taskIds`）；Dream Agent 可更新进展引用，但不能无依据标记为 `completed`。
+- **Skill 生命周期**：`经验识别` → `生成候选 SKILL.md` → `去重与作用域判定 (User/Project/Agent)` → `版本化保存` → `样例验证` → `按需加载与使用观测（检索/加载/实际使用/成败）`。未通过验证或用户确认的候选 Skill 不自动推广为全局/项目共享技能。
+
+---
+
+## 8. 免邮箱扫码组网与 Cloudflare 预留层
+
+个人版完全去除账号体系、邮箱注册、SMTP 与第三方信令服务器，所有控制权收敛在本地 Daemon 与 Tailscale 私网内。
+
+### 8.1 主链路：Tailscale + 一次性二维码配对
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as 用户 (Mac/Android)
+    participant Host as 本机 ENTRA Server
+    participant TS as Tailscale serve --tcp
+    participant Phone as Android Flutter + Go tsnet
+
+    Host->>TS: 启动 tailscale serve --tcp=3192 转发至 127.0.0.1:3192
+    User->>Host: 打开「配对新设备」页面
+    Host-->>User: 展示一次性二维码<br/>{tailnetEndpoint, pairCode(5m), serverPubKey, authKey?}
+    User->>Phone: Android 端扫描二维码
+    Phone->>Phone: 启动内置 Go tsnet 入网 (无 VpnService 冲突)
+    Phone->>TS: 经 Tailnet TCP 直连握手并校验证书/serverPubKey
+    TS->>Host: 透传连接至本机 Gateway
+    Phone->>Host: 提交 pairCode + deviceInfo
+    Host-->>Phone: 校验成功，签发持久化 deviceToken (存 Android Keystore)
+    Phone<-->Host: 建立加密 WebSocket 会话 (RPC + AG-UI 事件流 + seq 补拉)
+```
+
+- **关键避坑约定**：宿主暴露端口必须使用 **`tailscale serve --tcp=<port>`**，严禁使用 `--http` 虚拟主机模式；因为 Android 内置 `tsnet` 通过本地 loopback TCP 代理接入时请求头为 `Host: 127.0.0.1:<localPort>`，HTTP 模式会直接拦截并返回 404。
+- **Mac / Linux 桌面客户端**：本机直连 `127.0.0.1`，跨机访问走系统 Tailscale IP / MagicDNS + `deviceToken`。
+- **设备吊销**：服务端本地保留 `devices` 注册表，任意设备丢失可在桌面端一键吊销其 `deviceToken`。
+
+### 8.2 Cloudflare 预留边界（`EdgeRelayAdapter`）
+
+在架构中预留独立的 `EdgeRelayAdapter` 接口与可选部署包 `apps/edge-relay`（基于 Cloudflare Workers Free）：
+- **定位**：纯无状态边缘中继，**不保存用户核心数据，不接管主认证与实时对话主链路**。
+- **未来启用场景**：
+  1. **外部 Webhook 入口**：接收 GitHub / Telegram / 外部自动化平台的 Webhook 事件并安全投递给离线恢复后的本地 Daemon；
+  2. **离线推送触发**：本地任务等待人工审批或长任务完成时，经 Worker 触发移动端推送通知；
+  3. **临时公网受限入口**：在无法使用 Tailscale 的受限网络环境下作为加密隧道备选入口。
+
+---
+
+## 9. 精简 Monorepo 目录结构
+
+从最初设计的 20 余个分散包收口为 **3 个应用 + 5 个核心包**，兼顾类型边界清晰与早期高速迭代：
+
+```text
+ENTRA/
+├── apps/
+│   ├── server/                 # TypeScript 常驻 Daemon（Fastify + WS + Tailnet 网关 + 扫码配对）
+│   ├── client/                 # Flutter 全端应用（macOS / Linux / Android，含 entra_theme 与 tsnet 桥接）
+│   └── edge-relay/             # (预留) Cloudflare Workers Free 边缘中继（Webhook / 推送触发）
+│
+├── packages/
+│   ├── contracts/              # 唯一契约源（JSON Schema / OpenAPI -> TS Validator + Dart Model 生成）
+│   ├── storage/                # SQLite (WAL + FTS5) + Drizzle Schema + 本地文件仓（Memory/Skill/Transcript）
+│   ├── providers/              # AgentProvider 接口 + GrokAcpDriver + CodexAppServerDriver + L1/L2 隔离执行器
+│   ├── core/                   # Agent Registry + Conversation + Task/Run 状态机 + Approval + 设备授权
+│   └── cognition/              # PromptComposer (保 Cache) + Memory + Dream Agent + Outcomes + Skill Engine
+│
+├── docs/
+│   └── ARCHITECTURE.md         # 本文档
+└── pnpm-workspace.yaml
+```
+
+---
+
+## 10. M1–M5 实施路线与核心验收标准
+
+| 里程碑 | 实施内容 | 核心验收标准 |
+|---|---|---|
+| **M1：骨架 + 双 CLI 隔离执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` TS/Dart 代码生成<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 与 **L1+L2 隔离**（独立 Home、白名单 env、Seatbelt/bwrap、`git worktree`）<br>• Flutter 桌面端（macOS/Linux）实现 `entra_theme`、三栏对话与内联 `TraceWaterfall` | 1. 启动服务后，宿主 `~/.codex` 与 `~/.grok` 全程零读写修改；<br>2. Mac/Linux 桌面端可分别创建绑定 Grok Build 与 Codex CLI 的 Agent 并发起流式对话；<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率；<br>4. 一键复制与 Diff/Artifact 预览可用。 |
+| **M2：免邮箱扫码组网 + Android 端打通** | • 实现 `tailscale serve --tcp` 网关与一次性二维码配对协议<br>• Android Flutter 端集成 Kotlin `MethodChannel` + Go `tsnet` AAR 与扫码页<br>• 完善移动端单栏响应式 UI 与断线 `seq` 补拉 | 1. 零邮箱/域名/VPS，Android 扫码后自动入网并取得 `deviceToken`；<br>2. 不占 Android `VpnService` 槽位，与系统代理应用同时运行不互斥；<br>3. 手机端可实时操控本机 Grok/Codex 执行任务并完成审批。 |
+| **M3：认知层闭环（Cache 冻结 + 记忆 + Dream）** | • 实现 `PromptComposer`（保留原厂 base + `compactionEpoch` 冻结 + `SKILL.md` 指针）<br>• 实现三层记忆读写与项目隔离检索<br>• 上线后台 `DreamAgent`（证据复核 + 版本并发保护）及 Memory/Dream 管理页 | 1. 多轮对话保持稳定高 Cache 命中率，不破坏原厂工具调用；<br>2. 非项目成员 Agent 无法检索项目私有记忆；<br>3. Dream 能提取长期事实并纠正旧记忆，不把临时要求写入长期偏好，复核失败不落盘，不覆盖人工编辑。 |
+| **M4：任务状态机 + Skill Engine + Outcomes** | • 补全 `Task` / `Run` / `Attempt` 持久化与恢复（含取消透传 CLI、失败摘要重建）<br>• 实现候选 Skill 提取、版本化、样例验证与观测统计<br>• 实现 `Outcomes` 与周期 `Routines` | 1. 客户端关闭不影响后台任务推进，重连后状态精确恢复；<br>2. 能从成功/纠偏任务生成候选 `SKILL.md` 并记录检索/加载/实际使用/成败指标；<br>3. 可追踪长期 Outcome 进展与定时 Routine 执行。 |
+| **M5：A2UI + Cloudflare 预留 + 扩展能力** | • 接入 A2UI v0.9.1 Flutter GenUI Renderer（白名单 Catalog）<br>• 实现 `apps/edge-relay`（Cloudflare Workers Webhook/推送）<br>• 扩展通用 `AcpDriver`（Claude Code / Antigravity）与可选 L3 Docker 后端 | 1. Agent 可动态生成受控表单、表格/图表与审批卡片并回传交互结果；<br>2. 外部 Webhook 可经 CF Worker 安全唤醒本地任务；<br>3. 支持按需切换 Docker 隔离后端与更多 ACP Agent。 |

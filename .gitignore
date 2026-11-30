@@ -1,0 +1,35 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+
+# Local runtime & SQLite databases
+.entra-data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Flutter / Dart
+apps/client/.dart_tool/
+apps/client/.flutter-plugins
+apps/client/.flutter-plugins-dependencies
+apps/client/build/
+apps/client/.packages
+apps/client/pubspec.lock
+apps/client/android/.gradle/
+apps/client/android/local.properties
+apps/client/android/app/build/
+apps/client/linux/flutter/ephemeral/
+apps/client/macos/Flutter/ephemeral/
+apps/client/ios/Flutter/ephemeral/
+
+# Logs & OS
+*.log
+.DS_Store
+.env
+.env.local

@@ -1,0 +1,191 @@
+import { describe, expect, it } from "vitest";
+import {
+  AgentSchema,
+  ApprovalSchema,
+  ConversationSchema,
+  DART_CONTRACT_MODELS,
+  DreamRunSchema,
+  MemoryItemSchema,
+  OutcomeSchema,
+  PairingPayloadSchema,
+  ProviderProfileSchema,
+  SkillSchema,
+  TaskEventSchema,
+  TaskSchema,
+} from "../src/index.js";
+
+describe("@entra/contracts", () => {
+  it("validates core M1-M5 schemas", () => {
+    const now = new Date().toISOString();
+    expect(
+      ProviderProfileSchema.parse({
+        id: "codex-default",
+        name: "Codex CLI",
+        kind: "codex-app-server",
+        command: "codex",
+        args: ["app-server"],
+        isolatedHomeDir: "/tmp/entra/homes/codex/default",
+        isolationMode: "l2-sandbox",
+        capabilities: {
+          nativeSystemPrompt: true,
+          projectInstructions: true,
+          supportsResume: true,
+          supportsSteer: true,
+          supportsMcp: true,
+          supportsMediaInput: true,
+          reportsCacheMetrics: true,
+        },
+        status: "ready",
+        updatedAt: now,
+      }).kind,
+    ).toBe("codex-app-server");
+
+    expect(
+      AgentSchema.parse({
+        id: "agent-1",
+        name: "Coder",
+        description: "Codex engineer",
+        role: "build",
+        providerId: "codex-default",
+        memoryScopes: ["user.public", "project.shared", "agent.private"],
+        skillScopes: ["user.global", "project.shared"],
+        toolPermissions: ["read", "write", "shell"],
+        workspacePath: "/tmp/ws",
+        status: "idle",
+        createdAt: now,
+        updatedAt: now,
+      }).role,
+    ).toBe("build");
+
+    expect(
+      ConversationSchema.parse({
+        id: "conv-1",
+        title: "Bootstrap",
+        agentId: "agent-1",
+        workspacePath: "/tmp/ws",
+        compactionEpoch: 0,
+        createdAt: now,
+        updatedAt: now,
+      }).compactionEpoch,
+    ).toBe(0);
+
+    expect(
+      TaskSchema.parse({
+        id: "task-1",
+        agentId: "agent-1",
+        title: "Build",
+        description: "Run build",
+        status: "CREATED",
+        attemptCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      }).status,
+    ).toBe("CREATED");
+
+    expect(
+      TaskEventSchema.parse({
+        seq: 1,
+        id: "evt-1",
+        type: "trace_metrics",
+        payload: { ttftMs: 120, cacheHitRate: 0.85 },
+        createdAt: now,
+      }).seq,
+    ).toBe(1);
+
+    expect(
+      ApprovalSchema.parse({
+        id: "app-1",
+        taskId: "task-1",
+        runId: "run-1",
+        conversationId: "conv-1",
+        toolName: "shell",
+        summary: "Run test",
+        commandOrArgs: "npm test",
+        riskLevel: "medium",
+        status: "pending",
+        idempotencyKey: "k-1",
+        createdAt: now,
+      }).status,
+    ).toBe("pending");
+
+    expect(
+      PairingPayloadSchema.parse({
+        version: 1,
+        tailnetEndpoint: "100.64.0.1:3192",
+        pairCode: "ABCD-1234",
+        serverPubKey: "pk_test",
+        expiresAt: now,
+      }).version,
+    ).toBe(1);
+
+    expect(
+      MemoryItemSchema.parse({
+        id: "mem-1",
+        scope: "project.shared",
+        ownerId: "proj-1",
+        type: "profile",
+        title: "Stack",
+        content: "Flutter + TS",
+        version: 1,
+        editedBy: "user",
+        confidence: 1,
+        createdAt: now,
+        updatedAt: now,
+      }).scope,
+    ).toBe("project.shared");
+
+    expect(
+      DreamRunSchema.parse({
+        id: "dream-1",
+        trigger: "manual",
+        status: "completed",
+        transcriptCount: 1,
+        appliedCount: 0,
+        rejectedCount: 0,
+        startedAt: now,
+      }).trigger,
+    ).toBe("manual");
+
+    expect(
+      OutcomeSchema.parse({
+        id: "out-1",
+        ownerId: "user",
+        title: "ENTRA 1.0",
+        aim: "Ship workspace",
+        status: "active",
+        needs: [],
+        results: [],
+        routineIds: [],
+        taskIds: [],
+        updatedAt: now,
+      }).status,
+    ).toBe("active");
+
+    expect(
+      SkillSchema.parse({
+        id: "skill-1",
+        slug: "test-skill",
+        name: "Test Skill",
+        description: "Desc",
+        scope: "agent.private",
+        ownerId: "agent-1",
+        currentVersion: 1,
+        validationStatus: "candidate",
+        markdownContent: "# Skill",
+        metrics: {
+          retrievedCount: 0,
+          loadedCount: 0,
+          usedCount: 0,
+          succeededCount: 0,
+          failedCount: 0,
+          userModifiedCount: 0,
+        },
+        updatedAt: now,
+      }).validationStatus,
+    ).toBe("candidate");
+  });
+
+  it("exposes all Dart contract descriptors", () => {
+    expect(DART_CONTRACT_MODELS.length).toBeGreaterThanOrEqual(20);
+  });
+});

@@ -1,0 +1,1295 @@
+// GENERATED CODE - DO NOT MODIFY BY HAND.
+// Source: packages/contracts/src/descriptors.ts
+// Run `npm run gen:contracts` from repo root to regenerate.
+
+class ProviderCapabilities {
+  final bool nativeSystemPrompt;
+  final bool projectInstructions;
+  final bool supportsResume;
+  final bool supportsSteer;
+  final bool supportsMcp;
+  final bool supportsMediaInput;
+  final bool reportsCacheMetrics;
+
+  const ProviderCapabilities({
+    required this.nativeSystemPrompt,
+    required this.projectInstructions,
+    required this.supportsResume,
+    required this.supportsSteer,
+    required this.supportsMcp,
+    required this.supportsMediaInput,
+    required this.reportsCacheMetrics,
+  });
+
+  factory ProviderCapabilities.fromJson(Map<String, dynamic> json) {
+    return ProviderCapabilities(
+      nativeSystemPrompt: (json['nativeSystemPrompt'] as bool?) ?? false,
+      projectInstructions: (json['projectInstructions'] as bool?) ?? false,
+      supportsResume: (json['supportsResume'] as bool?) ?? false,
+      supportsSteer: (json['supportsSteer'] as bool?) ?? false,
+      supportsMcp: (json['supportsMcp'] as bool?) ?? false,
+      supportsMediaInput: (json['supportsMediaInput'] as bool?) ?? false,
+      reportsCacheMetrics: (json['reportsCacheMetrics'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'nativeSystemPrompt': nativeSystemPrompt,
+      'projectInstructions': projectInstructions,
+      'supportsResume': supportsResume,
+      'supportsSteer': supportsSteer,
+      'supportsMcp': supportsMcp,
+      'supportsMediaInput': supportsMediaInput,
+      'reportsCacheMetrics': reportsCacheMetrics,
+    };
+  }
+}
+
+class ProviderProfile {
+  final String id;
+  final String name;
+  final String kind;
+  final String command;
+  final List<String> args;
+  final String isolatedHomeDir;
+  final String isolationMode;
+  final ProviderCapabilities capabilities;
+  final String status;
+  final String? version;
+  final String updatedAt;
+
+  const ProviderProfile({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.command,
+    required this.args,
+    required this.isolatedHomeDir,
+    required this.isolationMode,
+    required this.capabilities,
+    required this.status,
+    this.version,
+    required this.updatedAt,
+  });
+
+  factory ProviderProfile.fromJson(Map<String, dynamic> json) {
+    return ProviderProfile(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? '',
+      command: (json['command'] as String?) ?? '',
+      args: (json['args'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      isolatedHomeDir: (json['isolatedHomeDir'] as String?) ?? '',
+      isolationMode: (json['isolationMode'] as String?) ?? '',
+      capabilities: ProviderCapabilities.fromJson(json['capabilities'] is Map ? Map<String, dynamic>.from(json['capabilities'] as Map) : const <String, dynamic>{}),
+      status: (json['status'] as String?) ?? '',
+      version: json['version'] as String?,
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'kind': kind,
+      'command': command,
+      'args': args,
+      'isolatedHomeDir': isolatedHomeDir,
+      'isolationMode': isolationMode,
+      'capabilities': capabilities.toJson(),
+      'status': status,
+      'version': version,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class AgentModel {
+  final String id;
+  final String name;
+  final String description;
+  final String role;
+  final String providerId;
+  final String? modelName;
+  final String? projectId;
+  final List<String> memoryScopes;
+  final List<String> skillScopes;
+  final List<String> toolPermissions;
+  final String workspacePath;
+  final String status;
+  final String createdAt;
+  final String updatedAt;
+
+  const AgentModel({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.role,
+    required this.providerId,
+    this.modelName,
+    this.projectId,
+    required this.memoryScopes,
+    required this.skillScopes,
+    required this.toolPermissions,
+    required this.workspacePath,
+    required this.status,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory AgentModel.fromJson(Map<String, dynamic> json) {
+    return AgentModel(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      description: (json['description'] as String?) ?? '',
+      role: (json['role'] as String?) ?? '',
+      providerId: (json['providerId'] as String?) ?? '',
+      modelName: json['modelName'] as String?,
+      projectId: json['projectId'] as String?,
+      memoryScopes: (json['memoryScopes'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      skillScopes: (json['skillScopes'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      toolPermissions: (json['toolPermissions'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      workspacePath: (json['workspacePath'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      createdAt: (json['createdAt'] as String?) ?? '',
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'description': description,
+      'role': role,
+      'providerId': providerId,
+      'modelName': modelName,
+      'projectId': projectId,
+      'memoryScopes': memoryScopes,
+      'skillScopes': skillScopes,
+      'toolPermissions': toolPermissions,
+      'workspacePath': workspacePath,
+      'status': status,
+      'createdAt': createdAt,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class TraceMetrics {
+  final double ttftMs;
+  final double outputTokensPerSec;
+  final int inputTokens;
+  final int cachedInputTokens;
+  final int outputTokens;
+  final double cacheHitRate;
+  final double durationMs;
+
+  const TraceMetrics({
+    required this.ttftMs,
+    required this.outputTokensPerSec,
+    required this.inputTokens,
+    required this.cachedInputTokens,
+    required this.outputTokens,
+    required this.cacheHitRate,
+    required this.durationMs,
+  });
+
+  factory TraceMetrics.fromJson(Map<String, dynamic> json) {
+    return TraceMetrics(
+      ttftMs: (json['ttftMs'] as num?)?.toDouble() ?? 0.0,
+      outputTokensPerSec: (json['outputTokensPerSec'] as num?)?.toDouble() ?? 0.0,
+      inputTokens: (json['inputTokens'] as int?) ?? 0,
+      cachedInputTokens: (json['cachedInputTokens'] as int?) ?? 0,
+      outputTokens: (json['outputTokens'] as int?) ?? 0,
+      cacheHitRate: (json['cacheHitRate'] as num?)?.toDouble() ?? 0.0,
+      durationMs: (json['durationMs'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'ttftMs': ttftMs,
+      'outputTokensPerSec': outputTokensPerSec,
+      'inputTokens': inputTokens,
+      'cachedInputTokens': cachedInputTokens,
+      'outputTokens': outputTokens,
+      'cacheHitRate': cacheHitRate,
+      'durationMs': durationMs,
+    };
+  }
+}
+
+class TraceStep {
+  final String id;
+  final String kind;
+  final String label;
+  final String status;
+  final String startedAt;
+  final double durationMs;
+  final String? detail;
+
+  const TraceStep({
+    required this.id,
+    required this.kind,
+    required this.label,
+    required this.status,
+    required this.startedAt,
+    required this.durationMs,
+    this.detail,
+  });
+
+  factory TraceStep.fromJson(Map<String, dynamic> json) {
+    return TraceStep(
+      id: (json['id'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? '',
+      label: (json['label'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      startedAt: (json['startedAt'] as String?) ?? '',
+      durationMs: (json['durationMs'] as num?)?.toDouble() ?? 0.0,
+      detail: json['detail'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'kind': kind,
+      'label': label,
+      'status': status,
+      'startedAt': startedAt,
+      'durationMs': durationMs,
+      'detail': detail,
+    };
+  }
+}
+
+class ArtifactRef {
+  final String id;
+  final String name;
+  final String path;
+  final String kind;
+  final String mimeType;
+  final int sizeBytes;
+  final String? preview;
+  final String createdAt;
+
+  const ArtifactRef({
+    required this.id,
+    required this.name,
+    required this.path,
+    required this.kind,
+    required this.mimeType,
+    required this.sizeBytes,
+    this.preview,
+    required this.createdAt,
+  });
+
+  factory ArtifactRef.fromJson(Map<String, dynamic> json) {
+    return ArtifactRef(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      path: (json['path'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? '',
+      mimeType: (json['mimeType'] as String?) ?? '',
+      sizeBytes: (json['sizeBytes'] as int?) ?? 0,
+      preview: json['preview'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'path': path,
+      'kind': kind,
+      'mimeType': mimeType,
+      'sizeBytes': sizeBytes,
+      'preview': preview,
+      'createdAt': createdAt,
+    };
+  }
+}
+
+class A2uiComponent {
+  final String id;
+  final String type;
+  final Map<String, dynamic> props;
+  final List<String>? children;
+
+  const A2uiComponent({
+    required this.id,
+    required this.type,
+    required this.props,
+    this.children,
+  });
+
+  factory A2uiComponent.fromJson(Map<String, dynamic> json) {
+    return A2uiComponent(
+      id: (json['id'] as String?) ?? '',
+      type: (json['type'] as String?) ?? '',
+      props: json['props'] is Map ? Map<String, dynamic>.from(json['props'] as Map) : const <String, dynamic>{},
+      children: (json['children'] as List<dynamic>?)?.map((e) => e.toString()).toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'type': type,
+      'props': props,
+      'children': children,
+    };
+  }
+}
+
+class A2uiSurface {
+  final String surfaceId;
+  final String version;
+  final String rootId;
+  final String? title;
+  final List<A2uiComponent> components;
+  final bool submitted;
+
+  const A2uiSurface({
+    required this.surfaceId,
+    this.version = '0.9.1',
+    required this.rootId,
+    this.title,
+    required this.components,
+    this.submitted = false,
+  });
+
+  factory A2uiSurface.fromJson(Map<String, dynamic> json) {
+    return A2uiSurface(
+      surfaceId: (json['surfaceId'] as String?) ?? '',
+      version: (json['version'] as String?) ?? '0.9.1',
+      rootId: (json['rootId'] as String?) ?? '',
+      title: json['title'] as String?,
+      components: (json['components'] as List<dynamic>? ?? const []).map((e) => A2uiComponent.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      submitted: (json['submitted'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'surfaceId': surfaceId,
+      'version': version,
+      'rootId': rootId,
+      'title': title,
+      'components': components.map((e) => e.toJson()).toList(),
+      'submitted': submitted,
+    };
+  }
+}
+
+class ConversationModel {
+  final String id;
+  final String title;
+  final String agentId;
+  final String? projectId;
+  final String workspacePath;
+  final int compactionEpoch;
+  final String? activeRunId;
+  final String createdAt;
+  final String updatedAt;
+
+  const ConversationModel({
+    required this.id,
+    required this.title,
+    required this.agentId,
+    this.projectId,
+    required this.workspacePath,
+    required this.compactionEpoch,
+    this.activeRunId,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory ConversationModel.fromJson(Map<String, dynamic> json) {
+    return ConversationModel(
+      id: (json['id'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      projectId: json['projectId'] as String?,
+      workspacePath: (json['workspacePath'] as String?) ?? '',
+      compactionEpoch: (json['compactionEpoch'] as int?) ?? 0,
+      activeRunId: json['activeRunId'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'title': title,
+      'agentId': agentId,
+      'projectId': projectId,
+      'workspacePath': workspacePath,
+      'compactionEpoch': compactionEpoch,
+      'activeRunId': activeRunId,
+      'createdAt': createdAt,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class MessageModel {
+  final String id;
+  final String conversationId;
+  final String? runId;
+  final int? seq;
+  final String role;
+  final String content;
+  final TraceMetrics? traceMetrics;
+  final List<TraceStep> traceSteps;
+  final List<ArtifactRef> artifacts;
+  final List<A2uiSurface> a2uiSurfaces;
+  final String createdAt;
+
+  const MessageModel({
+    required this.id,
+    required this.conversationId,
+    this.runId,
+    this.seq,
+    required this.role,
+    required this.content,
+    this.traceMetrics,
+    required this.traceSteps,
+    required this.artifacts,
+    required this.a2uiSurfaces,
+    required this.createdAt,
+  });
+
+  factory MessageModel.fromJson(Map<String, dynamic> json) {
+    return MessageModel(
+      id: (json['id'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      runId: json['runId'] as String?,
+      seq: (json['seq'] as int?),
+      role: (json['role'] as String?) ?? '',
+      content: (json['content'] as String?) ?? '',
+      traceMetrics: json['traceMetrics'] is Map ? TraceMetrics.fromJson(Map<String, dynamic>.from(json['traceMetrics'] as Map)) : null,
+      traceSteps: (json['traceSteps'] as List<dynamic>? ?? const []).map((e) => TraceStep.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      a2uiSurfaces: (json['a2uiSurfaces'] as List<dynamic>? ?? const []).map((e) => A2uiSurface.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'conversationId': conversationId,
+      'runId': runId,
+      'seq': seq,
+      'role': role,
+      'content': content,
+      'traceMetrics': traceMetrics?.toJson(),
+      'traceSteps': traceSteps.map((e) => e.toJson()).toList(),
+      'artifacts': artifacts.map((e) => e.toJson()).toList(),
+      'a2uiSurfaces': a2uiSurfaces.map((e) => e.toJson()).toList(),
+      'createdAt': createdAt,
+    };
+  }
+}
+
+class TaskRunModel {
+  final String id;
+  final String taskId;
+  final String conversationId;
+  final String agentId;
+  final String providerId;
+  final int attempt;
+  final String status;
+  final String? sessionId;
+  final String? worktreePath;
+  final TraceMetrics? traceMetrics;
+  final List<TraceStep> traceSteps;
+  final List<ArtifactRef> artifacts;
+  final String startedAt;
+  final String? finishedAt;
+
+  const TaskRunModel({
+    required this.id,
+    required this.taskId,
+    required this.conversationId,
+    required this.agentId,
+    required this.providerId,
+    required this.attempt,
+    required this.status,
+    this.sessionId,
+    this.worktreePath,
+    this.traceMetrics,
+    required this.traceSteps,
+    required this.artifacts,
+    required this.startedAt,
+    this.finishedAt,
+  });
+
+  factory TaskRunModel.fromJson(Map<String, dynamic> json) {
+    return TaskRunModel(
+      id: (json['id'] as String?) ?? '',
+      taskId: (json['taskId'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      providerId: (json['providerId'] as String?) ?? '',
+      attempt: (json['attempt'] as int?) ?? 0,
+      status: (json['status'] as String?) ?? '',
+      sessionId: json['sessionId'] as String?,
+      worktreePath: json['worktreePath'] as String?,
+      traceMetrics: json['traceMetrics'] is Map ? TraceMetrics.fromJson(Map<String, dynamic>.from(json['traceMetrics'] as Map)) : null,
+      traceSteps: (json['traceSteps'] as List<dynamic>? ?? const []).map((e) => TraceStep.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      startedAt: (json['startedAt'] as String?) ?? '',
+      finishedAt: json['finishedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'taskId': taskId,
+      'conversationId': conversationId,
+      'agentId': agentId,
+      'providerId': providerId,
+      'attempt': attempt,
+      'status': status,
+      'sessionId': sessionId,
+      'worktreePath': worktreePath,
+      'traceMetrics': traceMetrics?.toJson(),
+      'traceSteps': traceSteps.map((e) => e.toJson()).toList(),
+      'artifacts': artifacts.map((e) => e.toJson()).toList(),
+      'startedAt': startedAt,
+      'finishedAt': finishedAt,
+    };
+  }
+}
+
+class TaskModel {
+  final String id;
+  final String? conversationId;
+  final String agentId;
+  final String title;
+  final String description;
+  final String status;
+  final String priority;
+  final int attemptCount;
+  final int maxAttempts;
+  final String? leaseOwner;
+  final String? leaseExpiresAt;
+  final String? checkpointJson;
+  final String? errorMessage;
+  final String? outcomeId;
+  final String createdAt;
+  final String updatedAt;
+
+  const TaskModel({
+    required this.id,
+    this.conversationId,
+    required this.agentId,
+    required this.title,
+    required this.description,
+    required this.status,
+    this.priority = 'medium',
+    required this.attemptCount,
+    this.maxAttempts = 3,
+    this.leaseOwner,
+    this.leaseExpiresAt,
+    this.checkpointJson,
+    this.errorMessage,
+    this.outcomeId,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory TaskModel.fromJson(Map<String, dynamic> json) {
+    return TaskModel(
+      id: (json['id'] as String?) ?? '',
+      conversationId: json['conversationId'] as String?,
+      agentId: (json['agentId'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      description: (json['description'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      priority: (json['priority'] as String?) ?? 'medium',
+      attemptCount: (json['attemptCount'] as int?) ?? 0,
+      maxAttempts: (json['maxAttempts'] as int?) ?? 3,
+      leaseOwner: json['leaseOwner'] as String?,
+      leaseExpiresAt: json['leaseExpiresAt'] as String?,
+      checkpointJson: json['checkpointJson'] as String?,
+      errorMessage: json['errorMessage'] as String?,
+      outcomeId: json['outcomeId'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'conversationId': conversationId,
+      'agentId': agentId,
+      'title': title,
+      'description': description,
+      'status': status,
+      'priority': priority,
+      'attemptCount': attemptCount,
+      'maxAttempts': maxAttempts,
+      'leaseOwner': leaseOwner,
+      'leaseExpiresAt': leaseExpiresAt,
+      'checkpointJson': checkpointJson,
+      'errorMessage': errorMessage,
+      'outcomeId': outcomeId,
+      'createdAt': createdAt,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class TaskEventModel {
+  final int seq;
+  final String id;
+  final String? taskId;
+  final String? runId;
+  final String? conversationId;
+  final String type;
+  final Map<String, dynamic> payload;
+  final String createdAt;
+
+  const TaskEventModel({
+    required this.seq,
+    required this.id,
+    this.taskId,
+    this.runId,
+    this.conversationId,
+    required this.type,
+    required this.payload,
+    required this.createdAt,
+  });
+
+  factory TaskEventModel.fromJson(Map<String, dynamic> json) {
+    return TaskEventModel(
+      seq: (json['seq'] as int?) ?? 0,
+      id: (json['id'] as String?) ?? '',
+      taskId: json['taskId'] as String?,
+      runId: json['runId'] as String?,
+      conversationId: json['conversationId'] as String?,
+      type: (json['type'] as String?) ?? '',
+      payload: json['payload'] is Map ? Map<String, dynamic>.from(json['payload'] as Map) : const <String, dynamic>{},
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'seq': seq,
+      'id': id,
+      'taskId': taskId,
+      'runId': runId,
+      'conversationId': conversationId,
+      'type': type,
+      'payload': payload,
+      'createdAt': createdAt,
+    };
+  }
+}
+
+class ApprovalModel {
+  final String id;
+  final String taskId;
+  final String runId;
+  final String conversationId;
+  final String toolName;
+  final String summary;
+  final String commandOrArgs;
+  final String riskLevel;
+  final String status;
+  final String idempotencyKey;
+  final String? resolutionNote;
+  final String createdAt;
+  final String? resolvedAt;
+
+  const ApprovalModel({
+    required this.id,
+    required this.taskId,
+    required this.runId,
+    required this.conversationId,
+    required this.toolName,
+    required this.summary,
+    required this.commandOrArgs,
+    required this.riskLevel,
+    required this.status,
+    required this.idempotencyKey,
+    this.resolutionNote,
+    required this.createdAt,
+    this.resolvedAt,
+  });
+
+  factory ApprovalModel.fromJson(Map<String, dynamic> json) {
+    return ApprovalModel(
+      id: (json['id'] as String?) ?? '',
+      taskId: (json['taskId'] as String?) ?? '',
+      runId: (json['runId'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      toolName: (json['toolName'] as String?) ?? '',
+      summary: (json['summary'] as String?) ?? '',
+      commandOrArgs: (json['commandOrArgs'] as String?) ?? '',
+      riskLevel: (json['riskLevel'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      idempotencyKey: (json['idempotencyKey'] as String?) ?? '',
+      resolutionNote: json['resolutionNote'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+      resolvedAt: json['resolvedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'taskId': taskId,
+      'runId': runId,
+      'conversationId': conversationId,
+      'toolName': toolName,
+      'summary': summary,
+      'commandOrArgs': commandOrArgs,
+      'riskLevel': riskLevel,
+      'status': status,
+      'idempotencyKey': idempotencyKey,
+      'resolutionNote': resolutionNote,
+      'createdAt': createdAt,
+      'resolvedAt': resolvedAt,
+    };
+  }
+}
+
+class PairingPayload {
+  final int version;
+  final String tailnetEndpoint;
+  final String pairCode;
+  final String serverPubKey;
+  final String expiresAt;
+  final String? tailscaleAuthKey;
+
+  const PairingPayload({
+    this.version = 1,
+    required this.tailnetEndpoint,
+    required this.pairCode,
+    required this.serverPubKey,
+    required this.expiresAt,
+    this.tailscaleAuthKey,
+  });
+
+  factory PairingPayload.fromJson(Map<String, dynamic> json) {
+    return PairingPayload(
+      version: (json['version'] as int?) ?? 1,
+      tailnetEndpoint: (json['tailnetEndpoint'] as String?) ?? '',
+      pairCode: (json['pairCode'] as String?) ?? '',
+      serverPubKey: (json['serverPubKey'] as String?) ?? '',
+      expiresAt: (json['expiresAt'] as String?) ?? '',
+      tailscaleAuthKey: json['tailscaleAuthKey'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'version': version,
+      'tailnetEndpoint': tailnetEndpoint,
+      'pairCode': pairCode,
+      'serverPubKey': serverPubKey,
+      'expiresAt': expiresAt,
+      'tailscaleAuthKey': tailscaleAuthKey,
+    };
+  }
+}
+
+class DeviceModel {
+  final String id;
+  final String name;
+  final String platform;
+  final String? tailnetNodeName;
+  final bool revoked;
+  final String lastSeenAt;
+  final String createdAt;
+
+  const DeviceModel({
+    required this.id,
+    required this.name,
+    required this.platform,
+    this.tailnetNodeName,
+    required this.revoked,
+    required this.lastSeenAt,
+    required this.createdAt,
+  });
+
+  factory DeviceModel.fromJson(Map<String, dynamic> json) {
+    return DeviceModel(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      platform: (json['platform'] as String?) ?? '',
+      tailnetNodeName: json['tailnetNodeName'] as String?,
+      revoked: (json['revoked'] as bool?) ?? false,
+      lastSeenAt: (json['lastSeenAt'] as String?) ?? '',
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'platform': platform,
+      'tailnetNodeName': tailnetNodeName,
+      'revoked': revoked,
+      'lastSeenAt': lastSeenAt,
+      'createdAt': createdAt,
+    };
+  }
+}
+
+class MemorySource {
+  final String id;
+  final String memoryId;
+  final String transcriptId;
+  final String? messageId;
+  final String quote;
+  final String recordedAt;
+
+  const MemorySource({
+    required this.id,
+    required this.memoryId,
+    required this.transcriptId,
+    this.messageId,
+    required this.quote,
+    required this.recordedAt,
+  });
+
+  factory MemorySource.fromJson(Map<String, dynamic> json) {
+    return MemorySource(
+      id: (json['id'] as String?) ?? '',
+      memoryId: (json['memoryId'] as String?) ?? '',
+      transcriptId: (json['transcriptId'] as String?) ?? '',
+      messageId: json['messageId'] as String?,
+      quote: (json['quote'] as String?) ?? '',
+      recordedAt: (json['recordedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'memoryId': memoryId,
+      'transcriptId': transcriptId,
+      'messageId': messageId,
+      'quote': quote,
+      'recordedAt': recordedAt,
+    };
+  }
+}
+
+class MemoryItem {
+  final String id;
+  final String scope;
+  final String ownerId;
+  final String type;
+  final String title;
+  final String content;
+  final int version;
+  final String editedBy;
+  final double confidence;
+  final List<MemorySource> sources;
+  final String createdAt;
+  final String updatedAt;
+
+  const MemoryItem({
+    required this.id,
+    required this.scope,
+    required this.ownerId,
+    required this.type,
+    required this.title,
+    required this.content,
+    required this.version,
+    required this.editedBy,
+    required this.confidence,
+    required this.sources,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory MemoryItem.fromJson(Map<String, dynamic> json) {
+    return MemoryItem(
+      id: (json['id'] as String?) ?? '',
+      scope: (json['scope'] as String?) ?? '',
+      ownerId: (json['ownerId'] as String?) ?? '',
+      type: (json['type'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      content: (json['content'] as String?) ?? '',
+      version: (json['version'] as int?) ?? 0,
+      editedBy: (json['editedBy'] as String?) ?? '',
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      sources: (json['sources'] as List<dynamic>? ?? const []).map((e) => MemorySource.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      createdAt: (json['createdAt'] as String?) ?? '',
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'scope': scope,
+      'ownerId': ownerId,
+      'type': type,
+      'title': title,
+      'content': content,
+      'version': version,
+      'editedBy': editedBy,
+      'confidence': confidence,
+      'sources': sources.map((e) => e.toJson()).toList(),
+      'createdAt': createdAt,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class DreamProposal {
+  final String id;
+  final String action;
+  final String? targetMemoryId;
+  final String scope;
+  final String ownerId;
+  final String type;
+  final String title;
+  final String content;
+  final String evidenceTranscriptId;
+  final String evidenceQuote;
+  final bool verified;
+  final String? rejectionReason;
+  final bool applied;
+
+  const DreamProposal({
+    required this.id,
+    required this.action,
+    this.targetMemoryId,
+    required this.scope,
+    required this.ownerId,
+    required this.type,
+    required this.title,
+    required this.content,
+    required this.evidenceTranscriptId,
+    required this.evidenceQuote,
+    required this.verified,
+    this.rejectionReason,
+    required this.applied,
+  });
+
+  factory DreamProposal.fromJson(Map<String, dynamic> json) {
+    return DreamProposal(
+      id: (json['id'] as String?) ?? '',
+      action: (json['action'] as String?) ?? '',
+      targetMemoryId: json['targetMemoryId'] as String?,
+      scope: (json['scope'] as String?) ?? '',
+      ownerId: (json['ownerId'] as String?) ?? '',
+      type: (json['type'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      content: (json['content'] as String?) ?? '',
+      evidenceTranscriptId: (json['evidenceTranscriptId'] as String?) ?? '',
+      evidenceQuote: (json['evidenceQuote'] as String?) ?? '',
+      verified: (json['verified'] as bool?) ?? false,
+      rejectionReason: json['rejectionReason'] as String?,
+      applied: (json['applied'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'action': action,
+      'targetMemoryId': targetMemoryId,
+      'scope': scope,
+      'ownerId': ownerId,
+      'type': type,
+      'title': title,
+      'content': content,
+      'evidenceTranscriptId': evidenceTranscriptId,
+      'evidenceQuote': evidenceQuote,
+      'verified': verified,
+      'rejectionReason': rejectionReason,
+      'applied': applied,
+    };
+  }
+}
+
+class DreamRun {
+  final String id;
+  final String trigger;
+  final String status;
+  final int transcriptCount;
+  final List<DreamProposal> proposals;
+  final int appliedCount;
+  final int rejectedCount;
+  final String startedAt;
+  final String? finishedAt;
+
+  const DreamRun({
+    required this.id,
+    required this.trigger,
+    required this.status,
+    required this.transcriptCount,
+    required this.proposals,
+    required this.appliedCount,
+    required this.rejectedCount,
+    required this.startedAt,
+    this.finishedAt,
+  });
+
+  factory DreamRun.fromJson(Map<String, dynamic> json) {
+    return DreamRun(
+      id: (json['id'] as String?) ?? '',
+      trigger: (json['trigger'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      transcriptCount: (json['transcriptCount'] as int?) ?? 0,
+      proposals: (json['proposals'] as List<dynamic>? ?? const []).map((e) => DreamProposal.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      appliedCount: (json['appliedCount'] as int?) ?? 0,
+      rejectedCount: (json['rejectedCount'] as int?) ?? 0,
+      startedAt: (json['startedAt'] as String?) ?? '',
+      finishedAt: json['finishedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'trigger': trigger,
+      'status': status,
+      'transcriptCount': transcriptCount,
+      'proposals': proposals.map((e) => e.toJson()).toList(),
+      'appliedCount': appliedCount,
+      'rejectedCount': rejectedCount,
+      'startedAt': startedAt,
+      'finishedAt': finishedAt,
+    };
+  }
+}
+
+class OutcomeModel {
+  final String id;
+  final String ownerId;
+  final String title;
+  final String aim;
+  final String status;
+  final List<String> needs;
+  final List<String> results;
+  final List<String> routineIds;
+  final List<String> taskIds;
+  final String updatedAt;
+
+  const OutcomeModel({
+    required this.id,
+    required this.ownerId,
+    required this.title,
+    required this.aim,
+    required this.status,
+    required this.needs,
+    required this.results,
+    required this.routineIds,
+    required this.taskIds,
+    required this.updatedAt,
+  });
+
+  factory OutcomeModel.fromJson(Map<String, dynamic> json) {
+    return OutcomeModel(
+      id: (json['id'] as String?) ?? '',
+      ownerId: (json['ownerId'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      aim: (json['aim'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      needs: (json['needs'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      results: (json['results'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      routineIds: (json['routineIds'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      taskIds: (json['taskIds'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'ownerId': ownerId,
+      'title': title,
+      'aim': aim,
+      'status': status,
+      'needs': needs,
+      'results': results,
+      'routineIds': routineIds,
+      'taskIds': taskIds,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class RoutineModel {
+  final String id;
+  final String agentId;
+  final String? outcomeId;
+  final String title;
+  final String prompt;
+  final int intervalMinutes;
+  final bool enabled;
+  final String? lastRunAt;
+  final String? nextRunAt;
+  final String createdAt;
+
+  const RoutineModel({
+    required this.id,
+    required this.agentId,
+    this.outcomeId,
+    required this.title,
+    required this.prompt,
+    required this.intervalMinutes,
+    required this.enabled,
+    this.lastRunAt,
+    this.nextRunAt,
+    required this.createdAt,
+  });
+
+  factory RoutineModel.fromJson(Map<String, dynamic> json) {
+    return RoutineModel(
+      id: (json['id'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      outcomeId: json['outcomeId'] as String?,
+      title: (json['title'] as String?) ?? '',
+      prompt: (json['prompt'] as String?) ?? '',
+      intervalMinutes: (json['intervalMinutes'] as int?) ?? 0,
+      enabled: (json['enabled'] as bool?) ?? false,
+      lastRunAt: json['lastRunAt'] as String?,
+      nextRunAt: json['nextRunAt'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'agentId': agentId,
+      'outcomeId': outcomeId,
+      'title': title,
+      'prompt': prompt,
+      'intervalMinutes': intervalMinutes,
+      'enabled': enabled,
+      'lastRunAt': lastRunAt,
+      'nextRunAt': nextRunAt,
+      'createdAt': createdAt,
+    };
+  }
+}
+
+class SkillUsageMetrics {
+  final int retrievedCount;
+  final int loadedCount;
+  final int usedCount;
+  final int succeededCount;
+  final int failedCount;
+  final int userModifiedCount;
+
+  const SkillUsageMetrics({
+    required this.retrievedCount,
+    required this.loadedCount,
+    required this.usedCount,
+    required this.succeededCount,
+    required this.failedCount,
+    required this.userModifiedCount,
+  });
+
+  factory SkillUsageMetrics.fromJson(Map<String, dynamic> json) {
+    return SkillUsageMetrics(
+      retrievedCount: (json['retrievedCount'] as int?) ?? 0,
+      loadedCount: (json['loadedCount'] as int?) ?? 0,
+      usedCount: (json['usedCount'] as int?) ?? 0,
+      succeededCount: (json['succeededCount'] as int?) ?? 0,
+      failedCount: (json['failedCount'] as int?) ?? 0,
+      userModifiedCount: (json['userModifiedCount'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'retrievedCount': retrievedCount,
+      'loadedCount': loadedCount,
+      'usedCount': usedCount,
+      'succeededCount': succeededCount,
+      'failedCount': failedCount,
+      'userModifiedCount': userModifiedCount,
+    };
+  }
+}
+
+class SkillModel {
+  final String id;
+  final String slug;
+  final String name;
+  final String description;
+  final String scope;
+  final String ownerId;
+  final int currentVersion;
+  final String validationStatus;
+  final String markdownContent;
+  final String? sourceTaskId;
+  final List<String> installedAgentIds;
+  final SkillUsageMetrics metrics;
+  final String updatedAt;
+
+  const SkillModel({
+    required this.id,
+    required this.slug,
+    required this.name,
+    required this.description,
+    required this.scope,
+    required this.ownerId,
+    required this.currentVersion,
+    required this.validationStatus,
+    required this.markdownContent,
+    this.sourceTaskId,
+    required this.installedAgentIds,
+    required this.metrics,
+    required this.updatedAt,
+  });
+
+  factory SkillModel.fromJson(Map<String, dynamic> json) {
+    return SkillModel(
+      id: (json['id'] as String?) ?? '',
+      slug: (json['slug'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      description: (json['description'] as String?) ?? '',
+      scope: (json['scope'] as String?) ?? '',
+      ownerId: (json['ownerId'] as String?) ?? '',
+      currentVersion: (json['currentVersion'] as int?) ?? 0,
+      validationStatus: (json['validationStatus'] as String?) ?? '',
+      markdownContent: (json['markdownContent'] as String?) ?? '',
+      sourceTaskId: json['sourceTaskId'] as String?,
+      installedAgentIds: (json['installedAgentIds'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      metrics: SkillUsageMetrics.fromJson(json['metrics'] is Map ? Map<String, dynamic>.from(json['metrics'] as Map) : const <String, dynamic>{}),
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'slug': slug,
+      'name': name,
+      'description': description,
+      'scope': scope,
+      'ownerId': ownerId,
+      'currentVersion': currentVersion,
+      'validationStatus': validationStatus,
+      'markdownContent': markdownContent,
+      'sourceTaskId': sourceTaskId,
+      'installedAgentIds': installedAgentIds,
+      'metrics': metrics.toJson(),
+      'updatedAt': updatedAt,
+    };
+  }
+}

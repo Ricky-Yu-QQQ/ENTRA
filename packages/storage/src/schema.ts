@@ -1,0 +1,280 @@
+import type {
+  Agent, AgentSession, Approval, Device, MemoryItem, Message, Outcome,
+  ProviderProfile, Skill, Task, TaskEvent, TaskRun,
+} from "@entra/contracts";
+import { sql } from "drizzle-orm";
+import {
+  type AnySQLiteColumn, check, index, integer, real, sqliteTable, text, uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+
+export const devices = sqliteTable("devices", {
+  id: text("id").primaryKey().notNull(),
+  name: text("name").notNull(),
+  platform: text("platform").$type<Device["platform"]>().notNull(),
+  tailnetNodeName: text("tailnet_node_name"),
+  tokenHash: text("token_hash").unique(),
+  revoked: integer("revoked", { mode: "boolean" }).notNull().default(false),
+  lastSeenAt: text("last_seen_at").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const providers = sqliteTable("providers", {
+  id: text("id").primaryKey().notNull(),
+  name: text("name").notNull(),
+  kind: text("kind").$type<ProviderProfile["kind"]>().notNull(),
+  command: text("command").notNull(),
+  args: text("args", { mode: "json" }).$type<string[]>().notNull(),
+  isolatedHomeDir: text("isolated_home_dir").notNull(),
+  isolationMode: text("isolation_mode").$type<ProviderProfile["isolationMode"]>().notNull(),
+  capabilities: text("capabilities", { mode: "json" }).$type<ProviderProfile["capabilities"]>().notNull(),
+  status: text("status").$type<ProviderProfile["status"]>().notNull(),
+  version: text("version"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const agents = sqliteTable("agents", {
+  id: text("id").primaryKey().notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  role: text("role").notNull(),
+  providerId: text("provider_id").notNull().references(() => providers.id),
+  modelName: text("model_name"),
+  projectId: text("project_id"),
+  memoryScopes: text("memory_scopes", { mode: "json" }).$type<Agent["memoryScopes"]>().notNull(),
+  skillScopes: text("skill_scopes", { mode: "json" }).$type<Agent["skillScopes"]>().notNull(),
+  toolPermissions: text("tool_permissions", { mode: "json" }).$type<string[]>().notNull(),
+  workspacePath: text("workspace_path").notNull(),
+  status: text("status").$type<Agent["status"]>().notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [index("agents_provider_idx").on(t.providerId)]);
+
+export const conversations = sqliteTable("conversations", {
+  id: text("id").primaryKey().notNull(),
+  title: text("title").notNull(),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  projectId: text("project_id"),
+  workspacePath: text("workspace_path").notNull(),
+  compactionEpoch: integer("compaction_epoch").notNull(),
+  activeRunId: text("active_run_id").references((): AnySQLiteColumn => taskRuns.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [index("conversations_agent_idx").on(t.agentId, t.updatedAt)]);
+
+export const outcomes = sqliteTable("outcomes", {
+  id: text("id").primaryKey().notNull(),
+  ownerId: text("owner_id").notNull(),
+  title: text("title").notNull(),
+  aim: text("aim").notNull(),
+  status: text("status").$type<Outcome["status"]>().notNull(),
+  needs: text("needs", { mode: "json" }).$type<string[]>().notNull(),
+  results: text("results", { mode: "json" }).$type<string[]>().notNull(),
+  routineIds: text("routine_ids", { mode: "json" }).$type<string[]>().notNull(),
+  taskIds: text("task_ids", { mode: "json" }).$type<string[]>().notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [index("outcomes_owner_idx").on(t.ownerId, t.updatedAt)]);
+
+export const tasks = sqliteTable("tasks", {
+  id: text("id").primaryKey().notNull(),
+  conversationId: text("conversation_id").references(() => conversations.id, { onDelete: "set null" }),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  status: text("status").$type<Task["status"]>().notNull(),
+  priority: text("priority").$type<Task["priority"]>().notNull().default("medium"),
+  attemptCount: integer("attempt_count").notNull(),
+  maxAttempts: integer("max_attempts").notNull().default(3),
+  leaseOwner: text("lease_owner"),
+  leaseExpiresAt: text("lease_expires_at"),
+  checkpointJson: text("checkpoint_json"),
+  errorMessage: text("error_message"),
+  outcomeId: text("outcome_id").references(() => outcomes.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [
+  index("tasks_conversation_idx").on(t.conversationId, t.updatedAt),
+  index("tasks_agent_idx").on(t.agentId),
+  index("tasks_status_idx").on(t.status, t.leaseExpiresAt),
+]);
+
+export const agentSessions = sqliteTable("agent_sessions", {
+  id: text("id").primaryKey().notNull(),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  providerId: text("provider_id").notNull().references(() => providers.id),
+  externalSessionId: text("external_session_id").notNull(),
+  isolatedHomeDir: text("isolated_home_dir").notNull(),
+  worktreePath: text("worktree_path"),
+  supportsResume: integer("supports_resume", { mode: "boolean" }).notNull(),
+  compactionEpoch: integer("compaction_epoch").notNull(),
+  lastPromptHash: text("last_prompt_hash"),
+  status: text("status").$type<AgentSession["status"]>().notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [index("agent_sessions_agent_idx").on(t.agentId, t.updatedAt)]);
+
+export const taskRuns = sqliteTable("task_runs", {
+  id: text("id").primaryKey().notNull(),
+  taskId: text("task_id").notNull().references(() => tasks.id),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  providerId: text("provider_id").notNull().references(() => providers.id),
+  attempt: integer("attempt").notNull(),
+  status: text("status").$type<TaskRun["status"]>().notNull(),
+  sessionId: text("session_id").references(() => agentSessions.id, { onDelete: "set null" }),
+  worktreePath: text("worktree_path"),
+  traceMetrics: text("trace_metrics", { mode: "json" }).$type<NonNullable<TaskRun["traceMetrics"]>>(),
+  traceSteps: text("trace_steps", { mode: "json" }).$type<TaskRun["traceSteps"]>().notNull().default(sql`'[]'`),
+  artifacts: text("artifacts", { mode: "json" }).$type<TaskRun["artifacts"]>().notNull().default(sql`'[]'`),
+  startedAt: text("started_at").notNull(),
+  finishedAt: text("finished_at"),
+}, (t) => [
+  uniqueIndex("task_runs_attempt_idx").on(t.taskId, t.attempt),
+  index("task_runs_conversation_idx").on(t.conversationId, t.startedAt),
+]);
+
+export const messages = sqliteTable("messages", {
+  id: text("id").primaryKey().notNull(),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id),
+  runId: text("run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  seq: integer("seq").notNull(),
+  role: text("role").$type<Message["role"]>().notNull(),
+  content: text("content").notNull(),
+  traceMetrics: text("trace_metrics", { mode: "json" }).$type<NonNullable<Message["traceMetrics"]>>(),
+  traceSteps: text("trace_steps", { mode: "json" }).$type<Message["traceSteps"]>().notNull().default(sql`'[]'`),
+  artifacts: text("artifacts", { mode: "json" }).$type<Message["artifacts"]>().notNull().default(sql`'[]'`),
+  a2uiSurfaces: text("a2ui_surfaces", { mode: "json" }).$type<Message["a2uiSurfaces"]>().notNull().default(sql`'[]'`),
+  createdAt: text("created_at").notNull(),
+}, (t) => [uniqueIndex("messages_conversation_seq_idx").on(t.conversationId, t.seq)]);
+
+export const taskEvents = sqliteTable("task_events", {
+  seq: integer("seq").primaryKey({ autoIncrement: true }),
+  id: text("id").notNull().unique(),
+  taskId: text("task_id").references(() => tasks.id, { onDelete: "set null" }),
+  runId: text("run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  conversationId: text("conversation_id").references(() => conversations.id, { onDelete: "set null" }),
+  type: text("type").$type<TaskEvent["type"]>().notNull(),
+  payload: text("payload", { mode: "json" }).$type<TaskEvent["payload"]>().notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  index("task_events_task_seq_idx").on(t.taskId, t.seq),
+  index("task_events_run_seq_idx").on(t.runId, t.seq),
+  index("task_events_conversation_seq_idx").on(t.conversationId, t.seq),
+]);
+
+export const memories = sqliteTable("memories", {
+  id: text("id").primaryKey().notNull(),
+  scope: text("scope").$type<MemoryItem["scope"]>().notNull(),
+  ownerId: text("owner_id").notNull(),
+  type: text("type").$type<MemoryItem["type"]>().notNull(),
+  title: text("title").notNull(),
+  content: text("content").notNull(),
+  version: integer("version").notNull().default(1),
+  editedBy: text("edited_by").$type<MemoryItem["editedBy"]>().notNull(),
+  confidence: real("confidence").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [
+  index("memories_scope_owner_idx").on(t.scope, t.ownerId),
+  check("memories_version_positive", sql`${t.version} > 0`),
+  check("memories_confidence_range", sql`${t.confidence} between 0 and 1`),
+]);
+
+export const memorySources = sqliteTable("memory_sources", {
+  id: text("id").primaryKey().notNull(),
+  memoryId: text("memory_id").notNull().references(() => memories.id, { onDelete: "cascade" }),
+  transcriptId: text("transcript_id").notNull(),
+  messageId: text("message_id").references(() => messages.id, { onDelete: "set null" }),
+  quote: text("quote").notNull(),
+  recordedAt: text("recorded_at").notNull(),
+}, (t) => [index("memory_sources_memory_idx").on(t.memoryId)]);
+
+export const routines = sqliteTable("routines", {
+  id: text("id").primaryKey().notNull(),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  outcomeId: text("outcome_id").references(() => outcomes.id, { onDelete: "set null" }),
+  title: text("title").notNull(),
+  prompt: text("prompt").notNull(),
+  intervalMinutes: integer("interval_minutes").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull(),
+  lastRunAt: text("last_run_at"),
+  nextRunAt: text("next_run_at"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [
+  index("routines_agent_idx").on(t.agentId),
+  index("routines_schedule_idx").on(t.enabled, t.nextRunAt),
+]);
+
+export const skills = sqliteTable("skills", {
+  id: text("id").primaryKey().notNull(),
+  slug: text("slug").notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  scope: text("scope").$type<Skill["scope"]>().notNull(),
+  ownerId: text("owner_id").notNull(),
+  currentVersion: integer("current_version").notNull(),
+  validationStatus: text("validation_status").$type<Skill["validationStatus"]>().notNull(),
+  markdownContent: text("markdown_content").notNull(),
+  sourceTaskId: text("source_task_id").references(() => tasks.id, { onDelete: "set null" }),
+  installedAgentIds: text("installed_agent_ids", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+  metrics: text("metrics", { mode: "json" }).$type<Skill["metrics"]>().notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [uniqueIndex("skills_scope_owner_slug_idx").on(t.scope, t.ownerId, t.slug)]);
+
+export const skillVersions = sqliteTable("skill_versions", {
+  id: text("id").primaryKey().notNull(),
+  skillId: text("skill_id").notNull().references(() => skills.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  markdownContent: text("markdown_content").notNull(),
+  validationStatus: text("validation_status").$type<Skill["validationStatus"]>().notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [uniqueIndex("skill_versions_version_idx").on(t.skillId, t.version)]);
+
+export type SkillUsageEventType = "retrieved" | "loaded" | "used" | "succeeded" | "failed" | "user_modified";
+
+export const skillUsageEvents = sqliteTable("skill_usage_events", {
+  id: text("id").primaryKey().notNull(),
+  skillId: text("skill_id").notNull().references(() => skills.id, { onDelete: "cascade" }),
+  agentId: text("agent_id").references(() => agents.id, { onDelete: "set null" }),
+  taskId: text("task_id").references(() => tasks.id, { onDelete: "set null" }),
+  runId: text("run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  type: text("type").$type<SkillUsageEventType>().notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("skill_usage_events_skill_idx").on(t.skillId, t.createdAt)]);
+
+export const approvals = sqliteTable("approvals", {
+  id: text("id").primaryKey().notNull(),
+  taskId: text("task_id").notNull().references(() => tasks.id),
+  runId: text("run_id").notNull().references(() => taskRuns.id),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id),
+  toolName: text("tool_name").notNull(),
+  summary: text("summary").notNull(),
+  commandOrArgs: text("command_or_args").notNull(),
+  riskLevel: text("risk_level").$type<Approval["riskLevel"]>().notNull(),
+  status: text("status").$type<Approval["status"]>().notNull().default("pending"),
+  idempotencyKey: text("idempotency_key").notNull().unique(),
+  resolutionNote: text("resolution_note"),
+  createdAt: text("created_at").notNull(),
+  resolvedAt: text("resolved_at"),
+}, (t) => [index("approvals_run_idx").on(t.runId, t.createdAt)]);
+
+export const pairingSessions = sqliteTable("pairing_sessions", {
+  id: text("id").primaryKey().notNull(),
+  pairCodeHash: text("pair_code_hash").notNull().unique(),
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  consumedAt: text("consumed_at"),
+  deviceId: text("device_id").references(() => devices.id, { onDelete: "set null" }),
+});
+
+export const externalActions = sqliteTable("external_actions", {
+  id: text("id").primaryKey().notNull(),
+  idempotencyKey: text("idempotency_key").notNull().unique(),
+  kind: text("kind").notNull(),
+  status: text("status").$type<"pending" | "completed" | "failed">().notNull().default("pending"),
+  approvalId: text("approval_id").references(() => approvals.id),
+  taskId: text("task_id").references(() => tasks.id, { onDelete: "set null" }),
+  payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  result: text("result", { mode: "json" }).$type<Record<string, unknown>>(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (t) => [index("external_actions_task_idx").on(t.taskId)]);

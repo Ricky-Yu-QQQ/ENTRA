@@ -1,0 +1,142 @@
+import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, TraceMetrics } from "@entra/contracts";
+
+export interface SessionConfig {
+  workspacePath: string;
+  worktreePath?: string | null;
+  sessionId?: string;
+  agentId?: string;
+  modelName?: string | null;
+  systemPrompt?: string;
+  projectInstructions?: string;
+  compactionEpoch?: number;
+  mcpServers?: readonly AcpMcpServer[];
+  approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+}
+
+export type AcpMcpServer =
+  | { name: string; command: string; args: readonly string[]; env: readonly { name: string; value: string }[] }
+  | { name: string; type: "http" | "sse"; url: string; headers: readonly { name: string; value: string }[] };
+
+export type AgentImage =
+  | { type: "image"; data: string; mimeType: string }
+  | { type: "image"; url: string }
+  | { type: "image"; path: string };
+
+export interface AgentInput {
+  text: string;
+  runId?: string;
+  attachments?: readonly AgentImage[];
+}
+
+export interface AgentSessionHandle {
+  id: string;
+  externalSessionId: string;
+  providerId: string;
+  workspacePath: string;
+  worktreePath?: string | null;
+  isolatedHomeDir: string;
+  supportsResume: boolean;
+  agentId?: string;
+  compactionEpoch: number;
+}
+
+export type ToolStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
+export type ApprovalDecision = "approved" | "rejected";
+export type AuthStatus = "ready" | "auth_required";
+
+export interface AcpAuthMethod {
+  id: string;
+  name?: string;
+  description?: string;
+  type?: string;
+}
+
+export interface InitializeResult extends ProviderCapabilities {
+  authStatus?: AuthStatus;
+  authMethods?: readonly AcpAuthMethod[];
+}
+
+export type ProviderTraceMetrics = Omit<TraceMetrics, "cachedInputTokens" | "cacheHitRate"> &
+  Partial<Pick<TraceMetrics, "cachedInputTokens" | "cacheHitRate">>;
+
+export interface ContextUsage {
+  used: number;
+  size: number;
+  cost?: { amount: number; currency: string };
+}
+
+export interface PlanEntry {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+  priority?: string;
+}
+
+export type ProviderEvent = { sessionId: string; runId: string } & (
+  | { type: "message_delta"; delta: string; itemId?: string }
+  | { type: "tool_call"; toolCallId: string; toolName: string; status: ToolStatus; args?: unknown }
+  | { type: "tool_update"; toolCallId: string; status?: ToolStatus; output?: unknown }
+  | { type: "plan_updated"; plan: PlanEntry[]; explanation?: string }
+  | { type: "mode_changed"; mode: string }
+  | { type: "trace_metrics"; metrics: ProviderTraceMetrics; contextUsage?: ContextUsage }
+  | { type: "approval_requested"; approvalId: string; toolName: string; summary: string; commandOrArgs: string;
+      riskLevel: "low" | "medium" | "high"; toolCallId?: string; availableDecisions?: readonly unknown[] }
+  | { type: "approval_resolved"; approvalId: string; decision: ApprovalDecision | "cancelled" }
+  | { type: "run_finished"; artifacts: ArtifactRef[]; stopReason?: string }
+  | { type: "run_failed"; error: string }
+  | { type: "run_cancelled" }
+  | { type: "a2ui_surface"; surface: A2uiSurface }
+);
+
+export type ProviderEventHandler = (event: ProviderEvent) => void;
+export type Unsubscribe = () => void;
+
+export interface AgentProvider {
+  readonly id: string;
+  initialize(): Promise<InitializeResult>;
+  createSession(config: SessionConfig): Promise<AgentSessionHandle>;
+  /** Submit a prompt. The subscription receives its terminal outcome. */
+  prompt(sessionId: string, input: AgentInput): Promise<void>;
+  steer?(sessionId: string, input: AgentInput): Promise<void>;
+  subscribe(sessionId: string, handler: ProviderEventHandler): Promise<Unsubscribe>;
+  resolveApproval?(sessionId: string, approvalId: string, decision: ApprovalDecision): Promise<void>;
+  cancel(sessionId: string): Promise<void>;
+  /** Supply the saved configuration when restoring a native session in a new driver instance. */
+  resume(sessionId: string, config?: SessionConfig): Promise<AgentSessionHandle>;
+  close(sessionId?: string): Promise<void>;
+}
+
+export interface StdioProviderOptions {
+  id?: string;
+  command?: string;
+  /** Complete command arguments. Omit to use the provider's default subcommand. */
+  args?: readonly string[];
+  isolatedHomeDir: string;
+  isolationMode?: IsolationMode;
+  providerEnv?: Readonly<Record<string, string | undefined>>;
+  requestTimeoutMs?: number;
+}
+
+export class ProviderRegistry {
+  private readonly providers = new Map<string, AgentProvider>();
+
+  constructor(providers: Iterable<AgentProvider> = []) {
+    for (const provider of providers) this.register(provider);
+  }
+
+  register(provider: AgentProvider): void {
+    if (this.providers.has(provider.id)) throw new Error(`Provider already registered: ${provider.id}`);
+    this.providers.set(provider.id, provider);
+  }
+
+  get(id: string): AgentProvider | undefined {
+    return this.providers.get(id);
+  }
+
+  list(): AgentProvider[] {
+    return [...this.providers.values()];
+  }
+
+  unregister(id: string): boolean {
+    return this.providers.delete(id);
+  }
+}

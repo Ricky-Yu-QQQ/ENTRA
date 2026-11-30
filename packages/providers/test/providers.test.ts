@@ -1,0 +1,890 @@
+import { execFile, type ExecFileException } from "node:child_process";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { A2uiSurfaceSchema, ArtifactRefSchema, TraceMetricsSchema } from "@entra/contracts";
+import {
+  buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver, ensureIsolatedHome,
+  GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
+  type AgentProvider, type ProviderEvent, type StdioProviderOptions,
+} from "../src/index.js";
+
+const exec = promisify(execFile);
+let root: string;
+let workspace: string;
+let providers: AgentProvider[];
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(fileURLToPath(new URL(".providers-test-", import.meta.url))));
+  workspace = join(root, "workspace");
+  await mkdir(workspace);
+  providers = [];
+});
+
+afterEach(async () => {
+  await Promise.all(providers.map((provider) => provider.close()));
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+
+function keep<T extends AgentProvider>(provider: T): T {
+  providers.push(provider);
+  return provider;
+}
+
+async function track(provider: AgentProvider, sessionId: string) {
+  const events: ProviderEvent[] = [];
+  const unsubscribe = await provider.subscribe(sessionId, (event) => events.push(event));
+  function next<Type extends ProviderEvent["type"]>(type: Type, runId?: string) {
+    return vi.waitFor(() => {
+      const event = events.find((event) => event.type === type && (runId === undefined || event.runId === runId));
+      expect(event, `event ${type} for ${runId ?? sessionId}`).toBeDefined();
+      return event as Extract<ProviderEvent, { type: Type }>;
+    }, { timeout: 3_000, interval: 5 });
+  }
+  const latestMetrics = (runId: string) => {
+    const event = events.findLast((event) => event.runId === runId && event.type === "trace_metrics");
+    if (event?.type !== "trace_metrics") throw new Error(`No metrics for ${runId}`);
+    return event.metrics;
+  };
+  const metrics = (runId: string) => TraceMetricsSchema.parse(latestMetrics(runId));
+  const text = (runId: string) => events.flatMap((event) =>
+    event.runId === runId && event.type === "message_delta" ? [event.delta] : []).join("");
+  const terminals = (runId: string) => events.filter((event) => event.runId === runId &&
+    ["run_finished", "run_failed", "run_cancelled"].includes(event.type));
+  return { events, next, metrics, latestMetrics, text, terminals, unsubscribe };
+}
+
+const COMMON_CHILD = String.raw`
+import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+const lines = createInterface({ input: process.stdin });
+const acp = ["acp", "agent"].includes(process.argv[2]);
+const wire = (body) => JSON.stringify({ ...(acp ? { jsonrpc: "2.0" } : {}), ...body }) + "\n";
+const send = (body) => process.stdout.write(wire(body));
+const reply = (id, result = {}) => send({ id, result });
+const error = (id, message, code = -32603) => send({ id, error: { code, message } });
+const notify = (method, params) => send({ method, params });
+const command = (method, id, params) => send({ method, id, params });
+function report(callback) {
+  return (line) => {
+    const request = JSON.parse(line);
+    try {
+      if (acp) assert.equal(request.jsonrpc, "2.0");
+      else assert.equal(request.jsonrpc, undefined);
+      callback(request);
+    } catch (failure) {
+      if (request.method && request.id !== undefined) error(request.id, failure.message);
+      else process.exit(12);
+    }
+  };
+}
+`;
+
+const CODEX_CHILD = COMMON_CHILD + String.raw`
+let initialized = false;
+let threadId;
+let turnId;
+let started = 0;
+let pendingApproval = false;
+const signedIn = join(process.env.CODEX_HOME, "signed-in");
+const finishLogin = join(process.env.CODEX_HOME, "finish-login");
+let totals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+const base = () => ({ threadId, turnId });
+const delta = (text) => ({ method: "item/agentMessage/delta", params: { ...base(), itemId: "message", delta: text } });
+const update = (method, values = {}) => notify(method, { ...base(), ...values });
+const finish = (status = "completed", error) => update("turn/completed", { turn: { id: turnId, status, error } });
+const usage = (inputTokens, cachedInputTokens, outputTokens) => {
+  const last = { inputTokens, cachedInputTokens, outputTokens };
+  for (const name of Object.keys(last)) totals[name] += last[name];
+  update("thread/tokenUsage/updated", { tokenUsage: { total: totals, last } });
+};
+lines.on("line", report(({ id, method, params, result }) => {
+  if (id === "approve" && !method) {
+    pendingApproval = false;
+    assert.equal(result.decision, process.env.EXPECT_DECISION || "accept");
+    update("serverRequest/resolved", { requestId: id });
+    update("item/completed", { item: { id: "shell", type: "commandExecution",
+      status: result.decision === "accept" ? "completed" : "declined", aggregatedOutput: "ok" } });
+    usage(80, 40, 10);
+    usage(20, 15, 5);
+    finish();
+    return;
+  }
+  switch (method) {
+    case "initialize":
+      assert.equal(params.clientInfo.name, "entra");
+      reply(id, { userAgent: "codex-test" });
+      break;
+    case "initialized":
+      initialized = true;
+      break;
+    case "account/read":
+      assert.ok(initialized);
+      assert.equal(typeof params.refreshToken, "boolean");
+      reply(id, { account: process.env.ACCOUNT_MODE && !existsSync(signedIn) ? null : { type: "apiKey" },
+        requiresOpenaiAuth: process.env.ACCOUNT_MODE !== "optional",
+        home: process.env.HOME, codex: process.env.CODEX_HOME, grok: process.env.GROK_HOME,
+        explicit: process.env.OPENAI_TEST_OVERRIDE, inherited: process.env.OPENAI_TEST_HOST });
+      break;
+    case "account/login/start": {
+      assert.ok(initialized);
+      assert.deepEqual(params, { type: "chatgptDeviceCode" });
+      const loginId = "login-" + process.pid;
+      reply(id, { type: "chatgptDeviceCode", loginId, verificationUrl: "https://example.invalid/device", userCode: "ABCD" });
+      const interval = setInterval(() => {
+        if (!existsSync(finishLogin)) return;
+        clearInterval(interval);
+        writeFileSync(signedIn, "");
+        notify("account/login/completed", { loginId, success: true });
+      }, 5);
+      interval.unref();
+      break;
+    }
+    case "thread/start":
+    case "thread/resume":
+      assert.ok(initialized);
+      assert.equal(params.cwd, process.cwd());
+      assert.equal(params.approvalPolicy, "on-request");
+      if (method === "thread/resume") {
+        assert.equal(params.excludeTurns, true);
+        totals = { inputTokens: 1000, cachedInputTokens: 500, outputTokens: 125 };
+      }
+      if (params.model) {
+        assert.equal(params.model, "codex-test");
+        assert.equal(params.developerInstructions, "Stable instructions\n\nProject instructions");
+        assert.deepEqual(params.config, { mcp_servers: { example: {
+          url: "https://example.invalid", http_headers: { "X-Test": "value" },
+        } } });
+      }
+      threadId = params.threadId || "thread-" + basename(params.cwd) + "-" + process.pid;
+      reply(id, { thread: { id: threadId } });
+      break;
+    case "turn/start": {
+      assert.equal(params.threadId, threadId);
+      const text = params.input[0]?.text;
+      if (text === "invalid") { error(id, "provider rejected prompt"); return; }
+      if (text === "no-ack") return;
+      if (text === "crash") { reply(id, { turn: { id: "crash-turn" } }); process.stdout.end(() => process.exit(9)); return; }
+      turnId = "turn-" + (++started);
+      update("turn/started", { turn: { id: turnId, status: "inProgress" } });
+      update("item/agentMessage/delta", { threadId: "other-thread", delta: "wrong" });
+      const first = wire(delta("Hello "));
+      process.stdout.write("diagnostic line\n" + first.slice(0, 15));
+      process.stdout.write(first.slice(15) + wire(delta("world")));
+      update("item/completed", { item: { type: "agentMessage", id: "message", text: "Hello world!" } });
+      reply(id, { turn: { id: turnId, status: "inProgress" } });
+      if (text === "wait") return;
+      if (text === "failed") { finish("failed", { message: "turn failed" }); return; }
+      if (text === "approval") {
+        update("turn/plan/updated", { plan: [{ step: "Review change", status: "inProgress" }] });
+        update("item/started", { item: { id: "shell", type: "commandExecution", command: "git status", status: "inProgress" } });
+        update("item/commandExecution/outputDelta", { itemId: "shell", delta: "worktree clean" });
+        pendingApproval = true;
+        command("item/commandExecution/requestApproval", "approve", { ...base(), itemId: "shell", command: "git status",
+          availableDecisions: ["accept", "decline", "cancel", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git"] } }] });
+        return;
+      }
+      if (text === "image") assert.equal(params.input[1].url, "data:image/png;base64,AA==");
+      usage(10, 2, 3);
+      finish();
+      break;
+    }
+    case "turn/steer":
+      assert.equal(params.expectedTurnId, turnId);
+      assert.equal(params.input[0].text, "updated direction");
+      send(delta(" Steered."));
+      reply(id, { turnId });
+      break;
+    case "turn/interrupt":
+      assert.deepEqual(params, base());
+      reply(id);
+      if (pendingApproval) {
+        pendingApproval = false;
+        notify("serverRequest/resolved", { threadId, requestId: "approve" });
+        notify("serverRequest/resolved", { threadId, requestId: "approve" });
+      }
+      finish("interrupted");
+      break;
+    default:
+      error(id, "unknown method", -32601);
+  }
+}));
+`;
+
+const ACP_CHILD = COMMON_CHILD + String.raw`
+let sessionId;
+let promptId;
+let cancelling = false;
+let authenticated = false;
+const authMethods = [{ id: "grok.com", name: "Grok", description: "Sign in with Grok" }];
+const update = (sessionUpdate, extra) => notify("session/update", { sessionId, update: { sessionUpdate, ...extra } });
+const text = (text) => update("agent_message_chunk", { content: { type: "text", text } });
+const usage = { input_tokens: 60, input_tokens_details: { cached_tokens: 30 }, output_tokens: 12 };
+lines.on("line", report(({ id, method, params, result, error: clientError }) => {
+  if (id === 700 && !method) {
+    if (cancelling) {
+      assert.deepEqual(result, { outcome: { outcome: "cancelled" } });
+      reply(promptId, { stopReason: "cancelled" });
+    } else {
+      assert.deepEqual(result, { outcome: { outcome: "selected", optionId: process.env.ACP_DENY ? "deny" : "once" } });
+      update("tool_call_update", { toolCallId: "review", status: "completed", rawOutput: { files: 2 } });
+      text("done.");
+      reply(promptId, { stopReason: "end_turn", _meta: { usage } });
+    }
+    return;
+  }
+  if (id === 701 && !method) {
+    assert.equal(clientError.code, -32601);
+    return;
+  }
+  switch (method) {
+    case "initialize":
+      assert.equal(params.protocolVersion, 1);
+      assert.deepEqual(params.clientCapabilities, {});
+      if (process.env.ACP_EXPECT_DEFAULT) {
+        assert.deepEqual(process.argv.slice(2), ["agent", "stdio", "--leader-socket", join(process.env.HOME, "leader.sock")]);
+        assert.equal(process.env.TMPDIR, join(process.env.HOME, "tmp"));
+      }
+      reply(id, { protocolVersion: process.env.ACP_WRONG_VERSION ? 2 : 1,
+        agentCapabilities: { loadSession: !process.env.ACP_NO_LOAD, promptCapabilities: { image: true },
+          sessionCapabilities: process.env.ACP_SYSTEM_PROMPT ? { systemPrompt: {} } : {},
+          mcpCapabilities: { http: true } }, authMethods: process.env.ACP_AUTH ? authMethods : [] });
+      break;
+    case "authenticate":
+      assert.deepEqual(params, { methodId: "grok.com" });
+      if (process.env.XAI_API_KEY !== "isolated-test-key") { error(id, "Credentials required", -32000); return; }
+      authenticated = true;
+      reply(id);
+      break;
+    case "session/new":
+    case "session/load":
+      if (process.env.ACP_AUTH && !authenticated) { error(id, "Authentication required", -32000); return; }
+      assert.equal(params.cwd, process.cwd());
+      assert.ok(process.env.GROK_HOME === process.env.HOME);
+      assert.ok(!process.env.ANTHROPIC_TEST_HOST && !process.env.GROK_TEST_HOST);
+      assert.ok(Array.isArray(params.mcpServers));
+      sessionId = params.sessionId || "acp-" + process.pid;
+      if (method === "session/load") {
+        assert.ok(sessionId.startsWith("acp-"));
+        text("replayed history");
+      }
+      if (params._meta) assert.equal(params._meta.rules, "Stable instructions\n\nProject instructions");
+      if (process.env.ACP_SYSTEM_PROMPT) assert.deepEqual(params.systemPrompt, {
+        mode: "append", content: [{ type: "text", text: "Stable instructions" }],
+      });
+      reply(id, { ...(method === "session/new" ? { sessionId } : {}),
+        models: { currentModelId: "default" } });
+      break;
+    case "session/set_model":
+      assert.equal(params.modelId, "grok-test");
+      assert.equal(params.sessionId, sessionId);
+      reply(id);
+      break;
+    case "session/prompt": {
+      assert.equal(params.sessionId, sessionId);
+      const input = params.prompt[0].text;
+      if (input === "invalid") { error(id, "Grok rejected prompt"); return; }
+      promptId = id;
+      cancelling = false;
+      text("Review ");
+      notify("session/update", { sessionId: "other", update: { sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "wrong" } } });
+      if (input === "context-only") {
+        update("usage_update", { used: 42, size: 1000, cost: { amount: 0.02, currency: "USD" } });
+        reply(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (input === "uncached" || input === "zero-cache") {
+        if (input === "uncached") {
+          update("usage_update", { used: 42, size: 1000, inputTokens: 30, cachedInputTokens: 12, outputTokens: 3 });
+        }
+        update("usage_update", { used: 42, size: 1000, inputTokens: 30, outputTokens: 4,
+          ...(input === "zero-cache" ? { cachedInputTokens: 0 } : {}) });
+        reply(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (input === "image") assert.deepEqual(params.prompt[1], { type: "image", data: "AA==", mimeType: "image/png" });
+      if (input !== "approval") { reply(id, { stopReason: "end_turn", _meta: { usage } }); return; }
+      update("plan", { entries: [{ content: "Read files", priority: "high", status: "in_progress" }] });
+      update("current_mode_update", { currentModeId: "ask" });
+      update("tool_call", { toolCallId: "review", title: "Read files", kind: "read", status: "pending",
+        rawInput: { file: "README.md" } });
+      update("usage_update", { used: 52, size: 1000, usage: { inputTokens: 10, cachedInputTokens: 4, outputTokens: 1 } });
+      command("fs/write_text_file", 701, { sessionId, path: "/not-granted" });
+      command("session/request_permission", 700, { sessionId, toolCall: { toolCallId: "review", title: "Read files" },
+        options: [{ optionId: "always", kind: "allow_always" }, { optionId: "once", kind: "allow_once" },
+          { optionId: "deny", kind: "reject_once" }] });
+      break;
+    }
+    case "session/cancel":
+      assert.equal(id, undefined);
+      assert.equal(params.sessionId, sessionId);
+      cancelling = true;
+      break;
+    default:
+      error(id, "unknown method", -32601);
+  }
+}));
+`;
+
+async function fakeOptions(provider: "codex" | "acp", overrides: Partial<StdioProviderOptions> = {}): Promise<StdioProviderOptions> {
+  const path = join(root, provider + ".mjs");
+  await writeFile(path, "#!" + process.execPath + "\n" + (provider === "codex" ? CODEX_CHILD : ACP_CHILD), { mode: 0o700 });
+  return {
+    command: process.execPath, args: [path, provider], isolatedHomeDir: join(root, provider + "-home"),
+    isolationMode: "l1-home", requestTimeoutMs: 2_000, ...overrides,
+  };
+}
+
+describe("L1 isolation", () => {
+  it("uses isolated paths and an explicit allowlist", async () => {
+    const home = await ensureIsolatedHome(join(root, "isolated"));
+    const fakeHost = join(root, "fake-host");
+    const ambient = {
+      HOME: fakeHost, CODEX_HOME: join(fakeHost, ".codex"), GROK_HOME: join(fakeHost, ".grok"),
+      XDG_CONFIG_HOME: "/outside/config", XDG_CACHE_HOME: "/outside/cache", TMPDIR: "/outside/tmp",
+      OPENAI_API_KEY: "host-openai", OPENAI_BASE_URL: "https://host.invalid", GROK_API_KEY: "host-grok",
+      ANTHROPIC_API_KEY: "host-anthropic", AWS_ACCESS_KEY_ID: "host-aws", SSH_AUTH_SOCK: "/outside/agent",
+      NODE_OPTIONS: "--inspect", PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", TERM: "xterm",
+    };
+    const env = buildIsolatedEnv(home, { hostEnv: ambient, provider: "codex", providerEnv: {
+      OPENAI_API_KEY: "profile-key", CODEX_HOME: ambient.CODEX_HOME, HOME: ambient.HOME,
+      GROK_HOME: ambient.GROK_HOME, TMPDIR: ambient.TMPDIR, LD_PRELOAD: "/injected.so",
+    } });
+    expect(env).toEqual({
+      HOME: home, CODEX_HOME: home, GROK_HOME: join(home, ".grok"),
+      XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"),
+      TMPDIR: join(home, "tmp"), OPENAI_API_KEY: "profile-key", PATH: ambient.PATH, LANG: ambient.LANG, TERM: ambient.TERM,
+    });
+    const grok = buildIsolatedEnv(home, { hostEnv: ambient, provider: "grok" });
+    expect(grok.CODEX_HOME).toBe(join(home, ".codex"));
+    expect(grok.GROK_HOME).toBe(home);
+    for (const path of [grok.HOME, grok.CODEX_HOME, grok.GROK_HOME, grok.XDG_CONFIG_HOME, grok.XDG_CACHE_HOME, grok.TMPDIR]) {
+      expect((await stat(path!)).isDirectory()).toBe(true);
+    }
+    await chmod(grok.TMPDIR!, 0o755);
+    await ensureIsolatedHome(home);
+    expect((await stat(grok.TMPDIR!)).mode & 0o777).toBe(0o700);
+  });
+
+  it("protects only the configured files and directory trees, idempotently", async () => {
+    const home = await ensureIsolatedHome(join(root, "isolated"));
+    const hooks = join(home, ".codex", "hooks");
+    const skills = join(home, ".grok", "skills");
+    const executable = join(hooks, "run.sh");
+    await mkdir(hooks);
+    await mkdir(skills);
+    const files = [join(home, "config.toml"), join(home, ".grok", "managed_config.toml"), join(skills, "SKILL.md")];
+    await Promise.all(files.map((path) => writeFile(path, "protected")));
+    await writeFile(executable, "#!/bin/sh", { mode: 0o755 });
+    try {
+      await Promise.all([protectConfigPaths(home), protectConfigPaths(home)]);
+      await protectConfigPaths(home);
+      for (const path of [...files, hooks, skills, executable]) expect((await stat(path)).mode & 0o222).toBe(0);
+      for (const directory of [home, join(home, ".codex"), join(home, ".grok")]) {
+        for (const filename of ["config.toml", "managed_config.toml"]) {
+          const path = join(directory, filename);
+          expect((await stat(path)).mode & 0o777).toBe(0o444);
+          expect(await readFile(path, "utf8")).toBe(files.includes(path) ? "protected" : "");
+        }
+      }
+      expect((await stat(executable)).mode & 0o100).toBe(0o100);
+      await writeFile(join(home, "state.json"), "{}");
+    } finally {
+      await chmod(hooks, 0o755);
+      await chmod(skills, 0o755);
+    }
+  });
+
+  it("rejects host directories and aliases without touching their contents", async () => {
+    const fakeHost = join(root, "host");
+    const hostConfig = join(fakeHost, ".codex");
+    await mkdir(hostConfig, { recursive: true });
+    const config = join(hostConfig, "config.toml");
+    await writeFile(config, "host", { mode: 0o644 });
+    vi.stubEnv("HOME", fakeHost);
+    await expect(ensureIsolatedHome(homedir())).rejects.toThrow("overlaps");
+    await expect(ensureIsolatedHome(join(hostConfig, "child"))).rejects.toThrow("overlaps");
+    const alias = join(root, "alias");
+    await symlink(hostConfig, alias, "dir");
+    await expect(ensureIsolatedHome(join(alias, "child"))).rejects.toThrow("overlaps");
+    await expect(stat(join(hostConfig, "child"))).rejects.toMatchObject({ code: "ENOENT" });
+    const isolated = await ensureIsolatedHome(join(root, "isolated"));
+    await symlink(config, join(isolated, "config.toml"));
+    await expect(protectConfigPaths(isolated)).rejects.toThrow("regular file");
+    expect((await lstat(config)).mode & 0o222).toBe(0o200);
+    expect(await readFile(config, "utf8")).toBe("host");
+  });
+});
+
+describe("L2 isolation", () => {
+  it("generates a restrictive Seatbelt profile with escaped paths and read-only provider config", async () => {
+    const home = await ensureIsolatedHome(join(root, 'profile "a"'));
+    const config = join(home, "config.toml");
+    await writeFile(config, "protected");
+    const host = join(root, "host");
+    const paths = { workspacePath: workspace, isolatedHomeDir: home, hostHomeDir: host };
+    const profile = buildSeatbeltProfile(paths);
+    expect(profile).toContain("(deny default)");
+    expect(profile).toContain(`(allow file-write* (subpath ${JSON.stringify(workspace)}) (subpath ${JSON.stringify(home)})`);
+    expect(profile).toContain(`(subpath ${JSON.stringify(join(home, "tmp"))})`);
+    expect(profile).not.toContain('(subpath "/tmp")');
+    expect(profile).not.toContain('(subpath "/private/tmp")');
+    expect(profile).toContain(`(deny file-write* (subpath ${JSON.stringify(config)})`);
+    const sensitive = profile.split("\n").find((line) => line.startsWith("(deny file-read* process-exec"));
+    for (const name of [".ssh", ".aws", ".codex", ".grok"]) expect(sensitive).toContain(JSON.stringify(join(host, name)));
+    const target = { command: "/bin/sh", args: ["-c", "echo example"] };
+    expect(buildSandboxCommand(paths, target, "darwin")).toEqual({
+      command: "/usr/bin/sandbox-exec", args: ["-p", buildSeatbeltProfile(paths, "/bin/sh"), "/bin/sh", "-c", "echo example"],
+    });
+  });
+
+  it("builds individual Linux mounts, private tmp, a read-only config overlay and an argv boundary", async () => {
+    const home = await ensureIsolatedHome(join(root, "profile"));
+    const config = join(home, "managed_config.toml");
+    await writeFile(config, "protected");
+    const host = join(root, "host");
+    const paths = { workspacePath: workspace, isolatedHomeDir: home, hostHomeDir: host };
+    const target = { command: "grok", args: ["agent", "one argument"] };
+    const argv = buildBwrapArgs(paths, target);
+    const bind = (flag: string, path: string) => expect(argv.slice(argv.indexOf(path) - 1, argv.indexOf(path) + 2))
+      .toEqual([flag, path, path]);
+    bind("--bind", workspace);
+    bind("--bind", home);
+    bind("--bind", join(home, "tmp"));
+    bind("--ro-bind", config);
+    expect(argv).not.toContain("/tmp");
+    expect(argv).not.toContain(host);
+    expect(argv).not.toContain("/");
+    expect(argv.slice(-6)).toEqual(["--chdir", workspace, "--", "grok", "agent", "one argument"]);
+    expect(buildSandboxCommand(paths, target, "linux")).toEqual({ command: "bwrap", args: argv });
+    expect(() => buildBwrapArgs({ ...paths, workspacePath: host }, target)).toThrow("overlaps");
+    expect(() => buildSeatbeltProfile({ ...paths, workspacePath: join(host, ".aws", "subdir") })).toThrow("overlaps");
+    expect(() => buildSandboxCommand(paths, target, "win32")).toThrow("unavailable");
+  });
+
+  it("allows provider installs reached through executable aliases while protecting host state", async () => {
+    const home = await ensureIsolatedHome(join(root, "isolated"));
+    const host = join(root, "host");
+    const grok = join(host, ".grok");
+    const bin = join(grok, "bin");
+    const library = join(host, "Library", "Application Support", "Provider");
+    const alias = join(root, "grok");
+    await Promise.all([mkdir(bin, { recursive: true }), mkdir(library, { recursive: true })]);
+    await writeFile(join(bin, "grok"), "");
+    await writeFile(join(library, "provider"), "");
+    await symlink(join(bin, "grok"), alias);
+    await symlink(join(bin, "private-auth"), join(grok, "auth.json"));
+    await writeFile(join(bin, "private-auth"), "private");
+    const paths = { workspacePath: workspace, isolatedHomeDir: home, hostHomeDir: host };
+    const grokProfile = buildSeatbeltProfile(paths, alias);
+    expect(grokProfile).toContain(`(require-all (subpath ${JSON.stringify(grok)}) (require-not (subpath ${JSON.stringify(bin)})))`);
+    const readDenied = grokProfile.split("\n").find((line) => line.startsWith("(deny file-read* process-exec"));
+    for (const path of [join(grok, "auth.json"), join(grok, "config.toml"), join(grok, "sessions"), join(grok, "leader.sock"),
+      join(bin, "private-auth"), join(host, ".codex"), join(host, ".ssh"), join(host, ".aws")]) {
+      expect(readDenied).toContain(JSON.stringify(path));
+    }
+    for (const [command, install] of [[alias, bin], [join(library, "provider"), library]]) {
+      const profile = buildSeatbeltProfile(paths, command);
+      expect(profile.split("\n").find((line) => line.startsWith("(allow file-read*"))).toContain(`(subpath ${JSON.stringify(install)})`);
+      expect(profile.split("\n").find((line) => line.startsWith("(allow file-write*"))).not.toContain(JSON.stringify(install));
+      const argv = buildBwrapArgs(paths, { command, args: [] });
+      const mount = argv.indexOf(install);
+      expect(argv.slice(mount - 1, mount + 2)).toEqual(["--ro-bind", install, install]);
+      if (command === alias) {
+        const masked = argv.indexOf(join(bin, "private-auth"));
+        expect(argv.slice(masked - 2, masked + 1)).toEqual(["--ro-bind", "/dev/null", join(bin, "private-auth")]);
+      }
+    }
+    expect(() => buildSeatbeltProfile(paths, join(grok, "auth.json"))).toThrow("protected host directory");
+    expect(() => buildBwrapArgs(paths, { command: join(grok, "auth.json"), args: [] })).toThrow("protected host directory");
+  });
+
+  it("creates a detached worktree and diffs tracked, staged and untracked changes without altering the source checkout", async () => {
+    const git = async (cwd: string, ...args: string[]) => (await exec("git", args, { cwd })).stdout;
+    const repository = workspace;
+    const worktree = join(root, "task worktree");
+    await git(repository, "init", "-q");
+    await git(repository, "config", "user.email", "test@example.invalid");
+    await git(repository, "config", "user.name", "Provider Test");
+    await writeFile(join(repository, "tracked.txt"), "base\n");
+    await writeFile(join(repository, "staged.txt"), "base\n");
+    await git(repository, "add", ".");
+    await git(repository, "commit", "-qm", "Initial");
+    const manager = new WorktreeManager(repository);
+    await expect(manager.add(worktree, "--invalid-option")).rejects.toThrow();
+    expect(await manager.add(worktree)).toBe(worktree);
+    expect(await git(worktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD\n");
+    expect(await manager.diff(worktree)).toBe("");
+    await writeFile(join(worktree, "tracked.txt"), "changed\n");
+    await writeFile(join(worktree, "staged.txt"), "staged\n");
+    await git(worktree, "add", "staged.txt");
+    await writeFile(join(worktree, "new file.txt"), "untracked\n");
+    const diff = await manager.diff(worktree);
+    for (const line of ["+changed", "+staged", "+untracked", "new file.txt"]) expect(diff).toContain(line);
+    expect(await git(repository, "status", "--porcelain")).toBe("");
+    await expect(manager.remove(worktree)).rejects.toMatchObject({ code: expect.any(Number) } satisfies Partial<ExecFileException>);
+    await manager.remove(worktree, { force: true });
+    await expect(stat(worktree)).rejects.toMatchObject({ code: "ENOENT" });
+    await manager.add(worktree);
+    await manager.remove(worktree);
+  });
+});
+
+describe("Codex app-server", () => {
+  it("initializes, reads the account in the isolated environment and maps native turn events", async () => {
+    vi.stubEnv("OPENAI_TEST_HOST", "ambient");
+    vi.stubEnv("CODEX_HOME", join(homedir(), ".codex"));
+    vi.stubEnv("GROK_HOME", join(homedir(), ".grok"));
+    const options = await fakeOptions("codex", { providerEnv: { OPENAI_TEST_OVERRIDE: "explicit" } });
+    const driver = keep(new CodexAppServerDriver(options));
+    const capabilities = await driver.initialize();
+    expect(capabilities).toMatchObject({ supportsResume: true, supportsSteer: true, reportsCacheMetrics: true, authStatus: "ready" });
+    const account = await driver.readAccount(true);
+    const home = await realpath(options.isolatedHomeDir);
+    expect(account).toMatchObject({ account: { type: "apiKey" }, home, codex: home, grok: join(home, ".grok"), explicit: "explicit" });
+    expect(account).not.toHaveProperty("inherited");
+    const session = await driver.createSession({
+      workspacePath: workspace, sessionId: "local-codex", modelName: "codex-test",
+      systemPrompt: "Stable instructions", projectInstructions: "Project instructions",
+      mcpServers: [{ name: "example", type: "http", url: "https://example.invalid", headers: [{ name: "X-Test", value: "value" }] }],
+    });
+    expect(session).toMatchObject({ id: "local-codex", isolatedHomeDir: home, providerId: driver.id });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "first" });
+    const approval = await stream.next("approval_requested", "first");
+    expect(approval).toMatchObject({ sessionId: session.id, toolCallId: "shell", toolName: "commandExecution", commandOrArgs: "git status",
+      availableDecisions: ["accept", "decline", "cancel", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git"] } }] });
+    const firstDelta = stream.events.findIndex((event) => event.type === "message_delta");
+    expect(stream.events[firstDelta + 1]).toMatchObject({ type: "trace_metrics", metrics: { ttftMs: expect.any(Number) } });
+    expect((await stream.next("trace_metrics", "first")).metrics.ttftMs).toBeGreaterThan(0);
+    expect(stream.terminals("first")).toHaveLength(0);
+    await expect(driver.prompt(session.id, { text: "overlap" })).rejects.toThrow("active run");
+    await driver.resolveApproval(session.id, approval.approvalId, "approved");
+    await expect(driver.resolveApproval(session.id, approval.approvalId, "approved")).rejects.toThrow();
+    expect(await stream.next("approval_resolved", "first")).toMatchObject({ approvalId: approval.approvalId, decision: "approved" });
+    await stream.next("run_finished", "first");
+    expect(stream.text("first")).toBe("Hello world!");
+    expect(await stream.next("plan_updated", "first")).toMatchObject({ plan: [{ content: "Review change", status: "in_progress" }] });
+    expect(await stream.next("tool_call", "first")).toMatchObject({ toolCallId: "shell", status: "running" });
+    expect(stream.events.filter((event) => event.type === "tool_update")).toMatchObject([
+      { output: "worktree clean" }, { status: "completed", output: "ok" },
+    ]);
+    expect(stream.metrics("first")).toMatchObject({ inputTokens: 100, cachedInputTokens: 55, cacheHitRate: 0.55, outputTokens: 15 });
+    expect(stream.metrics("first").ttftMs).toBeGreaterThan(0);
+    expect(stream.metrics("first").outputTokensPerSec).toBeGreaterThan(0);
+
+    await driver.prompt(session.id, { text: "image", runId: "next", attachments: [{ type: "image", data: "AA==", mimeType: "image/png" }] });
+    await stream.next("run_finished", "next");
+    expect(stream.metrics("next")).toMatchObject({ inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
+    expect(stream.terminals("first")).toHaveLength(1);
+  });
+
+  it("reports missing required auth and keeps a device login alive through completion", async () => {
+    const options = await fakeOptions("codex", { providerEnv: { ACCOUNT_MODE: "required" } });
+    const driver = keep(new CodexAppServerDriver(options));
+    const optional = keep(new CodexAppServerDriver({ ...options, providerEnv: { ACCOUNT_MODE: "optional" } }));
+    expect(await driver.initialize()).toMatchObject({ authStatus: "auth_required" });
+    expect(await optional.initialize()).toMatchObject({ authStatus: "ready" });
+    const [challenge, duplicate] = await Promise.all([driver.startDeviceLogin(), driver.startDeviceLogin()]);
+    expect(challenge).toEqual({ type: "chatgptDeviceCode", loginId: expect.any(String),
+      verificationUrl: "https://example.invalid/device", userCode: "ABCD" });
+    expect(duplicate).toEqual(challenge);
+    expect(await driver.initialize()).toMatchObject({ authStatus: "auth_required" });
+    await writeFile(join(options.isolatedHomeDir, "finish-login"), "");
+    await vi.waitFor(async () => {
+      expect(await driver.initialize()).toMatchObject({ authStatus: "ready" });
+    });
+  });
+
+  it("steers, interrupts and restores the native thread under the original local ID", async () => {
+    const options = await fakeOptions("codex");
+    const driver = keep(new CodexAppServerDriver(options));
+    const session = await driver.createSession({ workspacePath: workspace, sessionId: "local" });
+    const stream = await track(driver, session.id);
+    const prompt = driver.prompt(session.id, { text: "wait", runId: "steered" });
+    await stream.next("message_delta", "steered");
+    await driver.steer(session.id, { text: "updated direction" });
+    await prompt;
+    await Promise.all([driver.cancel(session.id), driver.cancel(session.id)]);
+    await stream.next("run_cancelled", "steered");
+    expect(stream.text("steered")).toBe("Hello world! Steered.");
+    expect(stream.terminals("steered")).toHaveLength(1);
+    await expect(driver.steer(session.id, { text: "late" })).rejects.toThrow("No steerable");
+    expect(await driver.resume(session.id)).toEqual(session);
+    await driver.prompt(session.id, { text: "hello", runId: "resumed" });
+    await stream.next("run_finished", "resumed");
+    expect(stream.metrics("resumed")).toMatchObject({ inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
+
+    const fresh = keep(new CodexAppServerDriver(options));
+    const restored = await fresh.resume(session.externalSessionId, { workspacePath: workspace, sessionId: session.id });
+    expect(restored).toEqual(session);
+  });
+
+  it("rejects a tool request explicitly and emits one failure per rejected or disconnected turn", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex", { providerEnv: { EXPECT_DECISION: "decline" } })));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "declined" });
+    const approval = await stream.next("approval_requested", "declined");
+    await driver.resolveApproval(session.id, approval.approvalId, "rejected");
+    expect(await stream.next("approval_resolved", "declined")).toMatchObject({ approvalId: approval.approvalId, decision: "rejected" });
+    await stream.next("run_finished", "declined");
+    expect(stream.events).toContainEqual(expect.objectContaining({ type: "tool_update", toolCallId: "shell", status: "cancelled" }));
+    for (const [runId, message] of [["invalid", "provider rejected prompt"], ["failed", "turn failed"], ["crash", "exited (9)"]]) {
+      await driver.prompt(session.id, { text: runId, runId });
+      expect((await stream.next("run_failed", runId)).error).toContain(message);
+      expect(stream.terminals(runId)).toHaveLength(1);
+    }
+    await expect(driver.prompt(session.id, { text: "offline" })).rejects.toThrow("Resume");
+    expect(await driver.resume(session.id)).toEqual(session);
+  });
+
+  it("cancels an approval exactly once when Codex withdraws its request", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "cancel-approval" });
+    const approval = await stream.next("approval_requested", "cancel-approval");
+    await driver.cancel(session.id);
+    expect(await stream.next("approval_resolved", "cancel-approval")).toMatchObject({
+      approvalId: approval.approvalId, decision: "cancelled",
+    });
+    await stream.next("run_cancelled", "cancel-approval");
+    expect(stream.events.filter((event) => event.type === "approval_resolved")).toHaveLength(1);
+  });
+
+  it("keeps concurrent worktree sessions and listeners scoped independently", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const worktree = join(root, "worktree");
+    await mkdir(worktree);
+    const [a, b] = await Promise.all([
+      driver.createSession({ workspacePath: workspace }),
+      driver.createSession({ workspacePath: workspace, worktreePath: worktree }),
+    ]);
+    expect(a.externalSessionId).toMatch(/^thread-workspace-/u);
+    expect(b.externalSessionId).toMatch(/^thread-worktree-/u);
+    const [streamA, streamB] = await Promise.all([track(driver, a.id), track(driver, b.id)]);
+    await Promise.all([
+      driver.prompt(a.id, { text: "wait", runId: "a" }),
+      driver.prompt(b.id, { text: "normal", runId: "b" }),
+    ]);
+    await streamB.next("run_finished", "b");
+    await driver.cancel(a.id);
+    await streamA.next("run_cancelled", "a");
+    expect(new Set(streamA.events.map((event) => event.runId))).toEqual(new Set(["a"]));
+    expect(new Set(streamB.events.map((event) => event.runId))).toEqual(new Set(["b"]));
+  });
+
+  it("closes an ambiguously started turn so the next prompt cannot attach to it", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex", { requestTimeoutMs: 300 })));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "no-ack", runId: "timeout" });
+    expect(await stream.next("run_failed", "timeout")).toMatchObject({ error: "Provider request timed out: turn/start" });
+    expect(stream.terminals("timeout")).toHaveLength(1);
+    await expect(driver.prompt(session.id, { text: "requires restoration" })).rejects.toThrow("Resume");
+    await driver.resume(session.id);
+    await driver.prompt(session.id, { text: "restored", runId: "restored" });
+    await stream.next("run_finished", "restored");
+  });
+});
+
+describe("Grok ACP", () => {
+  it("launches agent stdio with a private leader socket and authenticates advertised methods", async () => {
+    const options = await fakeOptions("acp", {
+      command: join(root, "acp.mjs"), args: undefined,
+      providerEnv: { ACP_EXPECT_DEFAULT: "1", ACP_AUTH: "1", XAI_API_KEY: "isolated-test-key" },
+    });
+    const driver = keep(new GrokAcpDriver(options));
+    expect(await driver.initialize()).toMatchObject({
+      supportsResume: true, authStatus: "auth_required",
+      authMethods: [{ id: "grok.com", name: "Grok", description: "Sign in with Grok" }],
+    });
+    await expect(driver.authenticate("unknown")).rejects.toThrow("did not advertise");
+    await expect(driver.createSession({ workspacePath: workspace })).rejects.toThrow("Authentication required");
+    await driver.authenticate("grok.com");
+    expect(await driver.initialize()).toMatchObject({ authStatus: "ready" });
+    expect(await driver.createSession({ workspacePath: workspace })).toMatchObject({ providerId: driver.id });
+
+    const noCredentials = keep(new GrokAcpDriver({ ...options, providerEnv: { ACP_AUTH: "1" } }));
+    await expect(noCredentials.authenticate("grok.com")).rejects.toThrow("Credentials required");
+    expect(await noCredentials.initialize()).toMatchObject({ authStatus: "auth_required" });
+  });
+
+  it("negotiates capabilities and maps streaming updates, permission options and usage", async () => {
+    vi.stubEnv("GROK_TEST_HOST", "host-grok-secret");
+    vi.stubEnv("ANTHROPIC_TEST_HOST", "host-anthropic-secret");
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    expect(await driver.initialize()).toMatchObject({
+      supportsResume: true, supportsSteer: false, supportsMediaInput: true, authStatus: "ready", authMethods: [],
+    });
+    const session = await driver.createSession({
+      workspacePath: workspace, modelName: "grok-test", systemPrompt: "Stable instructions", projectInstructions: "Project instructions",
+      mcpServers: [{ name: "test", type: "http", url: "https://example.invalid", headers: [] }],
+    });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "run" });
+    const approval = await stream.next("approval_requested", "run");
+    expect(approval).toMatchObject({ toolCallId: "review", toolName: "Read files" });
+    expect(await stream.next("mode_changed", "run")).toMatchObject({ mode: "ask" });
+    expect(await stream.next("plan_updated", "run")).toMatchObject({ plan: [
+      { content: "Read files", priority: "high", status: "in_progress" },
+    ] });
+    expect(await stream.next("tool_call", "run")).toMatchObject({ args: { file: "README.md" }, status: "pending" });
+    expect((await stream.next("trace_metrics", "run")).metrics.ttftMs).toBeGreaterThan(0);
+    const firstDelta = stream.events.findIndex((event) => event.type === "message_delta");
+    expect(stream.events[firstDelta + 1]).toMatchObject({ type: "trace_metrics" });
+    expect(stream.terminals("run")).toHaveLength(0);
+    expect(stream.latestMetrics("run")).toMatchObject({ inputTokens: 10, cachedInputTokens: 4, cacheHitRate: 0.4, outputTokens: 1 });
+    await driver.resolveApproval(session.id, approval.approvalId, "approved");
+    expect(await stream.next("run_finished", "run")).toMatchObject({ stopReason: "end_turn" });
+    expect(stream.text("run")).toBe("Review done.");
+    expect(await stream.next("tool_update", "run")).toMatchObject({ status: "completed", output: { files: 2 } });
+    expect(stream.metrics("run")).toMatchObject({ inputTokens: 60, outputTokens: 12, cachedInputTokens: 30, cacheHitRate: 0.5 });
+    await driver.prompt(session.id, { text: "image", runId: "image", attachments: [{ type: "image", url: "data:image/png;base64,AA==" }] });
+    await stream.next("run_finished", "image");
+  });
+
+  it("reports ACP context usage and only computes cache rates from reported cache counts", async () => {
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    for (const runId of ["context-only", "uncached", "zero-cache"]) {
+      await driver.prompt(session.id, { text: runId, runId });
+      await stream.next("run_finished", runId);
+    }
+    expect(stream.events).toContainEqual(expect.objectContaining({
+      type: "trace_metrics", runId: "context-only", contextUsage: { used: 42, size: 1000, cost: { amount: 0.02, currency: "USD" } },
+    }));
+    expect(stream.latestMetrics("context-only")).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+    expect(stream.latestMetrics("uncached")).toMatchObject({ inputTokens: 30, outputTokens: 4 });
+    for (const runId of ["context-only", "uncached"]) {
+      expect(stream.latestMetrics(runId)).not.toHaveProperty("cachedInputTokens");
+      expect(stream.latestMetrics(runId)).not.toHaveProperty("cacheHitRate");
+    }
+    expect(stream.metrics("zero-cache")).toMatchObject({ inputTokens: 30, cachedInputTokens: 0, cacheHitRate: 0, outputTokens: 4 });
+  });
+
+  it("cancels pending permissions and loads a session without replaying history into the next run", async () => {
+    const options = await fakeOptions("acp");
+    const driver = keep(new GrokAcpDriver(options));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "cancel" });
+    const approval = await stream.next("approval_requested", "cancel");
+    await driver.cancel(session.id);
+    await stream.next("run_cancelled", "cancel");
+    expect(await stream.next("tool_update", "cancel")).toMatchObject({ status: "cancelled" });
+    expect(stream.terminals("cancel")).toHaveLength(1);
+    await expect(driver.resolveApproval(session.id, approval.approvalId, "approved")).rejects.toThrow();
+    expect(await driver.resume(session.id)).toEqual(session);
+    await driver.prompt(session.id, { text: "hello", runId: "restored" });
+    await stream.next("run_finished", "restored");
+    expect(stream.text("restored")).toBe("Review ");
+    const fresh = keep(new GrokAcpDriver(options));
+    expect(await fresh.resume(session.externalSessionId, { workspacePath: workspace })).toEqual(session);
+  });
+
+  it("rejects permission and reports prompt errors through the subscription", async () => {
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp", { providerEnv: { ACP_DENY: "1" } })));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "decline" });
+    const approval = await stream.next("approval_requested", "decline");
+    await driver.resolveApproval(session.id, approval.approvalId, "rejected");
+    await stream.next("run_finished", "decline");
+    await driver.prompt(session.id, { text: "invalid", runId: "invalid" });
+    expect(await stream.next("run_failed", "invalid")).toMatchObject({ error: "Grok rejected prompt" });
+    expect(stream.terminals("invalid")).toHaveLength(1);
+  });
+
+  it("enforces protocol version and reports unavailable native resume", async () => {
+    const options = await fakeOptions("acp");
+    const incompatible = keep(new GrokAcpDriver({ ...options, providerEnv: { ACP_WRONG_VERSION: "1" } }));
+    await expect(incompatible.initialize()).rejects.toThrow("Unsupported ACP protocol version");
+    const driver = keep(new GrokAcpDriver({ ...options, providerEnv: { ACP_NO_LOAD: "1" } }));
+    expect((await driver.initialize()).supportsResume).toBe(false);
+    const session = await driver.createSession({ workspacePath: workspace });
+    expect(session.supportsResume).toBe(false);
+    await expect(driver.resume(session.id)).rejects.toThrow("resume is unavailable");
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "still connected" });
+    await stream.next("run_finished");
+  });
+
+  it("uses append-mode system prompts when advertised", async () => {
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp", { providerEnv: { ACP_SYSTEM_PROMPT: "1" } })));
+    const session = await driver.createSession({ workspacePath: workspace, systemPrompt: "Stable instructions" });
+    expect(await driver.resume(session.id)).toEqual(session);
+  });
+});
+
+describe("Simulated provider", () => {
+  it("streams, waits for approval, writes a diff and emits valid form and chart surfaces", async () => {
+    const driver = keep(new SimulatedProviderDriver({ isolatedHomeDir: join(root, "simulation"), tokenDelayMs: 1 }));
+    const registry = new ProviderRegistry([driver]);
+    expect(registry.list()).toEqual([driver]);
+    expect(registry.get(driver.id)).toBe(driver);
+    expect(() => registry.register(driver)).toThrow("already registered");
+    expect(registry.unregister("unknown")).toBe(false);
+    expect(registry.unregister(driver.id)).toBe(true);
+    expect((await driver.initialize()).supportsResume).toBe(true);
+    const session = await driver.createSession({ workspacePath: workspace, compactionEpoch: 2 });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "Request APPROVAL, diff, form and chart", runId: "sim" });
+    const approval = await stream.next("approval_requested", "sim");
+    expect(stream.terminals("sim")).toHaveLength(0);
+    expect(stream.text("sim")).toContain("review the workspace");
+    await driver.resolveApproval(session.id, approval.approvalId, "approved");
+    const finish = await stream.next("run_finished", "sim");
+    expect(stream.terminals("sim")).toHaveLength(1);
+    const [artifact] = finish.artifacts.map((entry) => ArtifactRefSchema.parse(entry));
+    expect(artifact.kind).toBe("diff");
+    expect(await readFile(artifact.path, "utf8")).toBe(artifact.preview);
+    expect(artifact.sizeBytes).toBe(Buffer.byteLength(artifact.preview!));
+    const surfaces = stream.events.flatMap((event) => event.type === "a2ui_surface" ? [A2uiSurfaceSchema.parse(event.surface)] : []);
+    expect(surfaces.map((surface) => surface.components.find((item) => item.id === surface.rootId)?.type)).toEqual(["Form", "Chart"]);
+    expect(stream.metrics("sim")).toMatchObject({ cachedInputTokens: 0, outputTokens: expect.any(Number) });
+    expect(stream.metrics("sim").ttftMs).toBeGreaterThan(0);
+    expect(stream.metrics("sim").outputTokensPerSec).toBeGreaterThan(0);
+    const count = stream.events.length;
+    stream.unsubscribe();
+    await driver.close(session.id);
+    await expect(driver.prompt(session.id, { text: "closed" })).rejects.toThrow("Resume");
+    expect(await driver.resume(session.id)).toEqual(session);
+    const resumed = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "continue", runId: "continued" });
+    expect((await resumed.next("run_finished", "continued")).artifacts).toEqual([]);
+    expect(resumed.metrics("continued").cacheHitRate).toBeGreaterThan(0);
+    expect(stream.events).toHaveLength(count);
+  });
+
+  it("cancels during streaming and pending approval, and can reject approval without running the tool", async () => {
+    const driver = keep(new SimulatedProviderDriver({ isolatedHomeDir: join(root, "simulation"), tokenDelayMs: 1 }));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "plain", runId: "early" });
+    await driver.cancel(session.id);
+    await stream.next("run_cancelled", "early");
+    expect(stream.terminals("early")).toHaveLength(1);
+    await driver.prompt(session.id, { text: "approval", runId: "waiting" });
+    await stream.next("approval_requested", "waiting");
+    await driver.cancel(session.id);
+    await stream.next("run_cancelled", "waiting");
+    expect(stream.terminals("waiting")).toHaveLength(1);
+
+    await driver.prompt(session.id, { text: "approval with diff", runId: "rejected" });
+    const approval = await stream.next("approval_requested", "rejected");
+    await driver.resolveApproval(session.id, approval.approvalId, "rejected");
+    expect(await stream.next("run_finished", "rejected")).toMatchObject({ artifacts: [] });
+    expect(stream.text("rejected")).toContain("declined");
+    expect(await stream.next("tool_update", "rejected")).toMatchObject({ status: "cancelled" });
+  });
+});

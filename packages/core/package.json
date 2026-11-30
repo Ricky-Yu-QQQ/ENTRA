@@ -1,0 +1,18 @@
+{
+  "name": "@entra/core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@entra/contracts": "*",
+    "@entra/storage": "*",
+    "@entra/providers": "*"
+  }
+}

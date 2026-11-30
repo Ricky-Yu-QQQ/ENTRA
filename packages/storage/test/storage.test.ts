@@ -1,0 +1,690 @@
+import { spawnSync } from "node:child_process";
+import {
+  existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { getTableColumns, getTableName } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  EntraDatabase, FILE_STORE_AREAS, LocalFileStore, MemoryVersionConflictError, migrations,
+  type NewMemory,
+} from "../src/index.js";
+import * as schema from "../src/schema.js";
+
+const now = "2026-12-01T10:00:00.000Z";
+const later = "2026-12-01T10:05:00.000Z";
+
+const initialMemory: NewMemory = {
+  id: "memory-1",
+  scope: "project.shared",
+  ownerId: "project-1",
+  type: "note",
+  title: "SQLite engineering notes",
+  content: "Enable WAL to keep readers moving.",
+  editedBy: "agent",
+  confidence: 0.9,
+  createdAt: now,
+  updatedAt: now,
+};
+
+function seedConversation(db: EntraDatabase) {
+  const provider = db.upsertProvider({
+    id: "provider-1",
+    name: "Simulated",
+    kind: "simulated",
+    command: "simulate",
+    args: ["--json", "has spaces"],
+    isolatedHomeDir: "/data/homes/simulated",
+    isolationMode: "l1-home",
+    capabilities: {
+      nativeSystemPrompt: true,
+      projectInstructions: true,
+      supportsResume: true,
+      supportsSteer: false,
+      supportsMcp: false,
+      supportsMediaInput: false,
+      reportsCacheMetrics: true,
+    },
+    status: "ready",
+    updatedAt: now,
+  });
+  const agent = db.upsertAgent({
+    id: "agent-1",
+    name: "Builder",
+    description: "Builds features",
+    role: "engineer",
+    providerId: provider.id,
+    memoryScopes: ["user.public", "project.shared"],
+    skillScopes: ["user.global"],
+    toolPermissions: ["read"],
+    workspacePath: "/project",
+    status: "active",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const conversation = db.upsertConversation({
+    id: "conversation-1",
+    agentId: agent.id,
+    title: "Build",
+    workspacePath: agent.workspacePath,
+    compactionEpoch: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { provider, agent, conversation };
+}
+
+function seedRun(db: EntraDatabase) {
+  const { provider, agent, conversation } = seedConversation(db);
+  const task = db.upsertTask({
+    id: "task-1",
+    conversationId: conversation.id,
+    agentId: agent.id,
+    title: "Build a feature",
+    description: "Persist runs",
+    status: "RUNNING",
+    attemptCount: 1,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const session = db.upsertAgentSession({
+    id: "session-1",
+    agentId: agent.id,
+    providerId: provider.id,
+    externalSessionId: "thread-1",
+    isolatedHomeDir: provider.isolatedHomeDir,
+    supportsResume: true,
+    compactionEpoch: 0,
+    status: "active",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const run = db.upsertTaskRun({
+    id: "run-1",
+    taskId: task.id,
+    conversationId: conversation.id,
+    agentId: agent.id,
+    providerId: provider.id,
+    attempt: 1,
+    status: "RUNNING",
+    sessionId: session.id,
+    startedAt: now,
+  });
+  return { provider, agent, conversation, task, session, run };
+}
+
+describe("EntraDatabase", () => {
+  let directory: string;
+  let filename: string;
+  let db: EntraDatabase;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), "entra-storage-"));
+    filename = join(directory, "database", "entra.db");
+    db = new EntraDatabase(filename);
+  });
+
+  afterEach(() => {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it("migrates all tables and enables WAL, foreign keys, and the busy timeout", () => {
+    const tables = db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
+    expect(tables.map(({ name }) => name)).toEqual(expect.arrayContaining([
+      "devices", "providers", "agents", "conversations", "messages", "tasks", "task_runs", "agent_sessions",
+      "task_events", "memories", "memory_sources", "memories_fts", "outcomes", "routines", "skills",
+      "skill_versions", "skill_usage_events", "approvals", "pairing_sessions", "external_actions",
+    ]));
+    expect(db.sqlite.prepare("PRAGMA user_version").get()).toEqual({ user_version: migrations.at(-1)?.version });
+    expect(db.sqlite.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+    expect(db.sqlite.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+    expect(db.sqlite.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
+    expect(db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    const tableColumns = db.sqlite.prepare("SELECT name FROM pragma_table_info(?)");
+    for (const table of Object.values(schema)) {
+      expect(tableColumns.all(getTableName(table)).map(({ name }) => name)).toEqual(
+        Object.values(getTableColumns(table)).map(({ name }) => name),
+      );
+    }
+
+    const { provider, agent } = seedConversation(db);
+    expect(() => db.deleteProvider(provider.id)).toThrow(/FOREIGN KEY constraint failed/);
+    expect(() => db.upsertAgent({ ...agent, id: "bad", providerId: "missing" })).toThrow(/FOREIGN KEY constraint failed/);
+
+    const reopened = new EntraDatabase(filename);
+    try {
+      expect(reopened.listProviders()).toEqual([provider]);
+      expect(reopened.sqlite.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("upgrades a version 1 database and indexes memories already on disk", () => {
+    const legacyPath = join(directory, "legacy.db");
+    const legacy = new DatabaseSync(legacyPath);
+    try {
+      const [initialMigration] = migrations;
+      legacy.exec(initialMigration.sql);
+      legacy.exec(`PRAGMA user_version = ${initialMigration.version}`);
+      legacy.prepare(`
+        INSERT INTO memories (id, scope, owner_id, type, title, content, edited_by, confidence, created_at, updated_at)
+        VALUES ('legacy', 'user.public', 'user', 'note', 'Legacy record', 'backfill me', 'user', 1, ?, ?)
+      `).run(now, now);
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new EntraDatabase(legacyPath);
+    try {
+      expect(upgraded.searchMemories("backfill")).toMatchObject([{ id: "legacy", version: 1 }]);
+      expect(upgraded.sqlite.prepare("PRAGMA user_version").get()).toEqual({ user_version: migrations.at(-1)?.version });
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it("rolls back a failed migration and rejects a newer schema", () => {
+    const brokenPath = join(directory, "broken.db");
+    const broken = new DatabaseSync(brokenPath);
+    try {
+      broken.exec("CREATE TABLE providers (id TEXT)");
+      expect(() => new EntraDatabase(brokenPath)).toThrow(/providers already exists/);
+      expect(broken.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(broken.prepare("SELECT name FROM sqlite_schema WHERE name = 'devices'").get()).toBeUndefined();
+
+      broken.exec("PRAGMA user_version = 999");
+      expect(() => new EntraDatabase(brokenPath)).toThrow(/Unsupported ENTRA schema version 999/);
+    } finally {
+      broken.close();
+    }
+  });
+
+  it("round-trips providers, agents, conversations, sessions, task runs, and structured messages", () => {
+    const { provider, agent, conversation, task, session, run } = seedRun(db);
+    expect(db.getProvider(provider.id)).toEqual(provider);
+    expect(db.upsertProvider({ ...provider, version: "1.2.3" }).version).toBe("1.2.3");
+    expect(db.listAgents(provider.id)).toEqual([agent]);
+    expect(db.getAgent(agent.id)?.memoryScopes).toEqual(["user.public", "project.shared"]);
+    expect(db.listConversations(agent.id)).toEqual([conversation]);
+    expect(db.upsertConversation({ ...conversation, activeRunId: run.id }).activeRunId).toBe(run.id);
+    expect(db.getConversation(conversation.id)?.activeRunId).toBe(run.id);
+    expect(db.getAgentSession(session.id)?.supportsResume).toBe(true);
+    expect(db.listAgentSessions(agent.id)).toEqual([session]);
+    expect(db.getTask(task.id)).toMatchObject({ priority: "medium", maxAttempts: 3 });
+    expect(db.listTasks({ agentId: agent.id, conversationId: conversation.id, status: "RUNNING" })).toEqual([task]);
+    expect(db.listTasks({ status: "COMPLETED" })).toEqual([]);
+    expect(db.getTaskRun(run.id)).toEqual(run);
+    expect(run).toMatchObject({ traceSteps: [], artifacts: [] });
+    expect(db.listTaskRuns(task.id)).toEqual([run]);
+    expect(() => db.upsertTaskRun({ ...run, id: "duplicate-attempt" })).toThrow(/UNIQUE constraint failed/);
+
+    const first = db.upsertMessage({
+      id: "z-first",
+      conversationId: conversation.id,
+      role: "user",
+      content: "Run the build",
+      createdAt: now,
+    });
+    const second = db.upsertMessage({
+      id: "a-second",
+      conversationId: conversation.id,
+      runId: run.id,
+      role: "assistant",
+      content: "Built it",
+      a2uiSurfaces: [{
+        surfaceId: "surface-1",
+        version: "0.9.1",
+        rootId: "summary",
+        components: [{ id: "summary", type: "Text", props: { text: "Success" } }],
+        submitted: false,
+      }],
+      traceSteps: [{ id: "step-1", kind: "tool", label: "Build", status: "completed", startedAt: now, durationMs: 42 }],
+      createdAt: now,
+    });
+    expect(first).toMatchObject({ traceSteps: [], artifacts: [], a2uiSurfaces: [] });
+    expect(db.getMessage(second.id)).toEqual(second);
+    const edited = db.upsertMessage({ ...first, content: "Build the feature" });
+    expect(edited.seq).toBe(first.seq);
+    expect(second.seq).toBeGreaterThan(edited.seq);
+    expect(db.listMessages(conversation.id)).toEqual([edited, second]);
+    expect(db.deleteMessage(first.id)).toBe(true);
+    expect(db.deleteMessage(first.id)).toBe(false);
+    expect(db.deleteAgentSession(session.id)).toBe(true);
+    expect(db.getTaskRun(run.id)?.sessionId).toBeNull();
+    expect(db.deleteTaskRun(run.id)).toBe(true);
+    expect(db.getConversation(conversation.id)?.activeRunId).toBeNull();
+    expect(db.getMessage(second.id)?.runId).toBeNull();
+  });
+
+  it("allocates globally increasing event sequences and replays strictly after the cursor", () => {
+    const { task, conversation, run } = seedRun(db);
+    const started = db.appendEvent({
+      id: "start", taskId: task.id, runId: run.id, conversationId: conversation.id,
+      type: "run_started", payload: { attempt: 1 }, createdAt: later,
+    });
+    const another = new EntraDatabase(filename);
+    try {
+      const unrelated = another.appendEvent({
+        id: "unrelated", type: "task_updated", payload: {}, createdAt: now,
+      });
+      const removed = db.appendEvent({
+        id: "removed", type: "human_interrupt", payload: {}, createdAt: now,
+      });
+      db.sqlite.prepare("DELETE FROM task_events WHERE seq = ?").run(removed.seq);
+      const finished = another.appendEvent({
+        id: "finish", taskId: task.id, runId: run.id, conversationId: conversation.id,
+        type: "run_finished", payload: { nested: ["ok", { success: true }] }, createdAt: now,
+      });
+
+      expect(started.seq).toBeGreaterThan(0);
+      expect(unrelated.seq).toBeGreaterThan(started.seq);
+      expect(removed.seq).toBeGreaterThan(unrelated.seq);
+      expect(finished.seq).toBeGreaterThan(removed.seq);
+      expect(db.listEventsSince(0)).toEqual([started, unrelated, finished]);
+      expect(db.listEventsSince(started.seq)).toEqual([unrelated, finished]);
+      expect(db.listEventsSince(started.seq, { limit: 1 })).toEqual([unrelated]);
+      expect(db.listEventsSince(started.seq, { conversationId: conversation.id })).toEqual([finished]);
+      expect(db.listEventsSince(started.seq, { taskId: task.id, runId: run.id })).toEqual([finished]);
+      expect(db.listEventsSince(finished.seq)).toEqual([]);
+      expect(db.getEvent("finish")).toEqual(finished);
+    } finally {
+      another.close();
+    }
+  });
+
+  it("deduplicates approval requests and preserves the first resolution across connections", () => {
+    const { task, conversation, run } = seedRun(db);
+    const pending = db.createApproval({
+      id: "approval-1",
+      taskId: task.id,
+      runId: run.id,
+      conversationId: conversation.id,
+      toolName: "write",
+      summary: "Apply code changes",
+      commandOrArgs: "apply build changes",
+      riskLevel: "medium",
+      idempotencyKey: "write-request-1",
+      createdAt: now,
+    });
+    expect(pending.status).toBe("pending");
+    const another = new EntraDatabase(filename);
+    try {
+      expect(another.createApproval({ ...pending, id: "retry", summary: "duplicate" })).toEqual(pending);
+      const resolved = db.resolveApproval(pending.id, "approved", "looks good", now);
+      expect(resolved).toMatchObject({ status: "approved", resolutionNote: "looks good", resolvedAt: now });
+      expect(another.resolveApproval(pending.id, "rejected", "different retry", later)).toEqual(resolved);
+      expect(another.listApprovals(run.id)).toEqual([resolved]);
+      expect(another.getApprovalByIdempotencyKey(pending.idempotencyKey)).toEqual(resolved);
+      expect(another.resolveApproval("missing", "rejected")).toBeUndefined();
+    } finally {
+      another.close();
+    }
+  });
+
+  it("looks up and revokes devices, and consumes pairing sessions only once before expiry", () => {
+    const device = db.upsertDevice({
+      id: "device-1", name: "Laptop", platform: "macos", tokenHash: "token-digest",
+      revoked: false, lastSeenAt: now, createdAt: now,
+    });
+    expect(db.getDeviceByTokenHash("token-digest")).toEqual(device);
+    expect(db.listDevices()).toEqual([device]);
+    expect(db.revokeDevice(device.id)).toMatchObject({ revoked: true });
+    expect(db.getDevice(device.id)?.revoked).toBe(true);
+
+    const valid = db.createPairingSession({
+      id: "pair-1", pairCodeHash: "code-digest", createdAt: now, expiresAt: later,
+    });
+    db.createPairingSession({ id: "pair-2", pairCodeHash: "expired-digest", createdAt: now, expiresAt: now });
+    expect(db.getPairingSessionByCodeHash(valid.pairCodeHash)).toEqual(valid);
+    expect(db.consumePairingSession("expired-digest", device.id, now)).toBeUndefined();
+    expect(db.consumePairingSession(valid.pairCodeHash, device.id, now)).toMatchObject({ deviceId: device.id, consumedAt: now });
+    expect(db.consumePairingSession(valid.pairCodeHash, device.id, now)).toBeUndefined();
+    expect(db.deleteDevice(device.id)).toBe(true);
+    expect(db.getPairingSession(valid.id)).toMatchObject({ deviceId: null, consumedAt: now });
+  });
+
+  it("keeps the memory full-text index and sources synchronized through create, edit, and delete", () => {
+    const { conversation } = seedConversation(db);
+    const message = db.upsertMessage({
+      id: "message-1", conversationId: conversation.id, role: "user", content: "Enable WAL", createdAt: now,
+    });
+    const source = {
+      id: "source-1", memoryId: initialMemory.id, messageId: message.id,
+      transcriptId: "transcript-1", quote: "Enable WAL", recordedAt: now,
+    };
+    const memory = db.createMemory({ ...initialMemory, sources: [source] });
+    db.createMemory({ ...initialMemory, id: "other", scope: "agent.private", ownerId: "agent-2" });
+
+    expect(memory.version).toBe(1);
+    expect(db.getMemory(memory.id)).toEqual(memory);
+    expect(db.searchMemories("sqlite wal", { scope: "project.shared", ownerId: "project-1" })).toEqual([memory]);
+    expect(db.searchMemories("SQLITE")).toHaveLength(2);
+    expect(db.searchMemories("readers", { ownerId: "missing" })).toEqual([]);
+    expect(db.searchMemories("sqlite: wal")).toHaveLength(2);
+    expect(db.searchMemories('"::*')).toEqual([]);
+    expect(db.listMemories({ scope: "project.shared", type: "note" })).toEqual([memory]);
+
+    const edited = db.updateMemory(memory.id, memory.version, {
+      editedBy: "user", title: "SQLite search", content: "FTS5 supports full text.", updatedAt: later,
+    });
+    expect(edited).toMatchObject({ version: 2, editedBy: "user", sources: [source] });
+    expect(db.searchMemories("engineering", { ownerId: memory.ownerId })).toEqual([]);
+    expect(db.searchMemories("fts5")).toEqual([edited]);
+
+    db.deleteMemory(memory.id, edited.version);
+    expect(db.getMemory(memory.id)).toBeUndefined();
+    expect(db.listMemorySources(memory.id)).toEqual([]);
+    expect(db.searchMemories("fts5")).toEqual([]);
+  });
+
+  it("rejects a stale memory version across connections and rolls back a failed evidence update", () => {
+    const memory = db.createMemory(initialMemory);
+    const another = new EntraDatabase(filename);
+    try {
+      const readByDream = another.getMemory(memory.id)!;
+      const edited = db.updateMemory(memory.id, memory.version, { editedBy: "user", content: "Manual correction" });
+      expect(() => another.updateMemory(readByDream.id, readByDream.version, {
+        editedBy: "dream", content: "Agent overwrite", sources: [],
+      })).toThrow(MemoryVersionConflictError);
+      expect(() => another.deleteMemory(readByDream.id, readByDream.version))
+        .toThrow(/version 2 \(expected 1\)/);
+      expect(() => db.updateMemory(memory.id, edited.version, {
+        editedBy: "agent",
+        content: "Failed evidence update",
+        sources: [{ id: "invalid", memoryId: "other", transcriptId: "transcript", quote: "invalid", recordedAt: now }],
+      })).toThrow(/belongs to a different memory/);
+      expect(another.getMemory(memory.id)).toEqual(edited);
+      expect(another.searchMemories("overwrite")).toEqual([]);
+      expect(another.searchMemories("evidence")).toEqual([]);
+      expect(another.searchMemories("correction")).toEqual([edited]);
+    } finally {
+      another.close();
+    }
+  });
+
+  it("stores outcomes, scheduled routines, skill history, usage metrics, and external actions", () => {
+    const { agent, task, run } = seedRun(db);
+    const outcome = db.upsertOutcome({
+      id: "outcome-1", ownerId: "user", title: "Deliver", aim: "Ship", status: "active",
+      needs: ["Tests"], results: [], routineIds: ["routine-1"], taskIds: [task.id], updatedAt: now,
+    });
+    const routine = db.upsertRoutine({
+      id: "routine-1", agentId: agent.id, outcomeId: outcome.id, title: "Check progress",
+      prompt: "Summarize work", intervalMinutes: 5, enabled: true, nextRunAt: later, createdAt: now,
+    });
+    db.upsertRoutine({ ...routine, id: "disabled", enabled: false, nextRunAt: now });
+    expect(db.listOutcomes("user")).toEqual([outcome]);
+    expect(db.getOutcome(outcome.id)?.taskIds).toEqual([task.id]);
+    expect(db.getRoutine(routine.id)).toEqual(routine);
+    expect(db.listDueRoutines(now)).toEqual([]);
+    expect(db.listDueRoutines(later)).toEqual([routine]);
+
+    const skill = db.upsertSkill({
+      id: "skill-1", slug: "build", name: "Build", description: "Build features", scope: "agent.private",
+      ownerId: agent.id, currentVersion: 1, validationStatus: "candidate", markdownContent: "# Build",
+      sourceTaskId: task.id, updatedAt: now,
+      metrics: { retrievedCount: 0, loadedCount: 0, usedCount: 0, succeededCount: 0, failedCount: 0, userModifiedCount: 0 },
+    });
+    const version = db.createSkillVersion({
+      id: "version-1", skillId: skill.id, version: 1, markdownContent: skill.markdownContent,
+      validationStatus: "candidate", createdAt: now,
+    });
+    const usage = db.recordSkillUsage({
+      id: "usage-1", skillId: skill.id, type: "retrieved", agentId: agent.id, taskId: task.id, runId: run.id, createdAt: now,
+    });
+    expect(() => db.recordSkillUsage(usage)).toThrow(/UNIQUE constraint failed/);
+    expect(db.listSkills({ scope: skill.scope, ownerId: agent.id })).toEqual([
+      { ...skill, metrics: { ...skill.metrics, retrievedCount: 1 } },
+    ]);
+    expect(db.listSkillVersions(skill.id)).toEqual([version]);
+    expect(db.listSkillUsageEvents(skill.id)).toEqual([usage]);
+    expect(db.deleteSkill(skill.id)).toBe(true);
+    expect(db.listSkillVersions(skill.id)).toEqual([]);
+    expect(db.listSkillUsageEvents(skill.id)).toEqual([]);
+
+    const action = db.createExternalAction({
+      id: "action-1", idempotencyKey: "external-1", kind: "notification", taskId: task.id,
+      payload: { title: "done" }, createdAt: now, updatedAt: now,
+    });
+    expect(db.createExternalAction({ ...action, id: "retry" })).toEqual(action);
+    expect(db.getExternalActionByIdempotencyKey(action.idempotencyKey)).toEqual(action);
+    const completed = db.updateExternalAction(action.id, { status: "completed", result: { delivered: true }, updatedAt: later });
+    expect(db.listExternalActions(task.id)).toEqual([completed]);
+    expect(completed).toMatchObject({ status: "completed", result: { delivered: true } });
+  });
+
+  it("rolls back nested storage writes when a caller transaction fails", () => {
+    expect(() => db.transaction(() => {
+      db.createMemory(initialMemory);
+      expect(db.getMemory(initialMemory.id)).toBeDefined();
+      throw new Error("rollback");
+    })).toThrow("rollback");
+    expect(db.getMemory(initialMemory.id)).toBeUndefined();
+    expect(db.searchMemories("wal")).toEqual([]);
+  });
+
+  it("runs afterCommit callbacks in order after the outer commit and discards rolled-back savepoints", () => {
+    const called: string[] = [];
+    const observer = new EntraDatabase(filename);
+    try {
+      db.afterCommit(() => called.push("immediate"));
+      db.transaction(() => {
+        db.createMemory(initialMemory);
+        db.afterCommit(() => {
+          expect(observer.getMemory(initialMemory.id)).toBeDefined();
+          called.push("outer");
+        });
+        expect(() => db.transaction(() => {
+          db.afterCommit(() => called.push("rolled back"));
+          db.transaction(() => db.afterCommit(() => called.push("released inside rollback")));
+          throw new Error("rollback savepoint");
+        })).toThrow("rollback savepoint");
+        db.transaction(() => db.afterCommit(() => called.push("released savepoint")));
+        db.afterCommit(() => called.push("outer last"));
+        expect(called).toEqual(["immediate"]);
+      });
+      expect(called).toEqual(["immediate", "outer", "released savepoint", "outer last"]);
+    } finally {
+      observer.close();
+    }
+  });
+
+  it("discards afterCommit callbacks when the outer transaction rolls back or SQLite rejects the commit", () => {
+    const called: string[] = [];
+    expect(() => db.transaction(() => {
+      db.transaction(() => db.afterCommit(() => called.push("rolled back")));
+      throw new Error("rollback outer transaction");
+    })).toThrow("rollback outer transaction");
+    expect(() => db.transaction(() => {
+      db.sqlite.exec("PRAGMA defer_foreign_keys = ON");
+      db.upsertMessage({ id: "invalid", conversationId: "missing", role: "user", content: "Hello", createdAt: now });
+      db.afterCommit(() => called.push("failed commit"));
+    })).toThrow(/FOREIGN KEY constraint failed/);
+    expect(db.getMessage("invalid")).toBeUndefined();
+    db.transaction(() => db.afterCommit(() => called.push("committed")));
+    expect(called).toEqual(["committed"]);
+  });
+
+  it("atomically reconciles interrupted work and preserves terminal work and resolved approvals", () => {
+    const { conversation, task, run, session } = seedRun(db);
+    db.upsertConversation({ ...conversation, activeRunId: run.id });
+    db.upsertAgentSession({ ...session, id: "idle-session", status: "idle" });
+    const statuses = ["RUNNING", "WAITING_USER", "WAITING_APPROVAL", "WAITING_EXTERNAL", "RETRYING"] as const;
+    const approval = {
+      conversationId: conversation.id, toolName: "write", summary: "Apply changes", commandOrArgs: "apply changes",
+      riskLevel: "medium", createdAt: now,
+    } as const;
+    for (const status of [...statuses, "QUEUED", "COMPLETED"] as const) {
+      const taskId = `task-${status}`;
+      const runId = `run-${status}`;
+      db.upsertTask({ ...task, id: taskId, status });
+      db.upsertTaskRun({ ...run, id: runId, taskId, status, finishedAt: status === "COMPLETED" ? now : null });
+      db.createApproval({ ...approval, taskId, runId, id: status, idempotencyKey: status });
+    }
+    const resolved = db.resolveApproval(db.createApproval({
+      ...approval, taskId: task.id, runId: run.id, id: "approved", idempotencyKey: "approved",
+    }).id, "approved", "Previously approved", now);
+
+    db.sqlite.exec(`CREATE TRIGGER reject_reconciliation BEFORE UPDATE ON conversations
+      BEGIN SELECT RAISE(ABORT, 'forced reconciliation failure'); END`);
+    const reason = "Daemon stopped unexpectedly";
+    expect(() => db.reconcileInterruptedRuns(reason, later)).toThrow("forced reconciliation failure");
+    expect(db.getTask("task-WAITING_APPROVAL")?.status).toBe("WAITING_APPROVAL");
+    expect(db.getTaskRun("run-WAITING_APPROVAL")?.status).toBe("WAITING_APPROVAL");
+    expect(db.getApproval("WAITING_APPROVAL")?.status).toBe("pending");
+    expect(db.getAgentSession(session.id)?.status).toBe("active");
+    db.sqlite.exec("DROP TRIGGER reject_reconciliation");
+
+    db.reconcileInterruptedRuns(reason, later);
+    for (const status of statuses) {
+      expect(db.getTask(`task-${status}`)).toMatchObject({ status: "FAILED", errorMessage: reason, updatedAt: later });
+      expect(db.getTaskRun(`run-${status}`)).toMatchObject({ status: "FAILED", finishedAt: later });
+      expect(db.getApproval(status)).toMatchObject({ status: "rejected", resolutionNote: reason, resolvedAt: later });
+    }
+    expect(db.getAgentSession(session.id)).toMatchObject({ status: "invalid", updatedAt: later });
+    expect(db.getAgentSession("idle-session")).toMatchObject({ status: "idle", updatedAt: now });
+    expect(db.getConversation(conversation.id)).toMatchObject({ activeRunId: null, updatedAt: later });
+    expect(db.getApproval("approved")).toEqual(resolved);
+    for (const status of ["QUEUED", "COMPLETED"]) {
+      expect(db.getTask(`task-${status}`)).toMatchObject({ status, updatedAt: now });
+      expect(db.getTaskRun(`run-${status}`)).toMatchObject({ status, finishedAt: status === "COMPLETED" ? now : null });
+      expect(db.getApproval(status)?.status).toBe("pending");
+    }
+    db.reconcileInterruptedRuns("Second startup", now);
+    expect(db.getTask("task-RUNNING")).toMatchObject({ errorMessage: reason, updatedAt: later });
+  });
+});
+
+describe("LocalFileStore", () => {
+  let directory: string;
+  let store: LocalFileStore;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), "entra-file-store-"));
+    store = new LocalFileStore(join(directory, "data"));
+  });
+
+  afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+  it("creates the managed areas, supports nested files and appends transcripts", () => {
+    for (const area of FILE_STORE_AREAS) expect(statSync(store.resolvePath(area)).isDirectory()).toBe(true);
+    expect(store.ensureDirectory("homes", "codex/default")).toBe(join(store.dataDir, "homes", "codex", "default"));
+    store.write("memories", "project/notes.md", "# Notes");
+    expect(store.readText("memories", "project/notes.md")).toBe("# Notes");
+    store.write("memories", "project/notes.md", "Updated");
+    expect(store.readText("memories", "project/notes.md")).toBe("Updated");
+    store.write("artifacts", "binary.bin", Uint8Array.of(0, 128, 255));
+    expect(store.read("artifacts", "binary.bin")).toEqual(Buffer.from([0, 128, 255]));
+    store.append("transcripts", "runs/run-1.jsonl", '{"event":1}\n');
+    store.append("transcripts", "runs/run-1.jsonl", '{"event":2}\n');
+    expect(store.readText("transcripts", "runs/run-1.jsonl")).toBe('{"event":1}\n{"event":2}\n');
+    store.remove("artifacts", "binary.bin");
+    expect(existsSync(store.resolvePath("artifacts", "binary.bin"))).toBe(false);
+  });
+
+  it("imports regular files and rejects symlink ancestors on both sides of the copy", () => {
+    const root = realpathSync(directory);
+    const outside = join(root, "outside");
+    const source = join(outside, "source.bin");
+    const contents = Buffer.alloc(70_000, 128);
+    mkdirSync(outside);
+    writeFileSync(source, contents);
+    store.writeArtifactFromPath("reports/imported.bin", source);
+    expect(store.read("artifacts", "reports/imported.bin")).toEqual(contents);
+
+    const linkedDirectory = join(root, "linked-directory");
+    const linkedFile = join(root, "linked-file");
+    symlinkSync(outside, linkedDirectory, "dir");
+    symlinkSync(source, linkedFile, "file");
+    symlinkSync(outside, join(store.dataDir, "artifacts", "outside"), "dir");
+    expect(() => store.writeArtifactFromPath("reports/imported.bin", join(linkedDirectory, "source.bin")))
+      .toThrow(/Unsafe file store path/);
+    expect(() => store.writeArtifactFromPath("reports/imported.bin", `${linkedDirectory}/../outside/source.bin`))
+      .toThrow(/Unsafe file store path/);
+    expect(() => store.writeArtifactFromPath("reports/imported.bin", linkedFile)).toThrow(/Unsafe file store path/);
+    expect(() => store.writeArtifactFromPath("outside/new.bin", source)).toThrow(/Unsafe file store path/);
+    expect(() => store.writeArtifactFromPath("../escaped.bin", source)).toThrow(/Unsafe relative file store path/);
+    expect(store.read("artifacts", "reports/imported.bin")).toEqual(contents);
+    expect(existsSync(join(outside, "new.bin"))).toBe(false);
+  });
+
+  it("rejects a symlink that replaces an ancestor of the canonical data root", () => {
+    const parent = join(realpathSync(directory), "parent");
+    const nested = new LocalFileStore(join(parent, "data"));
+    const moved = join(directory, "moved");
+    renameSync(parent, moved);
+    symlinkSync(realpathSync(moved), parent, "dir");
+    expect(() => nested.write("artifacts", "escaped.bin", "unsafe")).toThrow(/Unsafe file store path/);
+    expect(existsSync(join(moved, "data", "artifacts", "escaped.bin"))).toBe(false);
+  });
+
+  it("gives only one store ownership of the data directory lock at a time", () => {
+    const another = new LocalFileStore(store.dataDir);
+    store.acquireDaemonLock();
+    try {
+      expect(() => another.acquireDaemonLock()).toThrow(`held by PID ${process.pid}`);
+      another.releaseDaemonLock();
+      expect(() => another.acquireDaemonLock()).toThrow(`held by PID ${process.pid}`);
+    } finally {
+      store.releaseDaemonLock();
+    }
+    another.acquireDaemonLock();
+    another.releaseDaemonLock();
+  });
+
+  it("reclaims a daemon lock when its owning process has exited", () => {
+    const moduleUrl = new URL("../src/file-store.ts", import.meta.url).href;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { LocalFileStore } from ${JSON.stringify(moduleUrl)};
+      new LocalFileStore(process.argv[1]).acquireDaemonLock();
+    `, store.dataDir], { encoding: "utf8" });
+    expect(child.status, child.stderr).toBe(0);
+    store.acquireDaemonLock();
+    store.releaseDaemonLock();
+  });
+
+  it.each([
+    "../escape", "dir/../escape", "dir/./file", "./file", "/tmp/escape", "C:\\escape", "C:escape",
+    "dir\\..\\escape", "\\\\server\\share", "dir//file", "file/", "file\0", "",
+  ])("rejects invalid relative paths such as %j for every file operation", (path) => {
+    expect(() => store.resolvePath("artifacts", path)).toThrow(/Unsafe relative file store path/);
+    expect(() => store.ensureDirectory("artifacts", path)).toThrow(/Unsafe relative file store path/);
+    expect(() => store.write("artifacts", path, "unsafe")).toThrow(/Unsafe relative file store path/);
+    expect(() => store.read("artifacts", path)).toThrow(/Unsafe relative file store path/);
+    expect(() => store.append("artifacts", path, "unsafe")).toThrow(/Unsafe relative file store path/);
+    expect(() => store.remove("artifacts", path)).toThrow(/Unsafe relative file store path/);
+  });
+
+  it("rejects unrecognized areas, symlink components, and hard-linked files without touching their targets", () => {
+    const outside = join(directory, "outside");
+    const protectedFile = join(outside, "protected.md");
+    mkdirSync(outside);
+    writeFileSync(protectedFile, "protected");
+
+    expect(() => store.resolvePath("../outside" as "artifacts", "protected.md")).toThrow(/Unknown file store area/);
+    symlinkSync(outside, join(store.dataDir, "memories", "symlink-dir"), "dir");
+    symlinkSync(protectedFile, join(store.dataDir, "artifacts", "symlink.md"), "file");
+    linkSync(protectedFile, join(store.dataDir, "artifacts", "hardlink.md"));
+
+    expect(() => store.resolvePath("memories", "symlink-dir/protected.md")).toThrow(/Unsafe file store path/);
+    expect(() => store.ensureDirectory("memories", "symlink-dir/new")).toThrow(/Unsafe file store path/);
+    expect(() => store.write("memories", "symlink-dir/new.md", "unsafe")).toThrow(/Unsafe file store path/);
+    expect(() => store.read("artifacts", "symlink.md")).toThrow(/Unsafe file store path/);
+    expect(() => store.write("artifacts", "symlink.md", "unsafe")).toThrow(/Unsafe file store path/);
+    expect(() => store.resolvePath("artifacts", "hardlink.md")).toThrow(/Unsafe file store path/);
+    expect(() => store.append("artifacts", "hardlink.md", "unsafe")).toThrow(/Unsafe file store path/);
+    expect(() => store.read("artifacts", "hardlink.md")).toThrow(/Unsafe file store path/);
+    expect(() => store.remove("artifacts", "symlink.md")).toThrow(/Unsafe file store path/);
+
+    rmSync(store.resolvePath("skills"), { recursive: true });
+    symlinkSync(outside, join(store.dataDir, "skills"), "dir");
+    expect(() => store.write("skills", "protected.md", "unsafe")).toThrow(/Unsafe file store path/);
+    expect(readFileSync(protectedFile, "utf8")).toBe("protected");
+    expect(existsSync(join(outside, "new.md"))).toBe(false);
+  });
+});

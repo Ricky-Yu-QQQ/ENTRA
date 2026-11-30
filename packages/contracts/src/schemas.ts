@@ -1,0 +1,426 @@
+import { z } from "zod";
+
+export const ProviderKindSchema = z.enum([
+  "grok-acp",
+  "codex-app-server",
+  "acp-generic",
+  "simulated",
+]);
+export type ProviderKind = z.infer<typeof ProviderKindSchema>;
+
+export const IsolationModeSchema = z.enum(["l1-home", "l2-sandbox", "l3-docker"]);
+export type IsolationMode = z.infer<typeof IsolationModeSchema>;
+
+export const MemoryScopeSchema = z.enum(["user.public", "project.shared", "agent.private"]);
+export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
+
+export const SkillScopeSchema = z.enum(["user.global", "project.shared", "agent.private"]);
+export type SkillScope = z.infer<typeof SkillScopeSchema>;
+
+export const ProviderCapabilitiesSchema = z.object({
+  nativeSystemPrompt: z.boolean(),
+  projectInstructions: z.boolean(),
+  supportsResume: z.boolean(),
+  supportsSteer: z.boolean(),
+  supportsMcp: z.boolean(),
+  supportsMediaInput: z.boolean(),
+  reportsCacheMetrics: z.boolean(),
+});
+export type ProviderCapabilities = z.infer<typeof ProviderCapabilitiesSchema>;
+
+export const ProviderProfileSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: ProviderKindSchema,
+  command: z.string(),
+  args: z.array(z.string()),
+  isolatedHomeDir: z.string(),
+  isolationMode: IsolationModeSchema,
+  capabilities: ProviderCapabilitiesSchema,
+  status: z.enum(["ready", "unavailable", "auth_required", "disabled"]),
+  version: z.string().nullable().optional(),
+  updatedAt: z.string(),
+});
+export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
+
+export const AgentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  role: z.string(),
+  providerId: z.string(),
+  modelName: z.string().nullable().optional(),
+  projectId: z.string().nullable().optional(),
+  memoryScopes: z.array(MemoryScopeSchema),
+  skillScopes: z.array(SkillScopeSchema),
+  toolPermissions: z.array(z.string()),
+  workspacePath: z.string(),
+  status: z.enum(["active", "idle", "paused"]),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Agent = z.infer<typeof AgentSchema>;
+
+export const ArtifactRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  path: z.string(),
+  kind: z.enum(["diff", "file", "log", "report"]),
+  mimeType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  preview: z.string().nullable().optional(),
+  createdAt: z.string(),
+});
+export type ArtifactRef = z.infer<typeof ArtifactRefSchema>;
+
+export const TraceMetricsSchema = z.object({
+  ttftMs: z.number().nonnegative(),
+  outputTokensPerSec: z.number().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cacheHitRate: z.number().min(0).max(1),
+  durationMs: z.number().nonnegative(),
+});
+export type TraceMetrics = z.infer<typeof TraceMetricsSchema>;
+
+export const TraceStepSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["thinking", "tool", "command", "approval", "memory", "skill", "output"]),
+  label: z.string(),
+  status: z.enum(["running", "completed", "failed", "waiting"]),
+  startedAt: z.string(),
+  durationMs: z.number().nonnegative(),
+  detail: z.string().nullable().optional(),
+});
+export type TraceStep = z.infer<typeof TraceStepSchema>;
+
+export const ConversationSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  agentId: z.string(),
+  projectId: z.string().nullable().optional(),
+  workspacePath: z.string(),
+  compactionEpoch: z.number().int().nonnegative(),
+  activeRunId: z.string().nullable().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Conversation = z.infer<typeof ConversationSchema>;
+
+export const A2uiComponentTypeSchema = z.enum([
+  "Text",
+  "Markdown",
+  "Card",
+  "Button",
+  "Input",
+  "Select",
+  "Form",
+  "Table",
+  "Chart",
+  "Approval",
+  "Progress",
+  "FileList",
+]);
+export type A2uiComponentType = z.infer<typeof A2uiComponentTypeSchema>;
+
+export const A2uiComponentSchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  props: z.record(z.unknown()),
+  children: z.array(z.string()).optional(),
+});
+export type A2uiComponent = z.infer<typeof A2uiComponentSchema>;
+
+export const A2uiSurfaceSchema = z.object({
+  surfaceId: z.string(),
+  version: z.literal("0.9.1").default("0.9.1"),
+  rootId: z.string(),
+  title: z.string().nullable().optional(),
+  components: z.array(A2uiComponentSchema),
+  submitted: z.boolean().default(false),
+});
+export type A2uiSurface = z.infer<typeof A2uiSurfaceSchema>;
+
+export const A2uiActionSchema = z.object({
+  surfaceId: z.string(),
+  componentId: z.string(),
+  actionName: z.string(),
+  payload: z.record(z.unknown()),
+});
+export type A2uiAction = z.infer<typeof A2uiActionSchema>;
+
+export const MessageSchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  runId: z.string().nullable().optional(),
+  seq: z.number().int().nonnegative().optional(),
+  role: z.enum(["user", "assistant", "system", "tool"]),
+  content: z.string(),
+  traceMetrics: TraceMetricsSchema.nullable().optional(),
+  traceSteps: z.array(TraceStepSchema).default([]),
+  artifacts: z.array(ArtifactRefSchema).default([]),
+  a2uiSurfaces: z.array(A2uiSurfaceSchema).default([]),
+  createdAt: z.string(),
+});
+export type Message = z.infer<typeof MessageSchema>;
+
+export const TaskStatusSchema = z.enum([
+  "CREATED",
+  "QUEUED",
+  "RUNNING",
+  "WAITING_USER",
+  "WAITING_APPROVAL",
+  "WAITING_EXTERNAL",
+  "RETRYING",
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const TaskSchema = z.object({
+  id: z.string(),
+  conversationId: z.string().nullable().optional(),
+  agentId: z.string(),
+  title: z.string(),
+  description: z.string(),
+  status: TaskStatusSchema,
+  priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
+  attemptCount: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().positive().default(3),
+  leaseOwner: z.string().nullable().optional(),
+  leaseExpiresAt: z.string().nullable().optional(),
+  checkpointJson: z.string().nullable().optional(),
+  errorMessage: z.string().nullable().optional(),
+  outcomeId: z.string().nullable().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Task = z.infer<typeof TaskSchema>;
+
+export const TaskRunSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  conversationId: z.string(),
+  agentId: z.string(),
+  providerId: z.string(),
+  attempt: z.number().int().positive(),
+  status: TaskStatusSchema,
+  sessionId: z.string().nullable().optional(),
+  worktreePath: z.string().nullable().optional(),
+  traceMetrics: TraceMetricsSchema.nullable().optional(),
+  traceSteps: z.array(TraceStepSchema).default([]),
+  artifacts: z.array(ArtifactRefSchema).default([]),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable().optional(),
+});
+export type TaskRun = z.infer<typeof TaskRunSchema>;
+
+export const AgentSessionSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  providerId: z.string(),
+  externalSessionId: z.string(),
+  isolatedHomeDir: z.string(),
+  worktreePath: z.string().nullable().optional(),
+  supportsResume: z.boolean(),
+  compactionEpoch: z.number().int().nonnegative(),
+  lastPromptHash: z.string().nullable().optional(),
+  status: z.enum(["active", "idle", "closed", "invalid"]),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AgentSession = z.infer<typeof AgentSessionSchema>;
+
+export const TaskEventTypeSchema = z.enum([
+  "run_started",
+  "run_finished",
+  "run_failed",
+  "run_cancelled",
+  "message_delta",
+  "tool_call",
+  "tool_update",
+  "plan_updated",
+  "mode_changed",
+  "trace_metrics",
+  "approval_requested",
+  "approval_resolved",
+  "a2ui_surface",
+  "human_interrupt",
+  "task_updated",
+]);
+export type TaskEventType = z.infer<typeof TaskEventTypeSchema>;
+
+export const TaskEventSchema = z.object({
+  seq: z.number().int().positive(),
+  id: z.string(),
+  taskId: z.string().nullable().optional(),
+  runId: z.string().nullable().optional(),
+  conversationId: z.string().nullable().optional(),
+  type: TaskEventTypeSchema,
+  payload: z.record(z.unknown()),
+  createdAt: z.string(),
+});
+export type TaskEvent = z.infer<typeof TaskEventSchema>;
+
+export const ApprovalSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  runId: z.string(),
+  conversationId: z.string(),
+  toolName: z.string(),
+  summary: z.string(),
+  commandOrArgs: z.string(),
+  riskLevel: z.enum(["low", "medium", "high"]),
+  status: z.enum(["pending", "approved", "rejected"]),
+  idempotencyKey: z.string(),
+  resolutionNote: z.string().nullable().optional(),
+  createdAt: z.string(),
+  resolvedAt: z.string().nullable().optional(),
+});
+export type Approval = z.infer<typeof ApprovalSchema>;
+
+export const PairingPayloadSchema = z.object({
+  version: z.literal(1),
+  tailnetEndpoint: z.string(),
+  pairCode: z.string(),
+  serverPubKey: z.string(),
+  expiresAt: z.string(),
+  tailscaleAuthKey: z.string().nullable().optional(),
+});
+export type PairingPayload = z.infer<typeof PairingPayloadSchema>;
+
+export const DeviceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  platform: z.enum(["macos", "linux", "android", "web"]),
+  tailnetNodeName: z.string().nullable().optional(),
+  revoked: z.boolean(),
+  lastSeenAt: z.string(),
+  createdAt: z.string(),
+});
+export type Device = z.infer<typeof DeviceSchema>;
+
+export const MemoryTypeSchema = z.enum(["profile", "log", "note", "outcome_ref"]);
+export type MemoryType = z.infer<typeof MemoryTypeSchema>;
+
+export const EditedBySchema = z.enum(["user", "dream", "agent"]);
+export type EditedBy = z.infer<typeof EditedBySchema>;
+
+export const MemorySourceSchema = z.object({
+  id: z.string(),
+  memoryId: z.string(),
+  transcriptId: z.string(),
+  messageId: z.string().nullable().optional(),
+  quote: z.string(),
+  recordedAt: z.string(),
+});
+export type MemorySource = z.infer<typeof MemorySourceSchema>;
+
+export const MemoryItemSchema = z.object({
+  id: z.string(),
+  scope: MemoryScopeSchema,
+  ownerId: z.string(),
+  type: MemoryTypeSchema,
+  title: z.string(),
+  content: z.string(),
+  version: z.number().int().positive(),
+  editedBy: EditedBySchema,
+  confidence: z.number().min(0).max(1),
+  sources: z.array(MemorySourceSchema).default([]),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type MemoryItem = z.infer<typeof MemoryItemSchema>;
+
+export const DreamProposalSchema = z.object({
+  id: z.string(),
+  action: z.enum(["create", "update", "delete"]),
+  targetMemoryId: z.string().nullable().optional(),
+  scope: MemoryScopeSchema,
+  ownerId: z.string(),
+  type: MemoryTypeSchema,
+  title: z.string(),
+  content: z.string(),
+  evidenceTranscriptId: z.string(),
+  evidenceQuote: z.string(),
+  verified: z.boolean(),
+  rejectionReason: z.string().nullable().optional(),
+  applied: z.boolean(),
+});
+export type DreamProposal = z.infer<typeof DreamProposalSchema>;
+
+export const DreamRunSchema = z.object({
+  id: z.string(),
+  trigger: z.enum(["event", "schedule", "manual"]),
+  status: z.enum(["running", "completed", "failed"]),
+  transcriptCount: z.number().int().nonnegative(),
+  proposals: z.array(DreamProposalSchema).default([]),
+  appliedCount: z.number().int().nonnegative(),
+  rejectedCount: z.number().int().nonnegative(),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable().optional(),
+});
+export type DreamRun = z.infer<typeof DreamRunSchema>;
+
+export const OutcomeStatusSchema = z.enum(["active", "blocked", "completed", "paused"]);
+export type OutcomeStatus = z.infer<typeof OutcomeStatusSchema>;
+
+export const OutcomeSchema = z.object({
+  id: z.string(),
+  ownerId: z.string(),
+  title: z.string(),
+  aim: z.string(),
+  status: OutcomeStatusSchema,
+  needs: z.array(z.string()),
+  results: z.array(z.string()),
+  routineIds: z.array(z.string()),
+  taskIds: z.array(z.string()),
+  updatedAt: z.string(),
+});
+export type Outcome = z.infer<typeof OutcomeSchema>;
+
+export const RoutineSchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  outcomeId: z.string().nullable().optional(),
+  title: z.string(),
+  prompt: z.string(),
+  intervalMinutes: z.number().int().positive(),
+  enabled: z.boolean(),
+  lastRunAt: z.string().nullable().optional(),
+  nextRunAt: z.string().nullable().optional(),
+  createdAt: z.string(),
+});
+export type Routine = z.infer<typeof RoutineSchema>;
+
+export const SkillValidationStatusSchema = z.enum(["candidate", "verified", "rejected"]);
+export type SkillValidationStatus = z.infer<typeof SkillValidationStatusSchema>;
+
+export const SkillUsageMetricsSchema = z.object({
+  retrievedCount: z.number().int().nonnegative(),
+  loadedCount: z.number().int().nonnegative(),
+  usedCount: z.number().int().nonnegative(),
+  succeededCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  userModifiedCount: z.number().int().nonnegative(),
+});
+export type SkillUsageMetrics = z.infer<typeof SkillUsageMetricsSchema>;
+
+export const SkillSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  scope: SkillScopeSchema,
+  ownerId: z.string(),
+  currentVersion: z.number().int().positive(),
+  validationStatus: SkillValidationStatusSchema,
+  markdownContent: z.string(),
+  sourceTaskId: z.string().nullable().optional(),
+  installedAgentIds: z.array(z.string()).default([]),
+  metrics: SkillUsageMetricsSchema,
+  updatedAt: z.string(),
+});
+export type Skill = z.infer<typeof SkillSchema>;

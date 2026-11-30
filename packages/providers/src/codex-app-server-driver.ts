@@ -1,0 +1,389 @@
+import { randomUUID } from "node:crypto";
+import type { ProviderCapabilities } from "@entra/contracts";
+import { ProviderRun, planStatus, tokenCount, toolStatus, type TerminalEvent, type TokenUsage } from "./provider-run.js";
+import { StdioProvider, type LiveSession } from "./stdio-provider.js";
+import { RpcError, asArray, asString, errorMessage, record, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
+import type { AcpMcpServer, AgentInput, ApprovalDecision, AuthStatus, SessionConfig, StdioProviderOptions } from "./types.js";
+
+const CAPABILITIES: ProviderCapabilities = {
+  nativeSystemPrompt: true,
+  projectInstructions: true,
+  supportsResume: true,
+  supportsSteer: true,
+  supportsMcp: true,
+  supportsMediaInput: true,
+  reportsCacheMetrics: true,
+};
+
+interface CodexApproval {
+  approvalId: string;
+  decision?: ApprovalDecision | "cancelled";
+}
+
+class CodexRun extends ProviderRun {
+  turnId?: string;
+  started?: Promise<string>;
+  interrupting?: Promise<void>;
+  baseline?: TokenUsage;
+  readonly messages = new Map<string, string>();
+  readonly approvalRequests = new Map<RequestId, CodexApproval>();
+}
+
+interface CodexState {
+  total?: TokenUsage;
+  lastTurnId?: string;
+}
+type CodexSession = LiveSession<CodexRun, CodexState>;
+
+const TOOL_ITEMS = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
+  "collabToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"]);
+
+export interface CodexDeviceLogin {
+  type: "chatgptDeviceCode";
+  loginId: string;
+  verificationUrl: string;
+  userCode: string;
+}
+
+interface ActiveDeviceLogin {
+  rpc: StdioRpc;
+  challenge: CodexDeviceLogin;
+}
+
+export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
+  private deviceLogin?: Promise<ActiveDeviceLogin>;
+
+  constructor(options: StdioProviderOptions) {
+    super(options, "codex", ["app-server"]);
+  }
+
+  protected override async handshake(rpc: StdioRpc): Promise<ProviderCapabilities> {
+    await rpc.request("initialize", { clientInfo: { name: "entra", title: "ENTRA", version: "1.0.0" } });
+    rpc.notify("initialized");
+    return { ...CAPABILITIES };
+  }
+
+  protected override async probe(rpc: StdioRpc): Promise<{ authStatus: AuthStatus }> {
+    const { account, requiresOpenaiAuth } = await this.requestAccount(rpc, false);
+    return { authStatus: requiresOpenaiAuth === true && account == null ? "auth_required" : "ready" };
+  }
+
+  async readAccount(refreshToken = false): Promise<RpcRecord> {
+    return this.withClient((rpc) => this.requestAccount(rpc, refreshToken));
+  }
+
+  startDeviceLogin(): Promise<CodexDeviceLogin> {
+    if (this.deviceLogin) return this.deviceLogin.then(({ challenge }) => challenge);
+    const attempt: Promise<ActiveDeviceLogin> = this.connect().then(async ({ rpc }) => {
+      let loginId: string | undefined;
+      rpc.onDisconnect = () => {
+        if (this.deviceLogin === attempt) this.deviceLogin = undefined;
+      };
+      rpc.onNotification = (method, params) => {
+        if (method === "account/login/completed" && loginId && params.loginId === loginId) void rpc.close();
+      };
+      try {
+        const result = record(await rpc.request("account/login/start", { type: "chatgptDeviceCode" }));
+        loginId = asString(result.loginId);
+        const verificationUrl = asString(result.verificationUrl);
+        const userCode = asString(result.userCode);
+        if (!rpc.connected || result.type !== "chatgptDeviceCode" || !loginId || !verificationUrl || !userCode) {
+          throw new Error("Codex did not return a device login challenge");
+        }
+        return { rpc, challenge: { type: "chatgptDeviceCode" as const, loginId, verificationUrl, userCode } };
+      } catch (error) {
+        await rpc.close();
+        throw error;
+      }
+    }).catch((error: unknown) => {
+      if (this.deviceLogin === attempt) this.deviceLogin = undefined;
+      throw error;
+    });
+    this.deviceLogin = attempt;
+    return attempt.then(({ challenge }) => challenge);
+  }
+
+  override async close(sessionId?: string): Promise<void> {
+    const login = sessionId === undefined ? this.deviceLogin?.catch(() => undefined) : undefined;
+    await Promise.all([super.close(sessionId), login?.then((attempt) => attempt?.rpc.close())]);
+  }
+
+  private async requestAccount(rpc: StdioRpc, refreshToken: boolean): Promise<RpcRecord> {
+    try {
+      return record(await rpc.request("account/read", { refreshToken }));
+    } catch (error) {
+      if (error instanceof RpcError && error.code === -32601 && !refreshToken) return {};
+      throw error;
+    }
+  }
+
+  protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string) {
+    const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
+    const isolatedByOs = (this.options.isolationMode ?? "l2-sandbox") === "l2-sandbox";
+    const params = {
+      cwd,
+      model: config.modelName ?? undefined,
+      developerInstructions: instructions || undefined,
+      approvalPolicy: config.approvalPolicy ?? "on-request",
+      config: config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : undefined,
+      // The OS wrapper already confines commands and their descendants.
+      sandbox: isolatedByOs ? "danger-full-access" : "workspace-write",
+    };
+    const result = record(await (externalId === undefined
+      ? rpc.request("thread/start", params)
+      : rpc.request("thread/resume", { ...params, threadId: externalId, excludeTurns: true })));
+    const id = asString(record(result.thread).id);
+    if (!id) throw new Error("Codex did not return a thread ID");
+    return { externalId: id, state: { total: externalId === undefined ? zeroUsage() : undefined } };
+  }
+
+  async prompt(sessionId: string, input: AgentInput): Promise<void> {
+    const session = this.session(sessionId);
+    const content = codexInput(input);
+    const run = new CodexRun(input.runId);
+    run.updateUsage(zeroUsage());
+    run.baseline = session.state.total;
+    this.begin(session, run);
+    run.started = session.rpc.request("turn/start", {
+      threadId: session.handle.externalSessionId,
+      input: content,
+    }).then((response) => {
+      const id = asString(record(record(response).turn).id);
+      if (!id) throw new Error("Codex did not return a turn ID");
+      run.turnId ??= id;
+      return id;
+    });
+    try {
+      await run.started;
+    } catch (error) {
+      if (session.run !== run) return;
+      if (!(error instanceof RpcError)) {
+        // A missing acknowledgement leaves the native turn state ambiguous.
+        await session.rpc.close(new Error(errorMessage(error)));
+      } else {
+        this.finish(session, run, { type: "run_failed", error: error.message });
+      }
+    }
+  }
+
+  async steer(sessionId: string, input: AgentInput): Promise<void> {
+    const session = this.session(sessionId);
+    const run = session.run;
+    if (!run || run.interrupting) throw new Error(`No steerable Codex turn for session: ${sessionId}`);
+    const turnId = run.turnId ?? await run.started;
+    if (session.run !== run || !turnId) throw new Error(`No active Codex turn for session: ${sessionId}`);
+    await session.rpc.request("turn/steer", {
+      threadId: session.handle.externalSessionId,
+      expectedTurnId: turnId,
+      input: codexInput(input),
+    });
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    const session = this.session(sessionId);
+    const run = session.run;
+    if (!run) return;
+    return run.interrupting ??= this.interrupt(session, run).catch((error: unknown) => {
+      run.interrupting = undefined;
+      if (session.run === run) throw error;
+    });
+  }
+
+  private async interrupt(session: CodexSession, run: CodexRun): Promise<void> {
+    const turnId = run.turnId ?? await run.started;
+    if (session.run !== run || !turnId) return;
+    await session.rpc.request("turn/interrupt", { threadId: session.handle.externalSessionId, turnId });
+  }
+
+  protected override onNotification(session: CodexSession, method: string, params: RpcRecord): void {
+    if (params.threadId !== undefined && params.threadId !== session.handle.externalSessionId) return;
+    const run = session.run;
+    const turn = record(params.turn);
+    const turnId = asString(params.turnId) ?? asString(turn.id);
+    if (!run || (run.turnId && turnId && run.turnId !== turnId) ||
+      (turnId && turnId === session.state.lastTurnId)) return;
+    run.turnId ??= turnId;
+    switch (method) {
+      case "item/agentMessage/delta": {
+        const delta = asString(params.delta);
+        if (!delta) return;
+        const itemId = asString(params.itemId);
+        if (itemId) run.messages.set(itemId, (run.messages.get(itemId) ?? "") + delta);
+        this.text(session, run, delta, itemId);
+        return;
+      }
+      case "item/started":
+      case "item/completed":
+        this.item(session, run, method === "item/completed", record(params.item));
+        return;
+      case "item/commandExecution/outputDelta":
+      case "item/fileChange/outputDelta":
+      case "item/mcpToolCall/progress": {
+        const toolCallId = asString(params.itemId);
+        if (toolCallId) this.emit(session, run, { type: "tool_update", toolCallId, output: params.delta ?? params.message });
+        return;
+      }
+      case "turn/plan/updated":
+        this.emit(session, run, { type: "plan_updated", explanation: asString(params.explanation),
+          plan: asArray(params.plan).flatMap((value) => {
+            const entry = record(value);
+            return typeof entry.step === "string" ? [{ content: entry.step, status: planStatus(entry.status) }] : [];
+          }) });
+        return;
+      case "thread/tokenUsage/updated":
+        this.usage(session, run, record(params.tokenUsage));
+        return;
+      case "serverRequest/resolved": {
+        const { requestId } = params;
+        if (typeof requestId === "string" || typeof requestId === "number") {
+          const approval = run.approvalRequests.get(requestId);
+          if (approval) {
+            run.approvalRequests.delete(requestId);
+            run.approvals.delete(approval.approvalId);
+            this.emit(session, run, { type: "approval_resolved", approvalId: approval.approvalId,
+              decision: approval.decision ?? "cancelled" });
+          }
+        }
+        return;
+      }
+      case "turn/completed":
+        session.state.lastTurnId = turnId;
+        if (turn.status === "completed") this.finish(session, run, { type: "run_finished", artifacts: run.artifacts });
+        else if (turn.status === "interrupted" || turn.status === "cancelled") {
+          this.finish(session, run, { type: "run_cancelled" });
+        } else {
+          this.finish(session, run, { type: "run_failed",
+            error: asString(record(turn.error).message) ?? `Codex turn ended with status ${turn.status ?? "unknown"}` });
+        }
+    }
+  }
+
+  protected override onRequest(session: CodexSession, id: RequestId, method: string, params: RpcRecord): void {
+    const command = method === "item/commandExecution/requestApproval";
+    const file = method === "item/fileChange/requestApproval";
+    const permissions = method === "item/permissions/requestApproval";
+    if (!command && !file && !permissions) {
+      session.rpc.reject(id, -32601, `Unsupported Codex request: ${method}`);
+      return;
+    }
+    const run = session.run;
+    const reply = (decision: "approved" | "rejected" | "cancelled") => {
+      if (permissions) {
+        session.rpc.reply(id, { permissions: decision === "approved" ? record(params.permissions) : {}, scope: "turn" });
+        return;
+      }
+      session.rpc.reply(id, { decision: decision === "approved" ? "accept" : decision === "rejected" ? "decline" : "cancel" });
+    };
+    if (!run || run.interrupting || params.threadId !== session.handle.externalSessionId ||
+      (run.turnId && params.turnId !== run.turnId)) {
+      reply("cancelled");
+      return;
+    }
+    if (run.approvalRequests.has(id)) return;
+    const network = record(params.networkApprovalContext);
+    const toolName = permissions ? "permissions" : file ? "fileChange" : "commandExecution";
+    const approval: CodexApproval = { approvalId: randomUUID() };
+    run.approvalRequests.set(id, approval);
+    this.requestApproval(session, run, {
+      toolName,
+      toolCallId: asString(params.itemId),
+      summary: asString(params.reason) ?? `Approve Codex ${toolName}?`,
+      commandOrArgs: asString(params.command) ?? asString(network.host) ?? asString(params.grantRoot) ??
+        JSON.stringify(params.permissions ?? {}),
+      riskLevel: file ? "medium" : "high",
+      ...(Array.isArray(params.availableDecisions) ? { availableDecisions: params.availableDecisions } : {}),
+    }, (decision) => {
+      if (run.interrupting) throw new Error(`Codex turn is being interrupted: ${run.id}`);
+      reply(decision);
+      approval.decision = decision;
+    }, approval.approvalId);
+  }
+
+  protected override finish(session: CodexSession, run: CodexRun, event: TerminalEvent): void {
+    if (session.run !== run) return;
+    run.clearApprovals(false);
+    for (const { approvalId } of run.approvalRequests.values()) {
+      this.emit(session, run, { type: "approval_resolved", approvalId, decision: "cancelled" });
+    }
+    run.approvalRequests.clear();
+    super.finish(session, run, event);
+  }
+
+  private item(session: CodexSession, run: CodexRun, completed: boolean, item: RpcRecord): void {
+    const itemId = asString(item.id);
+    const type = asString(item.type);
+    if (!itemId || !type) return;
+    if (type === "agentMessage" && completed) {
+      const already = run.messages.get(itemId) ?? "";
+      const final = asString(item.text);
+      if (final?.startsWith(already)) this.text(session, run, final.slice(already.length), itemId);
+    } else if (type === "plan" && completed && typeof item.text === "string") {
+      this.emit(session, run, { type: "plan_updated", plan: [{ content: item.text, status: "pending" }] });
+    } else if (type === "enteredReviewMode" || type === "exitedReviewMode") {
+      if (completed) this.emit(session, run, { type: "mode_changed", mode: type === "enteredReviewMode" ? "review" : "default" });
+    } else if (TOOL_ITEMS.has(type)) {
+      if (completed) {
+        this.emit(session, run, { type: "tool_update", toolCallId: itemId, status: toolStatus(item.status) ?? "completed",
+          output: item.aggregatedOutput ?? item.result ?? item.error ?? item.changes ?? item.contentItems });
+      } else {
+        this.emit(session, run, { type: "tool_call", toolCallId: itemId, toolName: asString(item.tool) ?? type,
+          status: toolStatus(item.status) ?? "running", args: item.command ?? item.arguments ?? item.changes ?? item.query });
+      }
+    }
+  }
+
+  private usage(session: CodexSession, run: CodexRun, usage: RpcRecord): void {
+    const last = codexUsage(usage.last ?? usage);
+    if (usage.total) {
+      const total = codexUsage(usage.total);
+      run.baseline ??= usage.last ? difference(total, last) : zeroUsage();
+      session.state.total = total;
+      run.updateUsage(difference(total, run.baseline));
+    } else {
+      run.updateUsage(last);
+    }
+    this.emit(session, run, { type: "trace_metrics", metrics: run.metrics() });
+  }
+}
+
+function codexMcpServers(servers: readonly AcpMcpServer[]): RpcRecord {
+  return Object.fromEntries(servers.map((server) => {
+    if ("command" in server) {
+      return [server.name, { command: server.command, args: server.args,
+        env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) }];
+    }
+    if (server.type === "sse") throw new Error("Codex requires a streamable HTTP endpoint for remote MCP servers");
+    return [server.name, { url: server.url, http_headers: Object.fromEntries(
+      server.headers.map(({ name, value }) => [name, value]),
+    ) }];
+  }));
+}
+
+function codexInput({ text, attachments }: AgentInput): RpcRecord[] {
+  const result: RpcRecord[] = text ? [{ type: "text", text, text_elements: [] }] : [];
+  for (const image of attachments ?? []) {
+    if ("path" in image) result.push({ type: "localImage", path: image.path });
+    else if ("url" in image) result.push({ type: "image", url: image.url });
+    else result.push({ type: "image", url: `data:${image.mimeType};base64,${image.data}` });
+  }
+  if (result.length === 0) throw new Error("A prompt requires text or an image");
+  return result;
+}
+
+function zeroUsage(): TokenUsage {
+  return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+}
+
+function codexUsage(value: unknown): TokenUsage {
+  const usage = record(value);
+  return { inputTokens: tokenCount(usage.inputTokens), cachedInputTokens: tokenCount(usage.cachedInputTokens),
+    outputTokens: tokenCount(usage.outputTokens) };
+}
+
+function difference(total: TokenUsage, base: TokenUsage): TokenUsage {
+  return {
+    inputTokens: Math.max(0, total.inputTokens - base.inputTokens),
+    cachedInputTokens: Math.max(0, total.cachedInputTokens - base.cachedInputTokens),
+    outputTokens: Math.max(0, total.outputTokens - base.outputTokens),
+  };
+}
