@@ -25,7 +25,11 @@ flutter:
   uses-material-design: true
   assets:
     - assets/fonts/OFL.txt
+    - assets/fonts/NotoSansSC-OFL.txt
   fonts:
+    - family: Noto Sans SC Local
+      fonts:
+        - asset: assets/fonts/NotoSansSC-Regular.ttf
     - family: Inter
       fonts:
         - asset: assets/fonts/Inter-Regular.ttf

@@ -18,6 +18,10 @@ void main() {
   LicenseRegistry.addLicense(() async* {
     final license = await rootBundle.loadString('assets/fonts/OFL.txt');
     yield LicenseEntryWithLineBreaks(['Inter'], license);
+    final cjkLicense = await rootBundle.loadString(
+      'assets/fonts/NotoSansSC-OFL.txt',
+    );
+    yield LicenseEntryWithLineBreaks(['Noto Sans SC'], cjkLicense);
   });
   const demo = bool.fromEnvironment('ENTRA_DEMO');
   runApp(

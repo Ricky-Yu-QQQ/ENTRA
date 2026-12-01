@@ -60,17 +60,17 @@ void main() {
     (tester) async {
       await _pumpWorkspace(tester);
       final dark = _tokens(tester);
-      expect(dark.bgSidebar, const Color(0xff111112));
-      expect(dark.bgCanvas, const Color(0xff111112));
-      expect(dark.bgSurface, const Color(0xff1d1d1f));
-      expect(dark.bgSurfaceRaised, const Color(0xff29292c));
-      expect(dark.bgControlActive, const Color(0xff29292c));
-      expect(dark.border, const Color(0xff343438));
-      expect(dark.borderStrong, const Color(0xff343438));
-      expect(dark.textPrimary, const Color(0xfff4f4f5));
-      expect(dark.textSecondary, const Color(0xff929298));
-      expect(dark.textMuted, const Color(0xff929298));
-      expect(dark.groupedRadius, BorderRadius.circular(14));
+      expect(dark.bgSidebar, const Color(0xff1a1a1a));
+      expect(dark.bgCanvas, const Color(0xff1a1a1a));
+      expect(dark.bgSurface, const Color(0xff212121));
+      expect(dark.bgSurfaceRaised, const Color(0xff242424));
+      expect(dark.bgControlActive, const Color(0xff2a2a2a));
+      expect(dark.border, const Color(0xff252525));
+      expect(dark.borderStrong, const Color(0xff393939));
+      expect(dark.textPrimary, const Color(0xfff4f4f4));
+      expect(dark.textSecondary, const Color(0xffd4d4d4));
+      expect(dark.textMuted, const Color(0xff9b9b9b));
+      expect(dark.groupedRadius, BorderRadius.circular(16));
       expect(dark.monospace.fontFamily, 'monospace');
       expect(
         Theme.of(tester.element(find.byKey(_conversation)))
@@ -194,12 +194,12 @@ void main() {
       expect(
         background,
         brightness == Brightness.dark
-            ? const Color(0xfff4f4f5)
+            ? const Color(0xfff0f0f0)
             : const Color(0xff111114),
       );
       expect(
         foreground,
-        brightness == Brightness.dark ? const Color(0xff111112) : Colors.white,
+        brightness == Brightness.dark ? const Color(0xff0d0d0d) : Colors.white,
       );
       final luminances = [
         foreground.computeLuminance(),
@@ -283,7 +283,9 @@ void main() {
       final trace = find.byType(TraceWaterfall);
       expect(trace, findsOneWidget);
       expect(find.text('Load workspace context'), findsNothing);
-      await tester.tap(find.descendant(of: trace, matching: find.text('Thinking')));
+      await tester.tap(
+        find.descendant(of: trace, matching: find.text('Thinking')),
+      );
       await tester.pump();
       expect(
         find.descendant(of: trace, matching: find.text('Cache Hit 75%')),

@@ -35,34 +35,34 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   });
 
   static const dark = EntraTheme(
-    bgTopBar: Color(0xFF111112),
-    bgRail: Color(0xFF111112),
-    bgUserBubble: Color(0xFF29292C),
-    userBubbleBorder: Color(0xFF343438),
-    accentBlueBorder: Color(0xFF4389F5),
-    bgComposer: Color(0xFF29292C),
-    composerBorder: Color(0xFF343438),
-    bgModal: Color(0xFF29292C),
-    bgDrawer: Color(0xFF1D1D1F),
-    bgDetail: Color(0xFF1D1D1F),
-    bgIconWell: Color(0xFF29292C),
-    topBarBorder: Color(0xFF343438),
-    railBorder: Color(0xFF343438),
-    searchBorder: Color(0xFF343438),
-    activityBorder: Color(0xFF343438),
-    dayBorder: Color(0xFF343438),
+    bgTopBar: Color(0xFF0D0D0D),
+    bgRail: Color(0xFF0D0D0D),
+    bgUserBubble: Color(0xFF7949D8),
+    userBubbleBorder: Color(0xFF7949D8),
+    accentBlueBorder: Color(0xFF3995EF),
+    bgComposer: Color(0xFF212121),
+    composerBorder: Color(0xFF303030),
+    bgModal: Color(0xFF242424),
+    bgDrawer: Color(0xFF1A1A1A),
+    bgDetail: Color(0xFF1A1A1A),
+    bgIconWell: Color(0xFF242424),
+    topBarBorder: Color(0xFF242424),
+    railBorder: Color(0xFF242424),
+    searchBorder: Color(0xFF292929),
+    activityBorder: Color(0xFF333333),
+    dayBorder: Color(0xFF333333),
     accentOrangeSoft: Color(0x1FFF914D),
-    bgSidebar: Color(0xFF111112),
-    bgCanvas: Color(0xFF111112),
-    bgSurface: Color(0xFF1D1D1F),
-    bgSurfaceRaised: Color(0xFF29292C),
-    bgControlHover: Color(0xFF2F2F33),
-    bgControlActive: Color(0xFF29292C),
-    border: Color(0xFF343438),
-    borderStrong: Color(0xFF343438),
-    textPrimary: Color(0xFFF4F4F5),
-    textSecondary: Color(0xFF929298),
-    textMuted: Color(0xFF929298),
+    bgSidebar: Color(0xFF1A1A1A),
+    bgCanvas: Color(0xFF1A1A1A),
+    bgSurface: Color(0xFF212121),
+    bgSurfaceRaised: Color(0xFF242424),
+    bgControlHover: Color(0xFF262626),
+    bgControlActive: Color(0xFF2A2A2A),
+    border: Color(0xFF252525),
+    borderStrong: Color(0xFF393939),
+    textPrimary: Color(0xFFF4F4F4),
+    textSecondary: Color(0xFFD4D4D4),
+    textMuted: Color(0xFF9B9B9B),
     accentText: Color(0xFF4389F5),
   );
 
@@ -98,7 +98,12 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     accentText: Color(0xFF215BA9),
   );
 
+  static const railWidth = 52.0;
+  static const chatSidebarWidth = 280.0;
+  static const toolbarHeight = 38.0;
+
   static const fontFallback = [
+    'Noto Sans SC Local',
     'PingFang SC',
     'Hiragino Sans GB',
     'Noto Sans SC',
@@ -151,9 +156,11 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   Color get providerGrok => const Color(0xFF42BD83);
   bool get isDark =>
       ThemeData.estimateBrightnessForColor(bgCanvas) == Brightness.dark;
-  Color get sidebarSelection => bgSurface;
-  Color get primaryFill => textPrimary;
-  Color get primaryInk => isDark ? bgCanvas : Colors.white;
+  Color get sidebarSelection => isDark ? bgSurface : bgControlActive;
+  Color get actionFill => isDark ? const Color(0xFFF0F0F0) : textPrimary;
+  Color get actionInk => isDark ? bgRail : Colors.white;
+  Color get primaryFill => actionFill;
+  Color get primaryInk => actionInk;
   Color get orangeLabel => isDark ? accentOrange : const Color(0xFF914415);
   Color get success =>
       isDark ? const Color(0xFF42BD83) : const Color(0xFF187A41);
@@ -162,7 +169,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
       isDark ? const Color(0xFFE36C6C) : const Color(0xFFB82435);
   Color get actionBorder => borderStrong;
 
-  BorderRadius get groupedRadius => BorderRadius.circular(14);
+  BorderRadius get groupedRadius => BorderRadius.circular(16);
 
   TextStyle get pageTitle => TextStyle(
     fontFamily: 'Inter',
@@ -186,6 +193,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     fontFamilyFallback: fontFallback,
     color: textPrimary,
     fontSize: 13.5,
+    fontWeight: FontWeight.w400,
     height: 1.55,
   );
   TextStyle get meta => TextStyle(

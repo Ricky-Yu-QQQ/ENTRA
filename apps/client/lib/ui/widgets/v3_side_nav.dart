@@ -99,7 +99,7 @@ class _NavRow extends StatelessWidget {
       key: item.controlKey,
       selected: item.active,
       child: Material(
-        color: item.active ? theme.bgSurface : Colors.transparent,
+        color: item.active ? theme.sidebarSelection : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: radius,
           side: item.active
@@ -127,9 +127,9 @@ class _NavRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: theme.body.copyWith(
                       fontSize: 13,
-                      color: item.active || !theme.isDark
+                      color: item.active
                           ? theme.textPrimary
-                          : const Color(0xFFC9C9CE),
+                          : theme.textSecondary,
                     ),
                   ),
                 ),

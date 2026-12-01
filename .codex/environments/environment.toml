@@ -1,0 +1,20 @@
+version = 1
+name = "ENTRA"
+
+[setup]
+script = "npm ci && ./scripts/flutter pub get"
+
+[[actions]]
+name = "预览示例工作区"
+icon = "run"
+command = "./scripts/flutter run -d chrome --dart-define=ENTRA_DEMO=true"
+
+[[actions]]
+name = "构建本地 Web 客户端"
+icon = "tool"
+command = "./scripts/flutter build web --no-web-resources-cdn"
+
+[[actions]]
+name = "验证工作台界面"
+icon = "test"
+command = "./scripts/flutter test test/ui_redesign_test.dart"

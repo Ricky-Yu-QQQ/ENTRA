@@ -37,7 +37,7 @@ const _send = ValueKey('workspace-send');
 
 void main() {
   testWidgets(
-    'V3 desktop chat uses the reference brand, shell and empty state',
+    'desktop chat shares one toolbar with the workspace and preserves the draft',
     (tester) async {
       final client = _EmptyWorkspaceClient();
       await client.createAgent(name: 'Codex Engineer', providerId: 'codex');
@@ -56,24 +56,24 @@ void main() {
       expect(Localizations.localeOf(context), const Locale('zh', 'CN'));
       expect(
         Theme.of(context).scaffoldBackgroundColor,
-        const Color(0xFF111112),
+        const Color(0xFF1A1A1A),
       );
       expect(
         tester.widget<Container>(sidebar).decoration,
         isA<BoxDecoration>().having(
           (value) => value.color,
           'color',
-          const Color(0xFF111112),
+          const Color(0xFF1A1A1A),
         ),
       );
-      expect(tester.getSize(sidebar).width, 250);
-      expect(tester.getSize(find.byKey(_rail)).width, 48);
-      expect(tester.getSize(top).height, 36);
+      expect(tester.getSize(sidebar).width, 280);
+      expect(tester.getSize(find.byKey(_rail)).width, 52);
+      expect(tester.getSize(top).height, 38);
       expect(
         tester
-            .getSize(find.byKey(const ValueKey('workspace-chat-header')))
-            .height,
-        56,
+            .getRect(find.byKey(const ValueKey('workspace-chat-header')))
+            .bottom,
+        tester.getRect(top).bottom,
       );
       expect(_within(top, 'ENTRA'), findsOneWidget);
       expect(find.byTooltip('已连接 · Seq ${controller.lastSeq}'), findsOneWidget);
@@ -146,7 +146,7 @@ void main() {
       await tester.enterText(find.byKey(_composer), 'A prompt');
       await tester.pump();
       final send = tester.widget<IconButton>(find.byKey(_send));
-      expect(tester.getSize(find.byKey(_send)), const Size.square(34));
+      expect(tester.getSize(find.byKey(_send)), const Size.square(30));
       final composerBox = find.byKey(const ValueKey('workspace-composer-box'));
       expect(
         tester.getRect(composerBox).right -
@@ -154,14 +154,14 @@ void main() {
         8,
       );
       expect(send.style!.shape!.resolve({}), isA<CircleBorder>());
-      expect(send.style!.backgroundColor!.resolve({}), const Color(0xFFFF914D));
-      expect(send.style!.foregroundColor!.resolve({}), const Color(0xFF111112));
+      expect(send.style!.backgroundColor!.resolve({}), const Color(0xFFF0F0F0));
+      expect(send.style!.foregroundColor!.resolve({}), const Color(0xFF0D0D0D));
       final tokens = EntraTheme.of(context);
-      expect(tokens.bgCanvas, const Color(0xFF111112));
-      expect(tokens.bgSurface, const Color(0xFF1D1D1F));
-      expect(tokens.bgSurfaceRaised, const Color(0xFF29292C));
+      expect(tokens.bgCanvas, const Color(0xFF1A1A1A));
+      expect(tokens.bgSurface, const Color(0xFF212121));
+      expect(tokens.bgSurfaceRaised, const Color(0xFF242424));
       final box = tester.widget<DecoratedBox>(composerBox);
-      expect((box.decoration as BoxDecoration).color, tokens.bgSurfaceRaised);
+      expect((box.decoration as BoxDecoration).color, tokens.bgComposer);
 
       for (final tab in WorkspaceTab.values.where(
         (tab) => tab != WorkspaceTab.chat,
@@ -185,17 +185,37 @@ void main() {
           );
           expect(
             theme.style!.backgroundColor!.resolve({}),
-            const Color(0xFFF4F4F5),
+            const Color(0xFFF0F0F0),
           );
         }
       }
       await _tap(tester, _desktopTab(WorkspaceTab.chat));
-      expect(tester.getSize(sidebar).width, 250);
+      expect(tester.getSize(sidebar).width, 280);
       expect(
         tester.widget<TextField>(find.byKey(_composer)).controller!.text,
         'A prompt',
       );
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'opening a long phone conversation settles on the latest message',
+    (tester) async {
+      await _mount(
+        tester,
+        size: const Size(390, 844),
+        client: _HistoryClient(),
+      );
+      await _tap(tester, find.byKey(const ValueKey('conversation-demo-chat')));
+      final history = find.descendant(
+        of: find.byKey(const ValueKey('workspace-conversation')),
+        matching: find.byType(ListView),
+      );
+      expect(
+        tester.widget<ListView>(history).controller!.position.extentAfter,
+        lessThan(1),
+      );
     },
   );
 
@@ -347,7 +367,8 @@ void main() {
       final client = _RecordingClient();
       await _mount(tester, client: client);
       final input = find.byKey(_composer);
-      await _tap(tester, find.byTooltip('技能'));
+      await _tap(tester, find.byTooltip('添加附件或 Skill'));
+      await _tap(tester, find.widgetWithText(PopupMenuItem<UiText>, '技能'));
       await _tap(tester, find.text('Release checklist'));
       expect(
         tester.widget<TextField>(input).controller!.text,
@@ -369,7 +390,8 @@ void main() {
         '@release-checklist Please review\nIgnore formatting.',
       );
 
-      await _tap(tester, find.byTooltip('附件'));
+      await _tap(tester, find.byTooltip('添加附件或 Skill'));
+      await _tap(tester, find.widgetWithText(PopupMenuItem<UiText>, '附件'));
       await tester.enterText(
         find.widgetWithText(TextFormField, '文件名'),
         'notes.txt',
@@ -1052,6 +1074,22 @@ Future<WorkspaceController> _mount(
 class _EmptyWorkspaceClient extends DemoEntraClient {
   @override
   Future<List<ConversationModel>> listConversations() async => [];
+}
+
+class _HistoryClient extends DemoEntraClient {
+  @override
+  Future<List<MessageModel>> listMessages(String conversationId) async => [
+    for (var i = 0; i < 40; i++)
+      MessageModel.fromJson({
+        'id': 'reply-$i',
+        'conversationId': conversationId,
+        'role': i.isEven ? 'user' : 'assistant',
+        'content': i < 20
+            ? 'First messages'
+            : List.filled(6, 'A longer reply wrapping on a phone.').join(' '),
+        'createdAt': '2026-12-01T09:00:00Z',
+      }),
+  ];
 }
 
 class _UnauthorizedClient extends DemoEntraClient {

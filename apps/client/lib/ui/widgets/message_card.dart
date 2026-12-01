@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RendererBinding;
 
 import '../../a2ui/a2ui_renderer.dart';
 import '../../l10n/app_strings.dart';
@@ -97,15 +98,10 @@ class MessageCard extends StatelessWidget {
             constraints: BoxConstraints(
               maxWidth: math.min(560, constraints.maxWidth * .88),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
               color: theme.bgUserBubble,
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(18),
-                topRight: Radius.circular(18),
-                bottomLeft: Radius.circular(18),
-                bottomRight: Radius.circular(6),
-              ),
+              borderRadius: BorderRadius.circular(20),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -132,116 +128,172 @@ class MessageCard extends StatelessWidget {
       );
     }
     final mobile = MediaQuery.sizeOf(context).width < 840;
-    final face =
-        avatar ?? AgentAvatar(agentId: name, size: 28, showBadge: false);
-    return Row(
+    final directReply = message.role == 'assistant' && !mobile;
+    final clock = time == null
+        ? null
+        : MaterialLocalizations.of(context)
+              .formatTimeOfDay(TimeOfDay.fromDateTime(time));
+    final metadata = [
+      name,
+      ?clock,
+      if (streaming) context.l10n(UiText.streaming),
+    ].join(' · ');
+    final hasBubble = content.isNotEmpty || streaming && surfaces.isEmpty;
+    final reply = Container(
+      constraints: const BoxConstraints(maxWidth: 720),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.bgSurface,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: SelectionArea(
+        child: content.isNotEmpty
+            ? WorkspaceMarkdown(
+                content: content,
+                tool: message.role == 'tool',
+                compact: canExpand,
+              )
+            : Text(context.l10n(UiText.waitingResponse), style: theme.meta),
+      ),
+    );
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: mobile ? 0 : 11,
       children: [
-        if (!mobile) face,
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 3, bottom: 8),
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 9,
-                  children: [
-                    if (mobile) face,
-                    Text(name, style: theme.heading.copyWith(fontSize: 13.5)),
-                    if (time != null)
-                      Text(
-                        MaterialLocalizations.of(context)
-                            .formatTimeOfDay(TimeOfDay.fromDateTime(time)),
-                        style: theme.meta.copyWith(fontSize: 11),
-                      ),
-                    if (streaming)
-                      Text(
-                        context.l10n(UiText.streaming),
-                        style: theme.meta.copyWith(fontSize: 11),
-                      ),
-                  ],
-                ),
-              ),
-              if (streaming ||
-                  message.traceSteps.isNotEmpty ||
-                  message.traceMetrics != null)
-                TraceWaterfall(
-                  steps: message.traceSteps,
-                  metrics: message.traceMetrics,
-                  streaming: streaming,
-                  animateTools: animateTools && animations,
-                ),
-              if (content.isNotEmpty || (streaming && surfaces.isEmpty))
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SelectionArea(
-                    child: content.isNotEmpty
-                        ? WorkspaceMarkdown(
-                            content: content,
-                            tool: message.role == 'tool',
-                            compact: canExpand,
-                          )
-                        : Text(
-                            context.l10n(UiText.waitingResponse),
-                            style: theme.meta,
-                          ),
-                  ),
-                ),
-              if (streaming && animateTyping && animations)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: EntraPulse(
-                    key: const ValueKey('workspace-typing-animation'),
-                    fade: true,
-                    child: Container(
-                      width: 6,
-                      height: 14,
-                      color: theme.accentOrange,
-                    ),
-                  ),
-                ),
-              ...surfaces,
-              if (savedMemories.isNotEmpty)
-                _SavedMemories(
-                  memories: savedMemories,
-                  onOpenMemory: onOpenMemory,
-                ),
-              if (activeMemories.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 5),
-                  child: ActivityPill(
-                    icon: Icons.memory_outlined,
-                    label: context.l10n(UiText.memory),
-                    state: context.l10n(UiText.memoryEffective, [
-                      activeMemories.length,
-                    ]),
-                    color: theme.purple,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 4,
-                      children: [
-                        for (final memory in activeMemories.take(5))
-                          Text(memory.title),
-                        if (onOpenMemory != null)
-                          TextButton(
-                            onPressed: onOpenMemory,
-                            style: TextButton.styleFrom(
-                              foregroundColor: theme.accentText,
-                            ),
-                            child: Text(context.l10n(UiText.viewInLibrary)),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              if (content.isNotEmpty && !streaming) actions(),
-            ],
+        if (!directReply)
+          Padding(
+            padding: const EdgeInsets.only(top: 3, bottom: 6),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                avatar ??
+                    AgentAvatar(agentId: name, size: 24, showBadge: false),
+                Text(name, style: theme.heading.copyWith(fontSize: 13.5)),
+                if (clock != null) Text(clock, style: theme.meta),
+                if (streaming)
+                  Text(context.l10n(UiText.streaming), style: theme.meta),
+              ],
+            ),
           ),
-        ),
+        if (streaming ||
+            message.traceSteps.isNotEmpty ||
+            message.traceMetrics != null)
+          TraceWaterfall(
+            steps: message.traceSteps,
+            metrics: message.traceMetrics,
+            streaming: streaming,
+            animateTools: animateTools && animations,
+          ),
+        if (hasBubble)
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: directReply
+                ? _DesktopReply(
+                    metadata: metadata,
+                    actions: content.isNotEmpty && !streaming
+                        ? actions()
+                        : null,
+                    child: reply,
+                  )
+                : reply,
+          ),
+        if (streaming && animateTyping && animations)
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: EntraPulse(
+              key: const ValueKey('workspace-typing-animation'),
+              fade: true,
+              child: Container(width: 6, height: 14, color: theme.accentOrange),
+            ),
+          ),
+        ...surfaces,
+        if (savedMemories.isNotEmpty)
+          _SavedMemories(memories: savedMemories, onOpenMemory: onOpenMemory),
+        if (activeMemories.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: ActivityPill(
+              icon: Icons.memory_outlined,
+              label: context.l10n(UiText.memory),
+              state: context.l10n(UiText.memoryEffective, [
+                activeMemories.length,
+              ]),
+              color: theme.purple,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  for (final memory in activeMemories.take(5))
+                    Text(memory.title),
+                  if (onOpenMemory != null)
+                    TextButton(
+                      onPressed: onOpenMemory,
+                      style: TextButton.styleFrom(
+                        foregroundColor: theme.accentText,
+                      ),
+                      child: Text(context.l10n(UiText.viewInLibrary)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        if (!directReply && content.isNotEmpty && !streaming) actions(),
       ],
+    );
+  }
+}
+
+class _DesktopReply extends StatefulWidget {
+  const _DesktopReply({
+    required this.metadata,
+    required this.child,
+    this.actions,
+  });
+  final String metadata;
+  final Widget child;
+  final Widget? actions;
+
+  @override
+  State<_DesktopReply> createState() => _DesktopReplyState();
+}
+
+class _DesktopReplyState extends State<_DesktopReply> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bubble = Tooltip(message: widget.metadata, child: widget.child);
+    final actions = widget.actions;
+    if (actions == null) return bubble;
+    return Focus(
+      skipTraversal: true,
+      onFocusChange: (value) => setState(() => _focused = value),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(child: bubble),
+            const SizedBox(width: 4),
+            ListenableBuilder(
+              listenable: RendererBinding.instance.mouseTracker,
+              builder: (context, child) => Opacity(
+                opacity:
+                    _hovered ||
+                        _focused ||
+                        !RendererBinding.instance.mouseTracker.mouseIsConnected
+                    ? 1
+                    : 0,
+                alwaysIncludeSemantics: true,
+                child: child,
+              ),
+              child: actions,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

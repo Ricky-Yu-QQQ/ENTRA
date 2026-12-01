@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../apps/client"
+if [ -n "${FLUTTER_ROOT:-}" ]; then
+  exec "$FLUTTER_ROOT/bin/flutter" "$@"
+fi
+if command -v flutter >/dev/null 2>&1; then
+  exec flutter "$@"
+fi
+if [ -r android/local.properties ]; then
+  flutter_sdk=$(sed -n 's/^flutter\.sdk=//p' android/local.properties | head -n 1)
+  if [ -n "$flutter_sdk" ] && [ -x "$flutter_sdk/bin/flutter" ]; then
+    exec "$flutter_sdk/bin/flutter" "$@"
+  fi
+fi
+echo 'Install Flutter on PATH or set FLUTTER_ROOT to the SDK directory.' >&2
+exit 1

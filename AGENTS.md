@@ -1,0 +1,22 @@
+# ENTRA 开发约定
+
+## 开始修改前
+
+先用用户的语言确认要解决的具体问题。阅读对应模块、调用方和已有测试，复用同一行为的实现。改动涉及多个端时，一并检查它的读取、写入和逆向操作，例如配对与撤销、发送与取消、切换运行器后恢复对话。交付时说明实际验证的入口、结果和仍需验证的部分。
+
+[架构说明](docs/ARCHITECTURE.md) 描述产品边界。Flutter 改动还应阅读 [客户端约定](apps/client/AGENTS.md)。项目内可复用的 AI 技能统一放在 `.agents/skills/`，Claude 通过 `.claude/skills` 读取同一份内容。
+
+## 数据与模块边界
+
+- `packages/contracts` 定义跨端模型。修改契约时同步检查 TypeScript 校验、Dart 描述和已有数据的默认值，运行 `npm run gen:contracts` 并检查生成的差异。
+- `packages/storage` 管理 SQLite 和本地文件。迁移须覆盖已有数据和空库初始化，保留用户的身份、历史消息、记忆、文件与授权关系。
+- `packages/core` 管理 Agent、任务和事件，`packages/cognition` 管理记忆与技能，`packages/providers` 封装运行器。切换模型或重连后仍使用原有 Agent 身份。任务状态以服务端记录为准。
+- 在 HTTP、WebSocket、设备和 CLI 边界校验外部输入。设备令牌、配对码和运行器凭据只交给需要它们的适配器。日志、截图和测试样本使用脱敏数据。
+- 联调时确认工作目录、实际端口和数据目录。复用目标进程，使用独立数据目录测试有写入的流程。停止临时服务时只操作本次启动的进程。
+
+## 开发与验证
+
+- TypeScript 工作区使用 Node 24、npm 和根目录的 `package-lock.json`。新检出运行 `npm ci`。从源码启动守护进程用 `npm run dev:server`。
+- 按改动范围运行检查，例如 `npm run typecheck -w @entra/server` 或 `npm test -- packages/contracts/test/contracts.test.ts`。格式化只针对本次修改的源文件。
+- 通过用户实际操作的入口验证改动。测试异步行为时等待事件或完成状态，覆盖失败、重试和已有数据。UI 改动保留可对照的实际画面，截图放在忽略的构建目录。
+- 修复类型和静态检查揭示的问题。确实需要放宽规则时，说明具体的边界与原因。让命名和类型表达行为，注释记录容易误改的约束。用户明确要求时再提交、推送或开 PR。

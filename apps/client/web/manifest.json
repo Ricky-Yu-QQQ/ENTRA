@@ -4,7 +4,7 @@
     "start_url": ".",
     "display": "standalone",
     "background_color": "#1a1a1a",
-    "theme_color": "#141414",
+    "theme_color": "#0d0d0d",
     "description": "ENTRA personal and multi-agent workspace",
     "prefer_related_applications": false,
     "icons": [

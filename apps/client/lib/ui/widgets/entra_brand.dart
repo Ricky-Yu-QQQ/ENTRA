@@ -22,21 +22,20 @@ class EntraAppIconWell extends StatelessWidget {
   final double? markSize;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      gradient: const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color(0xFF1D1D1F), Color(0xFF111112)],
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: theme.bgSurfaceRaised,
+        border: Border.all(color: theme.borderStrong),
+        borderRadius: BorderRadius.circular(size * .28),
       ),
-      border: Border.all(color: const Color(0xFF343438)),
-      borderRadius: BorderRadius.circular(size * .28),
-    ),
-    child: EntraLogoMark(size: markSize ?? size * .56),
-  );
+      child: EntraLogoMark(size: markSize ?? size * .56),
+    );
+  }
 }
 
 class _LogoPainter extends CustomPainter {
@@ -82,7 +81,7 @@ class _LogoPainter extends CustomPainter {
     const gradient = LinearGradient(
       begin: Alignment.bottomCenter,
       end: Alignment.topCenter,
-      colors: [Color(0xFF4389F5), Color(0xFFFF914D)],
+      colors: [Color(0xFF9471EC), Color(0xFFDFCFFF)],
     );
     canvas.drawPath(
       _mark,
@@ -92,6 +91,50 @@ class _LogoPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LogoPainter oldDelegate) => false;
+}
+
+class AssistantGlyph extends StatelessWidget {
+  const AssistantGlyph({super.key});
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    size: const Size.square(21),
+    painter: _AssistantGlyphPainter(
+      IconTheme.of(context).color ?? EntraTheme.of(context).textPrimary,
+    ),
+  );
+}
+
+class _AssistantGlyphPainter extends CustomPainter {
+  const _AssistantGlyphPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24, size.height / 24);
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(4, 7, 16, 13),
+        const Radius.circular(4),
+      ),
+      stroke,
+    );
+    for (final x in [9.0, 15.0]) {
+      canvas.drawLine(Offset(x, 12), Offset(x, 15), stroke);
+    }
+    canvas.drawLine(const Offset(12, 4), const Offset(12, 7), stroke);
+    canvas.drawLine(const Offset(2, 12), const Offset(4, 12), stroke);
+    canvas.drawLine(const Offset(20, 12), const Offset(22, 12), stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _AssistantGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 enum AgentPresence {
@@ -105,42 +148,42 @@ enum AgentPresence {
   error,
 }
 
-enum _AvatarShape {
-  circle(Color(0xFFFF914D)),
-  hex(Color(0xFFA77BEA)),
-  squircle(Color(0xFF4389F5)),
-  diamond(Color(0xFF42BD83)),
-  pill(Color(0xFFF4F4F5)),
-  tri(Color(0xFF4389F5));
+enum _AvatarTone {
+  iris(Color(0xFF8E62E4)),
+  lilac(Color(0xFFAE78C7)),
+  ocean(Color(0xFF5389CA)),
+  jade(Color(0xFF499E88)),
+  ochre(Color(0xFFC7924E)),
+  lagoon(Color(0xFF5A9FAE));
 
-  const _AvatarShape(this.color);
+  const _AvatarTone(this.color);
 
   final Color color;
 
-  static _AvatarShape resolve(String id, String? provider) {
+  static _AvatarTone resolve(String id, String? provider) {
     final key = id.toLowerCase();
-    if (key.contains('writer')) return pill;
-    if (key.contains('scout')) return tri;
+    if (key.contains('writer')) return ochre;
+    if (key.contains('scout')) return lagoon;
     if (key.contains('ops') || key.contains('server') || key.contains('grok')) {
-      return diamond;
+      return jade;
     }
-    if (key.contains('build') || key.contains('codex')) return squircle;
+    if (key.contains('build') || key.contains('codex')) return ocean;
     if (key.contains('research') ||
         key.contains('antigravity') ||
         key.contains('acp')) {
-      return hex;
+      return lilac;
     }
     if (key.isEmpty ||
         key.contains('laoda') ||
         key.contains('entra') ||
         key.contains('claude')) {
-      return circle;
+      return iris;
     }
     return switch (provider?.toLowerCase()) {
-      'codex-app-server' || 'codex' => squircle,
-      'grok-acp' || 'grok' => diamond,
-      'acp-generic' || 'antigravity' => hex,
-      'claude' || 'claude code' => circle,
+      'codex-app-server' || 'codex' => ocean,
+      'grok-acp' || 'grok' => jade,
+      'acp-generic' || 'antigravity' => lilac,
+      'claude' || 'claude code' => iris,
       _ =>
         values[key.codeUnits.fold(
           0,
@@ -181,10 +224,10 @@ class AgentAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     final offline = status == AgentPresence.offline;
-    final shape = _AvatarShape.resolve(agentId, provider);
+    final tone = _AvatarTone.resolve(agentId, provider);
     final face = CustomPaint(
       size: Size.square(size),
-      painter: _AvatarPainter(shape, offline),
+      painter: _AvatarPainter(tone, offline),
     );
     final badgeSize = math.max(10.0, (size * .34).roundToDouble());
     final badgeBackground = badgeBgColor ?? theme.bgCanvas;
@@ -313,160 +356,62 @@ class _AvatarRing extends CustomPainter {
 }
 
 class _AvatarPainter extends CustomPainter {
-  const _AvatarPainter(this.shape, this.offline);
+  const _AvatarPainter(this.tone, this.offline);
 
-  final _AvatarShape shape;
+  final _AvatarTone tone;
   final bool offline;
-
-  static final _shapes = <_AvatarShape, Path>{
-    _AvatarShape.circle: Path()
-      ..addOval(Rect.fromCircle(center: const Offset(50, 52), radius: 42)),
-    _AvatarShape.hex: Path()
-      ..moveTo(50, 8)
-      ..cubicTo(52, 8, 53.9, 8.5, 55.6, 9.5)
-      ..lineTo(84.6, 26.2)
-      ..arcToPoint(const Offset(90.1, 35.7), radius: const Radius.circular(11))
-      ..lineTo(90.1, 69.3)
-      ..arcToPoint(const Offset(84.6, 78.8), radius: const Radius.circular(11))
-      ..lineTo(55.6, 95.5)
-      ..arcToPoint(const Offset(44.4, 95.5), radius: const Radius.circular(11))
-      ..lineTo(15.4, 78.8)
-      ..arcToPoint(const Offset(9.9, 69.3), radius: const Radius.circular(11))
-      ..lineTo(9.9, 35.7)
-      ..arcToPoint(const Offset(15.4, 26.2), radius: const Radius.circular(11))
-      ..lineTo(44.4, 9.5)
-      ..cubicTo(46.1, 8.5, 48, 8, 50, 8)
-      ..close(),
-    _AvatarShape.squircle: Path()
-      ..moveTo(50, 10)
-      ..cubicTo(80, 10, 88, 18, 88, 50)
-      ..cubicTo(88, 82, 80, 90, 50, 90)
-      ..cubicTo(20, 90, 12, 82, 12, 50)
-      ..cubicTo(12, 18, 20, 10, 50, 10)
-      ..close(),
-    _AvatarShape.diamond: Path()
-      ..moveTo(43.5, 9.5)
-      ..arcToPoint(const Offset(56.5, 9.5), radius: const Radius.circular(9.2))
-      ..lineTo(90.5, 43.5)
-      ..arcToPoint(const Offset(90.5, 56.5), radius: const Radius.circular(9.2))
-      ..lineTo(56.5, 90.5)
-      ..arcToPoint(const Offset(43.5, 90.5), radius: const Radius.circular(9.2))
-      ..lineTo(9.5, 56.5)
-      ..arcToPoint(const Offset(9.5, 43.5), radius: const Radius.circular(9.2))
-      ..close(),
-    _AvatarShape.pill: Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          const Rect.fromLTWH(20, 6, 60, 88),
-          const Radius.circular(30),
-        ),
-      ),
-    _AvatarShape.tri: Path()
-      ..moveTo(41.8, 14.6)
-      ..arcToPoint(const Offset(58.2, 14.6), radius: const Radius.circular(9.5))
-      ..lineTo(91.2, 71.8)
-      ..arcToPoint(const Offset(83, 86), radius: const Radius.circular(9.5))
-      ..lineTo(17, 86)
-      ..arcToPoint(const Offset(8.8, 71.8), radius: const Radius.circular(9.5))
-      ..close(),
-  };
+  static final _grain = () {
+    final random = math.Random(24);
+    return List.generate(
+      220,
+      (_) => Offset(random.nextDouble() * 100, random.nextDouble() * 100),
+    );
+  }();
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(size.width / 100, size.height / 100);
-    final path = _shapes[shape]!;
-    canvas.drawPath(
-      path,
-      Paint()..color = offline ? const Color(0xFF6E6E74) : shape.color,
+    const orb = Rect.fromLTWH(3, 3, 94, 94);
+    final base = offline ? const Color(0xFF858389) : tone.color;
+    canvas.drawOval(
+      orb,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-.5, -.65),
+          radius: 1.5,
+          colors: [
+            Color.lerp(base, Colors.white, .40)!,
+            base,
+            Color.lerp(base, Colors.black, .32)!,
+          ],
+          stops: const [0, .48, 1],
+        ).createShader(orb),
     );
-    const gloss = LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: [Color(0x47FFFFFF), Color(0x00FFFFFF)],
-      stops: [0, .55],
-    );
-    canvas.drawPath(
-      path,
-      Paint()..shader = gloss.createShader(path.getBounds()),
-    );
-
-    final ink = offline ? const Color(0xFF2A2A2D) : const Color(0xFF111112);
-    final stroke = Paint()
-      ..color = ink
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5
-      ..strokeCap = StrokeCap.round;
-    void dot(double x, double y, double radius, [Color? color]) =>
-        canvas.drawCircle(Offset(x, y), radius, Paint()..color = color ?? ink);
-    void pill(double x, double y, double w, double h) => canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(x, y, w, h),
-        Radius.circular(h / 2),
-      ),
-      Paint()..color = ink,
-    );
-    void line(double x, double y, double endX, double endY) =>
-        canvas.drawLine(Offset(x, y), Offset(endX, endY), stroke);
-    void curve(
-      double x,
-      double y,
-      double a,
-      double b,
-      double c,
-      double d,
-      double endX,
-      double endY,
-    ) => canvas.drawPath(
-      Path()
-        ..moveTo(x, y)
-        ..cubicTo(a, b, c, d, endX, endY),
-      stroke,
-    );
-
-    switch (shape) {
-      case _AvatarShape.circle:
-        pill(31, 41, 9, 14);
-        pill(60, 41, 9, 14);
-        curve(40, 66, 46, 71, 54, 71, 60, 66);
-        stroke.strokeWidth = 4.5;
-        line(29, 34.5, 40, 33.3);
-        line(71, 34.5, 60, 33.3);
-      case _AvatarShape.hex:
-        canvas.drawCircle(const Offset(38, 48), 13, stroke);
-        dot(40, 48, 5);
-        dot(66, 48, 5);
-        line(44, 70, 58, 70);
-      case _AvatarShape.squircle:
-        pill(24, 37, 52, 22);
-        final eye = offline ? const Color(0xFF929298) : const Color(0xFF8FB8FF);
-        dot(38, 48, 4.5, eye);
-        dot(62, 48, 4.5, eye);
-        line(44, 72, 56, 72);
-      case _AvatarShape.diamond:
-        curve(31, 50, 34, 53, 40, 53, 43, 50);
-        curve(57, 50, 60, 53, 66, 53, 69, 50);
-        dot(50, 66, 4);
-      case _AvatarShape.pill:
-        dot(40, 44, 5);
-        dot(60, 44, 5);
-        stroke.strokeWidth = 4.5;
-        curve(43, 60, 47, 63, 53, 63, 57, 60);
-        if (!offline) {
-          dot(33, 57, 3.5, const Color(0x8CFF914D));
-          dot(67, 57, 3.5, const Color(0x8CFF914D));
-        }
-      case _AvatarShape.tri:
-        pill(34, 52, 32, 7);
-        dot(50, 55.5, 5.5, offline ? const Color(0xFF929298) : Colors.white);
-        dot(50, 55.5, 2.6);
-        stroke.strokeWidth = 4.5;
-        line(42, 72, 58, 72);
+    canvas.save();
+    canvas.clipPath(Path()..addOval(orb));
+    final grain = Paint();
+    for (final (i, point) in _grain.indexed) {
+      grain.color = i.isEven
+          ? const Color(0x17FFFFFF)
+          : const Color(0x13000000);
+      canvas.drawCircle(point, i.isEven ? .8 : 1.2, grain);
+    }
+    canvas.restore();
+    final eye = Paint()..color = const Color(0xFFF8F3FF);
+    for (final x in [36.0, 56.0]) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, 40, 8, 19),
+          const Radius.circular(4),
+        ),
+        eye,
+      );
     }
   }
 
   @override
   bool shouldRepaint(covariant _AvatarPainter oldDelegate) =>
-      oldDelegate.shape != shape || oldDelegate.offline != offline;
+      oldDelegate.tone != tone || oldDelegate.offline != offline;
 }
 
 class ProviderGlyph extends StatelessWidget {
