@@ -35,67 +35,67 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   });
 
   static const dark = EntraTheme(
-    bgTopBar: Color(0xFF131314),
+    bgTopBar: Color(0xFF111112),
     bgRail: Color(0xFF111112),
-    bgUserBubble: Color(0xFF2C2A29),
-    userBubbleBorder: Color(0xFF393431),
-    accentBlueBorder: Color(0xFF455676),
-    bgComposer: Color(0xFF222224),
-    composerBorder: Color(0xFF38383C),
-    bgModal: Color(0xFF232325),
-    bgDrawer: Color(0xFF1B1B1D),
-    bgDetail: Color(0xFF1E1E20),
-    bgIconWell: Color(0xFF36291F),
-    topBarBorder: Color(0xFF272729),
-    railBorder: Color(0xFF262628),
-    searchBorder: Color(0xFF29292B),
-    activityBorder: Color(0xFF2D2D30),
-    dayBorder: Color(0xFF2C2C2E),
-    accentOrangeSoft: Color(0xFF36271F),
-    bgSidebar: Color(0xFF151516),
-    bgCanvas: Color(0xFF181819),
-    bgSurface: Color(0xFF202022),
+    bgUserBubble: Color(0xFF29292C),
+    userBubbleBorder: Color(0xFF343438),
+    accentBlueBorder: Color(0xFF4389F5),
+    bgComposer: Color(0xFF29292C),
+    composerBorder: Color(0xFF343438),
+    bgModal: Color(0xFF29292C),
+    bgDrawer: Color(0xFF1D1D1F),
+    bgDetail: Color(0xFF1D1D1F),
+    bgIconWell: Color(0xFF29292C),
+    topBarBorder: Color(0xFF343438),
+    railBorder: Color(0xFF343438),
+    searchBorder: Color(0xFF343438),
+    activityBorder: Color(0xFF343438),
+    dayBorder: Color(0xFF343438),
+    accentOrangeSoft: Color(0x1FFF914D),
+    bgSidebar: Color(0xFF111112),
+    bgCanvas: Color(0xFF111112),
+    bgSurface: Color(0xFF1D1D1F),
     bgSurfaceRaised: Color(0xFF29292C),
-    bgControlHover: Color(0xFF262628),
-    bgControlActive: Color(0xFF29292B),
-    border: Color(0xFF2A2A2C),
+    bgControlHover: Color(0xFF2F2F33),
+    bgControlActive: Color(0xFF29292C),
+    border: Color(0xFF343438),
     borderStrong: Color(0xFF343438),
-    textPrimary: Color(0xFFEEEDEF),
-    textSecondary: Color(0xFFC4C2CA),
-    textMuted: Color(0xFFA1A0A8),
-    accentText: Color(0xFF8BB9FF),
+    textPrimary: Color(0xFFF4F4F5),
+    textSecondary: Color(0xFF929298),
+    textMuted: Color(0xFF929298),
+    accentText: Color(0xFF4389F5),
   );
 
   static const light = EntraTheme(
-    bgTopBar: Color(0xFFF0F0F2),
-    bgRail: Color(0xFFECECEF),
-    bgUserBubble: Color(0xFFF6EBE2),
-    userBubbleBorder: Color(0xFFE5D5C9),
-    accentBlueBorder: Color(0xFFA7BFE6),
-    bgComposer: Color(0xFFFFFFFF),
-    composerBorder: Color(0xFFD5D5DC),
-    bgModal: Color(0xFFFFFFFF),
-    bgDrawer: Color(0xFFF7F7F9),
-    bgDetail: Color(0xFFF6F6F8),
-    bgIconWell: Color(0xFFF7E9DD),
-    topBarBorder: Color(0xFFDDDDE2),
-    railBorder: Color(0xFFDDDDE2),
-    searchBorder: Color(0xFFD8D8DE),
-    activityBorder: Color(0xFFDDDDE4),
-    dayBorder: Color(0xFFDDDDE4),
-    accentOrangeSoft: Color(0xFFF7E6D9),
-    bgSidebar: Color(0xFFF4F4F6),
+    bgTopBar: Color(0xFFFAFAFB),
+    bgRail: Color(0xFFFAFAFB),
+    bgUserBubble: Color(0xFFEFEFF2),
+    userBubbleBorder: Color(0xFFDCDCE2),
+    accentBlueBorder: Color(0xFF215BA9),
+    bgComposer: Color(0xFFEFEFF2),
+    composerBorder: Color(0xFFDCDCE2),
+    bgModal: Color(0xFFEFEFF2),
+    bgDrawer: Color(0xFFFFFFFF),
+    bgDetail: Color(0xFFFFFFFF),
+    bgIconWell: Color(0xFFEFEFF2),
+    topBarBorder: Color(0xFFDCDCE2),
+    railBorder: Color(0xFFDCDCE2),
+    searchBorder: Color(0xFFDCDCE2),
+    activityBorder: Color(0xFFDCDCE2),
+    dayBorder: Color(0xFFDCDCE2),
+    accentOrangeSoft: Color(0x1FFF914D),
+    bgSidebar: Color(0xFFFAFAFB),
     bgCanvas: Color(0xFFFAFAFB),
     bgSurface: Color(0xFFFFFFFF),
-    bgSurfaceRaised: Color(0xFFFFFFFF),
-    bgControlHover: Color(0xFFEEEEF1),
-    bgControlActive: Color(0xFFE5E5EA),
-    border: Color(0x14111114),
-    borderStrong: Color(0x27111114),
+    bgSurfaceRaised: Color(0xFFEFEFF2),
+    bgControlHover: Color(0xFFE8E8ED),
+    bgControlActive: Color(0xFFEFEFF2),
+    border: Color(0xFFDCDCE2),
+    borderStrong: Color(0xFFDCDCE2),
     textPrimary: Color(0xFF111114),
-    textSecondary: Color(0xFF404047),
-    textMuted: Color(0xFF63636D),
-    accentText: Color(0xFF0284C7),
+    textSecondary: Color(0xFF66666E),
+    textMuted: Color(0xFF66666E),
+    accentText: Color(0xFF215BA9),
   );
 
   static const fontFallback = [
@@ -137,25 +137,32 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   final Color accentText;
 
   Color get accent => const Color(0xFF4389F5);
-  Color get accentOrange => const Color(0xFFF4A166);
+  Color get accentOrange => const Color(0xFFFF914D);
   Color get accentOrangeHover => const Color(0xFFFFB682);
-  Color get accentOrangeText => const Color(0xFF24170D);
+  Color get accentOrangeText => const Color(0xFF111112);
+  Color get hairline => isDark ? const Color(0x0FF4F4F5) : border;
+  Color get orangeSoft => accentOrangeSoft;
+  Color get blueSoft => const Color(0x244389F5);
+  Color get greenSoft => const Color(0x2142BD83);
+  Color get purple => const Color(0xFFA77BEA);
+  Color get purpleSoft => const Color(0x24A77BEA);
+  Color get redSoft => const Color(0x21E36C6C);
   Color get providerCodex => const Color(0xFFA77BEA);
-  Color get providerGrok => const Color(0xFF4EAA96);
+  Color get providerGrok => const Color(0xFF42BD83);
   bool get isDark =>
       ThemeData.estimateBrightnessForColor(bgCanvas) == Brightness.dark;
-  Color get sidebarSelection => bgControlActive;
-  Color get primaryFill => accentOrange;
-  Color get primaryInk => accentOrangeText;
+  Color get sidebarSelection => bgSurface;
+  Color get primaryFill => textPrimary;
+  Color get primaryInk => isDark ? bgCanvas : Colors.white;
   Color get orangeLabel => isDark ? accentOrange : const Color(0xFF914415);
   Color get success =>
       isDark ? const Color(0xFF42BD83) : const Color(0xFF187A41);
   Color get warning => isDark ? accentOrange : const Color(0xFF925500);
   Color get danger =>
       isDark ? const Color(0xFFE36C6C) : const Color(0xFFB82435);
-  Color get actionBorder => isDark ? const Color(0xFF444148) : borderStrong;
+  Color get actionBorder => borderStrong;
 
-  BorderRadius get groupedRadius => BorderRadius.circular(12);
+  BorderRadius get groupedRadius => BorderRadius.circular(14);
 
   TextStyle get pageTitle => TextStyle(
     fontFamily: 'Inter',
@@ -251,7 +258,9 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
       colorScheme: ColorScheme(
         brightness: brightness,
         primary: tokens.accentText,
-        onPrimary: tokens.primaryInk,
+        onPrimary: brightness == Brightness.dark
+            ? tokens.bgCanvas
+            : Colors.white,
         primaryContainer: tokens.bgControlActive,
         onPrimaryContainer: tokens.textPrimary,
         secondary: tokens.textSecondary,
@@ -294,7 +303,10 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
             (states) => states.contains(WidgetState.disabled)
                 ? tokens.bgControlActive
                 : states.contains(WidgetState.hovered)
-                ? tokens.accentOrangeHover
+                ? Color.alphaBlend(
+                    tokens.primaryInk.withValues(alpha: .08),
+                    tokens.primaryFill,
+                  )
                 : tokens.primaryFill,
           ),
           foregroundColor: WidgetStateProperty.resolveWith(
@@ -338,27 +350,30 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
         ),
       ),
       checkboxTheme: CheckboxThemeData(
-        fillColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected)
-              ? tokens.primaryFill
-              : Colors.transparent,
-        ),
-        checkColor: WidgetStatePropertyAll(tokens.primaryInk),
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return tokens.bgSurfaceRaised;
+          }
+          return states.contains(WidgetState.selected)
+              ? tokens.accent
+              : tokens.border;
+        }),
+        checkColor: const WidgetStatePropertyAll(Colors.white),
         side: BorderSide(color: tokens.borderStrong),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
-              ? tokens.primaryInk
-              : tokens.textMuted,
+              ? Colors.white
+              : tokens.textSecondary,
         ),
         trackColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
-              ? tokens.primaryFill
-              : tokens.bgControlActive,
+              ? tokens.accent
+              : tokens.border,
         ),
-        trackOutlineColor: WidgetStatePropertyAll(tokens.borderStrong),
+        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: tokens.bgModal,
@@ -398,7 +413,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: tokens.bgSurface,
+        fillColor: tokens.bgSurfaceRaised,
         border: fieldBorder(tokens.borderStrong),
         enabledBorder: fieldBorder(tokens.borderStrong),
         disabledBorder: fieldBorder(tokens.border),

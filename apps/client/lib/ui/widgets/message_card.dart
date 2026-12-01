@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../a2ui/a2ui_renderer.dart';
@@ -18,7 +20,9 @@ class MessageCard extends StatelessWidget {
     this.animateTyping = false,
     this.animateTools = false,
     this.activeMemories = const [],
+    this.savedMemories = const [],
     this.onOpenMemory,
+    this.onSaveSkill,
     this.onA2uiAction,
   });
 
@@ -29,7 +33,9 @@ class MessageCard extends StatelessWidget {
   final bool animateTyping;
   final bool animateTools;
   final List<MemoryItem> activeMemories;
+  final List<MemoryItem> savedMemories;
   final VoidCallback? onOpenMemory;
+  final VoidCallback? onSaveSkill;
   final A2uiActionCallback? onA2uiAction;
 
   @override
@@ -66,6 +72,13 @@ class MessageCard extends StatelessWidget {
           content: content,
           tooltip: context.l10n(UiText.copyMessage),
         ),
+        if (onSaveSkill != null)
+          IconButton(
+            tooltip: context.l10n(UiText.saveAsSkill),
+            onPressed: onSaveSkill,
+            icon: const Icon(Icons.auto_awesome_outlined, size: 15),
+            visualDensity: VisualDensity.compact,
+          ),
         if (canExpand)
           _PreviewButton(
             key: const ValueKey('workspace-expand-message'),
@@ -81,16 +94,17 @@ class MessageCard extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) => Container(
             key: const ValueKey('workspace-user-bubble'),
-            constraints: BoxConstraints(maxWidth: constraints.maxWidth * .85),
+            constraints: BoxConstraints(
+              maxWidth: math.min(560, constraints.maxWidth * .88),
+            ),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
               color: theme.bgUserBubble,
-              border: Border.all(color: theme.userBubbleBorder),
               borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(15),
-                topRight: Radius.circular(15),
-                bottomLeft: Radius.circular(15),
-                bottomRight: Radius.circular(4),
+                topLeft: Radius.circular(18),
+                topRight: Radius.circular(18),
+                bottomLeft: Radius.circular(18),
+                bottomRight: Radius.circular(6),
               ),
             ),
             child: Column(
@@ -106,17 +120,25 @@ class MessageCard extends StatelessWidget {
                   ),
                 ...surfaces,
                 if (canExpand) actions(),
+                if (savedMemories.isNotEmpty)
+                  _SavedMemories(
+                    memories: savedMemories,
+                    onOpenMemory: onOpenMemory,
+                  ),
               ],
             ),
           ),
         ),
       );
     }
+    final mobile = MediaQuery.sizeOf(context).width < 840;
+    final face =
+        avatar ?? AgentAvatar(agentId: name, size: 28, showBadge: false);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: MediaQuery.sizeOf(context).width < 840 ? 8 : 11,
+      spacing: mobile ? 0 : 11,
       children: [
-        avatar ?? AgentAvatar(agentId: name, size: 29),
+        if (!mobile) face,
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -127,7 +149,8 @@ class MessageCard extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 9,
                   children: [
-                    Text(name, style: theme.heading.copyWith(fontSize: 14)),
+                    if (mobile) face,
+                    Text(name, style: theme.heading.copyWith(fontSize: 13.5)),
                     if (time != null)
                       Text(
                         MaterialLocalizations.of(context)
@@ -150,34 +173,6 @@ class MessageCard extends StatelessWidget {
                   metrics: message.traceMetrics,
                   streaming: streaming,
                   animateTools: animateTools && animations,
-                ),
-              if (activeMemories.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 5),
-                  child: ActivityPill(
-                    icon: Icons.memory_outlined,
-                    label: context.l10n(UiText.memory),
-                    state: context.l10n(UiText.memoryEffective, [
-                      activeMemories.length,
-                    ]),
-                    color: theme.orangeLabel,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 4,
-                      children: [
-                        for (final memory in activeMemories.take(5))
-                          Text(memory.title),
-                        if (onOpenMemory != null)
-                          TextButton(
-                            onPressed: onOpenMemory,
-                            style: TextButton.styleFrom(
-                              foregroundColor: theme.accentText,
-                            ),
-                            child: Text(context.l10n(UiText.viewMemory)),
-                          ),
-                      ],
-                    ),
-                  ),
                 ),
               if (content.isNotEmpty || (streaming && surfaces.isEmpty))
                 Padding(
@@ -209,11 +204,118 @@ class MessageCard extends StatelessWidget {
                   ),
                 ),
               ...surfaces,
+              if (savedMemories.isNotEmpty)
+                _SavedMemories(
+                  memories: savedMemories,
+                  onOpenMemory: onOpenMemory,
+                ),
+              if (activeMemories.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: ActivityPill(
+                    icon: Icons.memory_outlined,
+                    label: context.l10n(UiText.memory),
+                    state: context.l10n(UiText.memoryEffective, [
+                      activeMemories.length,
+                    ]),
+                    color: theme.purple,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        for (final memory in activeMemories.take(5))
+                          Text(memory.title),
+                        if (onOpenMemory != null)
+                          TextButton(
+                            onPressed: onOpenMemory,
+                            style: TextButton.styleFrom(
+                              foregroundColor: theme.accentText,
+                            ),
+                            child: Text(context.l10n(UiText.viewInLibrary)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               if (content.isNotEmpty && !streaming) actions(),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SavedMemories extends StatelessWidget {
+  const _SavedMemories({required this.memories, this.onOpenMemory});
+
+  final List<MemoryItem> memories;
+  final VoidCallback? onOpenMemory;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final label = context.l10n(UiText.memorySavedToast, [memories.length]);
+    return PopupMenuButton<bool>(
+      position: PopupMenuPosition.under,
+      constraints: const BoxConstraints(maxWidth: 400),
+      onSelected: (_) => onOpenMemory?.call(),
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          enabled: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [
+              Text(label, style: theme.heading.copyWith(fontSize: 13.5)),
+              for (final memory in memories.take(5))
+                Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: theme.group(color: theme.bgCanvas),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        memory.content.isEmpty ? memory.title : memory.content,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.body,
+                      ),
+                      Text(context.l10n.code(memory.scope), style: theme.meta),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (onOpenMemory != null)
+          PopupMenuItem(
+            value: true,
+            child: Text(
+              context.l10n(UiText.viewInLibrary),
+              style: TextStyle(color: theme.accentText),
+            ),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            Icon(Icons.memory_outlined, color: theme.purple, size: 15),
+            Flexible(
+              child: Text(
+                label,
+                style: theme.meta.copyWith(fontSize: 12.5),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 14),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -237,7 +339,8 @@ class ApprovalCard extends StatelessWidget {
     final pending = approval.status == 'pending';
     return _Card(
       icon: Icons.shield_outlined,
-      iconColor: theme.warning,
+      iconColor: pending ? theme.accentText : theme.textMuted,
+      highlighted: pending,
       title: pending
           ? context.l10n(UiText.approvalRequired)
           : context.l10n(UiText.approvalStatus, [
@@ -264,6 +367,10 @@ class ApprovalCard extends StatelessWidget {
             runSpacing: 6,
             children: [
               FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: theme.accent,
+                  foregroundColor: theme.accentOrangeText,
+                ),
                 onPressed: resolving ? null : () => onResolve(true),
                 child: Text(context.l10n(UiText.approve)),
               ),
@@ -448,6 +555,7 @@ class _Card extends StatelessWidget {
     required this.children,
     this.iconColor,
     this.subtitle = '',
+    this.highlighted = false,
   });
 
   final IconData icon;
@@ -455,12 +563,18 @@ class _Card extends StatelessWidget {
   final String title;
   final String subtitle;
   final List<Widget> children;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return DecoratedBox(
-      decoration: theme.group(color: theme.bgSurfaceRaised),
+      decoration: theme.group().copyWith(
+        border: Border.all(color: highlighted ? theme.accent : theme.border),
+        boxShadow: highlighted
+            ? [BoxShadow(blurRadius: 12, color: theme.blueSoft)]
+            : null,
+      ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -468,7 +582,19 @@ class _Card extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(icon, size: 18, color: iconColor ?? theme.textMuted),
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: theme.bgSurfaceRaised,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 16,
+                    color: iconColor ?? theme.textMuted,
+                  ),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -521,9 +647,43 @@ class WorkspaceMarkdown extends StatelessWidget {
     final blocks = <Widget>[];
     void addText(String value) {
       if (value.trim().isEmpty) return;
-      blocks.add(
-        MarkdownProse(content: value.trim(), maxLines: compact ? 12 : null),
-      );
+      final lines = value.trim().split('\n');
+      var proseStart = 0;
+      for (var index = 0; index + 1 < lines.length; index++) {
+        final header = _markdownCells(lines[index]);
+        if (header.length < 2 || !lines[index + 1].contains('|')) continue;
+        final separator = _markdownCells(lines[index + 1]);
+        if (separator.length != header.length ||
+            !separator.every(_tableSeparator.hasMatch)) {
+          continue;
+        }
+        if (proseStart < index) {
+          blocks.add(
+            MarkdownProse(
+              content: lines.sublist(proseStart, index).join('\n').trimRight(),
+              maxLines: compact ? 12 : null,
+            ),
+          );
+        }
+        final rows = <List<String>>[];
+        index += 2;
+        while (index < lines.length &&
+            lines[index].trim().isNotEmpty &&
+            lines[index].contains('|')) {
+          rows.add(_markdownCells(lines[index++]));
+        }
+        blocks.add(_MarkdownTable(header: header, rows: rows));
+        proseStart = index;
+        index--;
+      }
+      if (proseStart < lines.length) {
+        blocks.add(
+          MarkdownProse(
+            content: lines.skip(proseStart).join('\n').trimLeft(),
+            maxLines: compact ? 12 : null,
+          ),
+        );
+      }
     }
 
     var cursor = 0;
@@ -550,6 +710,73 @@ class WorkspaceMarkdown extends StatelessWidget {
   }
 }
 
+final _tableSeparator = RegExp(r'^:?-{3,}:?$');
+final _cellBoundary = RegExp(r'(?<!\\)\|');
+
+List<String> _markdownCells(String line) {
+  final cells = line.trim().split(_cellBoundary);
+  if (cells.length == 1) return const [];
+  if (cells.first.isEmpty) cells.removeAt(0);
+  if (cells.isNotEmpty && cells.last.isEmpty) cells.removeLast();
+  return [for (final cell in cells) cell.trim().replaceAll(r'\|', '|')];
+}
+
+class _MarkdownTable extends StatelessWidget {
+  const _MarkdownTable({required this.header, required this.rows});
+
+  final List<String> header;
+  final List<List<String>> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return LayoutBuilder(
+      builder: (context, bounds) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SizedBox(
+          width: math.max(bounds.maxWidth, header.length * 94.0),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Table(
+              border: TableBorder.all(
+                color: theme.border,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              children: [
+                TableRow(
+                  decoration: BoxDecoration(color: theme.bgSurfaceRaised),
+                  children: [
+                    for (final cell in header)
+                      Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Text(
+                          cell,
+                          style: theme.heading.copyWith(fontSize: 13),
+                        ),
+                      ),
+                  ],
+                ),
+                for (final row in rows)
+                  TableRow(
+                    children: [
+                      for (var i = 0; i < header.length; i++)
+                        Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: MarkdownProse(
+                            content: i < row.length ? row[i] : '',
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _CodeBlock extends StatelessWidget {
   const _CodeBlock({
     required this.content,
@@ -568,7 +795,7 @@ class _CodeBlock extends StatelessWidget {
     final theme = EntraTheme.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: theme.bgCanvas,
+        color: theme.isDark ? const Color(0xFF161618) : theme.bgSurface,
         border: Border.all(color: theme.borderStrong),
         borderRadius: BorderRadius.circular(10),
       ),

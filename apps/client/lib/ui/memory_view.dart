@@ -7,6 +7,9 @@ import '../l10n/app_strings.dart';
 import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'dream_view.dart';
+import 'widgets/entra_brand.dart';
+import 'widgets/v3_workspace.dart';
 import 'widgets/workspace_manager.dart';
 
 const _memoryScopes = ['user.public', 'project.shared', 'agent.private'];
@@ -26,6 +29,23 @@ class _MemoryViewState extends State<MemoryView> {
   late final int _workspaceGeneration;
   late final _search = TextEditingController(text: _controller.memoryQuery);
   Timer? _searchTimer;
+  String? _selectedId;
+  bool _inspectorClosed = false;
+  bool _requestedDreamHistory = false;
+  bool _showMobileSearch = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_requestedDreamHistory && MediaQuery.sizeOf(context).width < 840) {
+      _requestedDreamHistory = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controller.activeTab == WorkspaceTab.memory) {
+          unawaited(_controller.refreshDreamRuns());
+        }
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -70,211 +90,577 @@ class _MemoryViewState extends State<MemoryView> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _controller,
-    builder: (context, _) {
-      final theme = EntraTheme.of(context);
-      final scope = _controller.memoryScope;
-      final memories = _controller.memories;
-      final error = _controller.memoryError;
-      final loading = _controller.loadingMemories;
-      return ManagerPage.builder(
-        key: const PageStorageKey('memory-view'),
-        itemCount: memories.length + 1,
-        itemBuilder: (context, index) {
-          if (index > 0) {
-            final memory = memories[index - 1];
-            return _MemoryCard(
-              key: ValueKey(memory.id),
-              memory: memory,
-              onEdit: () => _openDialog(memory: memory),
-              onDelete: () => _openDialog(memory: memory, deleting: true),
-            );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ManagerHeader(
-                title: context.l10n(UiText.memory),
-                subtitle: context.l10n(UiText.memorySubtitle),
-                addLabel: context.l10n(UiText.newMemory),
-                onAdd: _openDialog,
-              ),
-              TextField(
-                controller: _search,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  labelText: context.l10n(UiText.searchMemories),
-                  prefixIcon: const Icon(Icons.search, size: 18),
-                  suffixIcon: ValueListenableBuilder(
-                    valueListenable: _search,
-                    builder: (context, value, _) => value.text.isEmpty
-                        ? const SizedBox.shrink()
-                        : IconButton(
-                            tooltip: context.l10n(UiText.clearMemorySearch),
-                            onPressed: () {
-                              _search.clear();
-                              _searchMemories(scope);
-                            },
-                            icon: const Icon(Icons.clear, size: 18),
-                          ),
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, constraints) {
+        final desktop = MediaQuery.sizeOf(context).width >= 840;
+        final split =
+            desktop && constraints.maxWidth >= V3Inspector.minimumSplitWidth;
+        final scope = _controller.memoryScope;
+        final memories = _controller.memories;
+        final selected = _inspectorClosed
+            ? null
+            : memories
+                      .where((memory) => memory.id == _selectedId)
+                      .firstOrNull ??
+                  memories.firstOrNull;
+        final side = split ? selected : null;
+        final listWidth =
+            constraints.maxWidth - (side == null ? 0 : V3Inspector.width);
+        final theme = EntraTheme.of(context);
+        final pending = pendingDreamProposals(_controller.dreamRuns);
+        final title = switch (scope) {
+          'user.public' => context.l10n(UiText.personalPublicMemory),
+          'project.shared' => context.l10n(UiText.projectShared),
+          'agent.private' => context.l10n(UiText.agentPrivate),
+          _ => context.l10n(UiText.memory),
+        };
+        return Row(
+          children: [
+            Expanded(
+              child: Stack(
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (desktop)
+                        V3PageHeader(
+                          title: title,
+                          detail: context.l10n(UiText.memoryCount, [
+                            memories.length,
+                          ]),
+                          actions: [
+                            SizedBox(
+                              width: listWidth < 480 ? 152 : 200,
+                              child: _searchField(context),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _openDialog,
+                              icon: const Icon(Icons.add, size: 15),
+                              label: Text(context.l10n(UiText.addMemory)),
+                            ),
+                          ],
+                        ),
+                      Expanded(
+                        child: ManagerPage.builder(
+                          key: const PageStorageKey('memory-view'),
+                          width: double.infinity,
+                          top: 12,
+                          itemCount: memories.length + 1,
+                          itemBuilder: (context, index) {
+                            if (index > 0) {
+                              final memory = memories[index - 1];
+                              return _MemoryRow(
+                                key: ValueKey(memory.id),
+                                memory: memory,
+                                controller: _controller,
+                                selected: memory.id == side?.id,
+                                desktop: desktop,
+                                onTap: () => _select(memory, split),
+                              );
+                            }
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              spacing: 9,
+                              children: [
+                                if (desktop)
+                                  _scopeControl(context, scope, desktop: true)
+                                else
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: _scopeControl(
+                                          context,
+                                          scope,
+                                          desktop: false,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: context.l10n(
+                                          UiText.searchMemories,
+                                        ),
+                                        onPressed: () => setState(
+                                          () => _showMobileSearch =
+                                              !_showMobileSearch,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.search,
+                                          size: 18,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                if (!desktop &&
+                                    (_showMobileSearch ||
+                                        _search.text.isNotEmpty))
+                                  _searchField(context),
+                                if (!desktop)
+                                  Material(
+                                    color: pending > 0
+                                        ? theme.purpleSoft
+                                        : theme.bgSurface,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      side: BorderSide(
+                                        color: pending > 0
+                                            ? theme.purple.withValues(
+                                                alpha: .35,
+                                              )
+                                            : theme.border,
+                                      ),
+                                    ),
+                                    child: ListTile(
+                                      key: const ValueKey('memory-open-dream'),
+                                      dense: true,
+                                      leading: Icon(
+                                        Icons.nightlight_outlined,
+                                        color: theme.purple,
+                                        size: 18,
+                                      ),
+                                      title: Text(
+                                        context.l10n(
+                                          pending > 0
+                                              ? UiText.memoryReview
+                                              : UiText.openDream,
+                                          [pending],
+                                        ),
+                                      ),
+                                      trailing: const Icon(
+                                        Icons.chevron_right,
+                                        size: 18,
+                                      ),
+                                      onTap: () => _controller.setTab(
+                                        WorkspaceTab.dream,
+                                      ),
+                                    ),
+                                  ),
+                                ManagerLoadState(
+                                  loading: _controller.loadingMemories,
+                                  error: _controller.memoryError == null
+                                      ? null
+                                      : context.l10n(UiText.loadMemoryError, [
+                                          context.l10n.error(
+                                            _controller.memoryError!,
+                                          ),
+                                        ]),
+                                  emptyMessage: memories.isEmpty
+                                      ? context.l10n(
+                                          scope == null &&
+                                                  _controller.memoryQuery ==
+                                                      null
+                                              ? UiText.noMemories
+                                              : UiText.noMatchingMemories,
+                                        )
+                                      : null,
+                                ),
+                                if (_controller.memoryError != null)
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: TextButton(
+                                      onPressed: () => _searchMemories(scope),
+                                      child: Text(context.l10n(UiText.retry)),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                      if (!desktop) const SizedBox(height: 62),
+                    ],
                   ),
-                  fillColor: theme.bgSurface,
-                  filled: true,
-                ),
-                onChanged: (_) {
-                  _searchTimer?.cancel();
-                  _searchTimer = Timer(
-                    const Duration(milliseconds: 300),
-                    () => _searchMemories(_controller.memoryScope),
-                  );
-                },
-                onSubmitted: (_) => _searchMemories(scope),
-              ),
-              const SizedBox(height: 8),
-              ManagerSegmentedControl<String?>(
-                segments: {
-                  null: context.l10n(UiText.all),
-                  for (final filter in _memoryScopes)
-                    filter: context.l10n.code(filter),
-                },
-                value: scope,
-                onChanged: _searchMemories,
-              ),
-              const SizedBox(height: 12),
-              if (loading)
-                LinearProgressIndicator(
-                  semanticsLabel: context.l10n(UiText.loadingMemories),
-                ),
-              if (error != null)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        context.l10n(UiText.loadMemoryError, [
-                          context.l10n.error(error),
-                        ]),
-                        style: TextStyle(color: theme.danger),
+                  if (!desktop)
+                    Positioned(
+                      right: 16,
+                      bottom: 16,
+                      child: FloatingActionButton(
+                        key: const ValueKey('memory-create'),
+                        shape: const CircleBorder(),
+                        backgroundColor: theme.textPrimary,
+                        foregroundColor: theme.bgCanvas,
+                        tooltip: context.l10n(UiText.newMemory),
+                        onPressed: _openDialog,
+                        child: const Icon(Icons.add),
                       ),
                     ),
-                    TextButton(
-                      onPressed: () => _searchMemories(scope),
-                      child: Text(context.l10n(UiText.retry)),
-                    ),
-                  ],
-                )
-              else if (!loading && memories.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    scope == null && _controller.memoryQuery == null
-                        ? context.l10n(UiText.noMemories)
-                        : context.l10n(UiText.noMatchingMemories),
-                    style: TextStyle(color: theme.textMuted),
-                  ),
+                ],
+              ),
+            ),
+            if (side != null)
+              _inspector(
+                side,
+                side: true,
+                onClose: () => setState(() => _inspectorClosed = true),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _scopeControl(
+    BuildContext context,
+    String? scope, {
+    required bool desktop,
+  }) => ManagerSegmentedControl<String?>(
+    segments: {
+      if (desktop) null: context.l10n(UiText.all),
+      for (final filter in _memoryScopes)
+        filter: desktop && !context.l10n.isChinese
+            ? context.l10n.code(filter)
+            : _scopeLabel(context, filter),
+    },
+    value: scope,
+    onChanged: (value) =>
+        _searchMemories(!desktop && scope == value ? null : value),
+  );
+
+  Widget _searchField(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final scope = _controller.memoryScope;
+    return TextField(
+      controller: _search,
+      textInputAction: TextInputAction.search,
+      style: theme.body,
+      decoration: InputDecoration(
+        labelText: context.l10n(UiText.searchMemories),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        prefixIcon: const Icon(Icons.search, size: 16),
+        prefixIconConstraints: const BoxConstraints(minWidth: 30),
+        suffixIconConstraints: const BoxConstraints(minWidth: 30),
+        suffixIcon: ValueListenableBuilder(
+          valueListenable: _search,
+          builder: (context, value, _) => value.text.isEmpty
+              ? const SizedBox.shrink()
+              : IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: context.l10n(UiText.clearMemorySearch),
+                  onPressed: () {
+                    _search.clear();
+                    _searchMemories(scope);
+                  },
+                  icon: const Icon(Icons.clear, size: 16),
                 ),
-            ],
+        ),
+        fillColor: theme.bgSurfaceRaised,
+        filled: true,
+      ),
+      onChanged: (_) {
+        _searchTimer?.cancel();
+        _searchTimer = Timer(
+          const Duration(milliseconds: 300),
+          () => _searchMemories(_controller.memoryScope),
+        );
+      },
+      onSubmitted: (_) => _searchMemories(scope),
+    );
+  }
+
+  void _select(MemoryItem memory, bool split) {
+    if (split) {
+      setState(() {
+        _selectedId = memory.id;
+        _inspectorClosed = false;
+      });
+      return;
+    }
+    showV3Inspector(
+      context,
+      (context) => ListenableBuilder(
+        listenable: _controller,
+        builder: (context, _) {
+          final current = _controller.memories
+              .where((item) => item.id == memory.id)
+              .firstOrNull;
+          if (current == null ||
+              _controller.workspaceGeneration != _workspaceGeneration) {
+            return Center(child: Text(context.l10n(UiText.noMatchingMemories)));
+          }
+          return _inspector(
+            current,
+            onClose: () => Navigator.of(context).pop(),
           );
         },
-      );
-    },
-  );
+      ),
+    );
+  }
+
+  Widget _inspector(
+    MemoryItem memory, {
+    bool side = false,
+    required VoidCallback onClose,
+  }) {
+    final theme = EntraTheme.of(context);
+    return V3Inspector(
+      key: const ValueKey('memory-inspector'),
+      title: context.l10n(UiText.memoryDetails),
+      onClose: onClose,
+      side: side,
+      children: [
+        if (!side) Text(memory.title, style: theme.heading),
+        Text(context.l10n(UiText.content), style: theme.meta),
+        const SizedBox(height: 5),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: theme.group(color: theme.bgSurfaceRaised),
+          child: SelectableText(memory.content),
+        ),
+        const SizedBox(height: 14),
+        Text(context.l10n(UiText.sharedScope), style: theme.meta),
+        const SizedBox(height: 5),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: V3Tag(
+            _scopeLabel(context, memory.scope),
+            icon: Icons.layers_outlined,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(context.l10n(UiText.memorySource), style: theme.meta),
+        const SizedBox(height: 5),
+        ManagerCard(
+          children: [
+            _MemorySourceLabel(
+              memory: memory,
+              controller: _controller,
+              size: 18,
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 5,
+              children: [
+                V3Tag(context.l10n.code(memory.type)),
+                if (memory.editedBy == 'user')
+                  V3Tag(
+                    context.l10n(UiText.protectedMemory),
+                    color: theme.warning,
+                  ),
+                Text('v${memory.version}', style: theme.monospace),
+              ],
+            ),
+            Text(
+              managerTimestamp(context, memory.createdAt),
+              style: theme.meta,
+            ),
+            if (memory.sources.isNotEmpty)
+              ExpansionTile(
+                key: PageStorageKey('memory-evidence-${memory.id}'),
+                tilePadding: EdgeInsets.zero,
+                dense: true,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                title: Text(
+                  context.l10n(UiText.evidenceCount, [memory.sources.length]),
+                ),
+                expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final source in memory.sources)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: theme.bgSurfaceRaised,
+                        border: Border(
+                          left: BorderSide(color: theme.purple, width: 2),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(source.transcriptId, style: theme.monospace),
+                          const SizedBox(height: 4),
+                          Text('“${source.quote}”'),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => _openDialog(memory: memory),
+              icon: const Icon(Icons.edit_outlined, size: 15),
+              label: Text(context.l10n(UiText.editMemory)),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _openDialog(memory: memory, deleting: true),
+              style: OutlinedButton.styleFrom(foregroundColor: theme.danger),
+              icon: const Icon(Icons.delete_outline, size: 15),
+              label: Text(context.l10n(UiText.deleteMemory)),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 }
 
-class _MemoryCard extends StatelessWidget {
-  const _MemoryCard({
-    super.key,
+String _scopeLabel(BuildContext context, String scope) => switch (scope) {
+  'user.public' => context.l10n(UiText.personalShared),
+  'project.shared' => context.l10n(UiText.projectShared),
+  'agent.private' => context.l10n(UiText.agentPrivate),
+  _ => context.l10n.code(scope),
+};
+
+class _MemorySourceLabel extends StatelessWidget {
+  const _MemorySourceLabel({
     required this.memory,
-    required this.onEdit,
-    required this.onDelete,
+    required this.controller,
+    this.size = 14,
   });
 
   final MemoryItem memory;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
+  final WorkspaceController controller;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final sourceIds = memory.sources
+        .map((source) => source.transcriptId)
+        .toSet();
+    final messageIds = memory.sources
+        .map((source) => source.messageId)
+        .nonNulls
+        .toSet();
+    final conversationId = messageIds.isEmpty
+        ? null
+        : controller.observedMessages
+              .where((message) => messageIds.contains(message.id))
+              .firstOrNull
+              ?.conversationId;
+    final agentId = controller.conversations
+        .where(
+          (conversation) =>
+              conversation.id == conversationId ||
+              sourceIds.contains(conversation.id),
+        )
+        .firstOrNull
+        ?.agentId;
+    return Row(
+      spacing: 6,
+      children: [
+        if (agentId != null)
+          AgentAvatar(agentId: agentId, size: size, showBadge: false)
+        else
+          Icon(
+            Icons.source_outlined,
+            size: size,
+            color: EntraTheme.of(context).textSecondary,
+          ),
+        Expanded(
+          child: Text(
+            agentId == null
+                ? context.l10n.code(memory.editedBy)
+                : managerAgentName(controller, agentId),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: EntraTheme.of(context).meta,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MemoryRow extends StatelessWidget {
+  const _MemoryRow({
+    super.key,
+    required this.memory,
+    required this.controller,
+    required this.selected,
+    required this.desktop,
+    required this.onTap,
+  });
+
+  final MemoryItem memory;
+  final WorkspaceController controller;
+  final bool selected;
+  final bool desktop;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final protected = memory.editedBy == 'user';
-    return ManagerCard(
-      icon: Icons.memory_outlined,
-      children: [
-        Row(
-          children: [
-            Expanded(child: Text(memory.title, style: theme.heading)),
-            IconButton(
-              tooltip: context.l10n(UiText.editMemory),
-              style: IconButton.styleFrom(
-                side: BorderSide(color: theme.actionBorder),
-              ),
-              onPressed: onEdit,
-              icon: const Icon(Icons.edit_outlined, size: 18),
+    final date = DateTime.tryParse(memory.createdAt)?.toLocal();
+    return Semantics(
+      selected: selected,
+      child: Material(
+        color: selected ? theme.bgSurface : Colors.transparent,
+        shape: selected
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(color: theme.hairline),
+              )
+            : Border(bottom: BorderSide(color: theme.hairline)),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: desktop ? 12 : 4,
+              vertical: 12,
             ),
-            const SizedBox(width: 5),
-            IconButton(
-              tooltip: context.l10n(UiText.deleteMemory),
-              style: IconButton.styleFrom(
-                side: BorderSide(color: theme.actionBorder),
-              ),
-              onPressed: onDelete,
-              icon: const Icon(Icons.delete_outline, size: 18),
-            ),
-          ],
-        ),
-        Wrap(
-          spacing: 6,
-          runSpacing: 5,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            ManagerBadge(context.l10n.code(memory.scope)),
-            ManagerBadge(context.l10n.code(memory.type)),
-            ManagerBadge(
-              protected
-                  ? context.l10n(UiText.protectedMemory)
-                  : context.l10n.code(memory.editedBy),
-              color: switch (memory.editedBy) {
-                'user' => theme.warning,
-                _ => null,
-              },
-            ),
-            Text('v${memory.version}', style: theme.monospace),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Text(
-          memory.content,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: theme.textSecondary, height: 1.45),
-        ),
-        if (memory.sources.isNotEmpty)
-          ExpansionTile(
-            key: PageStorageKey('memory-evidence-${memory.id}'),
-            tilePadding: EdgeInsets.zero,
-            dense: true,
-            shape: const Border(),
-            collapsedShape: const Border(),
-            title: Text(
-              context.l10n(UiText.evidenceCount, [memory.sources.length]),
-            ),
-            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final source in memory.sources)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: theme.group(color: theme.bgSurfaceRaised),
+            child: Row(
+              spacing: 10,
+              children: [
+                Icon(Icons.hub_outlined, size: 16, color: theme.purple),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
                     children: [
-                      Text(source.transcriptId, style: theme.monospace),
-                      const SizedBox(height: 4),
-                      Text('“${source.quote}”'),
+                      Text(
+                        memory.title.isEmpty ? memory.content : memory.title,
+                        style: theme.body,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (memory.title.isNotEmpty &&
+                          memory.content != memory.title &&
+                          memory.content.isNotEmpty)
+                        Text(
+                          memory.content,
+                          style: theme.meta,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      Row(
+                        spacing: 8,
+                        children: [
+                          Flexible(
+                            child: _MemorySourceLabel(
+                              memory: memory,
+                              controller: controller,
+                            ),
+                          ),
+                          if (!desktop && date != null)
+                            Text(
+                              MaterialLocalizations.of(context)
+                                  .formatCompactDate(date),
+                              style: theme.meta,
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
-            ],
+                if (desktop) ...[
+                  V3Tag(_scopeLabel(context, memory.scope)),
+                  if (date != null)
+                    Text(
+                      MaterialLocalizations.of(context).formatCompactDate(date),
+                      style: theme.meta,
+                    ),
+                ],
+              ],
+            ),
           ),
-      ],
+        ),
+      ),
     );
   }
 }

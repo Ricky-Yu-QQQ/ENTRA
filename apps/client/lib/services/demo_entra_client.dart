@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../contracts/entra_contracts.g.dart';
 import 'entra_api_client.dart';
 
-class DemoEntraClient implements EntraClient {
+class DemoEntraClient implements EntraClient, ConfigurableAgentClient {
   DemoEntraClient() {
     _messages['demo-chat'] = [
       MessageModel.fromJson({
@@ -262,12 +262,27 @@ class DemoEntraClient implements EntraClient {
   Future<AgentModel> createAgent({
     required String name,
     required String providerId,
+  }) => createConfiguredAgent(name: name, providerId: providerId);
+
+  @override
+  Future<AgentModel> createConfiguredAgent({
+    required String name,
+    required String providerId,
+    String? role,
+    String? description,
+    String? workspacePath,
+    String? projectId,
+    List<String>? memoryScopes,
   }) async {
     final agent = AgentModel.fromJson({
       'id': 'demo-agent-${++_id}',
       'name': name,
       'providerId': providerId,
-      'memoryScopes': _memoryScopes,
+      'memoryScopes': memoryScopes ?? _memoryScopes,
+      'role': ?role,
+      'description': ?description,
+      'workspacePath': ?workspacePath,
+      'projectId': ?projectId,
       'status': 'idle',
       'createdAt': _now,
     });

@@ -15,6 +15,7 @@ enum WorkspaceTab {
   chat(UiText.chat, Icons.chat_bubble_outline),
   tasks(UiText.tasks, Icons.checklist),
   outcomes(UiText.schedule, Icons.calendar_today_outlined),
+  usage(UiText.usage, Icons.bar_chart_rounded),
   memory(UiText.memory, Icons.memory_outlined),
   dream(UiText.dream, Icons.nightlight_outlined),
   skills(UiText.skills, Icons.auto_awesome_outlined),
@@ -80,6 +81,12 @@ class WorkspaceController extends ChangeNotifier {
   bool _animateAvatars = true;
   bool _animateTyping = true;
   bool _animateTools = true;
+  bool _animateTransitions = true;
+  bool _showingAgentProfile = false;
+  String? _profileAgentId;
+  List<MemoryItem> _profileMemories = const [];
+  bool _loadingProfileMemories = false;
+  int _profileRead = 0;
   final _readConversations = <String, String>{};
   String? _error;
   String? _activeAgentId;
@@ -170,6 +177,14 @@ class WorkspaceController extends ChangeNotifier {
   bool get animateAvatars => _animateAvatars;
   bool get animateTyping => _animateTyping;
   bool get animateTools => _animateTools;
+  bool get animateTransitions => _animateTransitions;
+  bool get showingAgentProfile => _showingAgentProfile;
+  AgentModel? get profileAgent =>
+      _agents.where((agent) => agent.id == _profileAgentId).firstOrNull;
+  List<MemoryItem> get profileMemories => List.unmodifiable(_profileMemories);
+  bool get loadingProfileMemories => _loadingProfileMemories;
+  Iterable<MessageModel> get observedMessages =>
+      _messages.values.expand((messages) => messages);
 
   bool isUnread(ConversationModel conversation) =>
       conversation.id != _activeConversationId &&
@@ -592,6 +607,7 @@ class WorkspaceController extends ChangeNotifier {
       _animateAvatars = values['animateAvatars'] != false;
       _animateTyping = values['animateTyping'] != false;
       _animateTools = values['animateTools'] != false;
+      _animateTransitions = values['animateTransitions'] != false;
       _notify();
     } catch (error) {
       debugPrint('Could not read ENTRA preferences: ${error.runtimeType}');
@@ -609,6 +625,7 @@ class WorkspaceController extends ChangeNotifier {
       'animateAvatars': animateAvatars,
       'animateTyping': animateTyping,
       'animateTools': animateTools,
+      'animateTransitions': animateTransitions,
     };
     _preferenceWrites = _preferenceWrites.then((_) async {
       try {
@@ -630,11 +647,13 @@ class WorkspaceController extends ChangeNotifier {
     bool? animateAvatars,
     bool? animateTyping,
     bool? animateTools,
+    bool? animateTransitions,
   }) {
     _reducedMotion = reducedMotion ?? _reducedMotion;
     _animateAvatars = animateAvatars ?? _animateAvatars;
     _animateTyping = animateTyping ?? _animateTyping;
     _animateTools = animateTools ?? _animateTools;
+    _animateTransitions = animateTransitions ?? _animateTransitions;
     _savePreferences();
     _notify();
   }
@@ -647,6 +666,7 @@ class WorkspaceController extends ChangeNotifier {
 
   void showMobileList() {
     if (_mobileShowingList) return;
+    _resetAgentProfile();
     _mobileShowingList = true;
     _notify();
   }
@@ -663,6 +683,7 @@ class WorkspaceController extends ChangeNotifier {
   void setTab(WorkspaceTab tab) {
     if (_activeTab == tab) return;
     _activeTab = tab;
+    _resetAgentProfile();
     if (tab == WorkspaceTab.chat) _mobileShowingList = true;
     _notify();
     if (_subscription == null) return;
@@ -1501,6 +1522,7 @@ class WorkspaceController extends ChangeNotifier {
     _conversations = const [];
     _activeAgentId = null;
     _activeConversationId = null;
+    _resetAgentProfile();
     _resetReplay();
     _sending.clear();
     _cancelling.clear();
@@ -1563,14 +1585,65 @@ class WorkspaceController extends ChangeNotifier {
     ]);
   }
 
-  void selectAgent(String id) {
+  void openAgentProfile([String? agentId]) {
+    final id = agentId ?? _activeAgentId;
+    if (id == null || !_agents.any((agent) => agent.id == id)) return;
+    if (_activeTab != WorkspaceTab.chat) setTab(WorkspaceTab.chat);
+    _profileAgentId = id;
+    _profileMemories = _contextMemories;
+    _loadingProfileMemories = _subscription != null;
+    _showingAgentProfile = true;
+    _mobileShowingList = false;
+    _notify();
+    if (_subscription != null) {
+      unawaited(_readProfileMemories(id));
+      unawaited(refreshSkills());
+    }
+  }
+
+  Future<void> _readProfileMemories(String id) async {
+    final generation = _workspaceGeneration;
+    final read = ++_profileRead;
+    bool isCurrent() =>
+        _isCurrentWorkspace(generation) &&
+        _profileAgentId == id &&
+        read == _profileRead;
+    try {
+      final items = await listMemories();
+      if (isCurrent()) _profileMemories = items;
+    } catch (error) {
+      debugPrint('Could not read agent profile memories: ${error.runtimeType}');
+    } finally {
+      if (isCurrent()) {
+        _loadingProfileMemories = false;
+        _notify();
+      }
+    }
+  }
+
+  void closeAgentProfile() {
+    if (!_showingAgentProfile) return;
+    _resetAgentProfile();
+    _notify();
+  }
+
+  void _resetAgentProfile() {
+    _showingAgentProfile = false;
+    _profileAgentId = null;
+    _profileMemories = const [];
+    _loadingProfileMemories = false;
+    _profileRead++;
+  }
+
+  void selectAgent(String id, {bool fresh = false}) {
+    _resetAgentProfile();
     _markActiveConversationRead();
     _activeAgentId = id;
     _activeConversationId = null;
     final conversation = _conversations
         .where((item) => item.agentId == id)
         .firstOrNull;
-    if (conversation == null) {
+    if (fresh || conversation == null) {
       if (_activeTab == WorkspaceTab.chat) {
         _notify();
       } else {
@@ -1587,6 +1660,7 @@ class WorkspaceController extends ChangeNotifier {
         .where((item) => item.id == id)
         .firstOrNull;
     if (conversation == null) return;
+    _resetAgentProfile();
     _markActiveConversationRead();
     _activeConversationId = id;
     _readConversations[id] = conversation.updatedAt;
@@ -1601,7 +1675,15 @@ class WorkspaceController extends ChangeNotifier {
     await _readMessages(id);
   }
 
-  Future<bool> createAgent(String name, String providerId) async {
+  Future<bool> createAgent(
+    String name,
+    String providerId, {
+    String? role,
+    String? description,
+    String? workspacePath,
+    String? projectId,
+    List<String>? memoryScopes,
+  }) async {
     if (_creating ||
         _connection != EntraConnection.connected ||
         name.trim().isEmpty) {
@@ -1612,10 +1694,18 @@ class WorkspaceController extends ChangeNotifier {
     _error = null;
     _notify();
     try {
-      final agent = await client.createAgent(
-        name: name.trim(),
-        providerId: providerId,
-      );
+      final api = client;
+      final agent = api is ConfigurableAgentClient
+          ? await (api as ConfigurableAgentClient).createConfiguredAgent(
+              name: name.trim(),
+              providerId: providerId,
+              role: role,
+              description: description,
+              workspacePath: workspacePath,
+              projectId: projectId,
+              memoryScopes: memoryScopes,
+            )
+          : await api.createAgent(name: name.trim(), providerId: providerId);
       if (!_isCurrentWorkspace(generation)) return false;
       _agents = [..._agents.where((item) => item.id != agent.id), agent];
       selectAgent(agent.id);
@@ -1638,6 +1728,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void newConversation() {
+    _resetAgentProfile();
     _markActiveConversationRead();
     _activeConversationId = null;
     if (_activeTab == WorkspaceTab.chat) {
@@ -2232,6 +2323,7 @@ class WorkspaceController extends ChangeNotifier {
         _error = description is String ? description : 'The run failed.';
       }
       unawaited(_readMessages(id, reportError: false));
+      if (event.type == 'run_finished') unawaited(_refreshActiveMemory());
     }
   }
 

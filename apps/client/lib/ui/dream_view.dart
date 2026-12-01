@@ -4,17 +4,38 @@ import '../contracts/entra_contracts.g.dart';
 import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/entra_brand.dart';
+import 'widgets/v3_workspace.dart';
 import 'widgets/workspace_manager.dart';
 
-class DreamView extends StatelessWidget {
+bool _pendingProposal(DreamProposal proposal) =>
+    proposal.verified &&
+    !proposal.applied &&
+    (proposal.rejectionReason?.isEmpty ?? true);
+
+int pendingDreamProposals(Iterable<DreamRun> runs) =>
+    runs.expand((run) => run.proposals).where(_pendingProposal).length;
+
+class DreamView extends StatefulWidget {
   const DreamView({super.key, required this.controller});
 
   final WorkspaceController controller;
 
-  Future<void> _trigger(BuildContext context) async {
+  @override
+  State<DreamView> createState() => _DreamViewState();
+}
+
+class _DreamViewState extends State<DreamView> {
+  WorkspaceController get controller => widget.controller;
+  String? _selectedAgentId;
+
+  Future<void> _trigger(BuildContext context, String agentId) async {
     try {
       await controller.triggerDream(
-        conversationId: controller.activeConversationId,
+        conversationId: controller.activeConversation?.agentId == agentId
+            ? controller.activeConversationId
+            : null,
+        agentId: agentId,
       );
     } catch (error) {
       if (!context.mounted) return;
@@ -39,7 +60,13 @@ class DreamView extends StatelessWidget {
       final error = controller.dreamError;
       final loading = controller.loadingDreamRuns;
       final triggering = controller.triggeringDream;
-      final agentId = controller.dreamTargetAgentId ?? controller.activeAgentId;
+      final agentId =
+          controller.dreamTargetAgentId ??
+          controller.agents
+              .where((agent) => agent.id == _selectedAgentId)
+              .firstOrNull
+              ?.id ??
+          controller.activeAgentId;
       final agentName =
           controller.agents
               .where((agent) => agent.id == agentId)
@@ -48,43 +75,155 @@ class DreamView extends StatelessWidget {
           agentId;
       return ManagerPage.builder(
         key: const PageStorageKey('dream-view'),
+        width: 780,
+        top: 28,
         itemCount: runs.length + 1,
         itemBuilder: (context, index) {
           if (index > 0) {
             final run = runs[index - 1];
             return _DreamRunCard(key: ValueKey(run.id), run: run);
           }
+          final trigger = FilledButton.icon(
+            onPressed: triggering || agentId == null
+                ? null
+                : () => _trigger(context, agentId),
+            icon: triggering
+                ? SizedBox.square(
+                    dimension: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      semanticsLabel: context.l10n(UiText.dreamInProgress),
+                    ),
+                  )
+                : const Icon(Icons.play_arrow_rounded, size: 16),
+            label: Text(
+              context.l10n(triggering ? UiText.runningDream : UiText.runDream),
+            ),
+          );
+          final refresh = IconButton(
+            tooltip: context.l10n(UiText.refreshDream),
+            onPressed: loading ? null : controller.refreshDreamRuns,
+            icon: const Icon(Icons.refresh, size: 17),
+          );
+          final target = PopupMenuButton<String>(
+            enabled: !triggering && controller.agents.isNotEmpty,
+            tooltip: context.l10n(UiText.selectDreamAgent),
+            initialValue: agentId,
+            onSelected: (id) => setState(() => _selectedAgentId = id),
+            itemBuilder: (context) => [
+              for (final agent in controller.agents)
+                PopupMenuItem(value: agent.id, child: Text(agent.name)),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 5,
+                children: [
+                  if (agentId != null)
+                    AgentAvatar(agentId: agentId, size: 18, showBadge: false),
+                  Flexible(
+                    child: Text(
+                      agentName == null
+                          ? context.l10n(UiText.selectDreamAgent)
+                          : context.l10n(UiText.dreamTarget, [agentName]),
+                      style: theme.meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const Icon(Icons.expand_more, size: 16),
+                ],
+              ),
+            ),
+          );
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              ManagerHeader(
-                title: context.l10n(UiText.dream),
-                subtitle: context.l10n(UiText.dreamSubtitle),
-                addLabel: context.l10n(
-                  triggering ? UiText.runningDream : UiText.runDream,
-                ),
-                icon: triggering
-                    ? SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          semanticsLabel: context.l10n(UiText.dreamInProgress),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 540;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 8,
+                    children: [
+                      Row(
+                        spacing: 12,
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: theme.purpleSoft,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              Icons.nightlight_outlined,
+                              color: theme.purple,
+                              size: 20,
+                            ),
+                          ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  context.l10n(UiText.dream),
+                                  style: theme.pageTitle,
+                                ),
+                                Text(
+                                  context.l10n(UiText.dreamReviewSubtitle),
+                                  style: theme.meta,
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (wide) ...[trigger, refresh],
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          target,
+                          if (!wide) ...[trigger, refresh],
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 14),
+              if (runs.firstOrNull case final latest?)
+                ManagerCard(
+                  children: [
+                    Text(
+                      [
+                        managerTimestamp(
+                          context,
+                          latest.finishedAt ?? latest.startedAt,
                         ),
-                      )
-                    : const Icon(Icons.play_arrow_rounded, size: 16),
-                onAdd: triggering || agentId == null
-                    ? null
-                    : () => _trigger(context),
-                onRefresh: loading ? null : controller.refreshDreamRuns,
-                refreshLabel: context.l10n(UiText.refreshDream),
-              ),
-              Text(
-                agentName == null
-                    ? context.l10n(UiText.selectDreamAgent)
-                    : context.l10n(UiText.dreamTarget, [agentName]),
-                style: TextStyle(color: theme.textMuted),
-              ),
-              const SizedBox(height: 12),
+                        context.l10n(UiText.transcripts, [
+                          latest.transcriptCount,
+                        ]),
+                        context.l10n(UiText.appliedCount, [
+                          latest.appliedCount,
+                        ]),
+                        context.l10n(UiText.rejectedCount, [
+                          latest.rejectedCount,
+                        ]),
+                      ].join(' · '),
+                      style: theme.body,
+                    ),
+                    if (pendingDreamProposals(runs) case final pending
+                        when pending > 0)
+                      Text(
+                        context.l10n(UiText.memoryReview, [pending]),
+                        style: theme.body.copyWith(color: theme.accentText),
+                      ),
+                  ],
+                ),
               if (loading)
                 LinearProgressIndicator(
                   semanticsLabel: context.l10n(UiText.loadingDream),
@@ -171,7 +310,7 @@ class _DreamRunCard extends StatelessWidget {
           const SizedBox(height: 12),
           Text(context.l10n(UiText.proposedChanges), style: theme.heading),
           for (final proposal in run.proposals)
-            _ProposalDiff(proposal: proposal),
+            _ProposalDiff(key: ValueKey(proposal.id), proposal: proposal),
         ],
       ],
     );
@@ -179,7 +318,7 @@ class _DreamRunCard extends StatelessWidget {
 }
 
 class _ProposalDiff extends StatelessWidget {
-  const _ProposalDiff({required this.proposal});
+  const _ProposalDiff({super.key, required this.proposal});
 
   final DreamProposal proposal;
 
@@ -191,7 +330,7 @@ class _ProposalDiff extends StatelessWidget {
         !proposal.verified || (reason != null && reason.isNotEmpty);
     final actionColor = switch (proposal.action) {
       'create' => theme.success,
-      'delete' => theme.danger,
+      'delete' => theme.textSecondary,
       _ => theme.accent,
     };
     return Container(
@@ -208,7 +347,22 @@ class _ProposalDiff extends StatelessWidget {
             runSpacing: 5,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              _DreamBadge(proposal.action, color: actionColor),
+              _DreamBadge(
+                proposal.action,
+                color: actionColor,
+                label: switch (proposal.action) {
+                  'update' => context.l10n(UiText.dreamModify),
+                  'delete' => context.l10n(UiText.dreamForget),
+                  _ => null,
+                },
+              ),
+              V3Tag(context.l10n.code(proposal.scope)),
+              if (_pendingProposal(proposal))
+                V3Tag(
+                  context.l10n(UiText.dreamProposalPending),
+                  color: theme.accentText,
+                  fill: theme.blueSoft,
+                ),
               _DreamBadge(
                 rejected ? 'rejected' : 'verified',
                 color: rejected ? theme.danger : theme.success,
@@ -222,10 +376,7 @@ class _ProposalDiff extends StatelessWidget {
             proposal.title,
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
-          Text(
-            '${context.l10n.code(proposal.scope)} · ${context.l10n.code(proposal.type)}',
-            style: theme.meta,
-          ),
+          Text(context.l10n.code(proposal.type), style: theme.meta),
           if (proposal.targetMemoryId case final String id)
             Text(context.l10n(UiText.targetMemory, [id]), style: theme.meta),
           if (proposal.content.isNotEmpty)
@@ -238,6 +389,44 @@ class _ProposalDiff extends StatelessWidget {
                 border: Border(left: BorderSide(color: actionColor, width: 2)),
               ),
               child: SelectableText(proposal.content),
+            ),
+          if (proposal.evidenceQuote.isNotEmpty ||
+              proposal.evidenceTranscriptId.isNotEmpty)
+            ExpansionTile(
+              key: PageStorageKey('dream-evidence-${proposal.id}'),
+              tilePadding: EdgeInsets.zero,
+              dense: true,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              title: Text(
+                context.l10n(UiText.dreamEvidence),
+                style: theme.meta,
+              ),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: theme.bgSurfaceRaised,
+                    border: Border(
+                      left: BorderSide(color: actionColor, width: 2),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
+                    children: [
+                      if (proposal.evidenceQuote.isNotEmpty)
+                        Text('“${proposal.evidenceQuote}”'),
+                      if (proposal.evidenceTranscriptId.isNotEmpty)
+                        Text(
+                          proposal.evidenceTranscriptId,
+                          style: theme.monospace,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           if (reason != null && reason.isNotEmpty)
             Padding(
@@ -277,12 +466,16 @@ String _explainRejection(BuildContext context, String reason) =>
     };
 
 class _DreamBadge extends StatelessWidget {
-  const _DreamBadge(this.label, {required this.color});
+  const _DreamBadge(this.code, {required this.color, this.label});
 
-  final String label;
+  final String code;
   final Color color;
+  final String? label;
 
   @override
-  Widget build(BuildContext context) =>
-      ManagerBadge(context.l10n.code(label), color: color);
+  Widget build(BuildContext context) => V3Tag(
+    label ?? context.l10n.code(code),
+    color: color,
+    fill: color.withValues(alpha: .12),
+  );
 }

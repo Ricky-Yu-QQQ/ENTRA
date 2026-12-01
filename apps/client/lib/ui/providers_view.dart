@@ -4,12 +4,19 @@ import '../contracts/entra_contracts.g.dart';
 import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/entra_brand.dart';
+import 'widgets/v3_workspace.dart';
 import 'widgets/workspace_manager.dart';
 
 class ProvidersView extends StatelessWidget {
-  const ProvidersView({super.key, required this.controller});
+  const ProvidersView({
+    super.key,
+    required this.controller,
+    this.embedded = false,
+  });
 
   final WorkspaceController controller;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -17,36 +24,60 @@ class ProvidersView extends StatelessWidget {
     builder: (context, _) {
       final theme = EntraTheme.of(context);
       final providers = controller.providers;
+      final mobile = MediaQuery.sizeOf(context).width < 840;
       return ManagerPage(
         key: const PageStorageKey('providers-view'),
+        width: 760,
+        top: 28,
         children: [
           ManagerHeader(
-            title: context.l10n(UiText.providers),
-            subtitle: context.l10n(UiText.providersSubtitle),
-            addLabel: context.l10n(UiText.refresh),
-            icon: const Icon(Icons.refresh, size: 16),
-            onAdd: controller.loadingEdgeRelay
-                ? null
-                : controller.refreshEdgeRelayStatus,
+            title: context.l10n(UiText.runners),
+            subtitle: context.l10n(UiText.runnersDescription),
+            secondary: mobile && embedded,
           ),
-          ManagerCard(
-            icon: Icons.shield_outlined,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                context.l10n(UiText.sandboxPosture),
-                style: Theme.of(context).textTheme.titleSmall,
+              if (providers.isEmpty)
+                ManagerLoadState(
+                  loading: controller.refreshing,
+                  error: null,
+                  emptyMessage: context.l10n(UiText.noProviders),
+                ),
+              for (final provider in providers)
+                _ProviderCard(
+                  key: ValueKey(provider.id),
+                  provider: provider,
+                  controller: controller,
+                ),
+              OutlinedButton.icon(
+                onPressed: controller.refreshing ? null : controller.refresh,
+                style: OutlinedButton.styleFrom(
+                  alignment: Alignment.centerLeft,
+                  minimumSize: const Size(0, 54),
+                  side: BorderSide(color: theme.border),
+                  foregroundColor: theme.textSecondary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                icon: const Icon(Icons.refresh, size: 15),
+                label: Text(context.l10n(UiText.checkRunners)),
               ),
-              Text(
-                context.l10n(UiText.sandboxDetail),
-                style: TextStyle(color: theme.textSecondary),
+              const SizedBox(height: 12),
+              _EdgeRelayCard(controller: controller),
+              ManagerCard(
+                icon: Icons.shield_outlined,
+                children: [
+                  Text(
+                    context.l10n(UiText.sandboxPosture),
+                    style: theme.heading,
+                  ),
+                  Text(context.l10n(UiText.sandboxDetail), style: theme.meta),
+                ],
               ),
             ],
           ),
-          _EdgeRelayCard(controller: controller),
-          if (providers.isEmpty)
-            ManagerCard(children: [Text(context.l10n(UiText.noProviders))]),
-          for (final provider in providers)
-            _ProviderCard(key: ValueKey(provider.id), provider: provider),
         ],
       );
     },
@@ -54,9 +85,14 @@ class ProvidersView extends StatelessWidget {
 }
 
 class _ProviderCard extends StatelessWidget {
-  const _ProviderCard({super.key, required this.provider});
+  const _ProviderCard({
+    super.key,
+    required this.provider,
+    required this.controller,
+  });
 
   final ProviderProfile provider;
+  final WorkspaceController controller;
 
   @override
   Widget build(BuildContext context) {
@@ -88,41 +124,117 @@ class _ProviderCard extends StatelessWidget {
       _ => null,
     };
     final features = [
-      // Provider drivers deliver output as an event stream for every kind.
+      // All provider drivers implement streaming and cancellation.
       'streaming',
+      'cancel',
       if (capabilities.supportsResume) 'supportsResume',
       if (capabilities.supportsSteer) 'supportsSteer',
       if (capabilities.supportsMcp) 'supportsMcp',
       if (capabilities.supportsMediaInput) 'supportsMediaInput',
       if (capabilities.reportsCacheMetrics) 'reportsCacheMetrics',
     ];
+    final agents = controller.agents
+        .where((agent) => agent.providerId == provider.id)
+        .toList();
+    final desktop = MediaQuery.sizeOf(context).width >= 840;
+    final avatars = agents.isEmpty
+        ? null
+        : SizedBox(
+            width:
+                24 +
+                (agents.take(4).length - 1) * 18 +
+                (agents.length > 4 ? 28 : 0),
+            height: 24,
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                for (final (index, agent) in agents.take(4).indexed)
+                  Positioned(
+                    left: index * 18,
+                    child: Tooltip(
+                      message: [agent.name, ?agent.modelName].join(' · '),
+                      child: AgentAvatar(
+                        agentId: agent.id,
+                        provider: provider.kind,
+                        size: 24,
+                        showBadge: false,
+                      ),
+                    ),
+                  ),
+                if (agents.length > 4)
+                  Positioned(
+                    right: 0,
+                    child: Text('+${agents.length - 4}', style: theme.meta),
+                  ),
+              ],
+            ),
+          );
     return ManagerCard(
-      icon: Icons.extension_outlined,
       children: [
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 5,
+        Row(
+          spacing: 10,
           children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            ManagerBadge(context.l10n.code(status), color: color),
+            ProviderGlyph(provider.kind, size: 36),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(title, style: theme.heading),
+                      Text(
+                        [
+                          ?provider.version,
+                          if (title != kind) kind,
+                          provider.id,
+                        ].where((value) => value.isNotEmpty).join(' · '),
+                        style: theme.monospace,
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      EntraStatusBadge(
+                        status == 'ready'
+                            ? AgentPresence.online
+                            : AgentPresence.offline,
+                        label: context.l10n(
+                          status == 'ready' ? UiText.connected : UiText.offline,
+                        ),
+                      ),
+                      ManagerBadge(context.l10n.code(status), color: color),
+                      if (sandbox != null) ManagerBadge(sandbox),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (desktop) ?avatars,
+            IconButton(
+              tooltip: context.l10n(UiText.checkRunners),
+              icon: const Icon(Icons.refresh, size: 16),
+              onPressed: controller.refreshing ? null : controller.refresh,
+            ),
           ],
         ),
-        Text(
-          [
-            provider.id,
-            if (title != kind) kind,
-            if (provider.version case final String version) version,
-            ?sandbox,
-          ].where((value) => value.isNotEmpty).join(' · '),
-          style: theme.monospace,
-        ),
+        const Divider(height: 12),
         Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: 9,
+          runSpacing: 7,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            Text(context.l10n(UiText.defaultModel), style: theme.meta),
+            Text(context.l10n(UiText.runnerManagedModel), style: theme.body),
+            if (!desktop) ?avatars,
             for (final feature in features)
-              ManagerBadge(context.l10n.code(feature)),
+              V3Tag(context.l10n.code(feature), icon: Icons.check),
           ],
         ),
       ],
@@ -142,14 +254,34 @@ class _EdgeRelayCard extends StatelessWidget {
     return ManagerCard(
       icon: Icons.hub_outlined,
       children: [
-        Text(context.l10n(UiText.edgeRelay), style: theme.heading),
-        ManagerBadge(
-          status.enabled
-              ? context.l10n.code(status.status)
-              : context.l10n(UiText.disabledRelay),
-          color: status.enabled && status.status == 'connected'
-              ? theme.success
-              : theme.textMuted,
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(context.l10n(UiText.edgeRelay), style: theme.heading),
+            V3Tag(
+              status.enabled
+                  ? context.l10n.code(status.status)
+                  : context.l10n(UiText.disabledRelay),
+              color: status.enabled && status.status == 'connected'
+                  ? theme.success
+                  : theme.textMuted,
+              fill: status.enabled && status.status == 'connected'
+                  ? theme.greenSoft
+                  : null,
+            ),
+          ],
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            onPressed: controller.loadingEdgeRelay
+                ? null
+                : controller.refreshEdgeRelayStatus,
+            icon: const Icon(Icons.refresh, size: 15),
+            label: Text(context.l10n(UiText.refresh)),
+          ),
         ),
         if (status.relayUrl case final String url)
           Text(url, style: theme.monospace),

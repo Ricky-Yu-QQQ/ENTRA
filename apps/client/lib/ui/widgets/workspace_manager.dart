@@ -6,29 +6,42 @@ import '../../state/workspace_controller.dart';
 import '../../theme/entra_theme.dart';
 
 class ManagerPage extends StatelessWidget {
-  const ManagerPage({super.key, required this.children})
-    : itemBuilder = null,
-      itemCount = null;
+  const ManagerPage({
+    super.key,
+    required this.children,
+    this.width = 820,
+    this.top = 30,
+  }) : itemBuilder = null,
+       itemCount = null;
 
   const ManagerPage.builder({
     super.key,
     required this.itemBuilder,
     required this.itemCount,
+    this.width = 820,
+    this.top = 30,
   }) : children = null;
 
   final List<Widget>? children;
   final IndexedWidgetBuilder? itemBuilder;
   final int? itemCount;
+  final double width;
+  final double top;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final desktop = MediaQuery.sizeOf(context).width >= 840;
-      final inset = ((constraints.maxWidth - 820) / 2).clamp(
+      final inset = ((constraints.maxWidth - width) / 2).clamp(
         desktop ? 24.0 : 12.0,
         double.infinity,
       );
-      final padding = EdgeInsets.fromLTRB(inset, desktop ? 30 : 19, inset, 28);
+      final padding = EdgeInsets.fromLTRB(
+        inset,
+        desktop ? top : top.clamp(0, 19).toDouble(),
+        inset,
+        28,
+      );
       final scroll = switch (children) {
         final children? => ListView(padding: padding, children: children),
         null => ListView.builder(
@@ -128,41 +141,44 @@ class ManagerSegmentedControl<T> extends StatelessWidget {
     required this.segments,
     required this.value,
     required this.onChanged,
+    this.pill = false,
   });
 
   final Map<T, String> segments;
   final T value;
   final ValueChanged<T> onChanged;
+  final bool pill;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: pill ? 6 : 2,
+      children: [
+        for (final MapEntry(:key, :value) in segments.entries)
+          ManagerSegment(
+            label: value,
+            selected: key == this.value,
+            pill: pill,
+            onPressed: () => onChanged(key),
+          ),
+      ],
+    );
     return Align(
       alignment: Alignment.centerLeft,
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.bgSurface,
-            border: Border.all(color: theme.borderStrong),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(3),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 2,
-              children: [
-                for (final MapEntry(:key, :value) in segments.entries)
-                  ManagerSegment(
-                    label: value,
-                    selected: key == this.value,
-                    onPressed: () => onChanged(key),
-                  ),
-              ],
-            ),
-          ),
-        ),
+        child: pill
+            ? row
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  color: theme.bgSurface,
+                  border: Border.all(color: theme.border),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(padding: const EdgeInsets.all(3), child: row),
+              ),
       ),
     );
   }
@@ -174,17 +190,19 @@ class ManagerSegment extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onPressed,
+    this.pill = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onPressed;
+  final bool pill;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(pill ? 30 : 6),
     );
     return Semantics(
       selected: selected,
@@ -195,11 +213,13 @@ class ManagerSegment extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10),
           shape: shape,
           backgroundColor: selected
-              ? theme.bgControlActive
+              ? (pill ? theme.primaryFill : theme.bgSurfaceRaised)
               : Colors.transparent,
-          foregroundColor: selected ? theme.accentText : theme.textSecondary,
+          foregroundColor: selected
+              ? (pill ? theme.primaryInk : theme.textPrimary)
+              : theme.textSecondary,
           side: BorderSide(
-            color: selected ? theme.accentBlueBorder : Colors.transparent,
+            color: pill && !selected ? theme.border : Colors.transparent,
           ),
           textStyle: theme.meta.copyWith(
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
@@ -231,16 +251,13 @@ class ManagerCard extends StatelessWidget {
       spacing: 7,
       children: children,
     );
-    final border = theme.isDark
-        ? (detail ? const Color(0xFF323235) : const Color(0xFF313135))
-        : theme.borderStrong;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
         color: detail ? theme.bgDetail : theme.bgSurface,
         shape: RoundedRectangleBorder(
           borderRadius: theme.groupedRadius,
-          side: BorderSide(color: border),
+          side: BorderSide(color: theme.border),
         ),
         child: Padding(
           padding: const EdgeInsets.all(13),
@@ -373,26 +390,40 @@ Future<T?> showManagerForm<T>(
   required List<Widget> Function(bool enabled) fields,
   required Future<T> Function() submit,
   String? Function(T result)? failureMessage,
+  bool asSheet = false,
 }) {
   final generation = controller.workspaceGeneration;
-  return showDialog<T>(
-    context: context,
-    barrierDismissible: false,
-    builder: (context) => _ManagerForm<T>(
-      title: title,
-      submitLabel: submitLabel,
-      fields: fields,
-      failureMessage: failureMessage,
-      submit: () {
-        if (generation != controller.workspaceGeneration) {
-          throw const EntraApiException(
-            'The workspace changed. Reopen the form.',
-          );
-        }
-        return submit();
-      },
-    ),
+  Widget buildForm(BuildContext context) => _ManagerForm<T>(
+    title: title,
+    submitLabel: submitLabel,
+    fields: fields,
+    failureMessage: failureMessage,
+    asSheet: asSheet,
+    submit: () {
+      if (generation != controller.workspaceGeneration) {
+        throw const EntraApiException(
+          'The workspace changed. Reopen the form.',
+        );
+      }
+      return submit();
+    },
   );
+  return asSheet
+      ? showModalBottomSheet<T>(
+          context: context,
+          builder: buildForm,
+          isScrollControlled: true,
+          isDismissible: false,
+          enableDrag: false,
+          useSafeArea: true,
+          constraints: const BoxConstraints(maxWidth: 560),
+          backgroundColor: EntraTheme.of(context).bgSurface,
+        )
+      : showDialog<T>(
+          context: context,
+          barrierDismissible: false,
+          builder: buildForm,
+        );
 }
 
 class _ManagerForm<T> extends StatefulWidget {
@@ -402,6 +433,7 @@ class _ManagerForm<T> extends StatefulWidget {
     required this.fields,
     required this.submit,
     this.failureMessage,
+    required this.asSheet,
   });
 
   final String title;
@@ -409,6 +441,7 @@ class _ManagerForm<T> extends StatefulWidget {
   final List<Widget> Function(bool enabled) fields;
   final Future<T> Function() submit;
   final String? Function(T result)? failureMessage;
+  final bool asSheet;
 
   @override
   State<_ManagerForm<T>> createState() => _ManagerFormState<T>();
@@ -447,46 +480,75 @@ class _ManagerFormState<T> extends State<_ManagerForm<T>> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_saving,
-    child: AlertDialog(
-      scrollable: true,
-      title: Text(widget.title),
-      content: SizedBox(
-        width: 460,
-        child: Form(
-          key: _form,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            spacing: 12,
-            children: [
-              ...widget.fields(!_saving),
-              if (_saving) const LinearProgressIndicator(),
-              if (_error case final error?)
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    context.l10n.error(error),
-                    style: TextStyle(color: EntraTheme.of(context).danger),
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final form = Form(
+      key: _form,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: 12,
+        children: [
+          ...widget.fields(!_saving),
+          if (_saving) const LinearProgressIndicator(),
+          if (_error case final error?)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                context.l10n.error(error),
+                style: TextStyle(color: theme.danger),
+              ),
+            ),
+        ],
+      ),
+    );
+    final actions = [
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.of(context).pop(),
+        child: Text(context.l10n(UiText.cancel)),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _save,
+        child: Text(widget.submitLabel),
+      ),
+    ];
+    return PopScope(
+      canPop: !_saving,
+      child: widget.asSheet
+          ? Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 14,
+                    children: [
+                      Text(widget.title, style: theme.heading),
+                      form,
+                      const Divider(height: 1),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        children: actions,
+                      ),
+                    ],
                   ),
                 ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: Text(context.l10n(UiText.cancel)),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _save,
-          child: Text(widget.submitLabel),
-        ),
-      ],
-    ),
-  );
+              ),
+            )
+          : AlertDialog(
+              scrollable: true,
+              title: Text(widget.title),
+              content: SizedBox(width: 460, child: form),
+              actions: actions,
+            ),
+    );
+  }
 }
 
 class ManagerField extends StatelessWidget {

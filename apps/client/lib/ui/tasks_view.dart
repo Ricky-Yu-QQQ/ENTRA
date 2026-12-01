@@ -4,17 +4,27 @@ import '../contracts/entra_contracts.g.dart';
 import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'skills_view.dart';
+import 'widgets/entra_brand.dart';
+import 'widgets/v3_workspace.dart';
 import 'widgets/workspace_manager.dart';
 
 const _taskFilters = [
   'CREATED',
   'QUEUED',
-  'RUNNING',
+  'RETRYING',
   'WAITING_APPROVAL',
-  'COMPLETED',
+  'WAITING_EXTERNAL',
   'FAILED',
   'CANCELLED',
 ];
+
+bool _matchesTaskStatus(String? filter, String status) => switch (filter) {
+  null => true,
+  'RUNNING' => const {'RUNNING', 'RETRYING'}.contains(status),
+  'PAUSED' => status.startsWith('WAITING_'),
+  _ => status == filter,
+};
 
 class TasksView extends StatefulWidget {
   const TasksView({super.key, required this.controller});
@@ -121,7 +131,7 @@ class _TasksViewState extends State<TasksView> {
         maxAttempts: maxAttempts,
       ),
     );
-    if (mounted && task != null && _status != null && task.status != _status) {
+    if (mounted && task != null && !_matchesTaskStatus(_status, task.status)) {
       setState(() => _status = null);
     }
   }
@@ -133,46 +143,86 @@ class _TasksViewState extends State<TasksView> {
       listenable: controller,
       builder: (context, _) {
         final tasks = controller.tasks
-            .where((task) => _status == null || task.status == _status)
+            .where((task) => _matchesTaskStatus(_status, task.status))
             .toList();
-        return ManagerPage(
-          key: const PageStorageKey('tasks-view'),
-          children: [
-            ManagerHeader(
-              title: context.l10n(UiText.tasks),
-              subtitle: context.l10n(UiText.tasksSubtitle),
-              addLabel: context.l10n(UiText.newTask),
-              onAdd: controller.agents.isEmpty ? null : _newTask,
-              onRefresh: controller.loadingTasks
-                  ? null
-                  : controller.refreshTasks,
-            ),
-            ManagerSegmentedControl<String?>(
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final desktop = MediaQuery.sizeOf(context).width >= 840;
+            final headerFilters = desktop && constraints.maxWidth >= 790;
+            final primary = ManagerSegmentedControl<String?>(
               segments: {
                 null: context.l10n(UiText.all),
-                for (final status in _taskFilters)
-                  status: context.l10n.code(status),
+                'RUNNING': context.l10n.code('RUNNING'),
+                'COMPLETED': context.l10n.code('COMPLETED'),
+                'PAUSED': context.l10n(UiText.pausedTasks),
               },
               value: _status,
               onChanged: (status) => setState(() => _status = status),
-            ),
-            const SizedBox(height: 12),
-            ManagerLoadState(
-              loading: controller.loadingTasks,
-              error: controller.taskError,
-              emptyMessage: tasks.isEmpty
-                  ? (_status == null
-                        ? context.l10n(UiText.noTasks)
-                        : context.l10n(UiText.noMatchingTasks))
-                  : null,
-            ),
-            for (final task in tasks)
-              _TaskCard(
-                key: ValueKey(task.id),
-                task: task,
-                controller: controller,
-              ),
-          ],
+            );
+            final add = FilledButton.icon(
+              onPressed: controller.agents.isEmpty ? null : _newTask,
+              icon: const Icon(Icons.add, size: 15),
+              label: Text(context.l10n(UiText.newTask)),
+            );
+            final refresh = IconButton(
+              tooltip: context.l10n(UiText.refresh),
+              onPressed: controller.loadingTasks
+                  ? null
+                  : controller.refreshTasks,
+              icon: const Icon(Icons.refresh, size: 17),
+            );
+            return Column(
+              children: [
+                if (desktop)
+                  V3PageHeader(
+                    key: const ValueKey('tasks-header'),
+                    title: context.l10n(UiText.inProgressTasks),
+                    actions: [if (headerFilters) primary, refresh, add],
+                  ),
+                Expanded(
+                  child: ManagerPage(
+                    key: const PageStorageKey('tasks-view'),
+                    width: 780,
+                    top: 14,
+                    children: [
+                      if (!desktop)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Wrap(spacing: 6, children: [refresh, add]),
+                        ),
+                      if (!headerFilters) primary,
+                      ManagerSegmentedControl<String?>(
+                        segments: {
+                          for (final status in _taskFilters)
+                            status: context.l10n.code(status),
+                        },
+                        value: _status,
+                        onChanged: (status) => setState(() => _status = status),
+                      ),
+                      const SizedBox(height: 12),
+                      ManagerLoadState(
+                        loading: controller.loadingTasks,
+                        error: controller.taskError,
+                        emptyMessage: tasks.isEmpty
+                            ? context.l10n(
+                                _status == null
+                                    ? UiText.noTasks
+                                    : UiText.noMatchingTasks,
+                              )
+                            : null,
+                      ),
+                      for (final task in tasks)
+                        _TaskCard(
+                          key: ValueKey(task.id),
+                          task: task,
+                          controller: controller,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         );
       },
     );
@@ -218,9 +268,14 @@ class _TaskCardState extends State<_TaskCard> {
         .where((outcome) => outcome.id == task.outcomeId)
         .firstOrNull;
     return ManagerCard(
-      icon: Icons.checklist,
       children: [
-        Text(task.title, style: Theme.of(context).textTheme.titleMedium),
+        Row(
+          spacing: 10,
+          children: [
+            AgentAvatar(agentId: task.agentId, size: 28, showBadge: false),
+            Expanded(child: Text(task.title, style: theme.heading)),
+          ],
+        ),
         Wrap(
           spacing: 8,
           runSpacing: 6,
@@ -281,6 +336,19 @@ class _TaskCardState extends State<_TaskCard> {
                       ),
                 child: Text(context.l10n(UiText.start)),
               ),
+            if (task.status == 'COMPLETED' &&
+                task.description.trim().isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () => showSkillDraft(
+                  context,
+                  controller,
+                  title: task.title,
+                  content: task.description,
+                  sourceTask: task,
+                ),
+                icon: const Icon(Icons.auto_awesome_outlined, size: 15),
+                label: Text(context.l10n(UiText.saveAsSkill)),
+              ),
             if (canRetry)
               OutlinedButton(
                 onPressed: busy
@@ -327,17 +395,13 @@ class TaskStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
-    return ManagerBadge(
-      context.l10n.code(status),
-      color: switch (status) {
-        'RUNNING' || 'RETRYING' => theme.accent,
-        'COMPLETED' => theme.success,
-        'FAILED' => theme.danger,
-        _ when status.startsWith('WAITING_') => theme.warning,
-        _ => null,
-      },
-    );
+    return EntraStatusPill(switch (status) {
+      'RUNNING' || 'RETRYING' => AgentPresence.working,
+      'COMPLETED' => AgentPresence.done,
+      'FAILED' => AgentPresence.error,
+      _ when status.startsWith('WAITING_') => AgentPresence.waiting,
+      _ => AgentPresence.idle,
+    }, label: context.l10n.code(status));
   }
 }
 

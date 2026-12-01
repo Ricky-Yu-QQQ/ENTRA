@@ -113,7 +113,7 @@ void main() {
       await fixture.mount(tester);
       fixture.sockets.single.$2.send(91);
       await tester.pumpAndSettle();
-      expect(find.text('Connected · Seq 91'), findsOneWidget);
+      expect(find.byTooltip('Connected · Seq 91'), findsOneWidget);
 
       final payloadJson = jsonEncode(fixture.payload.toJson());
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -175,7 +175,7 @@ void main() {
         everyElement('Bearer paired-token'),
       );
       expect(find.text('Paired'), findsOneWidget);
-      expect(find.text('Connected · Seq 0'), findsOneWidget);
+      expect(find.byTooltip('Connected · Seq 0'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(methods.last.method, 'close');

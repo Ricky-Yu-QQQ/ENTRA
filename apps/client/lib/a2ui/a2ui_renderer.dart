@@ -134,6 +134,24 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
       components.putIfAbsent(component.id, () => component);
     }
     final title = budget.text(surface.title);
+    final rootKind = surface.version == '0.9.1'
+        ? components[surface.rootId]?.type
+        : null;
+    final kind = switch (rootKind) {
+      'Text' ||
+      'Markdown' ||
+      'Card' ||
+      'Button' ||
+      'Input' ||
+      'Select' ||
+      'Form' ||
+      'Table' ||
+      'Chart' ||
+      'Approval' ||
+      'Progress' ||
+      'FileList' => rootKind!,
+      _ => 'Surface',
+    };
     final surfaceBody = surface.version == '0.9.1'
         ? _render(context, surface.rootId, components, {}, 0, budget)
         : _StatusLabel(
@@ -145,10 +163,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     final content = Semantics(
       container: true,
       child: _Group(
-        raised: true,
+        kind: kind,
+        title: title,
+        approval: kind == 'Approval',
         children: [
-          if (title.isNotEmpty)
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
           if (_submitted)
             _StatusLabel(
               label: context.l10n(UiText.submitted),
@@ -253,21 +271,26 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           ),
         );
       case 'Card':
-        return _Group(
-          children: [
-            if (props['title'] case final String title)
-              Text(
-                budget.text(title),
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-            if (props['subtitle'] case final String subtitle)
-              Text(
-                budget.text(subtitle),
-                style: TextStyle(color: colors.textMuted),
-              ),
-            ...children(form),
-          ],
-        );
+        final title = budget.text(props['title']);
+        final subtitle = budget.text(props['subtitle']);
+        final body = children(form);
+        return depth == 0
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: [
+                  if (title.isNotEmpty)
+                    Text(title, style: colors.heading.copyWith(fontSize: 14)),
+                  if (subtitle.isNotEmpty) Text(subtitle, style: colors.meta),
+                  ...body,
+                ],
+              )
+            : _Group(
+                kind: 'Card',
+                title: title,
+                subtitle: subtitle,
+                children: body,
+              );
       case 'Button':
         final declaredAction = _string(props['actionName']);
         final submitsForm =
@@ -282,8 +305,9 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             : declaredAction;
         final allowed = _hasSafeDeclaredActionUrls(component);
         return Align(
-          alignment: Alignment.centerLeft,
+          alignment: Alignment.centerRight,
           child: FilledButton(
+            style: _actionStyle(colors, props['variant']),
             onPressed: _canAct && allowed
                 ? () => _submit(
                     component,
@@ -358,7 +382,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           _string(props['actionName']),
         );
         final fields = children(scope);
-        return Form(
+        final body = Form(
           key: scope.key,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -367,7 +391,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
               ...fields,
               if (!scope.hasSubmit)
                 Align(
-                  alignment: Alignment.centerLeft,
+                  alignment: Alignment.centerRight,
                   child: FilledButton(
                     onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
                         ? () => _submit(component, scope.action, form: scope)
@@ -383,8 +407,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             ],
           ),
         );
+        return depth == 0 ? body : _Group(kind: 'Form', children: [body]);
       case 'Table':
-        return _table(context, props, budget);
+        final body = _table(context, props, budget);
+        return depth == 0 ? body : _Group(kind: 'Table', children: [body]);
       case 'Chart':
         final points = [
           for (final entry in budget.items(props['data'], 64).whereType<Map>())
@@ -393,42 +419,49 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         ];
         return _Chart(points: points, line: props['chartType'] == 'line');
       case 'Approval':
-        return _Group(
-          children: [
-            _StatusLabel(
-              label: props['riskLevel'] is String
-                  ? context.l10n.code(budget.text(props['riskLevel']))
-                  : context.l10n(UiText.approvalRequired),
-              color: colors.warning,
+        final body = <Widget>[
+          _StatusLabel(
+            label: props['riskLevel'] is String
+                ? context.l10n.code(budget.text(props['riskLevel']))
+                : context.l10n(UiText.approvalRequired),
+            color: colors.warning,
+          ),
+          if (props['summary'] case final String summary)
+            Text(budget.text(summary)),
+          if (props['commandOrArgs'] case final Object command)
+            Text(
+              command is List
+                  ? '[${budget.items(command, 16).map((arg) => budget.display(arg, max: 256)).join(', ')}]'
+                  : budget.display(command),
+              style: colors.monospace,
             ),
-            if (props['summary'] case final String summary)
-              Text(budget.text(summary)),
-            if (props['commandOrArgs'] case final Object command)
-              Text(
-                command is List
-                    ? '[${budget.items(command, 16).map((arg) => budget.display(arg, max: 256)).join(', ')}]'
-                    : budget.display(command),
-                style: colors.monospace,
-              ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                FilledButton(
-                  onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
-                      ? () => _submit(component, 'approve')
-                      : null,
-                  child: Text(context.l10n(UiText.approve)),
-                ),
-                OutlinedButton(
-                  onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
-                      ? () => _submit(component, 'reject')
-                      : null,
-                  child: Text(context.l10n(UiText.reject)),
-                ),
-              ],
+        ];
+        final actions = Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            FilledButton(
+              style: _actionStyle(colors, 'blue'),
+              onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
+                  ? () => _submit(component, 'approve')
+                  : null,
+              child: Text(context.l10n(UiText.approve)),
+            ),
+            TextButton(
+              onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
+                  ? () => _submit(component, 'reject')
+                  : null,
+              child: Text(context.l10n(UiText.reject)),
             ),
           ],
+        );
+        return _Group(
+          kind: 'Approval',
+          approval: depth > 0,
+          framed: depth > 0,
+          actions: actions,
+          children: body,
         );
       case 'Progress':
         final label = budget.text(
@@ -438,7 +471,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         final number =
             _number(props['value']) ?? (_number(props['percent']) ?? 0) / 100;
         final value = number.clamp(0.0, 1.0).toDouble();
-        return Column(
+        final body = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 6,
           children: [
@@ -463,8 +496,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
             ),
           ],
         );
+        return depth == 0 ? body : _Group(kind: 'Progress', children: [body]);
       case 'FileList':
-        return _fileList(context, props['files'], budget);
+        final body = _fileList(context, props['files'], budget);
+        return depth == 0 ? body : _Group(kind: 'FileList', children: [body]);
       default:
         return _StatusLabel(
           label: context.l10n(UiText.a2uiComponent, [
@@ -650,34 +685,152 @@ String _string(Object? value, [String fallback = '']) =>
 
 num? _number(Object? value) => value is num && value.isFinite ? value : null;
 
-class _Group extends StatelessWidget {
-  const _Group({required this.children, this.raised = false});
+ButtonStyle? _actionStyle(EntraTheme colors, Object? variant) =>
+    switch (variant) {
+      'blue' => FilledButton.styleFrom(
+        backgroundColor: colors.accent,
+        foregroundColor: colors.accentOrangeText,
+      ),
+      'ghost' || 'secondary' => FilledButton.styleFrom(
+        backgroundColor: Colors.transparent,
+        foregroundColor: colors.textSecondary,
+        side: BorderSide(color: colors.border),
+      ),
+      _ => null,
+    };
 
+class _Group extends StatelessWidget {
+  const _Group({
+    required this.kind,
+    required this.children,
+    this.title = '',
+    this.subtitle = '',
+    this.approval = false,
+    this.framed = true,
+    this.actions,
+  });
+
+  final String kind;
   final List<Widget> children;
-  final bool raised;
+  final String title;
+  final String subtitle;
+  final bool approval;
+  final bool framed;
+  final Widget? actions;
 
   @override
   Widget build(BuildContext context) {
     final colors = EntraTheme.of(context);
+    final icon = switch (kind) {
+      'Form' => Icons.fact_check_outlined,
+      'Approval' => Icons.shield_outlined,
+      'Table' => Icons.table_chart_outlined,
+      'Progress' => Icons.timelapse,
+      'Chart' => Icons.bar_chart_rounded,
+      'FileList' => Icons.folder_outlined,
+      _ => Icons.view_agenda_outlined,
+    };
     return LayoutBuilder(
-      builder: (context, constraints) => DecoratedBox(
-        decoration: raised
-            ? colors.group()
-            : BoxDecoration(
-                border: Border(left: BorderSide(color: colors.borderStrong)),
+      builder: (context, constraints) {
+        final inset = constraints.maxWidth < 250 ? 8.0 : 14.0;
+        final body = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (framed && title.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.fromLTRB(inset, 10, inset, 1),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: colors.bgSurfaceRaised,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 16,
+                        color: approval
+                            ? colors.accentText
+                            : colors.textPrimary,
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: colors.heading.copyWith(fontSize: 14),
+                          ),
+                          if (subtitle.isNotEmpty)
+                            Text(subtitle, style: colors.meta),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-
-        child: Padding(
-          padding: raised
-              ? EdgeInsets.all(constraints.maxWidth < 250 ? 8 : 14)
-              : const EdgeInsets.only(left: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
-            children: children,
+            Padding(
+              padding: framed ? EdgeInsets.all(inset) : EdgeInsets.zero,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
+                children: children,
+              ),
+            ),
+            if (framed || actions != null) ...[
+              Divider(height: 1, color: colors.border),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: framed ? inset : 0,
+                  vertical: 6,
+                ),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: framed
+                      ? WrapAlignment.spaceBetween
+                      : WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 5,
+                  children: [
+                    if (framed)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: colors.border),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          'A2UI · $kind',
+                          style: colors.monospace.copyWith(fontSize: 10),
+                        ),
+                      ),
+                    ?actions,
+                  ],
+                ),
+              ),
+            ],
+          ],
+        );
+        if (!framed) return body;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.bgSurface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: approval ? colors.accent : colors.border),
+            boxShadow: approval
+                ? [BoxShadow(color: colors.blueSoft, blurRadius: 12)]
+                : null,
           ),
-        ),
-      ),
+          child: body,
+        );
+      },
     );
   }
 }
@@ -717,6 +870,9 @@ Widget _table(
   return SingleChildScrollView(
     scrollDirection: Axis.horizontal,
     child: DataTable(
+      headingRowHeight: 34,
+      headingTextStyle: EntraTheme.of(context).meta,
+      dataTextStyle: EntraTheme.of(context).body.copyWith(fontSize: 13),
       headingRowColor: WidgetStatePropertyAll(
         EntraTheme.of(context).bgSurfaceRaised,
       ),

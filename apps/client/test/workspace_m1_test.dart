@@ -60,17 +60,17 @@ void main() {
     (tester) async {
       await _pumpWorkspace(tester);
       final dark = _tokens(tester);
-      expect(dark.bgSidebar, const Color(0xff151516));
-      expect(dark.bgCanvas, const Color(0xff181819));
-      expect(dark.bgSurface, const Color(0xff202022));
+      expect(dark.bgSidebar, const Color(0xff111112));
+      expect(dark.bgCanvas, const Color(0xff111112));
+      expect(dark.bgSurface, const Color(0xff1d1d1f));
       expect(dark.bgSurfaceRaised, const Color(0xff29292c));
-      expect(dark.bgControlActive, const Color(0xff29292b));
-      expect(dark.border, const Color(0xff2a2a2c));
+      expect(dark.bgControlActive, const Color(0xff29292c));
+      expect(dark.border, const Color(0xff343438));
       expect(dark.borderStrong, const Color(0xff343438));
-      expect(dark.textPrimary, const Color(0xffeeedef));
-      expect(dark.textSecondary, const Color(0xffc4c2ca));
-      expect(dark.textMuted, const Color(0xffa1a0a8));
-      expect(dark.groupedRadius, BorderRadius.circular(12));
+      expect(dark.textPrimary, const Color(0xfff4f4f5));
+      expect(dark.textSecondary, const Color(0xff929298));
+      expect(dark.textMuted, const Color(0xff929298));
+      expect(dark.groupedRadius, BorderRadius.circular(14));
       expect(dark.monospace.fontFamily, 'monospace');
       expect(
         Theme.of(tester.element(find.byKey(_conversation)))
@@ -84,26 +84,26 @@ void main() {
       await tester.pumpAndSettle();
       final light = _tokens(tester);
       expect(light.bgCanvas, const Color(0xfffafafb));
-      expect(light.bgSidebar, const Color(0xfff4f4f6));
+      expect(light.bgSidebar, const Color(0xfffafafb));
       expect(light.bgSurface, const Color(0xffffffff));
-      expect(light.bgSurfaceRaised, const Color(0xffffffff));
-      expect(light.bgControlHover, const Color(0xffeeeef1));
-      expect(light.bgControlActive, const Color(0xffe5e5ea));
+      expect(light.bgSurfaceRaised, const Color(0xffefeff2));
+      expect(light.bgControlHover, const Color(0xffe8e8ed));
+      expect(light.bgControlActive, const Color(0xffefeff2));
       expect(light.textPrimary, const Color(0xff111114));
-      expect(light.textSecondary, const Color(0xff404047));
-      expect(light.textMuted, const Color(0xff63636d));
-      expect(dark.accentText, const Color(0xff8bb9ff));
-      expect(light.accentText, const Color(0xff0284c7));
+      expect(light.textSecondary, const Color(0xff66666e));
+      expect(light.textMuted, const Color(0xff66666e));
+      expect(dark.accentText, const Color(0xff4389f5));
+      expect(light.accentText, const Color(0xff215ba9));
       for (final theme in [dark, light]) {
         expect(theme.accent, const Color(0xff4389f5));
         expect(
           theme.providerColor('codex-app-server'),
           const Color(0xffa77bea),
         );
-        expect(theme.providerColor('grok-acp'), const Color(0xff4eaa96));
+        expect(theme.providerColor('grok-acp'), const Color(0xff42bd83));
       }
       expect(dark.success, const Color(0xff42bd83));
-      expect(dark.warning, const Color(0xfff4a166));
+      expect(dark.warning, const Color(0xffff914d));
       expect(dark.danger, const Color(0xffe36c6c));
       expect(light.success, const Color(0xff187a41));
       expect(light.warning, const Color(0xff925500));
@@ -191,8 +191,16 @@ void main() {
       final tokens = EntraTheme.of(label);
       expect(background, tokens.primaryFill);
       expect(foreground, tokens.primaryInk);
-      expect(background, const Color(0xfff4a166));
-      expect(foreground, const Color(0xff24170d));
+      expect(
+        background,
+        brightness == Brightness.dark
+            ? const Color(0xfff4f4f5)
+            : const Color(0xff111114),
+      );
+      expect(
+        foreground,
+        brightness == Brightness.dark ? const Color(0xff111112) : Colors.white,
+      );
       final luminances = [
         foreground.computeLuminance(),
         background.computeLuminance(),
@@ -234,7 +242,7 @@ void main() {
       find.byKey(const ValueKey('drawer-chat')).hitTestable(),
       findsOneWidget,
     );
-    await tester.tap(find.text('Memory').hitTestable());
+    await tester.tap(find.byKey(const ValueKey('drawer-memory')).hitTestable());
     await tester.pumpAndSettle();
     expect(controller.activeTab, WorkspaceTab.memory);
     expect(find.text('No memory entries yet.'), findsOneWidget);
@@ -275,7 +283,7 @@ void main() {
       final trace = find.byType(TraceWaterfall);
       expect(trace, findsOneWidget);
       expect(find.text('Load workspace context'), findsNothing);
-      await tester.tap(find.text('Thinking'));
+      await tester.tap(find.descendant(of: trace, matching: find.text('Thinking')));
       await tester.pump();
       expect(
         find.descendant(of: trace, matching: find.text('Cache Hit 75%')),
@@ -285,7 +293,10 @@ void main() {
       expect(find.text('48.2 tok/s'), findsOneWidget);
       expect(find.text('Load workspace context'), findsOneWidget);
       expect(find.text('214 ms'), findsOneWidget);
-      expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+      expect(
+        find.descendant(of: trace, matching: find.byIcon(Icons.check)),
+        findsOneWidget,
+      );
 
       await tester.pump(const Duration(milliseconds: 440));
       await tester.pumpAndSettle();

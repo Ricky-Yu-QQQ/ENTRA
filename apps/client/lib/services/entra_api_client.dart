@@ -12,6 +12,18 @@ import 'tailnet_tls_transport.dart';
 
 enum EntraConnection { connecting, connected, reconnecting, disconnected }
 
+abstract interface class ConfigurableAgentClient {
+  Future<AgentModel> createConfiguredAgent({
+    required String name,
+    required String providerId,
+    String? role,
+    String? description,
+    String? workspacePath,
+    String? projectId,
+    List<String>? memoryScopes,
+  });
+}
+
 abstract interface class EntraClient {
   Uri get baseUrl;
   int get lastSeq;
@@ -262,7 +274,7 @@ class EntraApiException implements Exception {
   String toString() => message;
 }
 
-class HttpEntraApiClient implements EntraClient {
+class HttpEntraApiClient implements EntraClient, ConfigurableAgentClient {
   HttpEntraApiClient({
     Uri? baseUrl,
     String? bearerToken,
@@ -509,10 +521,29 @@ class HttpEntraApiClient implements EntraClient {
   Future<AgentModel> createAgent({
     required String name,
     required String providerId,
+  }) => createConfiguredAgent(name: name, providerId: providerId);
+
+  @override
+  Future<AgentModel> createConfiguredAgent({
+    required String name,
+    required String providerId,
+    String? role,
+    String? description,
+    String? workspacePath,
+    String? projectId,
+    List<String>? memoryScopes,
   }) => _writeItem(
     ['api', 'agents'],
     'agent',
-    {'name': name, 'providerId': providerId},
+    {
+      'name': name,
+      'providerId': providerId,
+      'role': ?role,
+      'description': ?description,
+      'workspacePath': ?workspacePath,
+      'projectId': ?projectId,
+      'memoryScopes': ?memoryScopes,
+    },
     AgentModel.fromJson,
   );
 

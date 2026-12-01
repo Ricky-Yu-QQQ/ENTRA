@@ -10,12 +10,18 @@ import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
 import 'widgets/workspace_manager.dart';
+import 'widgets/v3_workspace.dart';
 import 'widgets/qr_matrix.dart';
 
 class DevicesView extends StatefulWidget {
-  const DevicesView({super.key, required this.controller});
+  const DevicesView({
+    super.key,
+    required this.controller,
+    this.embedded = false,
+  });
 
   final WorkspaceController controller;
+  final bool embedded;
 
   @override
   State<DevicesView> createState() => _DevicesViewState();
@@ -99,12 +105,16 @@ class _DevicesViewState extends State<DevicesView> {
     final canScan = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     return ManagerPage(
       key: const PageStorageKey('devices-view'),
+      width: 760,
+      top: 24,
       children: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ManagerHeader(
-              title: context.l10n(UiText.devices),
+              title: context.l10n(
+                widget.embedded ? UiText.devicesNodes : UiText.devices,
+              ),
               subtitle: context.l10n(UiText.devicesSubtitle),
               addLabel: context.l10n(
                 controller.creatingPairing
@@ -296,8 +306,10 @@ class _DevicesViewState extends State<DevicesView> {
                         : context.l10n(UiText.noPairedDevices),
                     style: TextStyle(color: theme.textMuted),
                   ),
-                for (final device in controller.devices)
+                for (final (index, device) in controller.devices.indexed) ...[
+                  if (index > 0) Divider(height: 1, color: theme.hairline),
                   _DeviceRow(
+                    key: ValueKey(device.id),
                     device: device,
                     revoking: controller.isRevokingDevice(device.id),
                     onRevoke: controller.redeemingPairing
@@ -307,6 +319,7 @@ class _DevicesViewState extends State<DevicesView> {
                             unawaited(controller.revokeDevice(device.id));
                           },
                   ),
+                ],
               ],
             ),
           ],
@@ -455,6 +468,7 @@ class _PairingCodeState extends State<_PairingCode> {
 
 class _DeviceRow extends StatelessWidget {
   const _DeviceRow({
+    super.key,
     required this.device,
     required this.revoking,
     required this.onRevoke,
@@ -479,12 +493,7 @@ class _DeviceRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         children: [
-          Icon(
-            icon,
-            size: 21,
-            color: theme.textMuted,
-            semanticLabel: device.platform,
-          ),
+          Semantics(label: device.platform, child: ManagerIconWell(icon)),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -533,12 +542,6 @@ class _DeviceBadge extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(Icons.circle, size: 6, color: color),
-      const SizedBox(width: 6),
-      Text(text, style: EntraTheme.of(context).meta.copyWith(color: color)),
-    ],
-  );
+  Widget build(BuildContext context) =>
+      V3Tag(text, color: color, fill: color.withValues(alpha: .12));
 }

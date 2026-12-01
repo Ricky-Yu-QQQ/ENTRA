@@ -138,8 +138,18 @@ void main() {
     expect(find.text('Build-only memory'), findsNothing);
 
     await _openTab(tester, 'Memory');
-    expect(find.text('dream'), findsOneWidget);
-    expect(find.text('agent'), findsOneWidget);
+    final inspector = find.byKey(const ValueKey('memory-inspector'));
+    expect(
+      find.descendant(of: inspector, matching: find.text('dream')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('other-agent')),
+        matching: find.text('agent'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('transcript-42'), findsNothing);
     await _tap(tester, find.text('Evidence (1)'));
     expect(find.text('transcript-42'), findsOneWidget);
@@ -227,23 +237,23 @@ void main() {
     expect(find.text('user · protected'), findsOneWidget);
     expect(find.text('v1'), findsOneWidget);
 
-    await _tap(tester, find.byTooltip('Edit memory'));
+    await _tap(tester, _memoryAction('Edit memory'));
     expect(find.text('user.public · user · v1'), findsOneWidget);
     await tester.enterText(_field('Title'), 'Updated release checklist');
     await tester.enterText(_field('Content'), 'Run the smoke tests.');
     await _tap(tester, find.text('Save'));
     expect(client.memoryWrites, [('PATCH', created.id, 1)]);
     expect(find.text('v2'), findsOneWidget);
-    expect(find.text('Run the smoke tests.'), findsOneWidget);
+    expect(_memoryContent('Run the smoke tests.'), findsOneWidget);
 
-    await _tap(tester, find.byTooltip('Delete memory'));
+    await _tap(tester, _memoryAction('Delete memory'));
     expect(
       find.text('Delete “Updated release checklist” (v2)?'),
       findsOneWidget,
     );
     await _tap(tester, find.text('Cancel'));
     expect(client.memoryWrites, hasLength(1));
-    await _tap(tester, find.byTooltip('Delete memory'));
+    await _tap(tester, _memoryAction('Delete memory'));
     await _tap(tester, find.text('Delete'));
     expect(client.memoryWrites.last, ('DELETE', created.id, 2));
     expect(await client.listMemories(), isEmpty);
@@ -267,7 +277,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      await _tap(tester, find.byTooltip('Edit memory'));
+      await _tap(tester, _memoryAction('Edit memory'));
       await tester.enterText(_field('Title'), 'Draft title');
       await tester.enterText(_field('Content'), 'Unsaved edit');
       await client.updateMemory(
@@ -306,7 +316,7 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       await _tap(tester, find.byTooltip('Clear memory search'));
       expect(find.text('Draft title'), findsOneWidget);
-      expect(find.text('Unsaved edit'), findsOneWidget);
+      expect(_memoryContent('Unsaved edit'), findsOneWidget);
       expect(find.text('v3'), findsOneWidget);
     },
   );
@@ -322,7 +332,7 @@ void main() {
     );
     await _mount(tester, client);
     await _openTab(tester, 'Memory');
-    await _tap(tester, find.byTooltip('Delete memory'));
+    await _tap(tester, _memoryAction('Delete memory'));
     await client.updateMemory(
       created.id,
       expectedVersion: 1,
@@ -333,7 +343,7 @@ void main() {
     expect(find.textContaining('Memory version conflict'), findsOneWidget);
     expect(find.byType(AlertDialog), findsOneWidget);
     await _tap(tester, find.text('Close'));
-    await _tap(tester, find.byTooltip('Delete memory'));
+    await _tap(tester, _memoryAction('Delete memory'));
     expect(find.text('Delete “Remote v2” (v2)?'), findsOneWidget);
     await _tap(tester, find.text('Delete'));
     expect(client.memoryWrites.last, ('DELETE', created.id, 2));
@@ -356,7 +366,7 @@ void main() {
       await _mount(tester, client);
       await _openTab(tester, 'Memory');
       await _tap(tester, find.widgetWithText(ManagerSegment, 'user.public'));
-      await _tap(tester, find.byTooltip('$action memory'));
+      await _tap(tester, _memoryAction('$action memory'));
       await client.deleteMemory(created.id, expectedVersion: 1);
       final reads = client.memoryReads.length;
 
@@ -704,13 +714,24 @@ Future<void> _mount(
   await tester.pumpAndSettle();
 }
 
-Future<void> _openTab(WidgetTester tester, String label) {
+Finder _memoryContent(String text) => find.descendant(
+  of: find.byKey(const ValueKey('memory-inspector')),
+  matching: find.text(text),
+);
+
+Finder _memoryAction(String label) => find.descendant(
+  of: find.byKey(const ValueKey('memory-inspector')),
+  matching: find.widgetWithText(OutlinedButton, label),
+);
+
+Future<void> _openTab(WidgetTester tester, String label) async {
   final tab = WorkspaceTab.values.singleWhere((tab) => tab.label == label);
   final prefix = tester.view.physicalSize.width < 840 ? 'drawer' : 'rail';
-  return _tap(
-    tester,
-    find.byKey(ValueKey('$prefix-${tab.name}')).hitTestable(),
-  );
+  if (prefix == 'rail' &&
+      (tab == WorkspaceTab.dream || tab == WorkspaceTab.skills)) {
+    await _tap(tester, find.byKey(const ValueKey('rail-memory')));
+  }
+  await _tap(tester, find.byKey(ValueKey('$prefix-${tab.name}')).hitTestable());
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {

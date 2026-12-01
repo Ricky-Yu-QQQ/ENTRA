@@ -4,14 +4,23 @@ import '../contracts/entra_contracts.g.dart';
 import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/entra_brand.dart';
+import 'widgets/v3_workspace.dart';
 import 'widgets/workspace_manager.dart';
 
 const _outcomeStatuses = ['active', 'blocked', 'completed', 'paused'];
 
+enum ScheduleSection { agenda, routines, outcomes }
+
 class OutcomesView extends StatefulWidget {
-  const OutcomesView({super.key, required this.controller});
+  const OutcomesView({
+    super.key,
+    required this.controller,
+    this.anchors = const {},
+  });
 
   final WorkspaceController controller;
+  final Map<ScheduleSection, GlobalKey> anchors;
 
   @override
   State<OutcomesView> createState() => _OutcomesViewState();
@@ -200,16 +209,14 @@ class _OutcomesViewState extends State<OutcomesView> {
             .where((outcome) => _status == null || outcome.status == _status)
             .toList();
         final routines = controller.routines;
+        final theme = EntraTheme.of(context);
+        final desktop = MediaQuery.sizeOf(context).width >= 840;
         final outcomesSection = Column(
+          key: widget.anchors[ScheduleSection.outcomes],
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                context.l10n(UiText.outcomes),
-                style: EntraTheme.of(context).heading,
-              ),
-            ),
+            Text(context.l10n(UiText.longTermGoals), style: theme.heading),
             ManagerSegmentedControl<String?>(
               segments: {
                 null: context.l10n(UiText.all),
@@ -219,38 +226,37 @@ class _OutcomesViewState extends State<OutcomesView> {
               value: _status,
               onChanged: (status) => setState(() => _status = status),
             ),
-            const SizedBox(height: 12),
             ManagerLoadState(
               loading: controller.loadingOutcomes,
               error: controller.outcomeError,
               emptyMessage: outcomes.isEmpty
-                  ? (_status == null
-                        ? context.l10n(UiText.noOutcomes)
-                        : context.l10n(UiText.noMatchingOutcomes))
+                  ? context.l10n(
+                      _status == null
+                          ? UiText.noOutcomes
+                          : UiText.noMatchingOutcomes,
+                    )
                   : null,
             ),
-            for (final outcome in outcomes)
-              _OutcomeCard(
-                key: ValueKey(outcome.id),
-                outcome: outcome,
-                onEdit: controller.isUpdatingOutcome(outcome.id)
-                    ? null
-                    : () => _editOutcome(outcome),
-              ),
+            V3CardGrid(
+              twoColumns: desktop,
+              children: [
+                for (final outcome in outcomes)
+                  _OutcomeCard(
+                    key: ValueKey(outcome.id),
+                    outcome: outcome,
+                    controller: controller,
+                    onEdit: () => _editOutcome(outcome),
+                  ),
+              ],
+            ),
           ],
         );
         final routinesSection = Column(
+          key: widget.anchors[ScheduleSection.routines],
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
           children: [
-            ManagerHeader(
-              title: context.l10n(UiText.routines),
-              secondary: true,
-              addLabel: context.l10n(UiText.newRoutine),
-              onAdd: controller.agents.isEmpty ? null : _editRoutine,
-              onRefresh: controller.loadingRoutines
-                  ? null
-                  : controller.refreshRoutines,
-            ),
+            Text(context.l10n(UiText.recurringTasks), style: theme.heading),
             ManagerLoadState(
               loading: controller.loadingRoutines,
               error: controller.routineError,
@@ -258,35 +264,91 @@ class _OutcomesViewState extends State<OutcomesView> {
                   ? context.l10n(UiText.noRoutines)
                   : null,
             ),
-            for (final routine in routines)
-              _RoutineCard(
-                key: ValueKey(routine.id),
-                routine: routine,
-                controller: controller,
-                onEdit: () => _editRoutine(routine),
+            if (routines.isNotEmpty)
+              Material(
+                color: theme.bgSurface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: theme.border),
+                ),
+                child: Column(
+                  children: [
+                    for (final (index, routine) in routines.indexed) ...[
+                      if (index > 0) Divider(height: 1, color: theme.hairline),
+                      _RoutineRow(
+                        key: ValueKey(routine.id),
+                        routine: routine,
+                        controller: controller,
+                        onEdit: () => _editRoutine(routine),
+                      ),
+                    ],
+                  ],
+                ),
               ),
           ],
         );
-        return ManagerPage(
-          key: const PageStorageKey('outcomes-view'),
+        final actions = [
+          IconButton(
+            tooltip: context.l10n(UiText.refresh),
+            onPressed: controller.loadingOutcomes || controller.loadingRoutines
+                ? null
+                : () async {
+                    await Future.wait([
+                      controller.refreshOutcomes(),
+                      controller.refreshRoutines(),
+                    ]);
+                  },
+            icon: const Icon(Icons.refresh, size: 17),
+          ),
+          OutlinedButton.icon(
+            onPressed: controller.agents.isEmpty ? null : _editRoutine,
+            icon: const Icon(Icons.add, size: 15),
+            label: Text(context.l10n(UiText.addRoutineV3)),
+          ),
+          FilledButton.icon(
+            onPressed: _editOutcome,
+            icon: const Icon(Icons.add, size: 15),
+            label: Text(context.l10n(UiText.addOutcomeV3)),
+          ),
+        ];
+        return Column(
           children: [
-            ManagerHeader(
-              title: context.l10n(UiText.schedule),
-              subtitle: context.l10n(UiText.scheduleSubtitle),
-              addLabel: context.l10n(UiText.newOutcome),
-              onAdd: _editOutcome,
-              onRefresh: controller.loadingOutcomes
-                  ? null
-                  : controller.refreshOutcomes,
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                _ScheduleOverview(controller: controller),
-                outcomesSection,
-                routinesSection,
-              ],
+            if (desktop)
+              V3PageHeader(
+                key: const ValueKey('schedule-header'),
+                title: context.l10n(UiText.scheduleGoals),
+                detailBadge: true,
+                detail: MaterialLocalizations.of(context)
+                    .formatMediumDate(controller.now().toLocal()),
+                actions: actions,
+              ),
+            Expanded(
+              child: ManagerPage(
+                key: const PageStorageKey('outcomes-view'),
+                width: 780,
+                top: 18,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 16,
+                    children: [
+                      if (!desktop)
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: actions,
+                        ),
+                      _ScheduleOverview(
+                        key: widget.anchors[ScheduleSection.agenda],
+                        controller: controller,
+                      ),
+                      routinesSection,
+                      outcomesSection,
+                    ],
+                  ),
+                ],
+              ),
             ),
           ],
         );
@@ -296,7 +358,7 @@ class _OutcomesViewState extends State<OutcomesView> {
 }
 
 class _ScheduleOverview extends StatelessWidget {
-  const _ScheduleOverview({required this.controller});
+  const _ScheduleOverview({super.key, required this.controller});
 
   final WorkspaceController controller;
 
@@ -317,47 +379,9 @@ class _ScheduleOverview extends StatelessWidget {
       }
     }
     final days = dates.keys.toList()..sort();
-    final metrics = [
-      (
-        Icons.calendar_today_outlined,
-        context.l10n(UiText.agenda),
-        dates.values.fold(0, (total, events) => total + events.length),
-      ),
-      (Icons.repeat, context.l10n(UiText.enabledRoutines), enabled.length),
-      (
-        Icons.flag_outlined,
-        context.l10n(UiText.activeOutcomes),
-        controller.outcomes
-            .where((outcome) => outcome.status == 'active')
-            .length,
-      ),
-    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          spacing: 8,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final (icon, label, count) in metrics)
-              Expanded(
-                child: ManagerCard(
-                  detail: true,
-                  children: [
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 6,
-                      children: [
-                        Icon(icon, color: theme.orangeLabel, size: 15),
-                        Text(label, style: theme.meta),
-                      ],
-                    ),
-                    Text('$count', style: theme.pageTitle),
-                  ],
-                ),
-              ),
-          ],
-        ),
         if (days.isEmpty)
           ManagerCard(
             detail: true,
@@ -377,6 +401,11 @@ class _ScheduleOverview extends StatelessWidget {
                     child: Text(
                       DateUtils.isSameDay(day, today)
                           ? context.l10n(UiText.today)
+                          : DateUtils.isSameDay(
+                              day,
+                              DateTime(today.year, today.month, today.day + 1),
+                            )
+                          ? context.l10n(UiText.tomorrowSchedule)
                           : localizations.formatFullDate(day),
                       style: theme.heading,
                     ),
@@ -404,12 +433,21 @@ class _ScheduleOverview extends StatelessWidget {
                           style: theme.meta,
                         ),
                       ),
-                      Icon(Icons.circle, size: 6, color: theme.accentOrange),
-                      Expanded(
-                        child: Text.rich(
-                          TextSpan(text: event.routine.title),
-                          style: theme.heading,
+                      Container(
+                        width: 3,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: theme.accentOrange,
+                          borderRadius: BorderRadius.circular(2),
                         ),
+                      ),
+                      Expanded(
+                        child: Text(event.routine.title, style: theme.body),
+                      ),
+                      AgentAvatar(
+                        agentId: event.routine.agentId,
+                        size: 18,
+                        showBadge: false,
                       ),
                     ],
                   ),
@@ -423,32 +461,61 @@ class _ScheduleOverview extends StatelessWidget {
 }
 
 class _OutcomeCard extends StatelessWidget {
-  const _OutcomeCard({super.key, required this.outcome, required this.onEdit});
+  const _OutcomeCard({
+    super.key,
+    required this.outcome,
+    required this.controller,
+    required this.onEdit,
+  });
 
   final OutcomeModel outcome;
-  final VoidCallback? onEdit;
+  final WorkspaceController controller;
+  final VoidCallback onEdit;
+
+  void _setStatus(BuildContext context, String status) => runManagerAction(
+    context,
+    () => controller.updateOutcome(outcome.id, status: status),
+  );
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
+    final busy = controller.isUpdatingOutcome(outcome.id);
+    final linked = outcome.taskIds.toSet();
+    final completed = controller.tasks
+        .where((task) => linked.contains(task.id) && task.status == 'COMPLETED')
+        .length;
+    final progress = outcome.status == 'completed'
+        ? 1.0
+        : linked.isEmpty
+        ? 0.0
+        : completed / linked.length;
+    final agentIds = {
+      for (final task in controller.tasks)
+        if (linked.contains(task.id)) task.agentId,
+      for (final routine in controller.routines)
+        if (outcome.routineIds.contains(routine.id)) routine.agentId,
+    };
     return ManagerCard(
-      icon: Icons.flag_outlined,
       children: [
-        Text(outcome.title, style: Theme.of(context).textTheme.titleMedium),
-        Wrap(
+        Row(
           spacing: 8,
-          runSpacing: 6,
           children: [
-            ManagerBadge(
-              context.l10n.code(outcome.status),
-              color: switch (outcome.status) {
-                'active' => theme.accent,
-                'blocked' => theme.danger,
-                'completed' => theme.success,
-                'paused' => theme.warning,
-                _ => null,
-              },
-            ),
+            Icon(Icons.track_changes, size: 18, color: theme.orangeLabel),
+            Expanded(child: Text(outcome.title, style: theme.heading)),
+          ],
+        ),
+        Wrap(
+          spacing: 7,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            EntraStatusPill(switch (outcome.status) {
+              'active' => AgentPresence.waiting,
+              'blocked' => AgentPresence.error,
+              'completed' => AgentPresence.done,
+              _ => AgentPresence.idle,
+            }, label: context.l10n.code(outcome.status)),
             ManagerBadge(
               context.l10n(UiText.linkedTasks, [outcome.taskIds.length]),
             ),
@@ -457,7 +524,51 @@ class _OutcomeCard extends StatelessWidget {
             ),
           ],
         ),
-        Text(outcome.aim, style: TextStyle(color: theme.textSecondary)),
+        if (agentIds.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final id in agentIds)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 5,
+                  children: [
+                    AgentAvatar(agentId: id, size: 16, showBadge: false),
+                    Flexible(
+                      child: Text(
+                        managerAgentName(controller, id),
+                        style: theme.meta,
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        Semantics(
+          label: context.l10n(UiText.nextStepsCount, [
+            completed,
+            linked.length,
+          ]),
+          child: Row(
+            spacing: 4,
+            children: [
+              for (var segment = 0; segment < 4; segment++)
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: (progress * 4 - segment).clamp(0, 1).toDouble(),
+                      minHeight: 4,
+                      color: theme.accentOrange,
+                      backgroundColor: theme.bgSurfaceRaised,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Text(outcome.aim, style: theme.meta),
         if (outcome.needs.isNotEmpty)
           _OutcomeItems(
             label: context.l10n(UiText.needs),
@@ -468,13 +579,37 @@ class _OutcomeCard extends StatelessWidget {
             label: context.l10n(UiText.results),
             values: outcome.results,
           ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            onPressed: onEdit,
-            icon: const Icon(Icons.edit_outlined, size: 16),
-            label: Text(context.l10n(UiText.editOutcome)),
-          ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            OutlinedButton.icon(
+              onPressed: busy ? null : onEdit,
+              icon: const Icon(Icons.edit_outlined, size: 15),
+              label: Text(context.l10n(UiText.editOutcome)),
+            ),
+            if (outcome.status != 'completed')
+              TextButton(
+                onPressed: busy ? null : () => _setStatus(context, 'completed'),
+                child: Text(context.l10n(UiText.completeGoal)),
+              ),
+            if (outcome.status == 'active' || outcome.status == 'paused')
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => _setStatus(
+                        context,
+                        outcome.status == 'paused' ? 'active' : 'paused',
+                      ),
+                child: Text(
+                  context.l10n(
+                    outcome.status == 'paused'
+                        ? UiText.resume
+                        : UiText.pauseGoal,
+                  ),
+                ),
+              ),
+          ],
         ),
       ],
     );
@@ -498,8 +633,8 @@ class _OutcomeItems extends StatelessWidget {
   );
 }
 
-class _RoutineCard extends StatelessWidget {
-  const _RoutineCard({
+class _RoutineRow extends StatelessWidget {
+  const _RoutineRow({
     super.key,
     required this.routine,
     required this.controller,
@@ -517,92 +652,117 @@ class _RoutineCard extends StatelessWidget {
     final outcome = controller.outcomes
         .where((outcome) => outcome.id == routine.outcomeId)
         .firstOrNull;
-    return ManagerCard(
-      icon: Icons.repeat,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Text(
-                routine.title,
-                style: Theme.of(context).textTheme.titleMedium,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 12, 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 5,
+        children: [
+          Row(
+            spacing: 10,
+            children: [
+              AgentAvatar(
+                agentId: routine.agentId,
+                size: 28,
+                status: routine.enabled
+                    ? AgentPresence.idle
+                    : AgentPresence.offline,
+                showBadge: false,
               ),
-            ),
-            Tooltip(
-              message: routine.enabled
-                  ? context.l10n(UiText.disableRoutine)
-                  : context.l10n(UiText.enableRoutine),
-              child: Semantics(
-                label: context.l10n(UiText.routineSchedule, [routine.title]),
-                child: Switch(
-                  value: routine.enabled,
-                  onChanged: busy
-                      ? null
-                      : (enabled) => runManagerAction(
-                          context,
-                          () => controller.toggleRoutine(
-                            routine.id,
-                            enabled: enabled,
-                          ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(routine.title, style: theme.heading),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        ManagerBadge(
+                          managerAgentName(controller, routine.agentId),
                         ),
+                        ManagerBadge(
+                          context.l10n(UiText.routineInterval, [
+                            routine.intervalMinutes,
+                          ]),
+                        ),
+                        if (outcome != null) ManagerBadge(outcome.title),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
-        ),
-        Text(routine.prompt, style: TextStyle(color: theme.textSecondary)),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            ManagerBadge(
-              context.l10n(UiText.routineInterval, [routine.intervalMinutes]),
-            ),
-            ManagerBadge(managerAgentName(controller, routine.agentId)),
-            if (outcome != null) ManagerBadge(outcome.title),
-          ],
-        ),
-        Text(
-          context.l10n(UiText.lastRun, [
-            managerTimestamp(context, routine.lastRunAt),
-          ]),
-          style: theme.meta,
-        ),
-        Text(
-          context.l10n(UiText.nextRun, [
-            managerTimestamp(context, routine.nextRunAt),
-          ]),
-          style: theme.meta,
-        ),
-        Wrap(
-          spacing: 6,
-          children: [
-            OutlinedButton.icon(
-              onPressed: busy
-                  ? null
-                  : () => runManagerAction(context, () async {
-                      final result = await controller.triggerRoutine(
-                        routine.id,
-                      );
-                      if (context.mounted) {
-                        showManagerMessage(
-                          context,
-                          context.l10n(UiText.taskCreated, [result.task.title]),
+              Tooltip(
+                message: context.l10n(
+                  routine.enabled
+                      ? UiText.disableRoutine
+                      : UiText.enableRoutine,
+                ),
+                child: Semantics(
+                  label: context.l10n(UiText.routineSchedule, [routine.title]),
+                  child: Switch(
+                    value: routine.enabled,
+                    activeTrackColor: theme.accent,
+                    onChanged: busy
+                        ? null
+                        : (enabled) => runManagerAction(
+                            context,
+                            () => controller.toggleRoutine(
+                              routine.id,
+                              enabled: enabled,
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Text(routine.prompt, style: theme.meta),
+          Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            children: [
+              for (final (label, timestamp) in [
+                (UiText.nextRun, routine.nextRunAt),
+                (UiText.lastRun, routine.lastRunAt),
+              ])
+                Text(
+                  context.l10n(label, [managerTimestamp(context, timestamp)]),
+                  style: theme.meta,
+                ),
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => runManagerAction(context, () async {
+                        final result = await controller.triggerRoutine(
+                          routine.id,
                         );
-                      }
-                    }),
-              icon: const Icon(Icons.play_arrow, size: 18),
-              label: Text(context.l10n(UiText.runNow)),
-            ),
-            OutlinedButton(
-              onPressed: busy ? null : onEdit,
-              child: Text(context.l10n(UiText.editRoutine)),
-            ),
-          ],
-        ),
-        if (busy) const LinearProgressIndicator(),
-      ],
+                        if (context.mounted) {
+                          showManagerMessage(
+                            context,
+                            context.l10n(UiText.taskCreated, [
+                              result.task.title,
+                            ]),
+                          );
+                        }
+                      }),
+                icon: const Icon(Icons.play_arrow, size: 18),
+                label: Text(context.l10n(UiText.runNow)),
+              ),
+              OutlinedButton(
+                onPressed: busy ? null : onEdit,
+                child: Text(context.l10n(UiText.editRoutine)),
+              ),
+            ],
+          ),
+          if (busy) const LinearProgressIndicator(),
+        ],
+      ),
     );
   }
 }

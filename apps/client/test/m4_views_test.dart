@@ -30,7 +30,7 @@ void main() {
     expect(_within(panel, 'Review release checks'), findsOneWidget);
     await _tap(tester, _within(panel, 'View tasks'));
     expect(find.byType(TasksView), findsOneWidget);
-    expect(find.byType(ManagerSegment), findsNWidgets(8));
+    expect(find.byType(ManagerSegment), findsNWidgets(11));
 
     await _tap(tester, _filter('FAILED'));
     expect(find.text('Review release checks'), findsNothing);
@@ -158,7 +158,7 @@ void main() {
     final controller = await _mount(tester, DemoEntraClient());
     await _openTab(tester, 'Skills');
     await _tap(tester, _filter('user.global'));
-    final seeded = _card('demo-skill-release');
+    await _tap(tester, _card('demo-skill-release'));
     for (final label in [
       'Retrieved 12',
       'Loaded 9',
@@ -167,15 +167,25 @@ void main() {
       'Failed 1',
       'Modified 1',
     ]) {
-      expect(_within(seeded, label), findsOneWidget);
+      expect(
+        _within(_skillDetail('demo-skill-release'), label),
+        findsOneWidget,
+      );
     }
     expect(find.text('Build triage'), findsNothing);
     await _tap(tester, _filter('agent.private'));
-    expect(find.text('Build triage'), findsOneWidget);
-    expect(find.text('rejected'), findsOneWidget);
+    final triage = _card('demo-skill-build');
+    expect(_within(triage, 'Build triage'), findsOneWidget);
+    expect(_within(triage, 'rejected'), findsOneWidget);
     await _tap(tester, _filter('project.shared'));
-    expect(find.text('Release notes'), findsOneWidget);
-    await _tap(tester, _filter('All'));
+    expect(_within(_card('demo-skill-notes'), 'Release notes'), findsOneWidget);
+    await _tap(
+      tester,
+      find.descendant(
+        of: find.byKey(const ValueKey('skill-scope-filter')),
+        matching: _filter('All'),
+      ),
+    );
 
     await _tap(tester, find.text('New Skill'));
     await _enter(tester, 'Slug', 'review-notes');
@@ -194,17 +204,18 @@ void main() {
         .singleWhere((skill) => skill.slug == 'review-notes')
         .id;
     final card = _card(id);
+    final details = _skillDetail(id);
     expect(_within(card, 'candidate'), findsOneWidget);
 
-    await _tap(tester, _within(card, 'Edit skill'));
+    await _tap(tester, _within(details, 'Edit skill'));
     await _enter(
       tester,
       'SKILL.md',
       '# Review notes\n\n## Instructions\nCheck contrast.',
     );
     await _tap(tester, _dialogText('Save skill'));
-    expect(_within(card, 'Modified 1'), findsOneWidget);
-    await _tap(tester, _within(card, 'Validate'));
+    expect(_within(details, 'Modified 1'), findsOneWidget);
+    await _tap(tester, _within(details, 'Validate'));
     await _enter(tester, 'Sample prompt', 'Review contrast');
     await _enter(tester, 'Expected keyword', 'screenshots');
     await _tap(tester, _dialogText('Validate'));
@@ -230,18 +241,37 @@ void main() {
 
     await _tap(
       tester,
-      find.descendant(of: card, matching: find.byType(DropdownButton<String>)),
+      find.descendant(
+        of: details,
+        matching: find.byType(DropdownButton<String>),
+      ),
     );
     await _tap(tester, find.text('Build').hitTestable().last);
-    await _tap(tester, _within(card, 'Install'));
-    expect(_within(card, 'Installed on Build'), findsOneWidget);
-    expect(_within(card, 'Loaded 1'), findsOneWidget);
-    await _tap(tester, _within(card, 'Versions'));
-    expect(_dialogText('Version 2'), findsOneWidget);
-    expect(_dialogText('Version 1'), findsOneWidget);
-    expect(_dialogText('Check contrast.', richText: true), findsOneWidget);
-    await _tap(tester, _dialogText('Version 1'));
-    expect(_dialogText('Check screenshots.', richText: true), findsOneWidget);
+    await _tap(tester, _within(details, 'Install'));
+    expect(_within(details, 'Installed on Build'), findsOneWidget);
+    expect(_within(details, 'Loaded 1'), findsOneWidget);
+    await _tap(tester, _within(details, 'Versions'));
+    final secondVersion = _within(details, 'Version 2');
+    final firstVersion = _within(details, 'Version 1');
+    expect(secondVersion, findsOneWidget);
+    expect(firstVersion, findsOneWidget);
+    final history = find.byKey(PageStorageKey('skill-versions-$id'));
+    Finder versionBody(String text) => find.descendant(
+      of: history,
+      matching: find.textContaining(text, findRichText: true),
+    );
+    expect(versionBody('Check contrast.'), findsOneWidget);
+    await _tap(tester, firstVersion);
+    expect(versionBody('Check screenshots.'), findsOneWidget);
+    await _tap(tester, _within(history, 'Restore as new version'));
+    await _tap(
+      tester,
+      find.widgetWithText(FilledButton, 'Restore as new version'),
+    );
+    final restored = controller.skills.singleWhere((skill) => skill.id == id);
+    expect(restored.currentVersion, 3);
+    expect(restored.markdownContent, contains('Check screenshots.'));
+    expect(restored.installedAgentIds, contains('build'));
   });
 
   testWidgets('Outcomes edit and routines schedule and create durable tasks', (
@@ -373,11 +403,24 @@ void main() {
 
           await _openTab(tester, 'Skills', size: size);
           expect(find.byType(SkillsView), findsOneWidget);
-          await _tap(tester, find.text('New Skill'));
+          await _tap(
+            tester,
+            size.width < 840
+                ? find.byTooltip('New Skill')
+                : find.text('New Skill'),
+          );
           await _tap(tester, _dialogText('Cancel'));
           await _tap(tester, _filter('user.global'));
-          await _tap(tester, _within(_card('demo-skill-release'), 'Versions'));
-          await _tap(tester, _dialogText('Close'));
+          await _tap(tester, _card('demo-skill-release'));
+          final detail = _skillDetail('demo-skill-release');
+          await _tap(tester, _within(detail, 'Versions'));
+          expect(_within(detail, 'Version 1'), findsOneWidget);
+          if (size.width < 840) {
+            await _tap(
+              tester,
+              find.descendant(of: detail, matching: find.byTooltip('Close')),
+            );
+          }
           expect(tester.takeException(), isNull);
 
           await _openTab(tester, 'Schedule', size: size);
@@ -820,6 +863,8 @@ Finder _dialogText(String text, {bool richText = false}) => find.descendant(
       : find.text(text),
 );
 
+Finder _skillDetail(String id) => find.byKey(ValueKey('skill-detail-$id'));
+
 Finder _field(String label) => find.byWidgetPredicate(
   (widget) => widget is TextField && widget.decoration?.labelText == label,
 );
@@ -877,7 +922,13 @@ Future<void> _openTab(
 }) async {
   final tab = WorkspaceTab.values.singleWhere((tab) => tab.label == name);
   final mobile = size.width < 840;
-  if (mobile) await _tap(tester, find.byTooltip('Open navigation'));
+  if (mobile) {
+    await _tap(tester, find.byTooltip('Open navigation'));
+  } else if (tab == WorkspaceTab.skills || tab == WorkspaceTab.dream) {
+    await _tap(tester, find.byKey(const ValueKey('rail-memory')));
+  } else if (tab == WorkspaceTab.providers) {
+    await _tap(tester, find.byKey(const ValueKey('rail-devices')));
+  }
   await _tap(
     tester,
     find

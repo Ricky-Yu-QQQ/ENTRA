@@ -7,11 +7,16 @@ import 'package:entra_client/services/entra_api_client.dart';
 import 'package:entra_client/services/workspace_preferences.dart';
 import 'package:entra_client/state/workspace_controller.dart';
 import 'package:entra_client/theme/entra_theme.dart';
+import 'package:entra_client/ui/agent_profile_view.dart';
+import 'package:entra_client/ui/devices_view.dart';
+import 'package:entra_client/ui/providers_view.dart';
 import 'package:entra_client/ui/settings_view.dart';
+import 'package:entra_client/ui/usage_view.dart';
 import 'package:entra_client/ui/widgets/command_palette.dart';
 import 'package:entra_client/ui/widgets/entra_brand.dart';
 import 'package:entra_client/ui/widgets/message_card.dart';
 import 'package:entra_client/ui/widgets/trace_waterfall.dart';
+import 'package:entra_client/ui/widgets/v3_side_nav.dart';
 import 'package:entra_client/ui/widgets/workspace_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -32,7 +37,7 @@ const _send = ValueKey('workspace-send');
 
 void main() {
   testWidgets(
-    'Desktop chat renders the brand, shell and empty state',
+    'V3 desktop chat uses the reference brand, shell and empty state',
     (tester) async {
       final client = _EmptyWorkspaceClient();
       await client.createAgent(name: 'Codex Engineer', providerId: 'codex');
@@ -51,52 +56,71 @@ void main() {
       expect(Localizations.localeOf(context), const Locale('zh', 'CN'));
       expect(
         Theme.of(context).scaffoldBackgroundColor,
-        const Color(0xFF181819),
+        const Color(0xFF111112),
       );
       expect(
         tester.widget<Container>(sidebar).decoration,
         isA<BoxDecoration>().having(
           (value) => value.color,
           'color',
-          const Color(0xFF151516),
+          const Color(0xFF111112),
         ),
       );
-      expect(tester.getSize(sidebar).width, 268);
-      expect(tester.getSize(find.byKey(_rail)).width, 54);
-      expect(tester.getSize(top).height, 41);
+      expect(tester.getSize(sidebar).width, 250);
+      expect(tester.getSize(find.byKey(_rail)).width, 48);
+      expect(tester.getSize(top).height, 36);
       expect(
         tester
             .getSize(find.byKey(const ValueKey('workspace-chat-header')))
             .height,
-        58,
+        56,
       );
       expect(_within(top, 'ENTRA'), findsOneWidget);
-      expect(_within(top, '已连接 · Seq ${controller.lastSeq}'), findsOneWidget);
+      expect(find.byTooltip('已连接 · Seq ${controller.lastSeq}'), findsOneWidget);
       final brand = find.descendant(
         of: top,
         matching: find.byType(EntraLogoMark),
       );
-      expect(tester.getSize(brand), const Size.square(20));
+      expect(tester.getSize(brand), const Size.square(16));
       expect(
         find.descendant(of: brand, matching: find.byType(CustomPaint)),
         findsOneWidget,
       );
       final emptyAvatar = find.byWidgetPredicate(
-        (widget) => widget is AgentAvatar && widget.size == 59,
+        (widget) => widget is AgentAvatar && widget.size == 64,
       );
-      expect(tester.getSize(emptyAvatar), const Size.square(59));
-      expect(find.text('今天想做什么？'), findsOneWidget);
+      expect(tester.getSize(emptyAvatar), const Size.square(64));
+      final hour = controller.now().toLocal().hour;
+      expect(
+        find.text(
+          hour < 12
+              ? '早上好'
+              : hour < 18
+              ? '下午好'
+              : '晚上好',
+        ),
+        findsOneWidget,
+      );
       expect(find.text('问我一个问题，或者交给我一件事。'), findsOneWidget);
+      final hero = find.ancestor(
+        of: emptyAvatar,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Column &&
+              widget.children.any(
+                (child) => child is AgentAvatar && child.size == 64,
+              ),
+        ),
+      );
+      expect(_within(hero, '查看任务'), findsOneWidget);
       expect(
         find.descendant(
-          of: find
-              .ancestor(of: emptyAvatar, matching: find.byType(Column))
-              .first,
+          of: hero,
           matching: find.byWidgetPredicate(
             (widget) => widget is ButtonStyleButton || widget is IconButton,
           ),
         ),
-        findsNothing,
+        findsOneWidget,
       );
       expect(find.byKey(_contextPanel), findsNothing);
       await _tap(
@@ -122,25 +146,34 @@ void main() {
       await tester.enterText(find.byKey(_composer), 'A prompt');
       await tester.pump();
       final send = tester.widget<IconButton>(find.byKey(_send));
-      expect(tester.getSize(find.byKey(_send)), const Size.square(31));
+      expect(tester.getSize(find.byKey(_send)), const Size.square(34));
       final composerBox = find.byKey(const ValueKey('workspace-composer-box'));
       expect(
         tester.getRect(composerBox).right -
             tester.getRect(find.byKey(_send)).right,
-        10,
+        8,
       );
-
-      expect(send.style!.backgroundColor!.resolve({}), const Color(0xFFF4A166));
-      expect(send.style!.foregroundColor!.resolve({}), const Color(0xFF24170D));
+      expect(send.style!.shape!.resolve({}), isA<CircleBorder>());
+      expect(send.style!.backgroundColor!.resolve({}), const Color(0xFFFF914D));
+      expect(send.style!.foregroundColor!.resolve({}), const Color(0xFF111112));
+      final tokens = EntraTheme.of(context);
+      expect(tokens.bgCanvas, const Color(0xFF111112));
+      expect(tokens.bgSurface, const Color(0xFF1D1D1F));
+      expect(tokens.bgSurfaceRaised, const Color(0xFF29292C));
+      final box = tester.widget<DecoratedBox>(composerBox);
+      expect((box.decoration as BoxDecoration).color, tokens.bgSurfaceRaised);
 
       for (final tab in WorkspaceTab.values.where(
         (tab) => tab != WorkspaceTab.chat,
       )) {
-        await _tap(tester, _desktopTab(tab));
+        await _openDesktopTab(tester, tab);
         expect(controller.activeTab, tab);
         expect(sidebar, findsNothing);
         expect(find.byKey(_rail), findsOneWidget);
-        expect(find.byType(ManagerPage), findsOneWidget);
+        expect(
+          find.byType(tab == WorkspaceTab.usage ? UsageView : ManagerPage),
+          findsOneWidget,
+        );
         expect(find.byKey(_contextPanel), findsNothing);
         if (tab == WorkspaceTab.tasks) {
           final action = tester.widget<FilledButton>(
@@ -148,16 +181,16 @@ void main() {
           );
           expect(action.onPressed, isNotNull);
           final theme = FilledButtonTheme.of(
-            tester.element(find.byType(ManagerHeader)),
+            tester.element(find.byKey(const ValueKey('tasks-header'))),
           );
           expect(
             theme.style!.backgroundColor!.resolve({}),
-            const Color(0xFFF4A166),
+            const Color(0xFFF4F4F5),
           );
         }
       }
       await _tap(tester, _desktopTab(WorkspaceTab.chat));
-      expect(tester.getSize(sidebar).width, 268);
+      expect(tester.getSize(sidebar).width, 250);
       expect(
         tester.widget<TextField>(find.byKey(_composer)).controller!.text,
         'A prompt',
@@ -236,11 +269,11 @@ void main() {
       expect(find.text('思考了 2 秒 · 2 个步骤'), findsOneWidget);
       expect(
         tester.widget<Text>(find.text('成功')).style!.color,
-        const Color(0xFF8BB9FF),
+        const Color(0xFF4389F5),
       );
       expect(
         tester.widget<Text>(find.text('已生效 1 条')).style!.color,
-        const Color(0xFFF4A166),
+        const Color(0xFFA77BEA),
       );
       expect(find.text('Plan the query'), findsNothing);
       await _tap(tester, find.text('思考'));
@@ -252,7 +285,7 @@ void main() {
       expect(find.text('Calendar returned two events.'), findsOneWidget);
       await _tap(tester, find.text('记忆'));
       expect(find.text('Focus before lunch'), findsOneWidget);
-      await _tap(tester, find.text('查看记忆'));
+      await _tap(tester, find.text('在资料库查看'));
       expect(openedMemory, isTrue);
     },
   );
@@ -275,14 +308,15 @@ void main() {
       expect(breathing(), findsOneWidget);
       await _tap(tester, _desktopTab(WorkspaceTab.settings));
       expect(find.byType(SettingsView), findsOneWidget);
-      await _selectSegment(tester, '减弱动态');
+      await _tap(tester, find.byKey(const ValueKey('motion-reduced')));
       expect(controller.reducedMotion, isTrue);
-      for (final label in [
-        UiText.animateAvatars,
-        UiText.animateTyping,
-        UiText.animateTools,
+      for (final key in [
+        UiText.animateAvatars.name,
+        UiText.animateTyping.name,
+        'animateTransitions',
+        UiText.animateTools.name,
       ]) {
-        final toggle = find.byKey(ValueKey(label.name));
+        final toggle = find.byKey(ValueKey(key));
         expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
         await _tap(tester, toggle);
         expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
@@ -302,6 +336,7 @@ void main() {
       expect(restored.animateAvatars, isFalse);
       expect(restored.animateTyping, isFalse);
       expect(restored.animateTools, isFalse);
+      expect(restored.animateTransitions, isFalse);
       expect(breathing(), findsNothing);
     },
   );
@@ -424,8 +459,16 @@ void main() {
     expect(_within(banner, 'Local access token'), findsOneWidget);
     expect(_within(banner, 'Sign in'), findsOneWidget);
     expect(_within(banner, 'Retry'), findsOneWidget);
-    for (final tab in WorkspaceTab.values) {
-      expect(tester.widget<IconButton>(_desktopTab(tab)).tooltip, tab.label);
+    for (final (tab, tooltip) in [
+      (WorkspaceTab.chat, 'Assistant'),
+      (WorkspaceTab.outcomes, 'Workflows'),
+      (WorkspaceTab.tasks, 'Tasks'),
+      (WorkspaceTab.memory, 'Library'),
+      (WorkspaceTab.usage, 'Usage'),
+      (WorkspaceTab.devices, 'More'),
+      (WorkspaceTab.settings, 'Settings'),
+    ]) {
+      expect(tester.widget<IconButton>(_desktopTab(tab)).tooltip, tooltip);
     }
 
     await _tap(tester, find.byKey(_localeToggle));
@@ -441,7 +484,7 @@ void main() {
       final controller = await _mount(tester, client: _EmptyWorkspaceClient());
       await tester.enterText(find.byKey(_composer), '保留这段草稿');
       await _tap(tester, find.byKey(_localeToggle));
-      expect(find.text('What would you like to do today?'), findsOneWidget);
+      expect(find.text('Welcome'), findsOneWidget);
       expect(
         tester.widget<TextField>(find.byKey(_composer)).controller!.text,
         '保留这段草稿',
@@ -486,7 +529,7 @@ void main() {
         matching: find.byType(SingleChildScrollView),
       );
       expect(
-        tester.widget<SingleChildScrollView>(scroller).scrollDirection,
+        tester.widget<SingleChildScrollView>(scroller.first).scrollDirection,
         Axis.horizontal,
       );
       await _selectSegment(tester, '已取消');
@@ -494,7 +537,7 @@ void main() {
       expect(find.text('Review release checks'), findsNothing);
 
       await _openMobileTab(tester, WorkspaceTab.memory);
-      await _selectSegment(tester, '智能体私有');
+      await _selectSegment(tester, 'Agent 私有');
       expect(controller.memoryScope, 'agent.private');
       expect(find.text('Private notes'), findsOneWidget);
       expect(find.text('Shared notes'), findsNothing);
@@ -543,6 +586,269 @@ void main() {
     },
   );
 
+  testWidgets('Agent avatars use distinct faces and presence rings', (
+    tester,
+  ) async {
+    const circle = ValueKey('avatar-circle');
+    const square = ValueKey('avatar-square');
+    const thinking = ValueKey('avatar-thinking');
+    const working = ValueKey('avatar-working');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: EntraTheme.data(Brightness.dark),
+        home: const Scaffold(
+          body: Row(
+            children: [
+              AgentAvatar(key: circle, agentId: 'entra', showBadge: false),
+              AgentAvatar(key: square, agentId: 'build', showBadge: false),
+              AgentAvatar(
+                key: thinking,
+                agentId: 'research',
+                status: AgentPresence.thinking,
+              ),
+              AgentAvatar(
+                key: working,
+                agentId: 'ops',
+                status: AgentPresence.working,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    Finder paints(Key key) => find.descendant(
+      of: find.byKey(key),
+      matching: find.byType(CustomPaint),
+    );
+    final a = tester.widget<CustomPaint>(paints(circle)).painter!;
+    final b = tester.widget<CustomPaint>(paints(square)).painter!;
+    expect(a.shouldRepaint(b), isTrue);
+    expect(paints(thinking), findsNWidgets(2));
+    expect(paints(working), findsNWidgets(2));
+    expect(
+      tester
+          .widget<CustomPaint>(paints(thinking).first)
+          .painter!
+          .shouldRepaint(
+            tester.widget<CustomPaint>(paints(working).first).painter!,
+          ),
+      isTrue,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in [
+    const Size(1440, 900),
+    const Size(1280, 800),
+    const Size(390, 844),
+  ]) {
+    testWidgets('V3 inspectors and workspace controls fit at $size', (
+      tester,
+    ) async {
+      final client = _V3RecordsClient();
+      final memory = await client.createMemory(
+        scope: 'user.public',
+        ownerId: 'user',
+        type: 'note',
+        title: 'Release communication preference',
+        content: 'Share the checklist before the release.',
+      );
+      final controller = await _mount(tester, size: size, client: client);
+      final mobile = size.width < 840;
+      Future<void> open(WorkspaceTab tab) =>
+          mobile ? _openMobileTab(tester, tab) : _openDesktopTab(tester, tab);
+      const chatHeader = ValueKey('workspace-chat-header');
+
+      await _tap(tester, find.byTooltip('个人空间'));
+      expect(find.text('新建智能体'), findsOneWidget);
+      expect(find.textContaining('个 Agent ·'), findsWidgets);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      if (mobile) {
+        await _tap(
+          tester,
+          find.byKey(const ValueKey('conversation-demo-chat')),
+        );
+        await _tap(tester, find.byTooltip('对话操作'));
+        await _tap(tester, find.text('切换运行器'));
+      } else {
+        await _tap(
+          tester,
+          find.descendant(
+            of: find.byKey(chatHeader),
+            matching: find.byType(OutlinedButton),
+          ),
+        );
+      }
+      final runnerPopover = find.byType(Dialog);
+      expect(_within(runnerPopover, '切换运行器'), findsOneWidget);
+      expect(_within(runnerPopover, '当前'), findsOneWidget);
+      await _tap(tester, _within(runnerPopover, '取消'));
+
+      await _tap(
+        tester,
+        find.descendant(
+          of: find.byKey(chatHeader),
+          matching: find.byType(AgentAvatar),
+        ),
+      );
+      final profile = find.byType(AgentProfileView);
+      expect(profile, findsOneWidget);
+      expect(
+        find.descendant(of: profile, matching: find.byType(AgentAvatar)),
+        findsWidgets,
+      );
+      expect(_within(profile, '工具与权限'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      controller.closeAgentProfile();
+      await tester.pumpAndSettle();
+      if (mobile) {
+        await _tap(tester, find.byTooltip('返回对话列表'));
+      }
+
+      await open(WorkspaceTab.usage);
+      final usage = find.byType(UsageView);
+      expect(_within(usage, '120 Tokens'), findsOneWidget);
+      if (mobile) {
+        await _selectSegment(tester, '按 Agent');
+      } else {
+        await _tap(tester, find.byKey(const ValueKey('nav-usage-agent')));
+      }
+      expect(_within(usage, controller.activeAgent!.name), findsOneWidget);
+
+      await open(WorkspaceTab.settings);
+      if (mobile) {
+        expect(
+          find.byKey(const ValueKey('settings-link-appearance')),
+          findsOneWidget,
+        );
+        await _tap(tester, find.byKey(const ValueKey('settings-link-motion')));
+      } else {
+        expect(
+          tester.getSize(find.byKey(const ValueKey('settings-side-nav'))).width,
+          250,
+        );
+      }
+      expect(find.byKey(const ValueKey('motion-full')), findsOneWidget);
+      expect(find.byKey(const ValueKey('motion-reduced')), findsOneWidget);
+      for (final key in [
+        'animateAvatars',
+        'animateTyping',
+        'animateTransitions',
+        'animateTools',
+      ]) {
+        expect(
+          tester.widget<SwitchListTile>(find.byKey(ValueKey(key))).value,
+          isTrue,
+        );
+      }
+      expect(find.byKey(const ValueKey('motion-preview')), findsOneWidget);
+      if (mobile) {
+        await _tap(tester, find.byTooltip('返回'));
+        await _tap(tester, find.byKey(const ValueKey('settings-link-runners')));
+      } else {
+        await _tap(tester, find.byKey(const ValueKey('nav-settings-runners')));
+      }
+      expect(find.byType(ProvidersView), findsOneWidget);
+      if (mobile) {
+        await _tap(tester, find.byTooltip('返回'));
+        await _tap(tester, find.byKey(const ValueKey('settings-link-devices')));
+      } else {
+        await _tap(tester, find.byKey(const ValueKey('nav-settings-devices')));
+      }
+      expect(find.byType(DevicesView), findsOneWidget);
+      expect(controller.activeTab, WorkspaceTab.settings);
+      expect(tester.takeException(), isNull);
+
+      await open(WorkspaceTab.memory);
+      final memoryRow = find.byKey(ValueKey(memory.id));
+      expect(memoryRow, findsOneWidget);
+      final memoryInspector = find.byKey(const ValueKey('memory-inspector'));
+      if (mobile) {
+        expect(find.byKey(const ValueKey('memory-create')), findsOneWidget);
+        expect(find.text('Dream 有 1 条建议等你审阅'), findsOneWidget);
+        await _tap(tester, memoryRow);
+      } else {
+        expect(tester.getSize(find.byType(V3SideNav)).width, 250);
+        expect(tester.getSize(memoryInspector).width, 340);
+      }
+      expect(_within(memoryInspector, '共享范围'), findsOneWidget);
+      expect(_within(memoryInspector, '来源'), findsOneWidget);
+      await _tap(
+        tester,
+        find.descendant(of: memoryInspector, matching: find.byTooltip('关闭')),
+      );
+      expect(memoryInspector, findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await open(WorkspaceTab.skills);
+      final firstSkill = find.byKey(ValueKey(controller.skills[0].id));
+      final secondSkill = find.byKey(ValueKey(controller.skills[1].id));
+      expect(firstSkill, findsOneWidget);
+      expect(secondSkill, findsOneWidget);
+      if (mobile) {
+        expect(
+          tester.getTopLeft(firstSkill).dx,
+          tester.getTopLeft(secondSkill).dx,
+        );
+      } else {
+        expect(
+          tester.getTopLeft(firstSkill).dy,
+          tester.getTopLeft(secondSkill).dy,
+        );
+        expect(
+          tester.getTopLeft(firstSkill).dx,
+          isNot(tester.getTopLeft(secondSkill).dx),
+        );
+      }
+      await _tap(tester, firstSkill);
+      final skillInspector = find.byKey(const ValueKey('skill-inspector'));
+      expect(_within(skillInspector, controller.skills[0].name), findsWidgets);
+      if (mobile) {
+        await _tap(
+          tester,
+          find.descendant(of: skillInspector, matching: find.byTooltip('关闭')),
+        );
+      } else {
+        expect(tester.getSize(skillInspector).width, 340);
+      }
+      expect(tester.takeException(), isNull);
+
+      await open(WorkspaceTab.dream);
+      final run = find.byKey(const ValueKey('visual-dream-run'));
+      expect(run, findsOneWidget);
+      expect(_within(run, 'Remember release notes'), findsOneWidget);
+      await _tap(tester, _within(run, '查看证据'));
+      expect(_within(run, '“Publish release notes early.”'), findsOneWidget);
+
+      await open(WorkspaceTab.outcomes);
+      expect(find.byKey(const ValueKey('demo-release-check')), findsOneWidget);
+      if (!mobile) {
+        expect(tester.getSize(find.byType(V3SideNav)).width, 250);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('schedule-header'))).height,
+          56,
+        );
+        await _tap(tester, find.byKey(const ValueKey('nav-schedule-outcomes')));
+        expect(find.text('长期目标').hitTestable(), findsWidgets);
+        await _tap(
+          tester,
+          find.byKey(const ValueKey('nav-schedule-in-progress')),
+        );
+        expect(controller.activeTab, WorkspaceTab.tasks);
+      } else {
+        await open(WorkspaceTab.tasks);
+      }
+      final task = find.byKey(const ValueKey('demo-task-checks'));
+      expect(task, findsOneWidget);
+      await _tap(tester, _within(task, '时间线'));
+      expect(_within(task, '状态已变更'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final size in [
     const Size(1440, 900),
     const Size(1280, 800),
@@ -573,7 +879,7 @@ void main() {
             if (mobile) {
               await _openMobileTab(tester, tab, locale: locale);
             } else {
-              await _tap(tester, _desktopTab(tab));
+              await _openDesktopTab(tester, tab);
             }
             expect(controller.activeTab, tab);
             expect(
@@ -605,7 +911,16 @@ void main() {
               continue;
             }
             expect(find.byKey(_sidebar), findsNothing);
-            final page = find.byType(ManagerPage);
+            final page = tab == WorkspaceTab.usage
+                ? find.descendant(
+                    of: find.byType(UsageView),
+                    matching: find.byWidgetPredicate(
+                      (widget) =>
+                          widget is SingleChildScrollView &&
+                          widget.scrollDirection == Axis.vertical,
+                    ),
+                  )
+                : find.byType(ManagerPage);
             expect(page, findsOneWidget);
             await tester.drag(page, const Offset(0, -500));
             await tester.pumpAndSettle();
@@ -687,6 +1002,15 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 Finder _desktopTab(WorkspaceTab tab) =>
     find.byKey(ValueKey('rail-${tab.name}'));
 
+Future<void> _openDesktopTab(WidgetTester tester, WorkspaceTab tab) async {
+  if (tab == WorkspaceTab.dream || tab == WorkspaceTab.skills) {
+    await _tap(tester, _desktopTab(WorkspaceTab.memory));
+  } else if (tab == WorkspaceTab.providers) {
+    await _tap(tester, _desktopTab(WorkspaceTab.devices));
+  }
+  await _tap(tester, _desktopTab(tab));
+}
+
 Future<void> _openMobileTab(
   WidgetTester tester,
   WorkspaceTab tab, {
@@ -698,7 +1022,7 @@ Future<void> _openMobileTab(
   );
   expect(
     tester.getSize(find.byKey(const ValueKey('workspace-drawer'))).width,
-    285,
+    316,
   );
   await _tap(tester, find.byKey(ValueKey('drawer-${tab.name}')));
 }
@@ -779,4 +1103,48 @@ class _ToolActivityClient extends _EmptyWorkspaceClient {
       },
     });
   });
+}
+
+class _V3RecordsClient extends DemoEntraClient {
+  @override
+  Future<List<MessageModel>> listMessages(String conversationId) async => [
+    ...await super.listMessages(conversationId),
+    if (conversationId == 'demo-chat')
+      MessageModel.fromJson({
+        'id': 'visual-usage',
+        'conversationId': conversationId,
+        'role': 'assistant',
+        'content': 'The release checks passed.',
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+        'traceMetrics': {'inputTokens': 90, 'outputTokens': 30},
+      }),
+  ];
+
+  @override
+  Future<List<DreamRun>> listDreamRuns() async => const [
+    DreamRun(
+      id: 'visual-dream-run',
+      trigger: 'schedule',
+      status: 'completed',
+      transcriptCount: 1,
+      appliedCount: 0,
+      rejectedCount: 0,
+      startedAt: '2026-12-01T08:00:00Z',
+      proposals: [
+        DreamProposal(
+          id: 'visual-dream-proposal',
+          action: 'create',
+          scope: 'user.public',
+          ownerId: 'user',
+          type: 'note',
+          title: 'Remember release notes',
+          content: 'Share release notes before deployment.',
+          evidenceTranscriptId: 'demo-chat',
+          evidenceQuote: 'Publish release notes early.',
+          verified: true,
+          applied: false,
+        ),
+      ],
+    ),
+  ];
 }

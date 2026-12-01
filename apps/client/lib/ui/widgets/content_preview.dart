@@ -113,7 +113,7 @@ class MarkdownProse extends StatelessWidget {
       _proseSpan(content, theme),
       maxLines: maxLines,
       overflow: maxLines == null ? null : TextOverflow.ellipsis,
-      style: theme.body.copyWith(fontSize: 15, height: 1.7),
+      style: theme.body.copyWith(fontSize: 14, height: 1.65),
     );
   }
 }
@@ -134,7 +134,7 @@ TextSpan _proseSpan(String prose, EntraTheme theme) {
           TextSpan(
             style: TextStyle(
               color: theme.textPrimary,
-              fontSize: 16,
+              fontSize: 14.5,
               fontWeight: FontWeight.w600,
             ),
             children: _inlineSpans(heading.group(2)!, theme),
@@ -158,7 +158,14 @@ List<TextSpan> _inlineSpans(String text, EntraTheme theme) {
     }
     spans.add(switch ((match.group(1), match.group(2), match.group(3))) {
       (final escaped?, _, _) => TextSpan(text: escaped),
-      (_, final code?, _) => TextSpan(text: code, style: theme.monospace),
+      (_, final code?, _) => TextSpan(
+        text: code,
+        style: theme.monospace.copyWith(
+          fontSize: 12.5,
+          color: theme.textPrimary,
+          backgroundColor: theme.bgSurfaceRaised,
+        ),
+      ),
       (_, _, final bold?) => TextSpan(
         children: _inlineSpans(bold, theme),
         style: const TextStyle(fontWeight: FontWeight.w700),
