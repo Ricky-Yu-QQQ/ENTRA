@@ -137,7 +137,7 @@ describe("EntraDatabase", () => {
     expect(tables.map(({ name }) => name)).toEqual(expect.arrayContaining([
       "devices", "providers", "agents", "conversations", "messages", "tasks", "task_runs", "agent_sessions",
       "task_events", "memories", "memory_sources", "memories_fts", "outcomes", "routines", "skills",
-      "skill_versions", "skill_usage_events", "approvals", "pairing_sessions", "external_actions",
+      "skill_versions", "skill_usage_events", "approvals", "pairing_sessions", "external_actions", "agent_provider_selections",
     ]));
     expect(db.sqlite.prepare("PRAGMA user_version").get()).toEqual({ user_version: migrations.at(-1)?.version });
     expect(db.sqlite.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });

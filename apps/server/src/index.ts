@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createEntraServer } from "./app.js";
 import { readEdgeRelayTaskMap } from "./edge-relay-adapter.js";
 
@@ -9,7 +11,9 @@ async function main(): Promise<void> {
   const host = process.env.HOST ?? "127.0.0.1";
   const edgeRelay = { relayUrl: process.env.ENTRA_EDGE_RELAY_URL, secret: process.env.ENTRA_EDGE_RELAY_SECRET };
   const edgeRelayTaskMap = edgeRelay.relayUrl && edgeRelay.secret ? readEdgeRelayTaskMap() : undefined;
-  const app = createEntraServer({ logger: true, port, edgeRelay, edgeRelayTaskMap });
+  const desktop = new URL("../../desktop/dist/", import.meta.url);
+  const webDir = process.env.ENTRA_WEB_DIR ?? (existsSync(new URL("index.html", desktop)) ? fileURLToPath(desktop) : undefined);
+  const app = createEntraServer({ logger: true, port, edgeRelay, edgeRelayTaskMap, webDir });
   const stop = () => {
     void app.close().catch((error: unknown) => {
       app.log.error(error);

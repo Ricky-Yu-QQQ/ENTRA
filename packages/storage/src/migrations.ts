@@ -309,6 +309,14 @@ export const migrations: readonly Migration[] = [
       INSERT INTO memories_fts(memories_fts) VALUES ('rebuild');
     `,
   },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_provider_selections (
+        agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents(id) ON DELETE CASCADE
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

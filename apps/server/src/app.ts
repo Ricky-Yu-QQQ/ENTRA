@@ -462,6 +462,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post("/api/agents", (request, reply) =>
       reply.code(201).send({ agent: agents.createAgent(parseBody(createAgentBody, request.body)) }));
 
+    routes.patch("/api/agents/:id/provider", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const { providerId } = parseBody(createAgentBody.pick({ providerId: true }).strict(), request.body);
+      return { agent: execution!.switchAgentProvider(id, providerId) };
+    });
+
     routes.get("/api/tasks", (request) => ({ tasks: tasks.listTasks(parseBody(taskQuery, request.query)) }));
     routes.post("/api/tasks", (request, reply) => {
       const outcomeActor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
@@ -603,7 +609,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
     });
 
-    routes.get("/api/conversations", () => ({ conversations: conversations.listConversations() }));
+    routes.get<{ Querystring: { cursor?: string } }>("/api/conversations", (request) => ({
+      conversations: conversations.listConversations(),
+      ...(request.query.cursor === "1" ? journal.snapshot() : {}),
+    }));
     routes.post("/api/conversations", (request, reply) => {
       const { agentId, title } = parseBody(createConversationBody, request.body);
       return reply.code(201).send({ conversation: conversations.createConversation(agentId, title) });

@@ -281,12 +281,38 @@ export class ExecutionCoordinator {
     return { agent, workspacePath };
   }
 
-  private prepareExecution(conversation: Conversation, content: string) {
-    const { agent, workspacePath } = this.checkPrompt(conversation, content);
-    const accessKey = createHash("sha256").update(JSON.stringify([
+  switchAgentProvider(agentId: string, providerId: string): Agent {
+    return this.database.transaction(() => {
+      const previous = this.agents.getAgent(agentId);
+      if (previous.providerId === providerId) return previous;
+      const conversations = this.database.listConversations(agentId);
+      if (conversations.some(({ activeRunId }) => activeRunId)) {
+        throw new ServiceError(409, "Finish the agent's active run before switching providers");
+      }
+      const updated = this.agents.selectProvider(previous, providerId);
+      const transfer = this.database.sqlite.prepare(`
+        UPDATE cognition_prompt_baselines SET access_key = ?, session_id = NULL, recall = '[]'
+        WHERE conversation_id = ? AND access_key = ?
+      `);
+      // Carry the transcript across a runner change only if the previous access scope still matches.
+      for (const conversation of conversations) {
+        const path = conversation.workspacePath;
+        transfer.run(this.accessKey(updated, conversation, path), conversation.id, this.accessKey(previous, conversation, path));
+      }
+      return updated;
+    });
+  }
+
+  private accessKey(agent: Agent, conversation: Conversation, workspacePath: string): string {
+    return createHash("sha256").update(JSON.stringify([
       this.userId, agent.id, agent.providerId, agent.projectId ?? null, conversation.projectId ?? null,
       workspacePath, [...new Set(agent.memoryScopes)].sort(), [...new Set(agent.skillScopes)].sort(),
     ])).digest("hex");
+  }
+
+  private prepareExecution(conversation: Conversation, content: string) {
+    const { agent, workspacePath } = this.checkPrompt(conversation, content);
+    const accessKey = this.accessKey(agent, conversation, workspacePath);
     return { agent, workspacePath, accessKey, ...this.agents.getAgentProvider(agent, conversation.projectId, accessKey) };
   }
 

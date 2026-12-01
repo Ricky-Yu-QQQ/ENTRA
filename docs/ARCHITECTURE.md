@@ -3,7 +3,7 @@
 **版本**：1.0  
 **日期**：2026-12-01  
 **项目定位**：个人自主可控的多 Agent 工作平台（Personal & Multi-Agent Workspace）  
-**目标平台**：macOS / Linux / Android（全端统一 Flutter） + 单机常驻 TypeScript Daemon 后端
+**目标平台**：macOS / Linux（Tauri 2 + SolidJS）、Android（Flutter），共用单机 TypeScript Daemon。
 
 ---
 
@@ -25,8 +25,9 @@ ENTRA 1.0 是一个**全新、自主可控、面向个人长期使用的多 Agen
 
 | 层次 | 技术选型 | 说明 |
 |---|---|---|
-| **全端前端（Mac / Linux / Android）** | **Flutter + Dart** | 单一代码库覆盖桌面（macOS / Linux）与移动端（Android）；桌面采用响应式三栏工作台，移动端采用单栏紧凑布局 |
-| **设计系统** | **`entra_theme`（独立 `ThemeExtension`）** | 通过统一的设计变量定义配色、布局密度与排版。 |
+| **桌面与 Web** | **Tauri 2 + SolidJS / TypeScript / CSS** | `apps/desktop` 提供三栏工作台。桌面使用系统 WebView，浏览器从守护进程同源加载相同界面。 |
+| **Android** | **Flutter + Dart** | `apps/client` 提供移动工作台、扫码配对与内置 Tailnet。 |
+| **设计系统** | **桌面 CSS 变量与 Flutter `entra_theme`** | 两端共用配色、布局密度与排版约定。 |
 | **移动端内网穿透** | **Go `tsnet` AAR + Kotlin `MethodChannel`** | 复用已验证的无 `VpnService` 内置 Tailnet 传输方案，不占 Android 系统 VPN 槽位，可与 Clash 等代理工具共存 |
 | **后端服务** | **TypeScript + Node.js（或 Bun）+ Fastify + WebSocket** | 模块化单体常驻 Daemon；统一承担编排、协议适配、隔离沙箱、认知记忆、事件推送与设备配对 |
 | **TS ↔ Dart 契约同步** | **`packages/contracts`（JSON Schema / OpenAPI）** | 作为唯一事实源，自动生成 TS 运行时校验器与 Dart Model，避免双语言模型手写漂移 |
@@ -62,8 +63,8 @@ ENTRA 1.0 是一个**全新、自主可控、面向个人长期使用的多 Agen
 
 ```mermaid
 flowchart TB
-    subgraph CLIENT["Client Layer (全端统一 Flutter + Dart)"]
-        FLUTTER_DESKTOP["Flutter Desktop (macOS / Linux)<br/>三栏工作台 · entra_theme · Cmd+K"]
+    subgraph CLIENT["Client Layer"]
+        DESKTOP["Tauri Desktop (macOS / Linux)<br/>SolidJS · WebView · Cmd+K"]
         FLUTTER_ANDROID["Flutter Android<br/>单栏响应式 · 原生语音/扫码"]
         TSNET_BRIDGE["Kotlin MethodChannel + Go tsnet AAR<br/>(无 VpnService 冲突)"]
         FLUTTER_ANDROID --> TSNET_BRIDGE
@@ -73,7 +74,7 @@ flowchart TB
         TS_SERVE["tailscale serve --tcp=<port><br/>(WireGuard 加密直连 · 免邮箱/域名/VPS)"]
         PAIRING["一次性二维码配对<br/>pairCode -> deviceToken"]
         CF_RELAY["(可选预留) EdgeRelayAdapter<br/>Cloudflare Workers Free (Webhook/推送)"]
-        FLUTTER_DESKTOP <--> TS_SERVE
+        DESKTOP <-->|"Rust · HTTP / WebSocket · loopback"| GW
         TSNET_BRIDGE <--> TS_SERVE
         TS_SERVE <--> PAIRING
         CF_RELAY -.->|"仅公网回调/唤醒时启用"| CORE
@@ -133,7 +134,7 @@ flowchart TB
 
 ## 4. UI 与设计系统规范
 
-Flutter 各端通过 `entra_theme`（`ThemeExtension<EntraTheme>`）共用配色、排版与控件样式。
+桌面使用 `apps/desktop/src/workspace.css`，Android 使用 `entra_theme`。桌面样式覆盖窗口顶栏、会话列表、消息气泡和输入框。开发和打包入口见 [桌面端说明](../apps/desktop/README.md)。
 
 ### 4.1 色彩与视觉 Token
 
@@ -154,7 +155,7 @@ Flutter 各端通过 `entra_theme`（`ThemeExtension<EntraTheme>`）共用配色
 
 - **排版与圆角**：正文使用 `Inter`，代码/日志/Trace 指标使用系统等宽字体；分组卡片圆角固定 `16px`，保持紧凑、高信息密度的专业工作台手感。
 
-### 4.2 工作台布局与 Flutter 桌面体验增强
+### 4.2 桌面工作台布局
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -175,7 +176,7 @@ Flutter 各端通过 `entra_theme`（`ThemeExtension<EntraTheme>`）共用配色
 
 - **桌面端（macOS / Linux）**：三栏可折叠布局 + `Cmd+K`（Linux `Ctrl+K`）全局命令面板（快速切 Agent、搜索会话/Task/Memory、触发指令）。
 - **移动端（Android）**：单栏底导/抽屉导航，侧重快速对话、审批处理、查看实时 `TraceWaterfall`、语音输入与扫码配对。
-- **针对 Flutter 桌面文本选择的专项增强**：为所有回复气泡、Markdown 代码块、工具输出及 Diff 视图内置显式「一键复制」与「独立展开/全屏预览弹窗」，规避 Flutter 跨多个 `SelectableText` 块划词复制不便的问题。
+- **消息与产物**：为所有回复气泡、Markdown 代码块、工具输出及 Diff 视图内置显式「一键复制」与「独立展开/全屏预览弹窗」。
 
 ---
 
@@ -299,7 +300,7 @@ sequenceDiagram
 ```
 
 - **关键避坑约定**：宿主暴露端口必须使用 **`tailscale serve --tcp=<port>`**，严禁使用 `--http` 虚拟主机模式；因为 Android 内置 `tsnet` 通过本地 loopback TCP 代理接入时请求头为 `Host: 127.0.0.1:<localPort>`，HTTP 模式会直接拦截并返回 404。
-- **Mac / Linux 桌面客户端**：本机直连 `127.0.0.1`，跨机访问走系统 Tailscale IP / MagicDNS + `deviceToken`。
+- **Mac / Linux 桌面客户端**通过 Rust 适配器连接 `127.0.0.1` 上的守护进程。Android 使用配对后的 `deviceToken` 跨机访问。
 - **设备吊销**：服务端本地保留 `devices` 注册表，任意设备丢失可在桌面端一键吊销其 `deviceToken`。
 
 ### 8.2 Cloudflare 预留边界（`EdgeRelayAdapter`）
@@ -315,13 +316,14 @@ sequenceDiagram
 
 ## 9. 精简 Monorepo 目录结构
 
-从最初设计的 20 余个分散包收口为 **3 个应用 + 5 个核心包**，兼顾类型边界清晰与早期高速迭代：
+从最初设计的 20 余个分散包收口为 **4 个应用 + 5 个核心包**，兼顾类型边界清晰与早期高速迭代：
 
 ```text
 ENTRA/
 ├── apps/
 │   ├── server/                 # TypeScript 常驻 Daemon（Fastify + WS + Tailnet 网关 + 扫码配对）
-│   ├── client/                 # Flutter 全端应用（macOS / Linux / Android，含 entra_theme 与 tsnet 桥接）
+│   ├── desktop/                # Tauri 原生宿主与 SolidJS 桌面 / Web 界面
+│   ├── client/                 # Flutter Android 客户端，含 entra_theme 与 tsnet 桥接
 │   └── edge-relay/             # (预留) Cloudflare Workers Free 边缘中继（Webhook / 推送触发）
 │
 ├── packages/
@@ -342,7 +344,7 @@ ENTRA/
 
 | 里程碑 | 实施内容 | 核心验收标准 |
 |---|---|---|
-| **M1：骨架 + 双 CLI 隔离执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` TS/Dart 代码生成<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 与 **L1+L2 隔离**（独立 Home、白名单 env、Seatbelt/bwrap、`git worktree`）<br>• Flutter 桌面端（macOS/Linux）实现 `entra_theme`、三栏对话与内联 `TraceWaterfall` | 1. 启动服务后，宿主 `~/.codex` 与 `~/.grok` 全程零读写修改；<br>2. Mac/Linux 桌面端可分别创建绑定 Grok Build 与 Codex CLI 的 Agent 并发起流式对话；<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率；<br>4. 一键复制与 Diff/Artifact 预览可用。 |
+| **M1：骨架 + 双 CLI 隔离执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` TS/Dart 代码生成<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 与 **L1+L2 隔离**（独立 Home、白名单 env、Seatbelt/bwrap、`git worktree`）<br>• Tauri 桌面端（macOS/Linux）实现工作台、三栏对话与内联 `TraceWaterfall` | 1. 启动服务后，宿主 `~/.codex` 与 `~/.grok` 全程零读写修改；<br>2. Mac/Linux 桌面端可分别创建绑定 Grok Build 与 Codex CLI 的 Agent 并发起流式对话；<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率；<br>4. 一键复制与 Diff/Artifact 预览可用。 |
 | **M2：免邮箱扫码组网 + Android 端打通** | • 实现 `tailscale serve --tcp` 网关与一次性二维码配对协议<br>• Android Flutter 端集成 Kotlin `MethodChannel` + Go `tsnet` AAR 与扫码页<br>• 完善移动端单栏响应式 UI 与断线 `seq` 补拉 | 1. 零邮箱/域名/VPS，Android 扫码后自动入网并取得 `deviceToken`；<br>2. 不占 Android `VpnService` 槽位，与系统代理应用同时运行不互斥；<br>3. 手机端可实时操控本机 Grok/Codex 执行任务并完成审批。 |
 | **M3：认知层闭环（Cache 冻结 + 记忆 + Dream）** | • 实现 `PromptComposer`（保留原厂 base + `compactionEpoch` 冻结 + `SKILL.md` 指针）<br>• 实现三层记忆读写与项目隔离检索<br>• 上线后台 `DreamAgent`（证据复核 + 版本并发保护）及 Memory/Dream 管理页 | 1. 多轮对话保持稳定高 Cache 命中率，不破坏原厂工具调用；<br>2. 非项目成员 Agent 无法检索项目私有记忆；<br>3. Dream 能提取长期事实并纠正旧记忆，不把临时要求写入长期偏好，复核失败不落盘，不覆盖人工编辑。 |
 | **M4：任务状态机 + Skill Engine + Outcomes** | • 补全 `Task` / `Run` / `Attempt` 持久化与恢复（含取消透传 CLI、失败摘要重建）<br>• 实现候选 Skill 提取、版本化、样例验证与观测统计<br>• 实现 `Outcomes` 与周期 `Routines` | 1. 客户端关闭不影响后台任务推进，重连后状态精确恢复；<br>2. 能从成功/纠偏任务生成候选 `SKILL.md` 并记录检索/加载/实际使用/成败指标；<br>3. 可追踪长期 Outcome 进展与定时 Routine 执行。 |

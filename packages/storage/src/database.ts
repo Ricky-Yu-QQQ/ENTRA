@@ -189,6 +189,15 @@ export class EntraDatabase {
   );
   deleteAgent = (id: string): boolean => this.agents.deleteById(id);
 
+  hasSelectedAgentProvider(agentId: string): boolean {
+    return !!this.sqlite.prepare("SELECT 1 FROM agent_provider_selections WHERE agent_id = ?").get(agentId);
+  }
+
+  markAgentProviderSelected(agentId: string): void {
+    this.sqlite.prepare("INSERT OR IGNORE INTO agent_provider_selections (agent_id) VALUES (?)").run(agentId);
+  }
+
+
   upsertConversation = (value: Conversation): Conversation => this.conversations.upsert(value);
   getConversation = (id: string): Conversation | undefined => this.conversations.get(id);
   listConversations = (agentId?: string): Conversation[] => this.conversations.list(

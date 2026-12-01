@@ -49,6 +49,10 @@ export const agents = sqliteTable("agents", {
   updatedAt: text("updated_at").notNull(),
 }, (t) => [index("agents_provider_idx").on(t.providerId)]);
 
+export const agentProviderSelections = sqliteTable("agent_provider_selections", {
+  agentId: text("agent_id").primaryKey().notNull().references(() => agents.id, { onDelete: "cascade" }),
+});
+
 export const conversations = sqliteTable("conversations", {
   id: text("id").primaryKey().notNull(),
   title: text("title").notNull(),

@@ -16,7 +16,11 @@ import {
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  try {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 async function setup(options?: ExecutionCoordinatorOptions) {
@@ -125,6 +129,7 @@ describe("AgentService", () => {
   it.each([["agent", "stdio"], ["acp"], ["custom", "--stdio"]])(
     "resolves Grok launch arguments through AgentService (%j)", async (...args) => {
       const { db, files } = await setup();
+      vi.stubEnv("PATH", files.dataDir);
       const profile = db.getProvider("grok-acp")!;
       const command = join(files.dataDir, "grok.cjs");
       await writeFile(command, "#!" + process.execPath + "\n" + String.raw`
@@ -191,6 +196,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   it("validates canonical workspaces and preserves provider authentication status", async () => {
     const directory = await mkdtemp(join(import.meta.dirname, ".entra-workspace-"));
+    vi.stubEnv("PATH", directory);
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const trusted = join(directory, "trusted");
     const untrusted = join(directory, "untrusted");
@@ -222,6 +228,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 describe("ConversationService", () => {
   it("isolates native homes by agent and project and resumes only with the persisted prompt baseline", async () => {
     const root = await mkdtemp(join(import.meta.dirname, ".entra-native-"));
+    vi.stubEnv("PATH", root);
     cleanups.push(() => rm(root, { recursive: true, force: true }));
     const files = new LocalFileStore(join(root, "data"));
     const filename = join(files.dataDir, "entra.sqlite");

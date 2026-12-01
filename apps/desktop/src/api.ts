@@ -1,0 +1,131 @@
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { TaskEventSchema, type TaskEvent } from "@entra/contracts";
+
+export const native = isTauri();
+export const connectionInfo = () =>
+  native ? invoke<[number, boolean]>("connection_info") : Promise.resolve([Number(location.port), true] as const);
+export async function connect(port: number, token?: string) {
+  if (native) return invoke<void>("connect", { port, token: token ?? null });
+  if (token) await api("auth/session", "POST", { token });
+}
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+export async function api<T = unknown>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
+  const path = `/api/${resource}`;
+  let response: { status: number; body: string };
+  if (native) response = await invoke("api_request", { method, path, body: body ?? null });
+  else {
+    const result = await fetch(path, {
+      method,
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    response = { status: result.status, body: await result.text() };
+  }
+  if (response.status < 200 || response.status >= 300) {
+    let message = `HTTP ${response.status}`;
+    try {
+      message = JSON.parse(response.body).message || message;
+    } catch {
+      /* A proxy may send a text error. */
+    }
+    if (response.status === 401 && resource !== "auth/session")
+      window.dispatchEvent(new Event("entra-unauthorized"));
+    throw new ApiError(response.status, message);
+  }
+  return (raw ? response.body : response.body ? JSON.parse(response.body) : undefined) as T;
+}
+
+export interface Cursor {
+  lastSeq: number;
+  lastEventId?: string;
+  journalGeneration?: string;
+}
+interface JournalHandlers {
+  event(event: TaskEvent, replay: boolean): void;
+  reset(): void;
+  synced(): void;
+  status(connected: boolean): void;
+}
+let subscription = 0;
+export function followJournal(handlers: JournalHandlers, initial: Cursor = { lastSeq: 0 }) {
+  let cursor = { ...initial };
+  let highWater = 0;
+  let catchingUp = true;
+  let stopped = false;
+  let attempts = 0;
+  let close: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  function frame(text: string) {
+    if (stopped) return;
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    if (value.type === "journal" || value.type === "sync_required") {
+      if (
+        value.type === "sync_required" ||
+        (cursor.journalGeneration && cursor.journalGeneration !== value.journalGeneration)
+      ) {
+        cursor = { lastSeq: 0 };
+        handlers.reset();
+      }
+      cursor.journalGeneration = value.journalGeneration;
+      highWater = value.maxSeq;
+      catchingUp = cursor.lastSeq < highWater;
+      attempts = 0;
+      handlers.status(true);
+      if (!catchingUp && value.type === "journal") handlers.synced();
+      return;
+    }
+    const event = TaskEventSchema.safeParse(value.event);
+    if (!event.success || event.data.seq <= cursor.lastSeq) return;
+    handlers.event(event.data, catchingUp);
+    cursor = { ...cursor, lastSeq: event.data.seq, lastEventId: event.data.id };
+    if (catchingUp && cursor.lastSeq >= highWater) {
+      catchingUp = false;
+      handlers.synced();
+    }
+  }
+  function retry() {
+    if (stopped) return;
+    handlers.status(false);
+    timer = setTimeout(open, Math.min(8000, 250 * 2 ** Math.min(attempts++, 5)));
+  }
+  function open() {
+    if (native) {
+      const id = ++subscription;
+      const frames = new Channel<string>(frame);
+      close = () => {
+        void invoke("close_stream", { id }).catch(() => undefined);
+      };
+      void invoke("stream_events", { id, cursor, frames }).then(retry, retry);
+    } else {
+      const url = new URL("/ws", location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      for (const [key, value] of Object.entries(cursor)) url.searchParams.set(key, String(value));
+      const socket = new WebSocket(url);
+      close = () => socket.close();
+      socket.onmessage = (event) => frame(event.data);
+      socket.onclose = retry;
+    }
+  }
+  open();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    close?.();
+  };
+}

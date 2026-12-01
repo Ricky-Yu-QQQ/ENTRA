@@ -683,6 +683,7 @@ describe("M4 API", () => {
 describe("M5 API", () => {
   it("registers an external ACP profile and runs a scoped session using its explicit Docker backend", async () => {
     const directory = await mkdtemp(join(import.meta.dirname, ".entra-acp-"));
+    vi.stubEnv("PATH", directory);
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const docker = join(directory, "docker.cjs");
     await writeFile(docker, "#!" + process.execPath + "\n" + String.raw`
@@ -797,6 +798,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   it("retains removed external ACP profiles for history without launching their stored commands", async () => {
     const directory = await mkdtemp(join(import.meta.dirname, ".entra-acp-removed-"));
+    vi.stubEnv("PATH", directory);
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const command = join(directory, "acp.cjs");
     const starts = join(directory, "starts");

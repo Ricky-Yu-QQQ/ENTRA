@@ -138,6 +138,12 @@ export class AgentService {
     return withSkillIds(this.insertAgent(randomUUID(), input), []);
   }
 
+  selectProvider(agent: Agent, providerId: string): Agent {
+    this.getProvider(providerId);
+    this.database.markAgentProviderSelected(agent.id);
+    return this.database.upsertAgent({ ...agent, providerId, modelName: null, updatedAt: new Date().toISOString() });
+  }
+
   getAgentProvider(agent: Agent, projectId: string | null | undefined, accessKey: string) {
     const registered = this.getProvider(agent.providerId);
     const profile = this.database.getProvider(agent.providerId)!;
@@ -265,7 +271,8 @@ export class AgentService {
           continue;
         }
         const agent = this.database.getAgent(starter.id);
-        if (agent && agent.providerId !== providerId
+        const selected = this.database.hasSelectedAgentProvider(starter.id);
+        if (!selected && agent && agent.providerId !== providerId
           && (agent.providerId === starter.providerId || agent.providerId === "simulated")) {
           this.database.upsertAgent({ ...agent, providerId, updatedAt: new Date().toISOString() });
         }

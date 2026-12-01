@@ -1,0 +1,29 @@
+{
+  "name": "@entra/desktop",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node tauri.mjs dev",
+    "build": "node tauri.mjs build",
+    "dev:web": "vite",
+    "build:web": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@entra/contracts": "*",
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "lucide-solid": "^0.577.0",
+    "markdown-it": "^14.3.3",
+    "qrcode": "^1.5.4",
+    "solid-js": "^1.9.20"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/markdown-it": "^14.2.0",
+    "@types/qrcode": "^1.5.5",
+    "vite": "^7.3.8",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "identifier": "main-window",
+  "description": "Local ENTRA workspace window and native title bar dragging.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "allow-connection-info",
+    "allow-connect",
+    "allow-api-request",
+    "allow-stream-events",
+    "allow-close-stream",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://*"
+        },
+        {
+          "url": "http://*"
+        }
+      ]
+    }
+  ]
+}
