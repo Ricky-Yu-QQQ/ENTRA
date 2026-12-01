@@ -22,6 +22,7 @@ class ProvidersView extends StatelessWidget {
         children: [
           ManagerHeader(
             title: context.l10n(UiText.providers),
+            subtitle: context.l10n(UiText.providersSubtitle),
             addLabel: context.l10n(UiText.refresh),
             icon: const Icon(Icons.refresh, size: 16),
             onAdd: controller.loadingEdgeRelay
@@ -29,6 +30,7 @@ class ProvidersView extends StatelessWidget {
                 : controller.refreshEdgeRelayStatus,
           ),
           ManagerCard(
+            icon: Icons.shield_outlined,
             children: [
               Text(
                 context.l10n(UiText.sandboxPosture),
@@ -40,19 +42,11 @@ class ProvidersView extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
           _EdgeRelayCard(controller: controller),
-          const SizedBox(height: 10),
           if (providers.isEmpty)
             ManagerCard(children: [Text(context.l10n(UiText.noProviders))]),
           for (final provider in providers)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _ProviderCard(
-                key: ValueKey(provider.id),
-                provider: provider,
-              ),
-            ),
+            _ProviderCard(key: ValueKey(provider.id), provider: provider),
         ],
       );
     },
@@ -103,17 +97,13 @@ class _ProviderCard extends StatelessWidget {
       if (capabilities.reportsCacheMetrics) 'reportsCacheMetrics',
     ];
     return ManagerCard(
+      icon: Icons.extension_outlined,
       children: [
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 8,
           runSpacing: 5,
           children: [
-            Icon(
-              Icons.extension_outlined,
-              color: theme.providerColor(provider.kind),
-              size: 18,
-            ),
             Text(title, style: Theme.of(context).textTheme.titleMedium),
             ManagerBadge(context.l10n.code(status), color: color),
           ],
@@ -150,6 +140,7 @@ class _EdgeRelayCard extends StatelessWidget {
     final status = controller.edgeRelayStatus;
     final theme = EntraTheme.of(context);
     return ManagerCard(
+      icon: Icons.hub_outlined,
       children: [
         Text(context.l10n(UiText.edgeRelay), style: theme.heading),
         ManagerBadge(

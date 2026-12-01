@@ -9,16 +9,18 @@ import '../l10n/app_strings.dart';
 import '../services/device_credentials_store.dart';
 import '../services/entra_api_client.dart';
 import '../services/tailnet_service.dart';
+import '../services/workspace_preferences.dart';
 
 enum WorkspaceTab {
   chat(UiText.chat, Icons.chat_bubble_outline),
   tasks(UiText.tasks, Icons.checklist),
-  memory(UiText.memory, Icons.layers_outlined),
+  outcomes(UiText.schedule, Icons.calendar_today_outlined),
+  memory(UiText.memory, Icons.memory_outlined),
   dream(UiText.dream, Icons.nightlight_outlined),
-  skills(UiText.skills, Icons.handyman_outlined),
-  outcomes(UiText.outcomes, Icons.flag_outlined),
+  skills(UiText.skills, Icons.auto_awesome_outlined),
   devices(UiText.devices, Icons.devices_outlined),
-  providers(UiText.providers, Icons.extension_outlined);
+  providers(UiText.providers, Icons.extension_outlined),
+  settings(UiText.settings, Icons.settings_outlined);
 
   const WorkspaceTab(this.title, this.icon);
 
@@ -36,6 +38,7 @@ class WorkspaceController extends ChangeNotifier {
     TailnetService? tailnetService,
     DeviceCredentialsStore? credentialsStore,
     DateTime Function()? now,
+    this._preferences,
   }) : _themeMode = ValueNotifier(initialThemeMode),
        _locale = ValueNotifier(initialLocale),
        _tailnet = tailnetService ?? TailnetService(),
@@ -51,6 +54,9 @@ class WorkspaceController extends ChangeNotifier {
   final TailnetService _tailnet;
   final DeviceCredentialsStore _credentials;
   final DateTime Function() now;
+  final WorkspacePreferences? _preferences;
+  Future<void> _preferenceWrites = Future.value();
+  int _preferenceRevision = 0;
 
   StreamSubscription<TaskEventModel>? _subscription;
   StreamSubscription<void>? _syncSubscription;
@@ -68,7 +74,13 @@ class WorkspaceController extends ChangeNotifier {
   final ValueNotifier<ThemeMode> _themeMode;
   final ValueNotifier<AppLocale> _locale;
   WorkspaceTab _activeTab = WorkspaceTab.chat;
-  bool _rightPanelOpen = true;
+  bool _rightPanelOpen = false;
+  bool _mobileShowingList = true;
+  bool _reducedMotion = false;
+  bool _animateAvatars = true;
+  bool _animateTyping = true;
+  bool _animateTools = true;
+  final _readConversations = <String, String>{};
   String? _error;
   String? _activeAgentId;
   String? _activeConversationId;
@@ -153,6 +165,20 @@ class WorkspaceController extends ChangeNotifier {
   ValueListenable<ThemeMode> get themeChanges => _themeMode;
   WorkspaceTab get activeTab => _activeTab;
   bool get rightPanelOpen => _rightPanelOpen;
+  bool get mobileShowingList => _mobileShowingList;
+  bool get reducedMotion => _reducedMotion;
+  bool get animateAvatars => _animateAvatars;
+  bool get animateTyping => _animateTyping;
+  bool get animateTools => _animateTools;
+
+  bool isUnread(ConversationModel conversation) =>
+      conversation.id != _activeConversationId &&
+      _readConversations[conversation.id] != conversation.updatedAt;
+
+  String? conversationPreview(String id) => _messages[id]?.reversed
+      .where((message) => message.content.trim().isNotEmpty)
+      .firstOrNull
+      ?.content;
   bool get refreshing => _refreshing;
   bool get creating => _creating;
   String? get error => _error;
@@ -267,6 +293,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _start() async {
     if (_disposed) return;
+    final restoringPreferences = _restorePreferences();
     _restoringCredentials = true;
     _connection = EntraConnection.connecting;
     try {
@@ -290,7 +317,7 @@ class WorkspaceController extends ChangeNotifier {
       refresh(),
       if (_activeTab == WorkspaceTab.devices) _refreshDevices(),
     ]);
-    await _clearingCredentials;
+    await Future.wait([restoringPreferences, ?_clearingCredentials]);
   }
 
   Future<void> _restorePairingRoute() async {
@@ -544,18 +571,99 @@ class WorkspaceController extends ChangeNotifier {
     return byTime == 0 ? first.id.compareTo(second.id) : byTime;
   }
 
-  void setLocale(AppLocale value) => _locale.value = value;
+  Future<void> _restorePreferences() async {
+    final store = _preferences;
+    if (store == null) return;
+    final revision = _preferenceRevision;
+    try {
+      final values = await store.read();
+      if (_disposed || revision != _preferenceRevision) return;
+      _themeMode.value =
+          ThemeMode.values
+              .where((mode) => mode.name == values['theme'])
+              .firstOrNull ??
+          themeMode;
+      _locale.value =
+          AppLocale.values
+              .where((locale) => locale.name == values['locale'])
+              .firstOrNull ??
+          locale;
+      _reducedMotion = values['reducedMotion'] == true;
+      _animateAvatars = values['animateAvatars'] != false;
+      _animateTyping = values['animateTyping'] != false;
+      _animateTools = values['animateTools'] != false;
+      _notify();
+    } catch (error) {
+      debugPrint('Could not read ENTRA preferences: ${error.runtimeType}');
+    }
+  }
+
+  void _savePreferences() {
+    final store = _preferences;
+    if (store == null) return;
+    _preferenceRevision++;
+    final values = <String, Object>{
+      'theme': themeMode.name,
+      'locale': locale.name,
+      'reducedMotion': reducedMotion,
+      'animateAvatars': animateAvatars,
+      'animateTyping': animateTyping,
+      'animateTools': animateTools,
+    };
+    _preferenceWrites = _preferenceWrites.then((_) async {
+      try {
+        await store.write(values);
+      } catch (error) {
+        debugPrint('Could not save ENTRA preferences: ${error.runtimeType}');
+      }
+    });
+  }
+
+  void setLocale(AppLocale value) {
+    if (locale == value) return;
+    _locale.value = value;
+    _savePreferences();
+  }
+
+  void setAnimationPreferences({
+    bool? reducedMotion,
+    bool? animateAvatars,
+    bool? animateTyping,
+    bool? animateTools,
+  }) {
+    _reducedMotion = reducedMotion ?? _reducedMotion;
+    _animateAvatars = animateAvatars ?? _animateAvatars;
+    _animateTyping = animateTyping ?? _animateTyping;
+    _animateTools = animateTools ?? _animateTools;
+    _savePreferences();
+    _notify();
+  }
+
+  void openMobileChat() {
+    if (!_mobileShowingList) return;
+    _mobileShowingList = false;
+    _notify();
+  }
+
+  void showMobileList() {
+    if (_mobileShowingList) return;
+    _mobileShowingList = true;
+    _notify();
+  }
 
   void toggleLocale() =>
       setLocale(locale == AppLocale.zh ? AppLocale.en : AppLocale.zh);
 
   void setThemeMode(ThemeMode mode) {
+    if (themeMode == mode) return;
     _themeMode.value = mode;
+    _savePreferences();
   }
 
   void setTab(WorkspaceTab tab) {
     if (_activeTab == tab) return;
     _activeTab = tab;
+    if (tab == WorkspaceTab.chat) _mobileShowingList = true;
     _notify();
     if (_subscription == null) return;
     if (tab == WorkspaceTab.devices) {
@@ -1420,6 +1528,7 @@ class WorkspaceController extends ChangeNotifier {
   void _resetReplay() {
     _replayGeneration++;
     _messages.clear();
+    _readConversations.clear();
     _messageReads.clear();
     _runs.clear();
     _runReplyIds.clear();
@@ -1455,6 +1564,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void selectAgent(String id) {
+    _markActiveConversationRead();
     _activeAgentId = id;
     _activeConversationId = null;
     final conversation = _conversations
@@ -1466,6 +1576,7 @@ class WorkspaceController extends ChangeNotifier {
       } else {
         setTab(WorkspaceTab.chat);
       }
+      openMobileChat();
     } else {
       unawaited(selectConversation(conversation.id));
     }
@@ -1476,7 +1587,9 @@ class WorkspaceController extends ChangeNotifier {
         .where((item) => item.id == id)
         .firstOrNull;
     if (conversation == null) return;
+    _markActiveConversationRead();
     _activeConversationId = id;
+    _readConversations[id] = conversation.updatedAt;
     _activeAgentId = conversation.agentId;
     _error = null;
     if (_activeTab == WorkspaceTab.chat) {
@@ -1484,6 +1597,7 @@ class WorkspaceController extends ChangeNotifier {
     } else {
       setTab(WorkspaceTab.chat);
     }
+    openMobileChat();
     await _readMessages(id);
   }
 
@@ -1517,13 +1631,21 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  void _markActiveConversationRead() {
+    if (activeConversation case final conversation?) {
+      _readConversations[conversation.id] = conversation.updatedAt;
+    }
+  }
+
   void newConversation() {
+    _markActiveConversationRead();
     _activeConversationId = null;
     if (_activeTab == WorkspaceTab.chat) {
       _notify();
     } else {
       setTab(WorkspaceTab.chat);
     }
+    openMobileChat();
   }
 
   Future<({bool accepted, String? conversationId})> sendPrompt(
@@ -1540,6 +1662,7 @@ class WorkspaceController extends ChangeNotifier {
       return (accepted: false, conversationId: null);
     }
     final generation = _workspaceGeneration;
+    openMobileChat();
     var id = _activeConversationId;
     _error = null;
     try {

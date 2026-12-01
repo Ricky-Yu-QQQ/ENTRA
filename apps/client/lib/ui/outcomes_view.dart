@@ -203,13 +203,12 @@ class _OutcomesViewState extends State<OutcomesView> {
         final outcomesSection = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ManagerHeader(
-              title: context.l10n(UiText.outcomes),
-              addLabel: context.l10n(UiText.newOutcome),
-              onAdd: _editOutcome,
-              onRefresh: controller.loadingOutcomes
-                  ? null
-                  : controller.refreshOutcomes,
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                context.l10n(UiText.outcomes),
+                style: EntraTheme.of(context).heading,
+              ),
             ),
             ManagerSegmentedControl<String?>(
               segments: {
@@ -268,28 +267,157 @@ class _OutcomesViewState extends State<OutcomesView> {
               ),
           ],
         );
-        return LayoutBuilder(
-          builder: (context, constraints) => ManagerPage(
-            key: const PageStorageKey('outcomes-view'),
-            children: constraints.maxWidth >= 800
-                ? [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 16,
-                      children: [
-                        Expanded(child: outcomesSection),
-                        Expanded(child: routinesSection),
-                      ],
-                    ),
-                  ]
-                : [
-                    outcomesSection,
-                    const SizedBox(height: 18),
-                    routinesSection,
-                  ],
-          ),
+        return ManagerPage(
+          key: const PageStorageKey('outcomes-view'),
+          children: [
+            ManagerHeader(
+              title: context.l10n(UiText.schedule),
+              subtitle: context.l10n(UiText.scheduleSubtitle),
+              addLabel: context.l10n(UiText.newOutcome),
+              onAdd: _editOutcome,
+              onRefresh: controller.loadingOutcomes
+                  ? null
+                  : controller.refreshOutcomes,
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [
+                _ScheduleOverview(controller: controller),
+                outcomesSection,
+                routinesSection,
+              ],
+            ),
+          ],
         );
       },
+    );
+  }
+}
+
+class _ScheduleOverview extends StatelessWidget {
+  const _ScheduleOverview({required this.controller});
+
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final localizations = MaterialLocalizations.of(context);
+    final today = DateUtils.dateOnly(controller.now().toLocal());
+    final dates = <DateTime, List<({RoutineModel routine, DateTime time})>>{};
+    final enabled = controller.routines.where((routine) => routine.enabled);
+    for (final routine in enabled) {
+      final time = DateTime.tryParse(routine.nextRunAt ?? '')?.toLocal();
+      if (time != null) {
+        dates.putIfAbsent(DateUtils.dateOnly(time), () => []).add((
+          routine: routine,
+          time: time,
+        ));
+      }
+    }
+    final days = dates.keys.toList()..sort();
+    final metrics = [
+      (
+        Icons.calendar_today_outlined,
+        context.l10n(UiText.agenda),
+        dates.values.fold(0, (total, events) => total + events.length),
+      ),
+      (Icons.repeat, context.l10n(UiText.enabledRoutines), enabled.length),
+      (
+        Icons.flag_outlined,
+        context.l10n(UiText.activeOutcomes),
+        controller.outcomes
+            .where((outcome) => outcome.status == 'active')
+            .length,
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          spacing: 8,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (icon, label, count) in metrics)
+              Expanded(
+                child: ManagerCard(
+                  detail: true,
+                  children: [
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      children: [
+                        Icon(icon, color: theme.orangeLabel, size: 15),
+                        Text(label, style: theme.meta),
+                      ],
+                    ),
+                    Text('$count', style: theme.pageTitle),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        if (days.isEmpty)
+          ManagerCard(
+            detail: true,
+            children: [
+              Text(context.l10n(UiText.agenda), style: theme.heading),
+              Text(context.l10n(UiText.agendaEmpty), style: theme.meta),
+            ],
+          ),
+        for (final day in days)
+          ManagerCard(
+            detail: true,
+            children: [
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: Text(
+                      DateUtils.isSameDay(day, today)
+                          ? context.l10n(UiText.today)
+                          : localizations.formatFullDate(day),
+                      style: theme.heading,
+                    ),
+                  ),
+                  Text(
+                    context.l10n(UiText.scheduledItems, [dates[day]!.length]),
+                    style: theme.meta,
+                  ),
+                ],
+              ),
+              for (final event
+                  in dates[day]!..sort((a, b) => a.time.compareTo(b.time))) ...[
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    spacing: 12,
+                    children: [
+                      SizedBox(
+                        width: 74,
+                        child: Text(
+                          localizations.formatTimeOfDay(
+                            TimeOfDay.fromDateTime(event.time),
+                          ),
+                          style: theme.meta,
+                        ),
+                      ),
+                      Icon(Icons.circle, size: 6, color: theme.accentOrange),
+                      Expanded(
+                        child: Text.rich(
+                          TextSpan(text: event.routine.title),
+                          style: theme.heading,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+      ],
     );
   }
 }
@@ -304,6 +432,7 @@ class _OutcomeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return ManagerCard(
+      icon: Icons.flag_outlined,
       children: [
         Text(outcome.title, style: Theme.of(context).textTheme.titleMedium),
         Wrap(
@@ -341,7 +470,7 @@ class _OutcomeCard extends StatelessWidget {
           ),
         Align(
           alignment: Alignment.centerLeft,
-          child: TextButton.icon(
+          child: OutlinedButton.icon(
             onPressed: onEdit,
             icon: const Icon(Icons.edit_outlined, size: 16),
             label: Text(context.l10n(UiText.editOutcome)),
@@ -389,6 +518,7 @@ class _RoutineCard extends StatelessWidget {
         .where((outcome) => outcome.id == routine.outcomeId)
         .firstOrNull;
     return ManagerCard(
+      icon: Icons.repeat,
       children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.center,
@@ -465,7 +595,7 @@ class _RoutineCard extends StatelessWidget {
               icon: const Icon(Icons.play_arrow, size: 18),
               label: Text(context.l10n(UiText.runNow)),
             ),
-            TextButton(
+            OutlinedButton(
               onPressed: busy ? null : onEdit,
               child: Text(context.l10n(UiText.editRoutine)),
             ),

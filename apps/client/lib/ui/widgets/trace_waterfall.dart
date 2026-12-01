@@ -4,90 +4,208 @@ import '../../contracts/entra_contracts.g.dart';
 import '../../l10n/app_strings.dart';
 import '../../theme/entra_theme.dart';
 import 'content_preview.dart';
+import 'entra_brand.dart';
 
-class TraceWaterfall extends StatefulWidget {
-  const TraceWaterfall({super.key, required this.steps, this.metrics});
+class TraceWaterfall extends StatelessWidget {
+  const TraceWaterfall({
+    super.key,
+    required this.steps,
+    this.metrics,
+    this.streaming = false,
+    this.animateTools = false,
+  });
 
   final List<TraceStep> steps;
   final TraceMetrics? metrics;
+  final bool streaming;
+  final bool animateTools;
 
   @override
-  State<TraceWaterfall> createState() => _TraceWaterfallState();
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final tools = steps.where(
+      (step) => step.kind == 'tool' || step.kind == 'command',
+    );
+    final thoughtMs = steps
+        .where((step) => step.kind == 'thinking')
+        .fold<double>(0, (total, step) => total + step.durationMs);
+    final seconds = thoughtMs / 1000;
+    final duration = seconds >= 10 || seconds == seconds.roundToDouble()
+        ? seconds.toStringAsFixed(0)
+        : seconds.toStringAsFixed(1);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 5,
+      children: [
+        ActivityPill(
+          icon: Icons.auto_awesome_outlined,
+          label: context.l10n(UiText.thinkingActivity),
+          state: streaming
+              ? context.l10n(UiText.running)
+              : thoughtMs > 0
+              ? context.l10n(UiText.thoughtSummary, [duration, steps.length])
+              : context.l10n(UiText.completed),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 6,
+            children: [
+              if (metrics case final value?) TraceMetricsBadges(metrics: value),
+              if (steps.isEmpty)
+                Text(context.l10n(UiText.noSteps))
+              else
+                _StepTimeline(steps: steps, metrics: metrics),
+            ],
+          ),
+        ),
+        for (final tool in tools)
+          ActivityPill(
+            key: ValueKey(tool.id),
+            icon: Icons.build_outlined,
+            label:
+                '${context.l10n(UiText.tool)} · ${tool.label.isEmpty ? tool.kind : tool.label}',
+            state: switch (tool.status) {
+              'completed' ||
+              'succeeded' ||
+              'success' => context.l10n(UiText.toolSuccess),
+              _ => context.l10n.code(tool.status),
+            },
+            color: switch (tool.status) {
+              'completed' || 'succeeded' || 'success' => theme.accentText,
+              'failed' => theme.danger,
+              'waiting' || 'running' => theme.orangeLabel,
+              _ => null,
+            },
+            pulsing: animateTools && streaming && tool.status == 'running',
+            child: _StepTimeline(steps: [tool], metrics: null),
+          ),
+      ],
+    );
+  }
 }
 
-class _TraceWaterfallState extends State<TraceWaterfall> {
+class ActivityPill extends StatefulWidget {
+  const ActivityPill({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.state,
+    required this.child,
+    this.color,
+    this.pulsing = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String state;
+  final Widget child;
+  final Color? color;
+  final bool pulsing;
+
+  @override
+  State<ActivityPill> createState() => _ActivityPillState();
+}
+
+class _ActivityPillState extends State<ActivityPill> {
   bool _expanded = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final metrics = widget.metrics;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border.symmetric(horizontal: BorderSide(color: theme.border)),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              expanded: _expanded,
-              child: InkWell(
-                borderRadius: theme.groupedRadius,
-                onTap: () => setState(() => _expanded = !_expanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    children: [
-                      Icon(Icons.timeline, size: 17, color: theme.textMuted),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          context.l10n(UiText.runTrace),
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+    final radius = BorderRadius.circular(8);
+    final icon = Icon(
+      widget.icon,
+      size: 14,
+      color: widget.color ?? theme.textMuted,
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 460),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: theme.bgSurface,
+          border: Border.all(color: theme.activityBorder),
+          borderRadius: radius,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                expanded: _expanded,
+                child: InkWell(
+                  borderRadius: radius,
+                  onTap: () => setState(() => _expanded = !_expanded),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 7,
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Row(
+                        spacing: 7,
+                        children: [
+                          if (widget.pulsing)
+                            EntraPulse(
+                              key: const ValueKey('workspace-tool-animation'),
+                              fade: true,
+                              child: icon,
+                            )
+                          else
+                            icon,
+                          Expanded(
+                            child: Text(
+                              widget.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.body.copyWith(
+                                color: theme.textSecondary,
+                                fontSize: 13,
+                              ),
+                            ),
                           ),
-                        ),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: constraints.maxWidth * .54,
+                            ),
+                            child: Text(
+                              widget.state,
+                              textAlign: TextAlign.right,
+                              style: theme.meta.copyWith(
+                                fontSize: 11,
+                                color: widget.color,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            _expanded ? Icons.expand_more : Icons.chevron_right,
+                            size: 15,
+                            color: theme.textMuted,
+                          ),
+                        ],
                       ),
-                      if (widget.steps.isNotEmpty)
-                        Text(
-                          context.l10n(UiText.stepCount, [widget.steps.length]),
-                          style: theme.meta,
-                        ),
-                      const SizedBox(width: 6),
-                      Icon(
-                        _expanded ? Icons.expand_less : Icons.expand_more,
-                        color: theme.textMuted,
-                        size: 18,
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (metrics != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: TraceMetricsBadges(metrics: metrics),
-              ),
-            if (_expanded)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(top: BorderSide(color: theme.borderStrong)),
+              if (_expanded) ...[
+                Divider(height: 1, color: theme.activityBorder),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: DefaultTextStyle.merge(
+                    style: theme.body.copyWith(
+                      fontSize: 13,
+                      color: theme.textSecondary,
+                    ),
+                    child: widget.child,
+                  ),
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: widget.steps.isEmpty
-                      ? Text(
-                          context.l10n(UiText.noSteps),
-                          style: TextStyle(color: theme.textMuted),
-                        )
-                      : _StepTimeline(steps: widget.steps, metrics: metrics),
-                ),
-              ),
-          ],
+              ],
+            ],
+          ),
         ),
       ),
     );

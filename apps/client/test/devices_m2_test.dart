@@ -428,15 +428,21 @@ void main() {
     (tester) async {
       final fixture = _Fixture(serveActive: true);
       await fixture.mount(tester, size: const Size(390, 844), devices: false);
-      final navigation = find.byType(NavigationBar);
-      Finder destination(String label) =>
-          find.descendant(of: navigation, matching: find.text(label));
-      expect(destination('Chat'), findsOneWidget);
-      await tester.tap(destination('Tasks'));
-      await tester.pumpAndSettle();
+      Future<void> openFromDrawer(String tab) async {
+        await tester.tap(find.byTooltip('Open navigation'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('drawer-chat')), findsOneWidget);
+        await tester.tap(find.byKey(ValueKey('drawer-$tab')));
+        await tester.pumpAndSettle();
+      }
+
+      expect(
+        find.byKey(const ValueKey('workspace-mobile-list')),
+        findsOneWidget,
+      );
+      await openFromDrawer('tasks');
       expect(find.text('No tasks yet.'), findsOneWidget);
-      await tester.tap(destination('Devices'));
-      await tester.pumpAndSettle();
+      await openFromDrawer('devices');
       expect(find.byType(DevicesView), findsOneWidget);
       expect(tester.getSize(find.byType(DevicesView)).width, 390);
       expect(
@@ -477,10 +483,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Connected · Seq 2'), findsOneWidget);
 
-      await tester.tap(destination('More'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Memory').hitTestable());
-      await tester.pumpAndSettle();
+      await openFromDrawer('memory');
       expect(find.text('No memory entries yet.'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -597,6 +600,7 @@ List<MethodCall> _mockAndroid(Future<dynamic> Function(MethodCall) handler) {
 Future<void> _tap(WidgetTester tester, String label) async {
   final button = find.text(label);
   await tester.ensureVisible(button);
+  await tester.pump();
   await tester.tap(button);
   await tester.pumpAndSettle();
 }

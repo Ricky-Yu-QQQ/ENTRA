@@ -29,6 +29,7 @@ Future<WorkspaceController> _pumpWorkspace(
   Size size = const Size(1440, 900),
   ThemeMode mode = ThemeMode.dark,
   EntraClient? client,
+  bool openMobileChat = true,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -41,6 +42,12 @@ Future<WorkspaceController> _pumpWorkspace(
   )..setThemeMode(mode);
   await tester.pumpWidget(EntraApp(controller: controller));
   await tester.pumpAndSettle();
+  if (size.width < 840 && openMobileChat) {
+    await tester.tap(
+      find.byKey(ValueKey('conversation-${controller.activeConversationId}')),
+    );
+    await tester.pumpAndSettle();
+  }
   return controller;
 }
 
@@ -53,16 +60,16 @@ void main() {
     (tester) async {
       await _pumpWorkspace(tester);
       final dark = _tokens(tester);
-      expect(dark.bgSidebar, const Color(0xff070709));
-      expect(dark.bgCanvas, const Color(0xff0a0a0d));
-      expect(dark.bgSurface, const Color(0xff111115));
-      expect(dark.bgSurfaceRaised, const Color(0xff17171d));
-      expect(dark.bgControlActive, const Color(0xff23232c));
-      expect(dark.border, const Color(0x14ffffff));
-      expect(dark.borderStrong, const Color(0x24ffffff));
-      expect(dark.textPrimary, const Color(0xfff4f4f6));
-      expect(dark.textSecondary, const Color(0xffb4b4be));
-      expect(dark.textMuted, const Color(0xff7d7d88));
+      expect(dark.bgSidebar, const Color(0xff151516));
+      expect(dark.bgCanvas, const Color(0xff181819));
+      expect(dark.bgSurface, const Color(0xff202022));
+      expect(dark.bgSurfaceRaised, const Color(0xff29292c));
+      expect(dark.bgControlActive, const Color(0xff29292b));
+      expect(dark.border, const Color(0xff2a2a2c));
+      expect(dark.borderStrong, const Color(0xff343438));
+      expect(dark.textPrimary, const Color(0xffeeedef));
+      expect(dark.textSecondary, const Color(0xffc4c2ca));
+      expect(dark.textMuted, const Color(0xffa1a0a8));
       expect(dark.groupedRadius, BorderRadius.circular(12));
       expect(dark.monospace.fontFamily, 'monospace');
       expect(
@@ -85,16 +92,19 @@ void main() {
       expect(light.textPrimary, const Color(0xff111114));
       expect(light.textSecondary, const Color(0xff404047));
       expect(light.textMuted, const Color(0xff63636d));
-      expect(dark.accentText, const Color(0xff7dd3fc));
+      expect(dark.accentText, const Color(0xff8bb9ff));
       expect(light.accentText, const Color(0xff0284c7));
       for (final theme in [dark, light]) {
-        expect(theme.accent, const Color(0xff38bdf8));
-        expect(theme.providerColor('codex-app-server'), theme.accentText);
-        expect(theme.providerColor('grok-acp'), theme.textSecondary);
+        expect(theme.accent, const Color(0xff4389f5));
+        expect(
+          theme.providerColor('codex-app-server'),
+          const Color(0xffa77bea),
+        );
+        expect(theme.providerColor('grok-acp'), const Color(0xff4eaa96));
       }
-      expect(dark.success, const Color(0xff68d391));
-      expect(dark.warning, const Color(0xfff3be6b));
-      expect(dark.danger, const Color(0xfff4848b));
+      expect(dark.success, const Color(0xff42bd83));
+      expect(dark.warning, const Color(0xfff4a166));
+      expect(dark.danger, const Color(0xffe36c6c));
       expect(light.success, const Color(0xff187a41));
       expect(light.warning, const Color(0xff925500));
       expect(light.danger, const Color(0xffb82435));
@@ -110,10 +120,13 @@ void main() {
     tester,
   ) async {
     await _pumpWorkspace(tester);
+    expect(find.byKey(_context), findsNothing);
+    await tester.tap(find.byTooltip('Open context'));
+    await tester.pumpAndSettle();
     final left = tester.getRect(find.byKey(_sidebar));
     final center = tester.getRect(find.byKey(_conversation));
     final right = tester.getRect(find.byKey(_context));
-    expect(left.right, lessThan(center.left));
+    expect(left.right, center.left);
     expect(center.right, lessThan(right.left));
     expect(center.top, left.top);
     expect(center.top, right.top);
@@ -126,10 +139,10 @@ void main() {
       greaterThan(center.width),
     );
 
-    await tester.tap(find.byTooltip('Collapse sidebar'));
+    await tester.tap(find.byKey(const ValueKey('rail-tasks')));
     await tester.pumpAndSettle();
     expect(find.byKey(_sidebar), findsNothing);
-    expect(find.byKey(_conversation), findsOneWidget);
+    expect(find.byKey(_conversation), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -178,16 +191,8 @@ void main() {
       final tokens = EntraTheme.of(label);
       expect(background, tokens.primaryFill);
       expect(foreground, tokens.primaryInk);
-      expect(
-        background,
-        brightness == Brightness.dark
-            ? const Color(0xfff4f4f6)
-            : const Color(0xff111114),
-      );
-      expect(
-        foreground,
-        brightness == Brightness.dark ? const Color(0xff09090b) : Colors.white,
-      );
+      expect(background, const Color(0xfff4a166));
+      expect(foreground, const Color(0xff24170d));
       final luminances = [
         foreground.computeLuminance(),
         background.computeLuminance(),
@@ -212,16 +217,23 @@ void main() {
     expect(find.byKey(_context).hitTestable(), findsNothing);
     expect(find.byKey(_composer).hitTestable(), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Open context'));
+    await tester.tap(find.byTooltip('Conversation actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open context'));
     await tester.pumpAndSettle();
     expect(find.text('Task & Context').hitTestable(), findsOneWidget);
     final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold));
     scaffold.closeEndDrawer();
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byTooltip('Back to conversations'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Open navigation'));
     await tester.pumpAndSettle();
-    expect(find.text('Agents').hitTestable(), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('drawer-chat')).hitTestable(),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Memory').hitTestable());
     await tester.pumpAndSettle();
     expect(controller.activeTab, WorkspaceTab.memory);
@@ -230,11 +242,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('960 px is the desktop breakpoint', (tester) async {
-    await _pumpWorkspace(tester, size: const Size(960, 740));
+  testWidgets('840 px is the desktop breakpoint', (tester) async {
+    await _pumpWorkspace(tester, size: const Size(840, 740));
     expect(find.byKey(_sidebar).hitTestable(), findsOneWidget);
-    expect(find.byKey(_context).hitTestable(), findsOneWidget);
-    tester.view.physicalSize = const Size(959, 740);
+    expect(find.byKey(_context).hitTestable(), findsNothing);
+    tester.view.physicalSize = const Size(839, 740);
     await tester.pumpAndSettle();
     expect(find.byKey(_sidebar).hitTestable(), findsNothing);
     expect(find.byKey(_context).hitTestable(), findsNothing);
@@ -262,15 +274,15 @@ void main() {
       expect(find.text('The demo received your message.'), findsOneWidget);
       final trace = find.byType(TraceWaterfall);
       expect(trace, findsOneWidget);
+      expect(find.text('Load workspace context'), findsNothing);
+      await tester.tap(find.text('Thinking'));
+      await tester.pump();
       expect(
         find.descendant(of: trace, matching: find.text('Cache Hit 75%')),
         findsOneWidget,
       );
       expect(find.text('TTFT 220 ms'), findsOneWidget);
       expect(find.text('48.2 tok/s'), findsOneWidget);
-      expect(find.text('Load workspace context'), findsNothing);
-      await tester.tap(find.text('Run trace'));
-      await tester.pump();
       expect(find.text('Load workspace context'), findsOneWidget);
       expect(find.text('214 ms'), findsOneWidget);
       expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
@@ -322,10 +334,16 @@ void main() {
     expect(copied.last, endsWith('print(23);'));
     expect(copied.last, isNot(contains('```')));
 
-    await tester.tap(find.byTooltip('Expand preview').first);
+    await tester.tap(find.byKey(const ValueKey('workspace-expand-message')));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
-    expect(find.byType(SelectionArea), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(SelectionArea),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('print(23);').hitTestable(), findsOneWidget);
     await tester.tap(find.byTooltip('Copy preview'));
     await tester.pump();
@@ -384,7 +402,7 @@ void main() {
     expect(find.text('print("**literal**");'), findsOneWidget);
     expect(find.text('Summary\nAll done.'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Expand preview').first);
+    await tester.tap(find.byKey(const ValueKey('workspace-expand-message')));
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -432,7 +450,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('Run trace'));
+    await tester.tap(find.text('Thinking'));
     await tester.pumpAndSettle();
     expect(tester.widget<Text>(find.text(detail)).maxLines, 2);
     await tester.tap(find.text('Copy'));
@@ -456,7 +474,7 @@ void main() {
     (tester) async {
       final client = _RetryClient();
       final controller = await _pumpWorkspace(tester, client: client);
-      await tester.tap(find.byTooltip('Start a new conversation'));
+      await tester.tap(find.byTooltip('New conversation'));
       await tester.pumpAndSettle();
       expect(controller.activeConversationId, isNull);
 

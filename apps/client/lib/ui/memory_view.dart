@@ -94,6 +94,7 @@ class _MemoryViewState extends State<MemoryView> {
             children: [
               ManagerHeader(
                 title: context.l10n(UiText.memory),
+                subtitle: context.l10n(UiText.memorySubtitle),
                 addLabel: context.l10n(UiText.newMemory),
                 onAdd: _openDialog,
               ),
@@ -195,17 +196,25 @@ class _MemoryCard extends StatelessWidget {
     final theme = EntraTheme.of(context);
     final protected = memory.editedBy == 'user';
     return ManagerCard(
+      icon: Icons.memory_outlined,
       children: [
         Row(
           children: [
             Expanded(child: Text(memory.title, style: theme.heading)),
             IconButton(
               tooltip: context.l10n(UiText.editMemory),
+              style: IconButton.styleFrom(
+                side: BorderSide(color: theme.actionBorder),
+              ),
               onPressed: onEdit,
               icon: const Icon(Icons.edit_outlined, size: 18),
             ),
+            const SizedBox(width: 5),
             IconButton(
               tooltip: context.l10n(UiText.deleteMemory),
+              style: IconButton.styleFrom(
+                side: BorderSide(color: theme.actionBorder),
+              ),
               onPressed: onDelete,
               icon: const Icon(Icons.delete_outline, size: 18),
             ),

@@ -30,17 +30,19 @@ class CommandPaletteEntry {
 }
 
 class CommandPalette extends StatefulWidget {
-  const CommandPalette({super.key, required this.entries});
+  const CommandPalette({super.key, required this.entries, this.query = ''});
 
   final List<CommandPaletteEntry> entries;
+  final String query;
 
   static Future<void> show(
     BuildContext context,
-    List<CommandPaletteEntry> entries,
-  ) async {
+    List<CommandPaletteEntry> entries, {
+    String query = '',
+  }) async {
     final selected = await showDialog<CommandPaletteEntry>(
       context: context,
-      builder: (context) => CommandPalette(entries: entries),
+      builder: (context) => CommandPalette(entries: entries, query: query),
     );
     if (context.mounted) selected?.onSelected();
   }
@@ -52,7 +54,16 @@ class CommandPalette extends StatefulWidget {
 class _CommandPaletteState extends State<CommandPalette> {
   static const _itemHeight = 39.0;
   final _scroll = ScrollController();
-  String _query = '';
+  late String _query = widget.query;
+  late final _input = TextEditingController(text: widget.query);
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
   int _highlight = 0;
 
   List<CommandPaletteEntry> get _results =>
@@ -109,6 +120,7 @@ class _CommandPaletteState extends State<CommandPalette> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: TextField(
+                        controller: _input,
                         autofocus: true,
                         key: const ValueKey('command-palette-query'),
                         decoration: InputDecoration(
@@ -186,11 +198,5 @@ class _CommandPaletteState extends State<CommandPalette> {
         ),
       ),
     );
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
   }
 }

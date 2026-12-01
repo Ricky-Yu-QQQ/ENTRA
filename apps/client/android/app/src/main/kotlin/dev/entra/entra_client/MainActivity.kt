@@ -2,6 +2,8 @@ package dev.entra.entra_client
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -15,6 +17,9 @@ class MainActivity : FlutterActivity() {
     private var tailnetChannel: MethodChannel? = null
     private var credentialsChannel: MethodChannel? = null
     private var scannerChannel: MethodChannel? = null
+    private var workspaceChannel: MethodChannel? = null
+    private var pendingFile: MethodChannel.Result? = null
+    private val attachmentRequestCode = 4189
     private var pendingScan: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -85,11 +90,86 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        workspaceChannel = MethodChannel(messenger, "dev.entra.client/workspace").apply {
+            setMethodCallHandler { call, result ->
+                val preferences = context.getSharedPreferences("entra-workspace", MODE_PRIVATE)
+                when (call.method) {
+                    "readPreferences" -> result.success(preferences.getString("preferences", null))
+                    "writePreferences" -> {
+                        val value = call.arguments<String>()
+                        if (value == null) {
+                            result.error("preferences", "Missing preferences.", null)
+                        } else {
+                            preferences.edit().putString("preferences", value).apply()
+                            result.success(null)
+                        }
+                    }
+                    "pickTextFile" -> pickTextFile(result)
+                    else -> result.notImplemented()
+                }
+            }
+        }
         scannerChannel = MethodChannel(messenger, "dev.entra.client/pairing_scanner").apply {
             setMethodCallHandler { call, result ->
                 if (call.method == "scan") scanPairingQr(result) else result.notImplemented()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickTextFile(result: MethodChannel.Result) {
+        if (pendingFile != null) {
+            result.error("attachment", "A file picker is already open.", null)
+            return
+        }
+        pendingFile = result
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/json", "application/yaml"))
+            }
+            startActivityForResult(intent, attachmentRequestCode)
+        } catch (_: Exception) {
+            pendingFile = null
+            result.error("attachment", "Could not open the file picker.", null)
+        }
+    }
+
+    @Deprecated("Required by FlutterActivity activity result forwarding")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != attachmentRequestCode) return
+        val result = pendingFile ?: return
+        pendingFile = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            result.success(null)
+            return
+        }
+        Thread {
+            try {
+                val name = contentResolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } ?: "attachment.txt"
+                val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { stream ->
+                    val buffer = ByteArray(4096)
+                    val output = ByteArrayOutputStream()
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        require(output.size() + count <= 64 * 1024) { "Attachment is too large" }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                }
+                runOnUiThread { result.success(mapOf("name" to name, "bytes" to bytes)) }
+            } catch (_: Exception) {
+                runOnUiThread { result.error("attachment", "Could not read text attachment.", null) }
+            }
+        }.start()
     }
 
     private fun scanPairingQr(result: MethodChannel.Result) {
@@ -139,6 +219,10 @@ class MainActivity : FlutterActivity() {
         credentialsChannel = null
         scannerChannel?.setMethodCallHandler(null)
         scannerChannel = null
+        workspaceChannel?.setMethodCallHandler(null)
+        workspaceChannel = null
+        pendingFile?.success(null)
+        pendingFile = null
         pendingScan?.success(null)
         pendingScan = null
     }

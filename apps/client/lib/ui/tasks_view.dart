@@ -140,6 +140,7 @@ class _TasksViewState extends State<TasksView> {
           children: [
             ManagerHeader(
               title: context.l10n(UiText.tasks),
+              subtitle: context.l10n(UiText.tasksSubtitle),
               addLabel: context.l10n(UiText.newTask),
               onAdd: controller.agents.isEmpty ? null : _newTask,
               onRefresh: controller.loadingTasks
@@ -217,6 +218,7 @@ class _TaskCardState extends State<_TaskCard> {
         .where((outcome) => outcome.id == task.outcomeId)
         .firstOrNull;
     return ManagerCard(
+      icon: Icons.checklist,
       children: [
         Text(task.title, style: Theme.of(context).textTheme.titleMedium),
         Wrap(
@@ -261,7 +263,7 @@ class _TaskCardState extends State<_TaskCard> {
           spacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            TextButton.icon(
+            OutlinedButton.icon(
               onPressed: () {
                 setState(() => _showEvents = !_showEvents);
                 if (_showEvents) controller.loadTaskEvents(task.id);
@@ -300,7 +302,7 @@ class _TaskCardState extends State<_TaskCard> {
                 child: Text(context.l10n(UiText.resume)),
               ),
             if (canCancel)
-              TextButton(
+              OutlinedButton(
                 onPressed: busy
                     ? null
                     : () => runManagerAction(

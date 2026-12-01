@@ -5,6 +5,7 @@ import '../../l10n/app_strings.dart';
 import '../../contracts/entra_contracts.g.dart';
 import '../../theme/entra_theme.dart';
 import 'content_preview.dart';
+import 'entra_brand.dart';
 import 'trace_waterfall.dart';
 
 class MessageCard extends StatelessWidget {
@@ -12,126 +13,207 @@ class MessageCard extends StatelessWidget {
     super.key,
     required this.message,
     this.author,
+    this.avatar,
     this.streaming = false,
+    this.animateTyping = false,
+    this.animateTools = false,
+    this.activeMemories = const [],
+    this.onOpenMemory,
     this.onA2uiAction,
   });
 
   final MessageModel message;
   final String? author;
+  final AgentAvatar? avatar;
   final bool streaming;
+  final bool animateTyping;
+  final bool animateTools;
+  final List<MemoryItem> activeMemories;
+  final VoidCallback? onOpenMemory;
   final A2uiActionCallback? onA2uiAction;
 
   @override
   Widget build(BuildContext context) {
-    final tokens = EntraTheme.of(context);
+    final theme = EntraTheme.of(context);
     final user = message.role == 'user';
     final name =
         author ??
-        switch (message.role) {
-          'user' => context.l10n(UiText.you),
-          'tool' => context.l10n(UiText.tool),
-          'system' => context.l10n(UiText.system),
-          _ => context.l10n(UiText.agent),
-        };
-    final hasTrace =
-        message.traceSteps.isNotEmpty || message.traceMetrics != null;
+        context.l10n(switch (message.role) {
+          'user' => UiText.you,
+          'tool' => UiText.tool,
+          'system' => UiText.system,
+          _ => UiText.agent,
+        });
     final content = message.content;
-    final hasCode = _fencedCode.hasMatch(content);
     final canExpand =
         content.length > 360 ||
         '\n'.allMatches(content).length > 7 ||
-        hasCode ||
+        _fencedCode.hasMatch(content) ||
         message.role == 'tool';
-    return Align(
-      alignment: user ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: user ? 530 : 780),
-        child: DecoratedBox(
-          decoration: user
-              ? BoxDecoration(
-                  color: tokens.bgSurfaceRaised,
-                  borderRadius: tokens.groupedRadius,
-                )
-              : const BoxDecoration(),
-          child: Padding(
-            padding: user
-                ? const EdgeInsets.fromLTRB(13, 4, 9, 11)
-                : const EdgeInsets.symmetric(vertical: 3),
+    final time = DateTime.tryParse(message.createdAt)?.toLocal();
+    final animations = !MediaQuery.disableAnimationsOf(context);
+    final surfaces = [
+      for (final surface in message.a2uiSurfaces)
+        Padding(
+          key: ValueKey(surface.surfaceId),
+          padding: const EdgeInsets.only(top: 8),
+          child: A2uiSurfaceView(surface: surface, onAction: onA2uiAction),
+        ),
+    ];
+    Widget actions() => Wrap(
+      children: [
+        CopyContentButton(
+          content: content,
+          tooltip: context.l10n(UiText.copyMessage),
+        ),
+        if (canExpand)
+          _PreviewButton(
+            key: const ValueKey('workspace-expand-message'),
+            content: content,
+            title: context.l10n(UiText.responseTitle, [name]),
+            formatted: message.role != 'tool',
+          ),
+      ],
+    );
+    if (user) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: LayoutBuilder(
+          builder: (context, constraints) => Container(
+            key: const ValueKey('workspace-user-bubble'),
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth * .85),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: theme.bgUserBubble,
+              border: Border.all(color: theme.userBubbleBorder),
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(15),
+                topRight: Radius.circular(15),
+                bottomLeft: Radius.circular(15),
+                bottomRight: Radius.circular(4),
+              ),
+            ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        name,
-                        overflow: TextOverflow.ellipsis,
-                        style: tokens.body.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (streaming)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: Text(
-                          context.l10n(UiText.streaming),
-                          style: tokens.meta,
-                        ),
-                      ),
-                    if (content.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      CopyContentButton(
-                        content: content,
-                        tooltip: context.l10n(UiText.copyMessage),
-                      ),
-                      if (canExpand)
-                        _PreviewButton(
-                          content: content,
-                          title: context.l10n(UiText.responseTitle, [name]),
-                          formatted: message.role != 'tool',
-                        ),
-                    ] else
-                      const SizedBox(height: 36),
-                  ],
-                ),
                 if (content.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4, top: 2),
+                  SelectionArea(
                     child: WorkspaceMarkdown(
                       content: content,
-                      tool: message.role == 'tool',
                       compact: canExpand,
                     ),
-                  )
-                else if (streaming && message.a2uiSurfaces.isEmpty)
-                  Text(
-                    context.l10n(UiText.waitingResponse),
-                    style: TextStyle(color: tokens.textMuted),
                   ),
-                for (final surface in message.a2uiSurfaces)
-                  Padding(
-                    key: ValueKey(surface.surfaceId),
-                    padding: const EdgeInsets.only(top: 10),
-                    child: A2uiSurfaceView(
-                      surface: surface,
-                      onAction: onA2uiAction,
-                    ),
-                  ),
-                if (hasTrace) ...[
-                  const SizedBox(height: 12),
-                  TraceWaterfall(
-                    steps: message.traceSteps,
-                    metrics: message.traceMetrics,
-                  ),
-                ],
+                ...surfaces,
+                if (canExpand) actions(),
               ],
             ),
           ),
         ),
-      ),
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: MediaQuery.sizeOf(context).width < 840 ? 8 : 11,
+      children: [
+        avatar ?? AgentAvatar(agentId: name, size: 29),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 3, bottom: 8),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 9,
+                  children: [
+                    Text(name, style: theme.heading.copyWith(fontSize: 14)),
+                    if (time != null)
+                      Text(
+                        MaterialLocalizations.of(context)
+                            .formatTimeOfDay(TimeOfDay.fromDateTime(time)),
+                        style: theme.meta.copyWith(fontSize: 11),
+                      ),
+                    if (streaming)
+                      Text(
+                        context.l10n(UiText.streaming),
+                        style: theme.meta.copyWith(fontSize: 11),
+                      ),
+                  ],
+                ),
+              ),
+              if (streaming ||
+                  message.traceSteps.isNotEmpty ||
+                  message.traceMetrics != null)
+                TraceWaterfall(
+                  steps: message.traceSteps,
+                  metrics: message.traceMetrics,
+                  streaming: streaming,
+                  animateTools: animateTools && animations,
+                ),
+              if (activeMemories.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: ActivityPill(
+                    icon: Icons.memory_outlined,
+                    label: context.l10n(UiText.memory),
+                    state: context.l10n(UiText.memoryEffective, [
+                      activeMemories.length,
+                    ]),
+                    color: theme.orangeLabel,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        for (final memory in activeMemories.take(5))
+                          Text(memory.title),
+                        if (onOpenMemory != null)
+                          TextButton(
+                            onPressed: onOpenMemory,
+                            style: TextButton.styleFrom(
+                              foregroundColor: theme.accentText,
+                            ),
+                            child: Text(context.l10n(UiText.viewMemory)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (content.isNotEmpty || (streaming && surfaces.isEmpty))
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: SelectionArea(
+                    child: content.isNotEmpty
+                        ? WorkspaceMarkdown(
+                            content: content,
+                            tool: message.role == 'tool',
+                            compact: canExpand,
+                          )
+                        : Text(
+                            context.l10n(UiText.waitingResponse),
+                            style: theme.meta,
+                          ),
+                  ),
+                ),
+              if (streaming && animateTyping && animations)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: EntraPulse(
+                    key: const ValueKey('workspace-typing-animation'),
+                    fade: true,
+                    child: Container(
+                      width: 6,
+                      height: 14,
+                      color: theme.accentOrange,
+                    ),
+                  ),
+                ),
+              ...surfaces,
+              if (content.isNotEmpty && !streaming) actions(),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -574,6 +656,7 @@ class _CodeText extends StatelessWidget {
 
 class _PreviewButton extends StatelessWidget {
   const _PreviewButton({
+    super.key,
     required this.content,
     required this.title,
     this.formatted = false,

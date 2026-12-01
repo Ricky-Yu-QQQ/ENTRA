@@ -19,6 +19,49 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+static void pick_text_file(FlMethodChannel* channel, FlMethodCall* call,
+                           gpointer user_data) {
+  if (g_strcmp0(fl_method_call_get_name(call), "pickTextFile") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+
+  GtkWindow* window = GTK_WINDOW(user_data);
+  g_autoptr(GtkFileChooserNative) chooser = gtk_file_chooser_native_new(
+      nullptr, window, GTK_FILE_CHOOSER_ACTION_OPEN, nullptr, nullptr);
+  GtkFileFilter* filter = gtk_file_filter_new();
+  gtk_file_filter_add_mime_type(filter, "text/*");
+  gtk_file_filter_add_pattern(filter, "*.json");
+  gtk_file_filter_add_pattern(filter, "*.md");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(chooser), filter);
+
+  if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser)) != GTK_RESPONSE_ACCEPT) {
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  g_autoptr(GFile) file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(chooser));
+  g_autoptr(GFileInputStream) stream =
+      file == nullptr ? nullptr : g_file_read(file, nullptr, nullptr);
+  constexpr gsize max_size = 64 * 1024;
+  guint8 contents[max_size + 1];
+  gsize size = 0;
+  if (stream == nullptr ||
+      !g_input_stream_read_all(G_INPUT_STREAM(stream), contents,
+                               sizeof(contents), &size, nullptr, nullptr) ||
+      size > max_size) {
+    fl_method_call_respond_error(call, "attachment",
+                                 "Could not read text attachment.", nullptr,
+                                 nullptr);
+    return;
+  }
+  g_autofree gchar* name = g_file_get_basename(file);
+  g_autoptr(FlValue) selection = fl_value_new_map();
+  fl_value_set_string_take(selection, "name", fl_value_new_string(name));
+  fl_value_set_string_take(selection, "bytes",
+                           fl_value_new_uint8_list(contents, size));
+  fl_method_call_respond_success(call, selection, nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -74,6 +117,16 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  g_autoptr(FlStandardMethodCodec) workspace_codec =
+      fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) workspace_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "dev.entra.client/workspace", FL_METHOD_CODEC(workspace_codec));
+  fl_method_channel_set_method_call_handler(workspace_channel, pick_text_file,
+                                           window, nullptr);
+  g_object_set_data_full(G_OBJECT(window), "entra-workspace-channel",
+                         g_steal_pointer(&workspace_channel), g_object_unref);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

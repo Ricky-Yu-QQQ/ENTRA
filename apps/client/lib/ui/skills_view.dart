@@ -121,6 +121,7 @@ class _SkillsViewState extends State<SkillsView> {
           children: [
             ManagerHeader(
               title: context.l10n(UiText.skills),
+              subtitle: context.l10n(UiText.skillsSubtitle),
               addLabel: context.l10n(UiText.newSkill),
               onAdd: _newSkill,
               onRefresh: controller.loadingSkills
@@ -236,6 +237,7 @@ class _SkillCardState extends State<_SkillCard> {
         ? _selectedAgent
         : null;
     return ManagerCard(
+      icon: Icons.auto_awesome_outlined,
       children: [
         Text(skill.name, style: Theme.of(context).textTheme.titleMedium),
         Wrap(
@@ -278,13 +280,13 @@ class _SkillCardState extends State<_SkillCard> {
               onPressed: busy ? null : _validate,
               child: Text(context.l10n(UiText.validate)),
             ),
-            TextButton(
+            OutlinedButton(
               onPressed: busy
                   ? null
                   : () => _editSkill(context, controller, skill),
               child: Text(context.l10n(UiText.editSkill)),
             ),
-            TextButton.icon(
+            OutlinedButton.icon(
               onPressed: () => showDialog<void>(
                 context: context,
                 builder: (context) =>

@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'l10n/app_strings.dart';
 import 'services/demo_entra_client.dart';
 import 'services/entra_api_client.dart';
+import 'services/workspace_preferences.dart';
 import 'state/workspace_controller.dart';
 import 'theme/entra_theme.dart';
 import 'ui/workspace_shell.dart';
@@ -24,6 +25,7 @@ void main() {
       controller: WorkspaceController(
         demo ? DemoEntraClient() : HttpEntraApiClient(),
         isDemo: demo,
+        preferences: const WorkspacePreferences(),
       ),
     ),
   );

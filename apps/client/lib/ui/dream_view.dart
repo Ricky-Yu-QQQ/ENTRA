@@ -59,6 +59,7 @@ class DreamView extends StatelessWidget {
             children: [
               ManagerHeader(
                 title: context.l10n(UiText.dream),
+                subtitle: context.l10n(UiText.dreamSubtitle),
                 addLabel: context.l10n(
                   triggering ? UiText.runningDream : UiText.runDream,
                 ),
@@ -134,6 +135,7 @@ class _DreamRunCard extends StatelessWidget {
         ? run.startedAt
         : '${l10n.formatShortDate(started)} · ${l10n.formatTimeOfDay(TimeOfDay.fromDateTime(started))}';
     return ManagerCard(
+      icon: Icons.nightlight_outlined,
       children: [
         Wrap(
           spacing: 8,

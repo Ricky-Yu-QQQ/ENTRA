@@ -23,8 +23,12 @@ class ManagerPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final inset = constraints.maxWidth >= 640 ? 28.0 : 16.0;
-      final padding = EdgeInsets.fromLTRB(inset, 23, inset, 28);
+      final desktop = MediaQuery.sizeOf(context).width >= 840;
+      final inset = ((constraints.maxWidth - 820) / 2).clamp(
+        desktop ? 24.0 : 12.0,
+        double.infinity,
+      );
+      final padding = EdgeInsets.fromLTRB(inset, desktop ? 30 : 19, inset, 28);
       final scroll = switch (children) {
         final children? => ListView(padding: padding, children: children),
         null => ListView.builder(
@@ -33,13 +37,7 @@ class ManagerPage extends StatelessWidget {
           itemBuilder: itemBuilder!,
         ),
       };
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 980),
-          child: scroll,
-        ),
-      );
+      return scroll;
     },
   );
 }
@@ -48,8 +46,9 @@ class ManagerHeader extends StatelessWidget {
   const ManagerHeader({
     super.key,
     required this.title,
-    required this.addLabel,
-    required this.onAdd,
+    this.addLabel,
+    this.onAdd,
+    this.subtitle,
     this.onRefresh,
     this.refreshLabel,
     this.icon = const Icon(Icons.add, size: 16),
@@ -57,7 +56,8 @@ class ManagerHeader extends StatelessWidget {
   });
 
   final String title;
-  final String addLabel;
+  final String? addLabel;
+  final String? subtitle;
   final VoidCallback? onAdd;
   final VoidCallback? onRefresh;
   final String? refreshLabel;
@@ -67,40 +67,56 @@ class ManagerHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Text(title, style: secondary ? theme.heading : theme.pageTitle),
+        if (subtitle case final subtitle?)
+          Text(subtitle, style: theme.body.copyWith(color: theme.textMuted)),
+      ],
+    );
+    final actions = [
+      if (onRefresh != null || refreshLabel != null)
+        IconButton(
+          onPressed: onRefresh,
+          tooltip:
+              refreshLabel ??
+              context.l10n(UiText.refreshPage, [
+                context.l10n.isChinese ? title : title.toLowerCase(),
+              ]),
+          icon: const Icon(Icons.refresh, size: 17),
+        ),
+      if (addLabel case final label?)
+        if (secondary)
+          OutlinedButton.icon(onPressed: onAdd, icon: icon, label: Text(label))
+        else
+          FilledButton.icon(onPressed: onAdd, icon: icon, label: Text(label)),
+    ];
     return Padding(
-      padding: const EdgeInsets.only(bottom: 15),
-      child: Row(
-        spacing: 6,
-        children: [
-          Expanded(
-            child: Text(
-              title,
-              style: secondary ? theme.heading : theme.pageTitle,
-            ),
-          ),
-          if (onRefresh != null || refreshLabel != null)
-            IconButton(
-              onPressed: onRefresh,
-              tooltip:
-                  refreshLabel ??
-                  context.l10n(UiText.refreshPage, [
-                    context.l10n.isChinese ? title : title.toLowerCase(),
-                  ]),
-              icon: const Icon(Icons.refresh, size: 17),
-            ),
-          if (secondary)
-            OutlinedButton.icon(
-              onPressed: onAdd,
-              icon: icon,
-              label: Text(addLabel),
-            )
-          else
-            FilledButton.icon(
-              onPressed: onAdd,
-              icon: icon,
-              label: Text(addLabel),
-            ),
-        ],
+      padding: EdgeInsets.only(bottom: secondary ? 12 : 20),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (actions.isEmpty) return heading;
+          if (constraints.maxWidth < 325 && !secondary) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 10,
+              children: [
+                heading,
+                Wrap(spacing: 5, children: actions),
+              ],
+            );
+          }
+          return Row(
+            spacing: 6,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: heading),
+              ...actions,
+            ],
+          );
+        },
       ),
     );
   }
@@ -181,7 +197,10 @@ class ManagerSegment extends StatelessWidget {
           backgroundColor: selected
               ? theme.bgControlActive
               : Colors.transparent,
-          foregroundColor: selected ? theme.textPrimary : theme.textSecondary,
+          foregroundColor: selected ? theme.accentText : theme.textSecondary,
+          side: BorderSide(
+            color: selected ? theme.accentBlueBorder : Colors.transparent,
+          ),
           textStyle: theme.meta.copyWith(
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
@@ -193,22 +212,73 @@ class ManagerSegment extends StatelessWidget {
 }
 
 class ManagerCard extends StatelessWidget {
-  const ManagerCard({super.key, required this.children});
+  const ManagerCard({
+    super.key,
+    this.icon,
+    this.detail = false,
+    required this.children,
+  });
 
+  final IconData? icon;
+  final bool detail;
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 15),
-    decoration: BoxDecoration(
-      border: Border(bottom: BorderSide(color: EntraTheme.of(context).border)),
-    ),
-    child: Column(
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8,
+      spacing: 7,
       children: children,
-    ),
-  );
+    );
+    final border = theme.isDark
+        ? (detail ? const Color(0xFF323235) : const Color(0xFF313135))
+        : theme.borderStrong;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: detail ? theme.bgDetail : theme.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: theme.groupedRadius,
+          side: BorderSide(color: border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(13),
+          child: icon == null
+              ? content
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 12,
+                  children: [
+                    ManagerIconWell(icon!),
+                    Expanded(child: content),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class ManagerIconWell extends StatelessWidget {
+  const ManagerIconWell(this.icon, {super.key});
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: theme.bgIconWell,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, size: 18, color: theme.orangeLabel),
+    );
+  }
 }
 
 class ManagerBadge extends StatelessWidget {

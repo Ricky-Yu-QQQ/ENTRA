@@ -64,6 +64,8 @@ void main() {
     await tester.pumpWidget(EntraApp(controller: controller));
     await tester.pumpAndSettle();
 
+    await _tap(tester, find.byKey(const ValueKey('conversation-$_chatId')));
+
     socket.send('run_started');
     socket.send('a2ui_surface', {'surface': _reviewForm.toJson()});
     await tester.pumpAndSettle();

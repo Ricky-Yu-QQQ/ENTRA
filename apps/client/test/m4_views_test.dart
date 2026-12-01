@@ -24,6 +24,7 @@ void main() {
   ) async {
     final client = _M4Client();
     final controller = await _mount(tester, client);
+    await _tap(tester, find.byTooltip('Open context'));
     final panel = find.byKey(const ValueKey('workspace-context'));
     expect(_within(panel, 'Conversation tasks'), findsOneWidget);
     expect(_within(panel, 'Review release checks'), findsOneWidget);
@@ -248,7 +249,7 @@ void main() {
   ) async {
     final client = DemoEntraClient();
     final controller = await _mount(tester, client);
-    await _openTab(tester, 'Outcomes');
+    await _openTab(tester, 'Schedule');
     await _tap(tester, find.text('New Outcome'));
     await _enter(tester, 'Title', 'Review onboarding');
     await _enter(tester, 'Aim', 'Collect product feedback.');
@@ -322,7 +323,7 @@ void main() {
       tester,
     ) async {
       await _mount(tester, DemoEntraClient(), theme: mode);
-      await _openTab(tester, 'Outcomes');
+      await _openTab(tester, 'Schedule');
       await _tap(tester, find.text('New Routine'));
       final outcome = _select('Outcome');
       final theme = EntraTheme.of(tester.element(outcome));
@@ -379,7 +380,7 @@ void main() {
           await _tap(tester, _dialogText('Close'));
           expect(tester.takeException(), isNull);
 
-          await _openTab(tester, 'Outcomes', size: size);
+          await _openTab(tester, 'Schedule', size: size);
           expect(find.byType(OutcomesView), findsOneWidget);
           await _tap(tester, find.text('New Outcome'));
           await _tap(tester, _dialogText('Cancel'));
@@ -874,23 +875,14 @@ Future<void> _openTab(
   String name, {
   Size size = const Size(1280, 800),
 }) async {
-  if (size.width <= 390) {
-    final destination = name == 'Tasks' ? 'Tasks' : 'More';
-    await _tap(
-      tester,
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text(destination),
-      ),
-    );
-    if (name == 'Tasks') return;
-  }
+  final tab = WorkspaceTab.values.singleWhere((tab) => tab.label == name);
+  final mobile = size.width < 840;
+  if (mobile) await _tap(tester, find.byTooltip('Open navigation'));
   await _tap(
     tester,
-    _within(
-      find.byKey(const ValueKey('workspace-sidebar')),
-      name,
-    ).hitTestable(),
+    find
+        .byKey(ValueKey('${mobile ? 'drawer' : 'rail'}-${tab.name}'))
+        .hitTestable(),
   );
 }
 

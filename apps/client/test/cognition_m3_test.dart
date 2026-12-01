@@ -125,6 +125,7 @@ void main() {
       ],
     );
     await _mount(tester, client);
+    await _tap(tester, find.byTooltip('Open context'));
     final panel = find.byKey(const ValueKey('workspace-context'));
     expect(
       find.descendant(of: panel, matching: find.text('Active Memory')),
@@ -185,6 +186,7 @@ void main() {
       final controller = tester
           .widget<EntraApp>(find.byType(EntraApp))
           .controller;
+      await _tap(tester, find.byTooltip('Open context'));
       final panel = find.byKey(const ValueKey('workspace-context'));
       Finder inPanel(String title) =>
           find.descendant(of: panel, matching: find.text(title));
@@ -456,7 +458,7 @@ void main() {
       await _mount(tester, client, size: const Size(390, 844));
 
       Future<void> openFromDrawer(String tab) async {
-        await _tap(tester, find.text('More'));
+        await _tap(tester, find.byTooltip('Open navigation'));
         await _openTab(tester, tab);
       }
 
@@ -702,15 +704,14 @@ Future<void> _mount(
   await tester.pumpAndSettle();
 }
 
-Future<void> _openTab(WidgetTester tester, String label) => _tap(
-  tester,
-  find
-      .descendant(
-        of: find.byKey(const ValueKey('workspace-sidebar')),
-        matching: find.text(label),
-      )
-      .hitTestable(),
-);
+Future<void> _openTab(WidgetTester tester, String label) {
+  final tab = WorkspaceTab.values.singleWhere((tab) => tab.label == label);
+  final prefix = tester.view.physicalSize.width < 840 ? 'drawer' : 'rail';
+  return _tap(
+    tester,
+    find.byKey(ValueKey('$prefix-${tab.name}')).hitTestable(),
+  );
+}
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);

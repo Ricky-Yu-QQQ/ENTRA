@@ -3,6 +3,23 @@ import 'package:flutter/material.dart';
 @immutable
 class EntraTheme extends ThemeExtension<EntraTheme> {
   const EntraTheme({
+    required this.bgTopBar,
+    required this.bgRail,
+    required this.bgUserBubble,
+    required this.userBubbleBorder,
+    required this.accentBlueBorder,
+    required this.bgComposer,
+    required this.composerBorder,
+    required this.bgModal,
+    required this.bgDrawer,
+    required this.bgDetail,
+    required this.bgIconWell,
+    required this.topBarBorder,
+    required this.railBorder,
+    required this.searchBorder,
+    required this.activityBorder,
+    required this.dayBorder,
+    required this.accentOrangeSoft,
     required this.bgSidebar,
     required this.bgCanvas,
     required this.bgSurface,
@@ -18,21 +35,55 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   });
 
   static const dark = EntraTheme(
-    bgSidebar: Color(0xFF070709),
-    bgCanvas: Color(0xFF0A0A0D),
-    bgSurface: Color(0xFF111115),
-    bgSurfaceRaised: Color(0xFF17171D),
-    bgControlHover: Color(0xFF1C1C23),
-    bgControlActive: Color(0xFF23232C),
-    border: Color(0x14FFFFFF),
-    borderStrong: Color(0x24FFFFFF),
-    textPrimary: Color(0xFFF4F4F6),
-    textSecondary: Color(0xFFB4B4BE),
-    textMuted: Color(0xFF7D7D88),
-    accentText: Color(0xFF7DD3FC),
+    bgTopBar: Color(0xFF131314),
+    bgRail: Color(0xFF111112),
+    bgUserBubble: Color(0xFF2C2A29),
+    userBubbleBorder: Color(0xFF393431),
+    accentBlueBorder: Color(0xFF455676),
+    bgComposer: Color(0xFF222224),
+    composerBorder: Color(0xFF38383C),
+    bgModal: Color(0xFF232325),
+    bgDrawer: Color(0xFF1B1B1D),
+    bgDetail: Color(0xFF1E1E20),
+    bgIconWell: Color(0xFF36291F),
+    topBarBorder: Color(0xFF272729),
+    railBorder: Color(0xFF262628),
+    searchBorder: Color(0xFF29292B),
+    activityBorder: Color(0xFF2D2D30),
+    dayBorder: Color(0xFF2C2C2E),
+    accentOrangeSoft: Color(0xFF36271F),
+    bgSidebar: Color(0xFF151516),
+    bgCanvas: Color(0xFF181819),
+    bgSurface: Color(0xFF202022),
+    bgSurfaceRaised: Color(0xFF29292C),
+    bgControlHover: Color(0xFF262628),
+    bgControlActive: Color(0xFF29292B),
+    border: Color(0xFF2A2A2C),
+    borderStrong: Color(0xFF343438),
+    textPrimary: Color(0xFFEEEDEF),
+    textSecondary: Color(0xFFC4C2CA),
+    textMuted: Color(0xFFA1A0A8),
+    accentText: Color(0xFF8BB9FF),
   );
 
   static const light = EntraTheme(
+    bgTopBar: Color(0xFFF0F0F2),
+    bgRail: Color(0xFFECECEF),
+    bgUserBubble: Color(0xFFF6EBE2),
+    userBubbleBorder: Color(0xFFE5D5C9),
+    accentBlueBorder: Color(0xFFA7BFE6),
+    bgComposer: Color(0xFFFFFFFF),
+    composerBorder: Color(0xFFD5D5DC),
+    bgModal: Color(0xFFFFFFFF),
+    bgDrawer: Color(0xFFF7F7F9),
+    bgDetail: Color(0xFFF6F6F8),
+    bgIconWell: Color(0xFFF7E9DD),
+    topBarBorder: Color(0xFFDDDDE2),
+    railBorder: Color(0xFFDDDDE2),
+    searchBorder: Color(0xFFD8D8DE),
+    activityBorder: Color(0xFFDDDDE4),
+    dayBorder: Color(0xFFDDDDE4),
+    accentOrangeSoft: Color(0xFFF7E6D9),
     bgSidebar: Color(0xFFF4F4F6),
     bgCanvas: Color(0xFFFAFAFB),
     bgSurface: Color(0xFFFFFFFF),
@@ -55,6 +106,23 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     'sans-serif',
   ];
 
+  final Color bgTopBar;
+  final Color bgRail;
+  final Color bgUserBubble;
+  final Color userBubbleBorder;
+  final Color accentBlueBorder;
+  final Color bgComposer;
+  final Color composerBorder;
+  final Color bgModal;
+  final Color bgDrawer;
+  final Color bgDetail;
+  final Color bgIconWell;
+  final Color topBarBorder;
+  final Color railBorder;
+  final Color searchBorder;
+  final Color activityBorder;
+  final Color dayBorder;
+  final Color accentOrangeSoft;
   final Color bgSidebar;
   final Color bgCanvas;
   final Color bgSurface;
@@ -68,38 +136,54 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   final Color textMuted;
   final Color accentText;
 
-  Color get accent => const Color(0xFF38BDF8);
+  Color get accent => const Color(0xFF4389F5);
+  Color get accentOrange => const Color(0xFFF4A166);
+  Color get accentOrangeHover => const Color(0xFFFFB682);
+  Color get accentOrangeText => const Color(0xFF24170D);
+  Color get providerCodex => const Color(0xFFA77BEA);
+  Color get providerGrok => const Color(0xFF4EAA96);
   bool get isDark =>
       ThemeData.estimateBrightnessForColor(bgCanvas) == Brightness.dark;
-  Color get sidebarSelection =>
-      isDark ? const Color(0xFF16161D) : bgControlActive;
-  Color get primaryFill =>
-      isDark ? const Color(0xFFF4F4F6) : const Color(0xFF111114);
-  Color get primaryInk => isDark ? const Color(0xFF09090B) : Colors.white;
+  Color get sidebarSelection => bgControlActive;
+  Color get primaryFill => accentOrange;
+  Color get primaryInk => accentOrangeText;
+  Color get orangeLabel => isDark ? accentOrange : const Color(0xFF914415);
   Color get success =>
-      isDark ? const Color(0xFF68D391) : const Color(0xFF187A41);
-  Color get warning =>
-      isDark ? const Color(0xFFF3BE6B) : const Color(0xFF925500);
+      isDark ? const Color(0xFF42BD83) : const Color(0xFF187A41);
+  Color get warning => isDark ? accentOrange : const Color(0xFF925500);
   Color get danger =>
-      isDark ? const Color(0xFFF4848B) : const Color(0xFFB82435);
+      isDark ? const Color(0xFFE36C6C) : const Color(0xFFB82435);
+  Color get actionBorder => isDark ? const Color(0xFF444148) : borderStrong;
+
   BorderRadius get groupedRadius => BorderRadius.circular(12);
 
   TextStyle get pageTitle => TextStyle(
+    fontFamily: 'Inter',
+    fontFamilyFallback: fontFallback,
     color: textPrimary,
-    fontSize: 22,
+    fontSize: 24,
     height: 1.25,
     fontWeight: FontWeight.w700,
     letterSpacing: -.4,
   );
   TextStyle get heading => TextStyle(
+    fontFamily: 'Inter',
+    fontFamilyFallback: fontFallback,
     color: textPrimary,
     fontSize: 15,
     height: 1.4,
     fontWeight: FontWeight.w600,
   );
-  TextStyle get body =>
-      TextStyle(color: textPrimary, fontSize: 13.5, height: 1.55);
+  TextStyle get body => TextStyle(
+    fontFamily: 'Inter',
+    fontFamilyFallback: fontFallback,
+    color: textPrimary,
+    fontSize: 13.5,
+    height: 1.55,
+  );
   TextStyle get meta => TextStyle(
+    fontFamily: 'Inter',
+    fontFamilyFallback: fontFallback,
     color: textMuted,
     fontSize: 12,
     height: 1.45,
@@ -115,8 +199,8 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
       Theme.of(context).extension<EntraTheme>()!;
 
   Color providerColor(String? kind) => switch (kind) {
-    'codex-app-server' => accentText,
-    'grok-acp' => textSecondary,
+    'codex-app-server' => providerCodex,
+    'grok-acp' => providerGrok,
     _ => textMuted,
   };
 
@@ -209,6 +293,8 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
           backgroundColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.disabled)
                 ? tokens.bgControlActive
+                : states.contains(WidgetState.hovered)
+                ? tokens.accentOrangeHover
                 : tokens.primaryFill,
           ),
           foregroundColor: WidgetStateProperty.resolveWith(
@@ -220,9 +306,8 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
             if (states.contains(WidgetState.focused)) {
               return tokens.accent.withValues(alpha: .24);
             }
-            return states.contains(WidgetState.hovered) ||
-                    states.contains(WidgetState.pressed)
-                ? tokens.primaryInk.withValues(alpha: .12)
+            return states.contains(WidgetState.pressed)
+                ? tokens.primaryInk.withValues(alpha: .10)
                 : Colors.transparent;
           }),
         ),
@@ -238,7 +323,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
             (states) => BorderSide(
               color: states.contains(WidgetState.focused)
                   ? tokens.accent
-                  : tokens.borderStrong,
+                  : tokens.actionBorder,
             ),
           ),
         ),
@@ -276,7 +361,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
         trackOutlineColor: WidgetStatePropertyAll(tokens.borderStrong),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: tokens.bgSurfaceRaised,
+        backgroundColor: tokens.bgModal,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         titleTextStyle: tokens.heading,
@@ -345,6 +430,23 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
 
   @override
   EntraTheme copyWith({
+    Color? bgTopBar,
+    Color? bgRail,
+    Color? bgUserBubble,
+    Color? userBubbleBorder,
+    Color? accentBlueBorder,
+    Color? bgComposer,
+    Color? composerBorder,
+    Color? bgModal,
+    Color? bgDrawer,
+    Color? bgDetail,
+    Color? bgIconWell,
+    Color? topBarBorder,
+    Color? railBorder,
+    Color? searchBorder,
+    Color? activityBorder,
+    Color? dayBorder,
+    Color? accentOrangeSoft,
     Color? bgSidebar,
     Color? bgCanvas,
     Color? bgSurface,
@@ -358,6 +460,23 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     Color? textMuted,
     Color? accentText,
   }) => EntraTheme(
+    bgTopBar: bgTopBar ?? this.bgTopBar,
+    bgRail: bgRail ?? this.bgRail,
+    bgUserBubble: bgUserBubble ?? this.bgUserBubble,
+    userBubbleBorder: userBubbleBorder ?? this.userBubbleBorder,
+    accentBlueBorder: accentBlueBorder ?? this.accentBlueBorder,
+    bgComposer: bgComposer ?? this.bgComposer,
+    composerBorder: composerBorder ?? this.composerBorder,
+    bgModal: bgModal ?? this.bgModal,
+    bgDrawer: bgDrawer ?? this.bgDrawer,
+    bgDetail: bgDetail ?? this.bgDetail,
+    bgIconWell: bgIconWell ?? this.bgIconWell,
+    topBarBorder: topBarBorder ?? this.topBarBorder,
+    railBorder: railBorder ?? this.railBorder,
+    searchBorder: searchBorder ?? this.searchBorder,
+    activityBorder: activityBorder ?? this.activityBorder,
+    dayBorder: dayBorder ?? this.dayBorder,
+    accentOrangeSoft: accentOrangeSoft ?? this.accentOrangeSoft,
     bgSidebar: bgSidebar ?? this.bgSidebar,
     bgCanvas: bgCanvas ?? this.bgCanvas,
     bgSurface: bgSurface ?? this.bgSurface,
@@ -376,6 +495,35 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   EntraTheme lerp(covariant EntraTheme? other, double t) {
     if (other == null) return this;
     return EntraTheme(
+      bgTopBar: Color.lerp(bgTopBar, other.bgTopBar, t)!,
+      bgRail: Color.lerp(bgRail, other.bgRail, t)!,
+      bgUserBubble: Color.lerp(bgUserBubble, other.bgUserBubble, t)!,
+      userBubbleBorder: Color.lerp(
+        userBubbleBorder,
+        other.userBubbleBorder,
+        t,
+      )!,
+      accentBlueBorder: Color.lerp(
+        accentBlueBorder,
+        other.accentBlueBorder,
+        t,
+      )!,
+      bgComposer: Color.lerp(bgComposer, other.bgComposer, t)!,
+      composerBorder: Color.lerp(composerBorder, other.composerBorder, t)!,
+      bgModal: Color.lerp(bgModal, other.bgModal, t)!,
+      bgDrawer: Color.lerp(bgDrawer, other.bgDrawer, t)!,
+      bgDetail: Color.lerp(bgDetail, other.bgDetail, t)!,
+      bgIconWell: Color.lerp(bgIconWell, other.bgIconWell, t)!,
+      topBarBorder: Color.lerp(topBarBorder, other.topBarBorder, t)!,
+      railBorder: Color.lerp(railBorder, other.railBorder, t)!,
+      searchBorder: Color.lerp(searchBorder, other.searchBorder, t)!,
+      activityBorder: Color.lerp(activityBorder, other.activityBorder, t)!,
+      dayBorder: Color.lerp(dayBorder, other.dayBorder, t)!,
+      accentOrangeSoft: Color.lerp(
+        accentOrangeSoft,
+        other.accentOrangeSoft,
+        t,
+      )!,
       bgSidebar: Color.lerp(bgSidebar, other.bgSidebar, t)!,
       bgCanvas: Color.lerp(bgCanvas, other.bgCanvas, t)!,
       bgSurface: Color.lerp(bgSurface, other.bgSurface, t)!,

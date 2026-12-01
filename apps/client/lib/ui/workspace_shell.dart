@@ -14,8 +14,12 @@ import 'memory_view.dart';
 import 'outcomes_view.dart';
 import 'providers_view.dart';
 import 'skills_view.dart';
+import 'settings_view.dart';
 import 'tasks_view.dart';
 import 'widgets/command_palette.dart';
+import 'widgets/entra_brand.dart';
+import 'widgets/text_attachment.dart';
+import 'widgets/workspace_manager.dart';
 import 'widgets/message_card.dart';
 import 'widgets/trace_waterfall.dart';
 
@@ -38,19 +42,14 @@ class WorkspaceShell extends StatefulWidget {
 }
 
 class _WorkspaceShellState extends State<WorkspaceShell> {
-  static const _mobileTabs = [
-    WorkspaceTab.chat,
-    WorkspaceTab.tasks,
-    WorkspaceTab.devices,
-  ];
-
   final _scaffold = GlobalKey<ScaffoldState>();
-  bool _sidebarOpen = true;
+  Map<String, _ChatDraft> _drafts = {};
+  int? _draftGeneration;
   bool _paletteOpen = false;
 
   WorkspaceController get controller => widget.controller;
 
-  Future<void> _showPalette(BuildContext context) async {
+  Future<void> _showPalette(BuildContext context, [String query = '']) async {
     if (_paletteOpen) return;
     _paletteOpen = true;
     try {
@@ -90,7 +89,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           icon: Icons.contrast,
           onSelected: () => _toggleTheme(context),
         ),
-      ]);
+      ], query: query);
     } finally {
       _paletteOpen = false;
     }
@@ -102,19 +101,41 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   }
 
   @override
+  void didUpdateWidget(covariant WorkspaceShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != controller) _draftGeneration = null;
+  }
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
-        final desktop = constraints.maxWidth >= 960;
-        final tokens = EntraTheme.of(context);
-        final showContext = controller.activeTab == WorkspaceTab.chat;
-        final sidebar = _Sidebar(
-          controller: controller,
-          onNavigate: desktop
-              ? null
-              : () => _scaffold.currentState?.closeDrawer(),
-        );
+        if (_draftGeneration != controller.workspaceGeneration) {
+          _drafts = {};
+          _draftGeneration = controller.workspaceGeneration;
+        }
+        final workspaceKey = ValueKey((
+          controller,
+          controller.workspaceGeneration,
+        ));
+        final listKey = ValueKey((
+          controller,
+          controller.workspaceGeneration,
+          controller.replayGeneration,
+        ));
+        final desktop = constraints.maxWidth >= 840;
+        final chat = controller.activeTab == WorkspaceTab.chat;
+        final mobileList = !desktop && chat && controller.mobileShowingList;
+        final theme = EntraTheme.of(context);
+        void showContext() {
+          if (desktop) {
+            controller.toggleRightPanel();
+          } else {
+            _scaffold.currentState?.openEndDrawer();
+          }
+        }
+
         return CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () =>
@@ -126,49 +147,16 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
             autofocus: true,
             child: Scaffold(
               key: _scaffold,
-              bottomNavigationBar: desktop
-                  ? null
-                  : NavigationBar(
-                      height: 54,
-                      backgroundColor: tokens.bgSidebar,
-                      indicatorColor: tokens.bgControlActive,
-                      indicatorShape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      elevation: 0,
-                      selectedIndex: _mobileTabs.contains(controller.activeTab)
-                          ? _mobileTabs.indexOf(controller.activeTab)
-                          : _mobileTabs.length,
-                      onDestinationSelected: (index) {
-                        if (index < _mobileTabs.length) {
-                          controller.setTab(_mobileTabs[index]);
-                        } else {
-                          _scaffold.currentState?.openDrawer();
-                        }
-                      },
-                      destinations: [
-                        for (final tab in _mobileTabs)
-                          NavigationDestination(
-                            icon: Icon(tab.icon),
-                            label: context.l10n(tab.title),
-                          ),
-                        NavigationDestination(
-                          icon: const Icon(Icons.more_horiz),
-                          label: context.l10n(UiText.more),
-                        ),
-                      ],
-                    ),
               drawer: desktop
                   ? null
-                  : Drawer(
-                      backgroundColor: tokens.bgSidebar,
-                      shape: const RoundedRectangleBorder(),
-                      child: SafeArea(child: sidebar),
+                  : _NavigationDrawer(
+                      controller: controller,
+                      onTheme: () => _toggleTheme(context),
                     ),
-              endDrawer: desktop || !showContext
+              endDrawer: desktop || !chat || mobileList
                   ? null
                   : Drawer(
-                      backgroundColor: tokens.bgSidebar,
+                      backgroundColor: theme.bgSidebar,
                       shape: const RoundedRectangleBorder(),
                       child: SafeArea(
                         child: _ContextPanel(controller: controller),
@@ -178,37 +166,33 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 bottom: false,
                 child: Column(
                   children: [
-                    _TopBar(
-                      controller: controller,
-                      desktop: desktop,
-                      sidebarOpen: _sidebarOpen,
-                      onSidebar: () {
-                        if (desktop) {
-                          setState(() => _sidebarOpen = !_sidebarOpen);
-                        } else {
-                          _scaffold.currentState?.openDrawer();
-                        }
-                      },
-                      onSearch: () => _showPalette(context),
-                      onTheme: () => _toggleTheme(context),
-                      onContext: !showContext
-                          ? null
-                          : () {
-                              if (desktop) {
-                                controller.toggleRightPanel();
-                              } else {
-                                _scaffold.currentState?.openEndDrawer();
-                              }
-                            },
-                    ),
+                    if (desktop)
+                      _TopBar(
+                        controller: controller,
+                        onTheme: () => _toggleTheme(context),
+                        onContext: chat ? showContext : null,
+                      ),
+                    if (!desktop && !chat)
+                      _MobilePageBar(
+                        controller: controller,
+                        label: context.l10n(controller.activeTab.title),
+                        onMenu: () => _scaffold.currentState?.openDrawer(),
+                      ),
                     Expanded(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (desktop && _sidebarOpen) ...[
-                            SizedBox(width: 256, child: sidebar),
-                            const VerticalDivider(width: 1),
-                          ],
+                          if (desktop) _GlobalRail(controller: controller),
+                          if (desktop && chat)
+                            SizedBox(
+                              width: 268,
+                              child: _ConversationList(
+                                key: listKey,
+                                controller: controller,
+                                onSearch: (query) =>
+                                    _showPalette(context, query),
+                              ),
+                            ),
                           Expanded(
                             child: Column(
                               children: [
@@ -222,25 +206,38 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                                         : null,
                                   ),
                                 Expanded(
-                                  child:
-                                      controller.activeTab == WorkspaceTab.chat
-                                      ? _ConversationPane(
+                                  child: mobileList
+                                      ? _ConversationList(
+                                          key: listKey,
                                           controller: controller,
+                                          onSearch: (query) =>
+                                              _showPalette(context, query),
+                                          onMenu: () => _scaffold.currentState
+                                              ?.openDrawer(),
+                                        )
+                                      : chat
+                                      ? _ConversationPane(
+                                          key: workspaceKey,
+                                          controller: controller,
+                                          desktop: desktop,
+                                          drafts: _drafts,
+                                          onContext: showContext,
                                         )
                                       : _WorkspacePage(controller: controller),
                                 ),
                               ],
                             ),
                           ),
-                          if (desktop &&
-                              showContext &&
-                              controller.rightPanelOpen) ...[
-                            const VerticalDivider(width: 1),
-                            SizedBox(
+                          if (desktop && chat && controller.rightPanelOpen)
+                            Container(
                               width: constraints.maxWidth >= 1200 ? 296 : 252,
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(color: theme.border),
+                                ),
+                              ),
                               child: _ContextPanel(controller: controller),
                             ),
-                          ],
                         ],
                       ),
                     ),
@@ -258,211 +255,46 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
 class _TopBar extends StatelessWidget {
   const _TopBar({
     required this.controller,
-    required this.desktop,
-    required this.sidebarOpen,
-    required this.onSidebar,
-    required this.onSearch,
     required this.onTheme,
     this.onContext,
   });
 
   final WorkspaceController controller;
-  final bool desktop;
-  final bool sidebarOpen;
-  final VoidCallback onSidebar;
-  final VoidCallback onSearch;
   final VoidCallback onTheme;
   final VoidCallback? onContext;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final mac = Theme.of(context).platform == TargetPlatform.macOS;
-    final conversation = controller.activeConversation;
-    final projectId = controller.activeProjectId;
-    final workspacePath =
-        conversation?.workspacePath ??
-        controller.activeAgent?.workspacePath ??
-        '';
-    final project = projectId == null
-        ? null
-        : workspacePath
-                  .split(RegExp(r'[/\\]'))
-                  .where((part) => part.isNotEmpty)
-                  .lastOrNull ??
-              projectId;
-    final search = context.l10n(UiText.searchWorkspace);
     return Container(
       key: const ValueKey('workspace-top-bar'),
-      height: 48,
-      padding: EdgeInsets.symmetric(horizontal: desktop ? 12 : 6),
+      height: 41,
+      padding: const EdgeInsets.symmetric(horizontal: 13),
       decoration: BoxDecoration(
-        color: theme.bgCanvas,
-        border: Border(bottom: BorderSide(color: theme.border)),
+        color: theme.bgTopBar,
+        border: Border(bottom: BorderSide(color: theme.topBarBorder)),
       ),
       child: Row(
+        spacing: 6,
         children: [
-          _TopBarIconButton(
-            desktop: desktop,
-            onPressed: onSidebar,
-            tooltip: context.l10n(
-              desktop
-                  ? (sidebarOpen
-                        ? UiText.collapseSidebar
-                        : UiText.expandSidebar)
-                  : UiText.openNavigation,
-            ),
-            icon: Icon(
-              desktop ? Icons.view_sidebar_outlined : Icons.menu,
-              size: 18,
-            ),
-          ),
+          const _Brand(),
+          const Spacer(),
+          _ConnectionBadge(controller: controller, sequence: true),
           const SizedBox(width: 6),
-          Expanded(
-            child: desktop
-                ? Text(
-                    project == null
-                        ? context.l10n(UiText.workspace)
-                        : context.l10n(UiText.workspaceProject, [project]),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.body.copyWith(fontWeight: FontWeight.w600),
-                  )
-                : Align(
-                    alignment: Alignment.centerLeft,
-                    child: _ConnectionBadge(controller: controller),
-                  ),
-          ),
-          if (desktop) ...[
-            OutlinedButton(
-              onPressed: onSearch,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: theme.textSecondary,
-                backgroundColor: theme.bgSurface,
-                minimumSize: const Size(0, 30),
-                padding: const EdgeInsets.symmetric(horizontal: 9),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.search, size: 16),
-                  const SizedBox(width: 7),
-                  Text(
-                    search,
-                    style: theme.meta.copyWith(color: theme.textSecondary),
-                  ),
-                  const SizedBox(width: 20),
-                  Text(mac ? '⌘K' : 'Ctrl K', style: theme.meta),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            _ConnectionBadge(controller: controller),
-            const SizedBox(width: 8),
-          ] else
+          _LocaleToggle(controller: controller),
+          _ThemeToggle(onPressed: onTheme),
+          if (onContext != null)
             IconButton(
-              onPressed: onSearch,
-              tooltip: search,
-              icon: const Icon(Icons.search, size: 18),
-            ),
-          OutlinedButton(
-            key: const ValueKey('workspace-locale-toggle'),
-            onPressed: controller.toggleLocale,
-            style: OutlinedButton.styleFrom(
-              backgroundColor: theme.bgSurface,
-              minimumSize: const Size(0, 28),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
-            child: Tooltip(
-              message: context.l10n(UiText.toggleLocale),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '中',
-                      style: TextStyle(
-                        color: context.l10n.isChinese
-                            ? theme.textPrimary
-                            : theme.textMuted,
-                      ),
-                    ),
-                    TextSpan(
-                      text: ' / ',
-                      style: TextStyle(color: theme.textMuted),
-                    ),
-                    TextSpan(
-                      text: 'EN',
-                      style: TextStyle(
-                        color: context.l10n.isChinese
-                            ? theme.textMuted
-                            : theme.textPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-                style: theme.meta.copyWith(fontWeight: FontWeight.w600),
+              key: const ValueKey('workspace-context-toggle'),
+              tooltip: context.l10n(
+                controller.rightPanelOpen
+                    ? UiText.collapseContext
+                    : UiText.openContext,
               ),
-            ),
-          ),
-          const SizedBox(width: 3),
-          _TopBarIconButton(
-            desktop: desktop,
-            onPressed: onTheme,
-            tooltip: context.l10n(UiText.toggleTheme),
-            icon: Icon(
-              theme.isDark
-                  ? Icons.light_mode_outlined
-                  : Icons.dark_mode_outlined,
-              size: 18,
-            ),
-          ),
-          if (onContext case final onPressed?)
-            Semantics(
-              label: context.l10n(UiText.contextPanel),
-              child: _TopBarIconButton(
-                desktop: desktop,
-                onPressed: onPressed,
-                tooltip: context.l10n(
-                  desktop && controller.rightPanelOpen
-                      ? UiText.collapseContext
-                      : UiText.openContext,
-                ),
-                icon: const Icon(Icons.vertical_split_outlined, size: 18),
-              ),
+              onPressed: onContext,
+              icon: const Icon(Icons.vertical_split_outlined),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _TopBarIconButton extends StatelessWidget {
-  const _TopBarIconButton({
-    required this.desktop,
-    required this.onPressed,
-    required this.tooltip,
-    required this.icon,
-  });
-
-  final bool desktop;
-  final VoidCallback onPressed;
-  final String tooltip;
-  final Icon icon;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!desktop) {
-      return IconButton(onPressed: onPressed, tooltip: tooltip, icon: icon);
-    }
-    return Tooltip(
-      message: tooltip,
-      triggerMode: TooltipTriggerMode.manual,
-      child: IconButton(
-        onPressed: () {
-          Tooltip.dismissAllToolTips();
-          onPressed();
-        },
-        icon: icon,
       ),
     );
   }
@@ -472,54 +304,691 @@ class _Brand extends StatelessWidget {
   const _Brand();
 
   @override
-  Widget build(BuildContext context) => const Text(
-    'ENTRA',
-    maxLines: 1,
-    style: TextStyle(
-      fontWeight: FontWeight.w700,
-      letterSpacing: 1.1,
-      fontSize: 14,
-    ),
+  Widget build(BuildContext context) => const Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 9,
+    children: [
+      EntraLogoMark(size: 20),
+      Text(
+        'ENTRA',
+        style: TextStyle(
+          fontWeight: FontWeight.w800,
+          letterSpacing: 2,
+          fontSize: 13,
+        ),
+      ),
+    ],
   );
 }
 
-class _ConnectionBadge extends StatelessWidget {
-  const _ConnectionBadge({required this.controller});
+class _LocaleToggle extends StatelessWidget {
+  const _LocaleToggle({required this.controller});
 
   final WorkspaceController controller;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
+    return OutlinedButton(
+      key: const ValueKey('workspace-locale-toggle'),
+      onPressed: controller.toggleLocale,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 27),
+        backgroundColor: theme.bgSurface,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+      ),
+      child: Tooltip(
+        message: context.l10n(UiText.toggleLocale),
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '中',
+                style: TextStyle(
+                  color: context.l10n.isChinese
+                      ? theme.textPrimary
+                      : theme.textMuted,
+                ),
+              ),
+              const TextSpan(text: ' / '),
+              TextSpan(
+                text: 'EN',
+                style: TextStyle(
+                  color: context.l10n.isChinese
+                      ? theme.textMuted
+                      : theme.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          style: theme.meta.copyWith(fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThemeToggle extends StatelessWidget {
+  const _ThemeToggle({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    onPressed: () {
+      Tooltip.dismissAllToolTips();
+      onPressed();
+    },
+    tooltip: context.l10n(UiText.toggleTheme),
+    icon: Icon(
+      EntraTheme.of(context).isDark
+          ? Icons.light_mode_outlined
+          : Icons.dark_mode_outlined,
+    ),
+  );
+}
+
+class _ConnectionBadge extends StatelessWidget {
+  const _ConnectionBadge({required this.controller, this.sequence = false});
+
+  final WorkspaceController controller;
+  final bool sequence;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
     final (label, color) = switch (controller.connection) {
-      EntraConnection.connected => (UiText.connected, theme.success),
+      EntraConnection.connected => (UiText.connected, theme.accent),
       EntraConnection.connecting => (UiText.connecting, theme.textMuted),
       EntraConnection.reconnecting => (UiText.reconnecting, theme.warning),
-      EntraConnection.disconnected => (UiText.offline, theme.danger),
+      EntraConnection.disconnected => (UiText.offline, theme.textMuted),
     };
     final text = context.l10n(label);
-    final sequence = context.l10n(UiText.sequence);
-    final seq = controller.lastSeq;
+    final detail = '$text · Seq ${controller.lastSeq}';
     return Tooltip(
-      key: const ValueKey('workspace-connection-status'),
-      message: '$text · $sequence $seq',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.circle, size: 6, color: color),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                context.l10n.isChinese
-                    ? '$text · $seq'
-                    : '$text · $sequence $seq',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.meta.copyWith(color: theme.textSecondary),
+      message: detail,
+      child: Row(
+        key: sequence ? const ValueKey('workspace-connection-status') : null,
+        mainAxisSize: MainAxisSize.min,
+        spacing: 7,
+        children: [
+          Icon(Icons.circle, size: 7, color: color),
+          Text(sequence ? detail : text, style: theme.meta),
+        ],
+      ),
+    );
+  }
+}
+
+class _GlobalRail extends StatelessWidget {
+  const _GlobalRail({required this.controller});
+
+  final WorkspaceController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    Widget item(WorkspaceTab tab) {
+      final active = controller.activeTab == tab;
+      return Semantics(
+        selected: active,
+        child: SizedBox.square(
+          dimension: 34,
+          child: IconButton(
+            key: ValueKey('rail-${tab.name}'),
+            tooltip: context.l10n(tab.title),
+            onPressed: () {
+              Tooltip.dismissAllToolTips();
+              controller.setTab(tab);
+            },
+            style: IconButton.styleFrom(
+              backgroundColor: active
+                  ? theme.accentOrangeSoft
+                  : Colors.transparent,
+              foregroundColor: active ? theme.orangeLabel : theme.textSecondary,
+              iconSize: 18,
+              padding: EdgeInsets.zero,
+            ),
+            icon: Icon(tab.icon),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey('workspace-rail'),
+      width: 54,
+      padding: const EdgeInsets.fromLTRB(0, 13, 0, 10),
+      decoration: BoxDecoration(
+        color: theme.bgRail,
+        border: Border(right: BorderSide(color: theme.railBorder)),
+      ),
+      child: Column(
+        spacing: 8,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                spacing: 8,
+                children: [
+                  for (final tab in WorkspaceTab.values)
+                    if (tab != WorkspaceTab.settings) item(tab),
+                ],
               ),
             ),
+          ),
+          item(WorkspaceTab.settings),
+          SizedBox.square(
+            dimension: 30,
+            child: IconButton(
+              tooltip: context.l10n(UiText.settings),
+              onPressed: () => controller.setTab(WorkspaceTab.settings),
+              style: IconButton.styleFrom(
+                minimumSize: Size.zero,
+                padding: EdgeInsets.zero,
+                shape: const CircleBorder(),
+                backgroundColor: theme.bgSurfaceRaised,
+                foregroundColor: theme.textPrimary,
+              ),
+              icon: const Text(
+                'U',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavigationDrawer extends StatelessWidget {
+  const _NavigationDrawer({required this.controller, required this.onTheme});
+
+  final WorkspaceController controller;
+  final VoidCallback onTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Drawer(
+      key: const ValueKey('workspace-drawer'),
+      width: 285,
+      backgroundColor: theme.bgDrawer,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const _Brand(),
+                  IconButton(
+                    onPressed: () => Scaffold.of(context).closeDrawer(),
+                    tooltip: context.l10n(UiText.closeNavigation),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView(
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (final tab in WorkspaceTab.values)
+                      TextButton(
+                        key: ValueKey('drawer-${tab.name}'),
+                        style: TextButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          minimumSize: const Size(0, 43),
+                          foregroundColor: tab == controller.activeTab
+                              ? theme.orangeLabel
+                              : theme.textSecondary,
+                          backgroundColor: tab == controller.activeTab
+                              ? theme.accentOrangeSoft
+                              : null,
+                        ),
+                        onPressed: () {
+                          Scaffold.of(context).closeDrawer();
+                          if (tab == WorkspaceTab.chat) {
+                            controller.showMobileList();
+                          }
+                          controller.setTab(tab);
+                        },
+                        child: Row(
+                          spacing: 9,
+                          children: [
+                            Icon(tab.icon, size: 18),
+                            Text(context.l10n(tab.title)),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const Divider(),
+              Row(
+                spacing: 6,
+                children: [
+                  _LocaleToggle(controller: controller),
+                  _ThemeToggle(onPressed: onTheme),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MobilePageBar extends StatelessWidget {
+  const _MobilePageBar({
+    required this.controller,
+    required this.label,
+    required this.onMenu,
+  });
+
+  final WorkspaceController controller;
+  final String label;
+  final VoidCallback onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Container(
+      height: 51,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.border)),
+      ),
+      child: Row(
+        spacing: 8,
+        children: [
+          IconButton(
+            tooltip: context.l10n(UiText.openNavigation),
+            onPressed: onMenu,
+            icon: const Icon(Icons.menu),
+          ),
+          Expanded(child: Text(label, style: theme.heading)),
+          if (controller.activeTab == WorkspaceTab.devices)
+            _ConnectionBadge(controller: controller, sequence: true),
+        ],
+      ),
+    );
+  }
+}
+
+AgentPresence _presence(
+  WorkspaceController controller,
+  AgentModel? agent, {
+  bool activeRun = false,
+}) {
+  if (controller.connection != EntraConnection.connected) {
+    return AgentPresence.offline;
+  }
+  final provider = controller.providerFor(agent?.providerId);
+  if (provider?.status == 'error' || provider?.status == 'unavailable') {
+    return AgentPresence.offline;
+  }
+  if (provider?.status == 'auth_required' ||
+      (activeRun &&
+          controller.pendingApprovals.any(
+            (item) => item.conversationId == controller.activeConversationId,
+          ))) {
+    return AgentPresence.waiting;
+  }
+  if (activeRun && controller.isStreaming) {
+    return controller.traceSteps.any((step) => step.kind == 'tool')
+        ? AgentPresence.working
+        : AgentPresence.thinking;
+  }
+  if (agent?.status == 'running') return AgentPresence.working;
+  return AgentPresence.idle;
+}
+
+AgentAvatar _avatar(
+  WorkspaceController controller,
+  AgentModel? agent,
+  double size, {
+  AgentPresence? presence,
+}) => AgentAvatar(
+  agentId: agent?.id ?? '',
+  provider: controller.providerFor(agent?.providerId)?.kind,
+  size: size,
+  status: presence,
+  animateAvatars: controller.animateAvatars,
+  reducedMotion: controller.reducedMotion,
+);
+
+enum _ConversationFilter { all, unread, agents }
+
+class _ConversationList extends StatefulWidget {
+  const _ConversationList({
+    super.key,
+    required this.controller,
+    required this.onSearch,
+    this.onMenu,
+  });
+
+  final WorkspaceController controller;
+  final ValueChanged<String> onSearch;
+  final VoidCallback? onMenu;
+
+  @override
+  State<_ConversationList> createState() => _ConversationListState();
+}
+
+class _ConversationListState extends State<_ConversationList> {
+  final _query = TextEditingController();
+  _ConversationFilter _filter = _ConversationFilter.all;
+  final _previews = <(int, String), (String, Future<String?>)>{};
+
+  Future<String?>? _loadPreview(ConversationModel conversation, bool active) {
+    final controller = widget.controller;
+    if (active || controller.connection != EntraConnection.connected) {
+      return null;
+    }
+    final key = (controller.workspaceGeneration, conversation.id);
+    if (_previews[key] case (final revision, final request)
+        when revision == conversation.updatedAt) {
+      return request;
+    }
+    final request = _fetchPreview(controller.client, conversation.id);
+    _previews[key] = (conversation.updatedAt, request);
+    return request;
+  }
+
+  Future<String?> _fetchPreview(EntraClient client, String id) async {
+    try {
+      final messages = await client.listMessages(id);
+      MessageModel? latest;
+      for (final message in messages) {
+        if (message.content.trim().isNotEmpty &&
+            (latest == null ||
+                message.createdAt.compareTo(latest.createdAt) >= 0)) {
+          latest = message;
+        }
+      }
+      return latest?.content;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final theme = EntraTheme.of(context);
+    final mobile = widget.onMenu != null;
+    final query = _query.text.trim().toLowerCase();
+    final agents = {for (final agent in controller.agents) agent.id: agent};
+    final conversations = controller.conversations;
+    final showAgents = _filter == _ConversationFilter.agents;
+    final conversationRows = [
+      for (final conversation in conversations)
+        if (!showAgents &&
+            (_filter != _ConversationFilter.unread ||
+                controller.isUnread(conversation)) &&
+            '${conversation.title} ${agents[conversation.agentId]?.name ?? ''} ${controller.conversationPreview(conversation.id) ?? ''}'
+                .toLowerCase()
+                .contains(query))
+          conversation,
+    ];
+    final agentRows = [
+      for (final agent in agents.values)
+        if ((showAgents ||
+                _filter == _ConversationFilter.all &&
+                    (query.isNotEmpty ||
+                        !conversations.any(
+                          (item) => item.agentId == agent.id,
+                        ))) &&
+            '${agent.name} ${agent.description} ${agent.role} ${controller.providerFor(agent.providerId)?.name ?? ''}'
+                .toLowerCase()
+                .contains(query))
+          agent,
+    ];
+    final search = Padding(
+      padding: EdgeInsets.fromLTRB(3, mobile ? 10 : 0, 3, mobile ? 0 : 12),
+      child: SizedBox(
+        height: 35,
+        child: TextField(
+          key: const ValueKey('workspace-conversation-search'),
+          controller: _query,
+          style: theme.body,
+          textInputAction: TextInputAction.search,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: widget.onSearch,
+          decoration: InputDecoration(
+            hintText: context.l10n(UiText.searchConversations),
+            constraints: const BoxConstraints.tightFor(height: 35),
+            prefixIcon: const Icon(Icons.search, size: 16),
+            prefixIconConstraints: const BoxConstraints.tightFor(
+              width: 30,
+              height: 33,
+            ),
+            suffixIcon: mobile
+                ? null
+                : TextButton(
+                    onPressed: () => widget.onSearch(_query.text),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                    ),
+                    child: Text(
+                      Theme.of(context).platform == TargetPlatform.macOS
+                          ? '⌘K'
+                          : 'Ctrl K',
+                      style: theme.meta.copyWith(fontSize: 11),
+                    ),
+                  ),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(9),
+              borderSide: BorderSide(color: theme.searchBorder),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Container(
+      key: ValueKey(mobile ? 'workspace-mobile-list' : 'workspace-sidebar'),
+      decoration: BoxDecoration(
+        color: mobile ? theme.bgCanvas : theme.bgSidebar,
+        border: mobile ? null : Border(right: BorderSide(color: theme.border)),
+      ),
+      padding: EdgeInsets.fromLTRB(10, mobile ? 3 : 13, 10, 10),
+      child: SafeArea(
+        top: false,
+        bottom: mobile,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 2, 9),
+              child: Row(
+                children: [
+                  if (widget.onMenu != null)
+                    IconButton(
+                      tooltip: context.l10n(UiText.openNavigation),
+                      onPressed: widget.onMenu,
+                      icon: const Icon(Icons.menu),
+                    ),
+                  Expanded(
+                    child: Text(
+                      context.l10n(UiText.chat),
+                      style: theme.heading,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: context.l10n(UiText.newConversation),
+                    onPressed: controller.activeAgentId == null
+                        ? null
+                        : controller.newConversation,
+                    icon: const Icon(Icons.add),
+                  ),
+                  if (!mobile || showAgents)
+                    IconButton(
+                      tooltip: context.l10n(UiText.addAgent),
+                      onPressed:
+                          controller.providers.isEmpty ||
+                              controller.connection != EntraConnection.connected
+                          ? null
+                          : () => showDialog<void>(
+                              context: context,
+                              builder: (context) =>
+                                  _NewAgentDialog(controller: controller),
+                            ),
+                      icon: const Icon(Icons.person_add_alt_outlined, size: 17),
+                    ),
+                ],
+              ),
+            ),
+            if (!mobile) search,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 5),
+              child: Row(
+                children: [
+                  for (final (filter, label) in [
+                    (_ConversationFilter.all, UiText.all),
+                    (_ConversationFilter.unread, UiText.unread),
+                    (_ConversationFilter.agents, UiText.agents),
+                  ])
+                    Flexible(
+                      child: ManagerSegment(
+                        label: context.l10n(label),
+                        selected: _filter == filter,
+                        onPressed: () => setState(() => _filter = filter),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.only(top: 3),
+                itemCount: conversationRows.isEmpty && agentRows.isEmpty
+                    ? 1
+                    : (showAgents ? 0 : conversationRows.length) +
+                          agentRows.length,
+                itemBuilder: (context, index) {
+                  if (conversationRows.isEmpty && agentRows.isEmpty) {
+                    return _MutedLine(
+                      context.l10n(
+                        query.isNotEmpty ||
+                                _filter == _ConversationFilter.unread
+                            ? UiText.noMatchingConversations
+                            : showAgents
+                            ? UiText.noAgents
+                            : UiText.noConversations,
+                      ),
+                    );
+                  }
+                  if (!showAgents && index < conversationRows.length) {
+                    final conversation = conversationRows[index];
+                    final agent = agents[conversation.agentId];
+                    final active =
+                        conversation.id == controller.activeConversationId;
+                    final running = active
+                        ? controller.isStreaming
+                        : conversation.activeRunId != null;
+                    return FutureBuilder<String?>(
+                      key: ValueKey('conversation-preview-${conversation.id}'),
+                      future: _loadPreview(conversation, active),
+                      builder: (context, snapshot) => _ConversationEntry(
+                        key: ValueKey('conversation-${conversation.id}'),
+                        title: conversation.title,
+                        subtitle:
+                            controller.conversationPreview(conversation.id) ??
+                            snapshot.data ??
+                            agent?.name ??
+                            '',
+                        avatar: _avatar(
+                          controller,
+                          agent,
+                          36,
+                          presence: running
+                              ? AgentPresence.working
+                              : _presence(controller, agent),
+                        ),
+                        stamp: _dateStamp(
+                          context,
+                          controller.now(),
+                          conversation.updatedAt,
+                          recent: true,
+                        ),
+                        selected: active,
+                        onTap: () =>
+                            controller.selectConversation(conversation.id),
+                      ),
+                    );
+                  }
+                  final agent =
+                      agentRows[index -
+                          (showAgents ? 0 : conversationRows.length)];
+                  final provider = controller.providerFor(agent.providerId);
+                  return _ConversationEntry(
+                    key: ValueKey('agent-${agent.id}'),
+                    title: agent.name,
+                    subtitle: agent.description.isNotEmpty
+                        ? agent.description
+                        : provider == null
+                        ? agent.role
+                        : _providerLabel(context, provider),
+                    avatar: _avatar(
+                      controller,
+                      agent,
+                      36,
+                      presence: _presence(controller, agent),
+                    ),
+                    stamp: _dateStamp(
+                      context,
+                      controller.now(),
+                      agent.updatedAt,
+                      recent: true,
+                    ),
+                    selected:
+                        agent.id == controller.activeAgentId &&
+                        (showAgents || controller.activeConversationId == null),
+                    onTap: () => controller.selectAgent(agent.id),
+                  );
+                },
+              ),
+            ),
+            if (mobile) search,
+            if (!mobile)
+              Container(
+                padding: const EdgeInsets.fromLTRB(5, 7, 0, 0),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color: theme.isDark
+                          ? const Color(0xFF28282A)
+                          : theme.border,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(child: _ConnectionBadge(controller: controller)),
+                    IconButton(
+                      tooltip: context.l10n(UiText.settings),
+                      onPressed: () => controller.setTab(WorkspaceTab.settings),
+                      icon: const Icon(Icons.settings_outlined),
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -527,140 +996,123 @@ class _ConnectionBadge extends StatelessWidget {
   }
 }
 
-class _Sidebar extends StatelessWidget {
-  const _Sidebar({required this.controller, this.onNavigate});
-
-  final WorkspaceController controller;
-  final VoidCallback? onNavigate;
-
-  void _navigate(VoidCallback action) {
-    onNavigate?.call();
-    action();
+String _dateStamp(
+  BuildContext context,
+  DateTime now,
+  String value, {
+  bool recent = false,
+}) {
+  final date = DateTime.tryParse(value)?.toLocal();
+  if (date == null) return '';
+  final today = DateUtils.dateOnly(now.toLocal());
+  if (recent &&
+      DateUtils.isSameDay(today, date) &&
+      !date.isAfter(now) &&
+      now.difference(date) < const Duration(minutes: 1)) {
+    return context.l10n(UiText.justNow);
   }
-
-  Widget _agentEntry(BuildContext context, AgentModel agent) {
-    final theme = EntraTheme.of(context);
-    final provider = controller.providerFor(agent.providerId);
-    return _SideEntry(
-      title: agent.name,
-      subtitle: provider == null ? null : _providerLabel(context, provider),
-      icon: Icons.circle,
-      color: switch (provider?.status) {
-        'auth_required' => theme.warning,
-        'error' || 'unavailable' => theme.danger,
-        _ => theme.providerColor(provider?.kind),
-      },
-      selected:
-          controller.activeTab == WorkspaceTab.chat &&
-          agent.id == controller.activeAgentId,
-      onTap: () => _navigate(() => controller.selectAgent(agent.id)),
-    );
+  if (DateUtils.isSameDay(today, date)) return context.l10n(UiText.today);
+  if (DateUtils.isSameDay(DateUtils.addDaysToDate(today, -1), date)) {
+    return context.l10n(UiText.yesterday);
   }
+  return MaterialLocalizations.of(context).formatShortDate(date);
+}
+
+class _ConversationEntry extends StatelessWidget {
+  const _ConversationEntry({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.avatar,
+    required this.stamp,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final AgentAvatar avatar;
+  final String stamp;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final agents = controller.agents;
-    final conversations = controller.conversations;
-    return ColoredBox(
-      key: const ValueKey('workspace-sidebar'),
-      color: theme.bgSidebar,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 13, 12, 16),
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(8, 6, 8, 14),
-            child: _Brand(),
-          ),
-          _SectionLabel(
-            label: context.l10n(UiText.agents),
-            action: controller.providers.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: context.l10n(UiText.addAgent),
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.add, size: 17),
-                    onPressed:
-                        controller.connection != EntraConnection.connected
-                        ? null
-                        : () => _navigate(
-                            () => showDialog<void>(
-                              context: context,
-                              builder: (context) =>
-                                  _NewAgentDialog(controller: controller),
-                            ),
+    final shape = BorderRadius.circular(8);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Semantics(
+        selected: selected,
+        child: Material(
+          color: selected ? theme.sidebarSelection : Colors.transparent,
+          borderRadius: shape,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: shape,
+            child: SizedBox(
+              height: 62,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  spacing: 10,
+                  children: [
+                    avatar,
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            spacing: 6,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.heading.copyWith(fontSize: 14),
+                                ),
+                              ),
+                              if (stamp.isNotEmpty)
+                                Text(
+                                  stamp,
+                                  style: theme.meta.copyWith(fontSize: 11),
+                                ),
+                            ],
                           ),
-                  ),
-          ),
-          if (agents.isEmpty) _MutedLine(context.l10n(UiText.noAgents)),
-          for (final agent in agents) _agentEntry(context, agent),
-          const SizedBox(height: 12),
-          _SectionLabel(label: context.l10n(UiText.workspace)),
-          for (final tab in WorkspaceTab.values)
-            _SideEntry(
-              title: context.l10n(tab.title),
-              navigation: true,
-              icon: tab.icon,
-              selected: controller.activeTab == tab,
-              onTap: () => _navigate(() => controller.setTab(tab)),
-            ),
-          const SizedBox(height: 12),
-          _SectionLabel(
-            label: context.l10n(UiText.conversations),
-            action: IconButton(
-              tooltip: context.l10n(UiText.newConversation),
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.add, size: 17),
-              onPressed: controller.activeAgentId == null
-                  ? null
-                  : () => _navigate(controller.newConversation),
-            ),
-          ),
-          if (conversations.isEmpty)
-            _MutedLine(context.l10n(UiText.noConversations)),
-          for (final conversation in conversations)
-            _SideEntry(
-              title: conversation.title,
-              icon: Icons.chat_bubble_outline,
-              selected:
-                  controller.activeTab == WorkspaceTab.chat &&
-                  conversation.id == controller.activeConversationId,
-              onTap: () => _navigate(
-                () => controller.selectConversation(conversation.id),
+                          if (subtitle.isNotEmpty)
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.meta,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
 }
 
 class _SectionLabel extends StatelessWidget {
-  const _SectionLabel({required this.label, this.action});
+  const _SectionLabel({required this.label});
 
   final String label;
-  final Widget? action;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 8),
-    child: SizedBox(
-      height: 32,
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: EntraTheme.of(context).textMuted,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          ?action,
-        ],
-      ),
+    padding: const EdgeInsets.fromLTRB(8, 7, 8, 7),
+    child: Text(
+      label,
+      style: EntraTheme.of(context).meta.copyWith(fontWeight: FontWeight.w600),
     ),
   );
 }
@@ -673,116 +1125,8 @@ class _MutedLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-    child: Text(
-      label,
-      style: TextStyle(fontSize: 12, color: EntraTheme.of(context).textMuted),
-    ),
+    child: Text(label, style: EntraTheme.of(context).meta),
   );
-}
-
-class _SideEntry extends StatelessWidget {
-  const _SideEntry({
-    required this.title,
-    required this.icon,
-    required this.onTap,
-    this.selected = false,
-    this.subtitle,
-    this.color,
-    this.navigation = false,
-  });
-
-  final String title;
-  final String? subtitle;
-  final IconData icon;
-  final Color? color;
-  final VoidCallback onTap;
-  final bool selected;
-  final bool navigation;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
-    final shape = BorderRadius.circular(8);
-    final agent = icon == Icons.circle;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Semantics(
-        selected: selected,
-        child: Material(
-          color: selected ? theme.sidebarSelection : Colors.transparent,
-          borderRadius: shape,
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            borderRadius: shape,
-            hoverColor: theme.bgControlHover,
-            onTap: onTap,
-            child: Stack(
-              alignment: Alignment.centerLeft,
-              children: [
-                if (selected && navigation)
-                  Positioned(
-                    left: 0,
-                    top: 8,
-                    bottom: 8,
-                    child: SizedBox(
-                      width: 2,
-                      child: ColoredBox(color: theme.accent),
-                    ),
-                  ),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 34),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 5,
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 16,
-                          child: Icon(
-                            icon,
-                            color: color ?? theme.textMuted,
-                            size: agent ? 6 : 16,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            title,
-                            maxLines: agent ? null : 1,
-                            overflow: agent ? null : TextOverflow.ellipsis,
-                            style: theme.body.copyWith(
-                              height: 1.35,
-                              fontWeight: selected
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        if (subtitle case final label?) ...[
-                          const SizedBox(width: 8),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 68),
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.meta,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _NewAgentDialog extends StatefulWidget {
@@ -875,32 +1219,52 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
 }
 
 class _ConversationPane extends StatefulWidget {
-  const _ConversationPane({required this.controller});
+  const _ConversationPane({
+    super.key,
+    required this.controller,
+    required this.desktop,
+    required this.drafts,
+    required this.onContext,
+  });
 
   final WorkspaceController controller;
+  final bool desktop;
+  final Map<String, _ChatDraft> drafts;
+  final VoidCallback onContext;
 
   @override
   State<_ConversationPane> createState() => _ConversationPaneState();
 }
 
 class _ConversationPaneState extends State<_ConversationPane> {
-  final _composer = GlobalKey<_ComposerState>();
+  final _scroll = ScrollController();
+  (Key?, int, int, int)? _lastContent;
+  String? _scrollConversation;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   WorkspaceController get controller => widget.controller;
 
   @override
   Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
     final conversation = controller.activeConversation;
     final agent = controller.activeAgent;
-    final provider = controller.providerFor(agent?.providerId);
     final messages = controller.messages;
     final liveRunId = controller.activeRunId;
     final replay = controller.replayGeneration;
     Key runKey(String? runId) =>
         ValueKey((replay, conversation?.id, 'run', runId));
+    final presence = _presence(controller, agent, activeRun: true);
+    final latestReply = messages.reversed
+        .where((message) => message.role == 'assistant')
+        .firstOrNull;
+    final memories = controller.activeMemories;
     final entries = <({Key key, Widget child})>[
-      for (final message in messages)
+      for (final (index, message) in messages.indexed)
         if (!(controller.isStreaming &&
             message.runId == liveRunId &&
             controller.isStreamedReply(message)))
@@ -912,9 +1276,31 @@ class _ConversationPaneState extends State<_ConversationPane> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 8,
               children: [
+                if (index == 0 ||
+                    !DateUtils.isSameDay(
+                      DateTime.tryParse(messages[index - 1].createdAt)
+                          ?.toLocal(),
+                      DateTime.tryParse(message.createdAt)?.toLocal(),
+                    ))
+                  _DayDivider(
+                    _dateStamp(
+                      context,
+                      controller.now(),
+                      message.createdAt,
+                    ).replaceFirst(RegExp(r'^$'), context.l10n(UiText.today)),
+                  ),
                 MessageCard(
+                  key: const ValueKey('message-card'),
                   message: message,
                   author: message.role == 'assistant' ? agent?.name : null,
+                  avatar: message.role == 'assistant'
+                      ? _avatar(controller, agent, 29)
+                      : null,
+                  activeMemories:
+                      !controller.isStreaming && message.id == latestReply?.id
+                      ? memories
+                      : const [],
+                  onOpenMemory: () => controller.setTab(WorkspaceTab.memory),
                   onA2uiAction: (surfaceId, componentId, actionName, payload) =>
                       controller.submitA2uiAction(
                         surfaceId,
@@ -940,8 +1326,17 @@ class _ConversationPaneState extends State<_ConversationPane> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (messages.isEmpty) _DayDivider(context.l10n(UiText.today)),
               MessageCard(
+                key: const ValueKey('message-card'),
                 streaming: true,
+                avatar: _avatar(controller, agent, 29, presence: presence),
+                animateTyping:
+                    controller.animateTyping && !controller.reducedMotion,
+                animateTools:
+                    controller.animateTools && !controller.reducedMotion,
+                activeMemories: memories,
+                onOpenMemory: () => controller.setTab(WorkspaceTab.memory),
                 author: agent?.name,
                 onA2uiAction: (surfaceId, componentId, actionName, payload) =>
                     controller.submitA2uiAction(
@@ -975,188 +1370,352 @@ class _ConversationPaneState extends State<_ConversationPane> {
           ),
     ];
 
-    return Column(
-      key: const ValueKey('workspace-conversation'),
-      children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: theme.border)),
+    final newestContent = (
+      entries.lastOrNull?.key,
+      controller.streamingContent.length,
+      controller.streamingA2uiSurfaces.length,
+      controller.traceSteps.length,
+    );
+    if (_lastContent != newestContent) {
+      final atEnd =
+          !_scroll.hasClients ||
+          _scroll.position.extentAfter < 90 ||
+          _scrollConversation != conversation?.id;
+      _lastContent = newestContent;
+      _scrollConversation = conversation?.id;
+      if (atEnd) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scroll.hasClients && _lastContent == newestContent) {
+            _scroll.jumpTo(_scroll.position.maxScrollExtent);
+          }
+        });
+      }
+    }
+
+    return PopScope(
+      canPop: widget.desktop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !widget.desktop) controller.showMobileList();
+      },
+      child: Column(
+        key: const ValueKey('workspace-conversation'),
+        children: [
+          _ChatHeader(
+            controller: controller,
+            desktop: widget.desktop,
+            onContext: widget.onContext,
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      conversation?.title ??
-                          (agent != null
-                              ? context.l10n(UiText.newConversation)
-                              : context.l10n(UiText.conversation)),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.heading,
-                    ),
-                    if (agent != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
+          Expanded(
+            child: entries.isEmpty
+                ? _ConversationEmpty(
+                    loading:
+                        controller.loadingMessages ||
+                        (controller.refreshing && agent == null),
+                    avatar: _avatar(controller, agent, 59),
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final inset = ((constraints.maxWidth - 820) / 2).clamp(
+                        widget.desktop ? 24.0 : 12.0,
+                        double.infinity,
+                      );
+                      final indices = {
+                        for (final (index, entry) in entries.indexed)
+                          entry.key: index,
+                      };
+                      return ListView.builder(
+                        key: PageStorageKey(
+                          conversation?.id ?? 'new-conversation',
+                        ),
+                        controller: _scroll,
+                        padding: EdgeInsets.fromLTRB(
+                          inset,
+                          widget.desktop ? 24 : 15,
+                          inset,
+                          8,
+                        ),
+                        itemCount: entries.length,
+                        findChildIndexCallback: (key) => indices[key],
+                        itemBuilder: (context, index) {
+                          final entry = entries[index];
+                          return Padding(
+                            key: entry.key,
+                            padding: const EdgeInsets.only(bottom: 17),
+                            child: entry.child,
+                          );
+                        },
+                      );
+                    },
+                  ),
+          ),
+          _Composer(
+            controller: controller,
+            draftKey: conversation?.id ?? 'new-${agent?.id}',
+            drafts: widget.drafts,
+            desktop: widget.desktop,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _ChatAction { newConversation, switchAgent, context, providers }
+
+class _ChatHeader extends StatelessWidget {
+  const _ChatHeader({
+    required this.controller,
+    required this.desktop,
+    required this.onContext,
+  });
+
+  final WorkspaceController controller;
+  final bool desktop;
+  final VoidCallback onContext;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final agent = controller.activeAgent;
+    final provider = controller.providerFor(agent?.providerId);
+    final presence = _presence(controller, agent, activeRun: true);
+    final providerName = provider == null
+        ? null
+        : _providerLabel(context, provider);
+    final status = context.l10n(switch (presence) {
+      AgentPresence.offline => UiText.offline,
+      AgentPresence.waiting => UiText.waitingApproval,
+      AgentPresence.thinking || AgentPresence.working => UiText.agentWorking,
+      AgentPresence.idle => UiText.agentOnline,
+    });
+    return Container(
+      key: const ValueKey('workspace-chat-header'),
+      height: desktop ? 58 : 51,
+      padding: EdgeInsets.symmetric(horizontal: desktop ? 20 : 10),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.border)),
+      ),
+      child: Row(
+        spacing: 8,
+        children: [
+          if (!desktop)
+            IconButton(
+              onPressed: controller.showMobileList,
+              tooltip: context.l10n(UiText.backToConversations),
+              icon: const Icon(Icons.arrow_back),
+            ),
+          _avatar(controller, agent, 29, presence: presence),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  agent?.name ?? 'ENTRA',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.heading.copyWith(height: 1.15),
+                ),
+                if (desktop)
+                  Row(
+                    spacing: 4,
+                    children: [
+                      Icon(
+                        Icons.circle,
+                        size: 5,
+                        color: switch (presence) {
+                          AgentPresence.idle => theme.accent,
+                          AgentPresence.offline => theme.textMuted,
+                          _ => theme.orangeLabel,
+                        },
+                      ),
+                      Expanded(
                         child: Text(
-                          [
-                            agent.name,
-                            if (provider != null)
-                              _providerLabel(context, provider),
-                          ].join(' · '),
+                          [status, ?providerName].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.meta,
+                          style: theme.meta.copyWith(fontSize: 11),
                         ),
                       ),
-                  ],
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          if (desktop && providerName != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 112),
+              child: OutlinedButton(
+                onPressed: () => _showAgentSwitcher(context, controller),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  textStyle: theme.meta,
+                ),
+                child: Text(
+                  providerName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              IconButton(
-                onPressed: agent == null ? null : controller.newConversation,
-                tooltip: context.l10n(UiText.startNewConversation),
-                icon: const Icon(Icons.edit_square, size: 18),
+            ),
+          PopupMenuButton<_ChatAction>(
+            tooltip: context.l10n(UiText.chatActions),
+            icon: const Icon(Icons.more_horiz, size: 20),
+            onSelected: (action) {
+              switch (action) {
+                case _ChatAction.newConversation:
+                  controller.newConversation();
+                case _ChatAction.switchAgent:
+                  _showAgentSwitcher(context, controller);
+                case _ChatAction.context:
+                  onContext();
+                case _ChatAction.providers:
+                  controller.setTab(WorkspaceTab.providers);
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                value: _ChatAction.newConversation,
+                enabled: agent != null,
+                child: Text(context.l10n(UiText.newConversation)),
+              ),
+              PopupMenuItem(
+                value: _ChatAction.switchAgent,
+                child: Text(context.l10n(UiText.switchAgent)),
+              ),
+              PopupMenuItem(
+                value: _ChatAction.context,
+                child: Text(
+                  context.l10n(
+                    desktop && controller.rightPanelOpen
+                        ? UiText.collapseContext
+                        : UiText.openContext,
+                  ),
+                ),
+              ),
+              PopupMenuItem(
+                value: _ChatAction.providers,
+                child: Text(
+                  context.l10n(UiText.openTab, [
+                    context.l10n(UiText.providers),
+                  ]),
+                ),
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _showAgentSwitcher(
+  BuildContext context,
+  WorkspaceController controller,
+) => showDialog<void>(
+  context: context,
+  builder: (dialogContext) => SimpleDialog(
+    title: Text(context.l10n(UiText.switchAgent)),
+    children: [
+      if (controller.agents.isEmpty) _MutedLine(context.l10n(UiText.noAgents)),
+      for (final agent in controller.agents)
+        ListTile(
+          leading: _avatar(controller, agent, 36),
+          title: Text(agent.name),
+          subtitle: Text(
+            [
+              if (controller.providerFor(agent.providerId) case final provider?)
+                _providerLabel(context, provider),
+              ?agent.modelName,
+            ].join(' · '),
+          ),
+          trailing: agent.id == controller.activeAgentId
+              ? const Icon(Icons.check)
+              : null,
+          onTap: () {
+            Navigator.pop(dialogContext);
+            if (agent.id != controller.activeAgentId) {
+              controller.selectAgent(agent.id);
+            }
+          },
         ),
-        Expanded(
-          child: entries.isEmpty
-              ? _ConversationEmpty(
-                  loading:
-                      controller.loadingMessages ||
-                      (controller.refreshing && agent == null),
-                  agent: agent,
-                  onStarter: (prompt) =>
-                      _composer.currentState?.insertStarter(prompt),
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final inset = ((constraints.maxWidth - 780) / 2).clamp(
-                      14.0,
-                      double.infinity,
-                    );
-                    final newestFirst = entries.reversed.toList();
-                    final indices = {
-                      for (final (index, entry) in newestFirst.indexed)
-                        entry.key: index,
-                    };
-                    return ListView.builder(
-                      key: PageStorageKey(
-                        conversation?.id ?? 'new-conversation',
-                      ),
-                      primary: false,
-                      reverse: true,
-                      padding: EdgeInsets.fromLTRB(inset, 18, inset, 8),
-                      itemCount: newestFirst.length,
-                      findChildIndexCallback: (key) => indices[key],
-                      itemBuilder: (context, index) {
-                        final entry = newestFirst[index];
-                        return Padding(
-                          key: entry.key,
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: entry.child,
-                        );
-                      },
-                    );
-                  },
-                ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+        child: OutlinedButton(
+          onPressed: () {
+            Navigator.pop(dialogContext);
+            controller.setTab(WorkspaceTab.providers);
+          },
+          child: Text(context.l10n(UiText.manageProviders)),
         ),
-        _Composer(
-          key: _composer,
-          controller: controller,
-          draftKey: conversation?.id ?? 'new-${agent?.id}',
-        ),
-      ],
+      ),
+    ],
+  ),
+);
+
+class _DayDivider extends StatelessWidget {
+  const _DayDivider(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 23),
+      child: Row(
+        spacing: 14,
+        children: [
+          Expanded(child: Divider(color: theme.dayBorder, height: 1)),
+          Text(label, style: theme.meta),
+          Expanded(child: Divider(color: theme.dayBorder, height: 1)),
+        ],
+      ),
     );
   }
 }
 
 class _ConversationEmpty extends StatelessWidget {
-  const _ConversationEmpty({
-    required this.loading,
-    required this.agent,
-    required this.onStarter,
-  });
+  const _ConversationEmpty({required this.loading, required this.avatar});
 
   final bool loading;
-  final AgentModel? agent;
-  final ValueChanged<String> onStarter;
+  final AgentAvatar avatar;
 
   @override
   Widget build(BuildContext context) {
     if (loading) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
-    final strings = context.l10n;
     final theme = EntraTheme.of(context);
-    final title = strings.isChinese
-        ? strings(UiText.welcome)
-        : strings(
-            agent == null
-                ? UiText.noConversationSelected
-                : UiText.startConversation,
-          );
-    final detail = strings.isChinese
-        ? strings(UiText.welcomeDetail)
-        : agent == null
-        ? strings(UiText.selectAgentDetail)
-        : strings(UiText.sendToAgent, [agent!.name]);
-    const starters = [
-      (UiText.starterReview, Icons.difference_outlined),
-      (UiText.starterApproval, Icons.fact_check_outlined),
-      (UiText.starterChart, Icons.bar_chart_outlined),
-    ];
-    return Align(
-      alignment: const Alignment(0, -.24),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 530),
+    return LayoutBuilder(
+      builder: (context, constraints) => Align(
+        alignment: Alignment.topCenter,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            (MediaQuery.sizeOf(context).height * .12)
+                .clamp(40.0, 115.0)
+                .clamp(0.0, constraints.maxHeight / 3),
+            18,
+            20,
+          ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(title, style: theme.pageTitle),
+              avatar,
+              const SizedBox(height: 15),
+              Text(
+                context.l10n(UiText.welcome),
+                style: theme.pageTitle,
+                textAlign: TextAlign.center,
+              ),
               const SizedBox(height: 8),
               Text(
-                detail,
-                style: theme.body.copyWith(color: theme.textSecondary),
+                context.l10n(UiText.welcomeDetail),
+                style: theme.body.copyWith(color: theme.textMuted),
+                textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 24),
-              for (final (label, icon) in starters)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 7),
-                  child: OutlinedButton(
-                    onPressed: agent == null
-                        ? null
-                        : () => onStarter(strings(label)),
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: theme.bgSurface,
-                      minimumSize: const Size(0, 40),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 8,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(icon, size: 16, color: theme.textMuted),
-                        const SizedBox(width: 10),
-                        Expanded(child: Text(strings(label))),
-                        const SizedBox(width: 8),
-                        Icon(
-                          Icons.north_east,
-                          size: 14,
-                          color: theme.textMuted,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
             ],
           ),
         ),
@@ -1196,63 +1755,182 @@ class _PendingApproval extends StatelessWidget {
   }
 }
 
+typedef _ChatDraft = ({String text, TextAttachment? attachment});
+
 class _Composer extends StatefulWidget {
   const _Composer({
-    super.key,
     required this.controller,
     required this.draftKey,
+    required this.drafts,
+    required this.desktop,
   });
 
   final WorkspaceController controller;
   final String draftKey;
+  final Map<String, _ChatDraft> drafts;
+  final bool desktop;
 
   @override
   State<_Composer> createState() => _ComposerState();
 }
 
 class _ComposerState extends State<_Composer> {
-  final _input = TextEditingController();
+  late final _input = TextEditingController(
+    text: widget.drafts[widget.draftKey]?.text,
+  );
   final _focus = FocusNode();
 
-  void insertStarter(String prompt) {
-    _input.value = TextEditingValue(
-      text: prompt,
-      selection: TextSelection.collapsed(offset: prompt.length),
-    );
-    _focus.requestFocus();
-  }
-
-  final _drafts = <String, String>{};
+  TextAttachment? get _attachment => widget.drafts[widget.draftKey]?.attachment;
 
   @override
   void didUpdateWidget(covariant _Composer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.draftKey != widget.draftKey) {
-      _drafts[oldWidget.draftKey] = _input.text;
-      _input.text = _drafts[widget.draftKey] ?? '';
+      _input.text = widget.drafts[widget.draftKey]?.text ?? '';
     }
   }
 
-  Future<void> _send() async {
-    final content = _input.text;
+  void _saveDraft(String text, TextAttachment? attachment) {
+    if (text.isEmpty && attachment == null) {
+      widget.drafts.remove(widget.draftKey);
+    } else {
+      widget.drafts[widget.draftKey] = (text: text, attachment: attachment);
+    }
+  }
+
+  Future<void> _pickSkill() async {
+    final controller = widget.controller;
+    final agentId = controller.activeAgentId;
     final key = widget.draftKey;
-    if (content.trim().isEmpty) return;
+    unawaited(controller.refreshSkills());
+    final skill = await showDialog<SkillModel>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Text(dialogContext.l10n(UiText.chooseSkill)),
+        children: [
+          ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              final agent = controller.activeAgent;
+              final skills = controller.skills.where(
+                (skill) =>
+                    skill.installedAgentIds.contains(agentId) ||
+                    (skill.validationStatus == 'verified' &&
+                        (agent?.skillScopes.contains(skill.scope) ?? false) &&
+                        switch (skill.scope) {
+                          'agent.private' => skill.ownerId == agentId,
+                          'project.shared' =>
+                            skill.ownerId == controller.activeProjectId,
+                          _ => true,
+                        }),
+              );
+              return Column(
+                children: [
+                  if (controller.loadingSkills) const LinearProgressIndicator(),
+                  if (controller.skillError case final error?)
+                    _MutedLine(context.l10n.error(error))
+                  else if (skills.isEmpty && !controller.loadingSkills)
+                    _MutedLine(context.l10n(UiText.noSkills)),
+                  for (final skill in skills)
+                    ListTile(
+                      leading: ManagerIconWell(Icons.auto_awesome_outlined),
+                      title: Text(skill.name),
+                      subtitle: skill.description.isEmpty
+                          ? null
+                          : Text(skill.description),
+                      onTap: () => Navigator.pop(dialogContext, skill),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+    if (!mounted || skill == null || widget.draftKey != key) return;
+    _insertText('@${skill.slug} ');
+    _focus.requestFocus();
+  }
+
+  void _insertText(String insertion) {
+    final selection = _input.selection;
+    final start = selection.isValid ? selection.start : _input.text.length;
+    final end = selection.isValid ? selection.end : start;
+    final text = _input.text.replaceRange(start, end, insertion);
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: start + insertion.length),
+    );
+    _saveDraft(text, _attachment);
+  }
+
+  Future<void> _attach() async {
+    final key = widget.draftKey;
+    final attachment = await showTextAttachment(
+      context,
+      attachment: _attachment,
+    );
+    if (!mounted || attachment == null || widget.draftKey != key) return;
+    setState(() => _saveDraft(_input.text, attachment));
+  }
+
+  bool get _canSend {
+    final controller = widget.controller;
+    return controller.connection == EntraConnection.connected &&
+        controller.activeAgentId != null &&
+        !controller.isStreaming &&
+        !controller.isSending &&
+        !controller.creating &&
+        (_input.text.trim().isNotEmpty || _attachment != null);
+  }
+
+  Future<void> _send() async {
+    if (!_canSend) return;
+    final drafts = widget.drafts;
+    final key = widget.draftKey;
+    final draft = (text: _input.text, attachment: _attachment);
+    final content = [
+      if (draft.text.trim().isNotEmpty) draft.text,
+      if (draft.attachment case final attachment?)
+        '[${attachment.name}]\n${attachment.text}',
+    ].join('\n\n');
     final result = await widget.controller.sendPrompt(content);
-    if (!mounted) return;
+
     if (result.accepted) {
-      if (key == widget.draftKey && _input.text == content) _input.clear();
-      if (_drafts[key] == content) _drafts.remove(key);
+      if (drafts[key] == draft) {
+        drafts.remove(key);
+        if (mounted && key == widget.draftKey && _input.text == draft.text) {
+          setState(_input.clear);
+        }
+      }
     } else if (result.conversationId case final String id
         when key.startsWith('new-')) {
       // A failed first prompt can leave a newly created conversation to retry in.
-      if (widget.draftKey == id) {
-        if (_input.text.isEmpty) _input.text = content;
-      } else {
-        _drafts.putIfAbsent(id, () => content);
-        if (widget.draftKey == key && _input.text == content) _input.clear();
+      if (drafts[key] == draft) drafts.remove(key);
+      final retryDraft = drafts.putIfAbsent(id, () => draft);
+      if (mounted && widget.draftKey == id && _input.text.isEmpty) {
+        setState(() => _input.text = retryDraft.text);
       }
-      if (_drafts[key] == content) _drafts.remove(key);
     }
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    if (event.logicalKey != LogicalKeyboardKey.enter &&
+        event.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    if (_input.value.isComposingRangeValid &&
+        !_input.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (keyboard.isShiftPressed &&
+        (event is KeyDownEvent || event is KeyRepeatEvent)) {
+      _insertText('\n');
+    } else if (event is KeyDownEvent) {
+      unawaited(_send());
+    }
+    return KeyEventResult.handled;
   }
 
   @override
@@ -1260,47 +1938,68 @@ class _ComposerState extends State<_Composer> {
     final controller = widget.controller;
     final theme = EntraTheme.of(context);
     final online = controller.connection == EntraConnection.connected;
-    final agentName = controller.activeAgent?.name;
+    final agent = controller.activeAgent;
+    final agentName = agent?.name;
+    final provider = controller.providerFor(agent?.providerId);
+    final model =
+        agent?.modelName ??
+        (provider == null ? null : _providerLabel(context, provider));
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 780),
-          child: ListenableBuilder(
-            listenable: _focus,
-            builder: (context, child) => DecoratedBox(
-              decoration: theme.group().copyWith(
-                border: Border.all(
-                  color: _focus.hasFocus ? theme.accent : theme.borderStrong,
+      minimum: EdgeInsets.fromLTRB(
+        widget.desktop ? 24 : 12,
+        9,
+        widget.desktop ? 24 : 12,
+        10,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListenableBuilder(
+              listenable: _focus,
+              builder: (context, child) => DecoratedBox(
+                key: const ValueKey('workspace-composer-box'),
+                decoration: BoxDecoration(
+                  color: theme.bgComposer,
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: _focus.hasFocus
+                        ? (theme.isDark
+                              ? const Color(0xFF6D5546)
+                              : theme.orangeLabel)
+                        : theme.composerBorder,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x22000000),
+                      blurRadius: 16,
+                      offset: Offset(0, 4),
+                    ),
+                  ],
                 ),
+                child: child,
               ),
-              child: child,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(13, 6, 8, 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: CallbackShortcuts(
-                      bindings: {
-                        const SingleActivator(
-                          LogicalKeyboardKey.enter,
-                          meta: true,
-                        ): _send,
-                        const SingleActivator(
-                          LogicalKeyboardKey.enter,
-                          control: true,
-                        ): _send,
-                      },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Focus(
+                      onKeyEvent: _onKey,
                       child: TextField(
                         key: const ValueKey('workspace-composer'),
                         controller: _input,
                         focusNode: _focus,
                         enabled: agentName != null,
+                        onChanged: (value) => _saveDraft(value, _attachment),
                         minLines: 1,
                         maxLines: 5,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _send(),
                         decoration: InputDecoration(
                           filled: false,
                           hintText: agentName == null
@@ -1312,53 +2011,137 @@ class _ComposerState extends State<_Composer> {
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
                           disabledBorder: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 12,
+                          contentPadding: const EdgeInsets.fromLTRB(
+                            3,
+                            6,
+                            3,
+                            10,
                           ),
                         ),
-                        style: theme.body,
+                        style: theme.body.copyWith(fontSize: 14),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  ValueListenableBuilder(
-                    valueListenable: _input,
-                    builder: (context, value, _) => IconButton.filled(
-                      style: IconButton.styleFrom(
-                        backgroundColor: theme.primaryFill,
-                        foregroundColor: theme.primaryInk,
-                        disabledBackgroundColor: theme.bgControlActive,
-                        disabledForegroundColor: theme.textMuted,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      tooltip: controller.isStreaming
-                          ? context.l10n(UiText.stopResponse)
-                          : context.l10n(UiText.sendMessage),
-                      onPressed: controller.isStreaming
-                          ? online && !controller.isCancelling
-                                ? controller.cancelRun
-                                : null
-                          : online &&
-                                agentName != null &&
-                                !controller.isSending &&
-                                !controller.creating &&
-                                value.text.trim().isNotEmpty
-                          ? _send
-                          : null,
-                      icon: Icon(
-                        controller.isStreaming
-                            ? Icons.stop_rounded
-                            : Icons.arrow_upward,
-                        size: 19,
-                      ),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final reserved = _attachment == null ? 43.0 : 72.0;
+                        final tagWidth = ((constraints.maxWidth - reserved) / 3)
+                            .clamp(0.0, 150.0);
+                        return Row(
+                          spacing: 3,
+                          children: [
+                            ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: tagWidth),
+                              child: _ComposerTag(
+                                icon: Icons.build_outlined,
+                                label: context.l10n(UiText.composerSkill),
+                                onPressed: agent != null ? _pickSkill : null,
+                              ),
+                            ),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: tagWidth),
+                              child: _ComposerTag(
+                                icon: Icons.auto_awesome_outlined,
+                                label: model ?? context.l10n(UiText.model),
+                                tooltip: context.l10n(UiText.switchAgent),
+                                onPressed: () =>
+                                    _showAgentSwitcher(context, controller),
+                              ),
+                            ),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: tagWidth),
+                              child: _ComposerTag(
+                                icon: Icons.attach_file,
+                                label:
+                                    _attachment?.name ??
+                                    context.l10n(UiText.attachment),
+                                tooltip: context.l10n(UiText.attachment),
+                                onPressed: agent != null ? _attach : null,
+                              ),
+                            ),
+                            if (_attachment != null)
+                              IconButton(
+                                tooltip: context.l10n(UiText.delete),
+                                onPressed: () => setState(
+                                  () => _saveDraft(_input.text, null),
+                                ),
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size.square(26),
+                                  padding: EdgeInsets.zero,
+                                ),
+                                icon: const Icon(Icons.close, size: 15),
+                              ),
+                            const Spacer(),
+                            ValueListenableBuilder(
+                              valueListenable: _input,
+                              builder: (context, value, _) => SizedBox.square(
+                                dimension: 31,
+                                child: IconButton.filled(
+                                  key: const ValueKey('workspace-send'),
+                                  style:
+                                      IconButton.styleFrom(
+                                        backgroundColor: theme.accentOrange,
+                                        foregroundColor: theme.accentOrangeText,
+                                        disabledBackgroundColor:
+                                            theme.accentOrange,
+                                        disabledForegroundColor:
+                                            theme.accentOrangeText,
+                                        padding: EdgeInsets.zero,
+                                        minimumSize: Size.zero,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            9,
+                                          ),
+                                        ),
+                                      ).copyWith(
+                                        backgroundColor:
+                                            WidgetStateProperty.resolveWith(
+                                              (states) =>
+                                                  states.contains(
+                                                        WidgetState.hovered,
+                                                      ) &&
+                                                      !states.contains(
+                                                        WidgetState.disabled,
+                                                      )
+                                                  ? theme.accentOrangeHover
+                                                  : theme.accentOrange,
+                                            ),
+                                      ),
+                                  tooltip: context.l10n(
+                                    controller.isStreaming
+                                        ? UiText.stopResponse
+                                        : UiText.sendMessage,
+                                  ),
+                                  onPressed: controller.isStreaming
+                                      ? online && !controller.isCancelling
+                                            ? controller.cancelRun
+                                            : null
+                                      : _canSend
+                                      ? _send
+                                      : null,
+                                  icon: Icon(
+                                    controller.isStreaming
+                                        ? Icons.stop_rounded
+                                        : Icons.arrow_upward,
+                                    size: 17,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
+            const SizedBox(height: 7),
+            Text(
+              context.l10n(UiText.composerHint),
+              textAlign: TextAlign.center,
+              style: theme.meta.copyWith(fontSize: 11),
+            ),
+          ],
         ),
       ),
     );
@@ -1370,6 +2153,43 @@ class _ComposerState extends State<_Composer> {
     _input.dispose();
     super.dispose();
   }
+}
+
+class _ComposerTag extends StatelessWidget {
+  const _ComposerTag({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.tooltip,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip ?? label,
+    child: TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 30),
+        padding: const EdgeInsets.symmetric(horizontal: 5),
+        textStyle: EntraTheme.of(context).meta,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 4,
+        children: [
+          Icon(icon, size: 15),
+          Flexible(
+            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _ContextPanel extends StatelessWidget {
@@ -1594,6 +2414,9 @@ class _WorkspacePage extends StatelessWidget {
     }
     if (tab == WorkspaceTab.outcomes) {
       return OutcomesView(key: key, controller: controller);
+    }
+    if (tab == WorkspaceTab.settings) {
+      return SettingsView(key: key, controller: controller);
     }
     return ProvidersView(key: key, controller: controller);
   }
