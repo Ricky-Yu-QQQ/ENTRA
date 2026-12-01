@@ -14,35 +14,46 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     required this.textPrimary,
     required this.textSecondary,
     required this.textMuted,
+    required this.accentText,
   });
 
   static const dark = EntraTheme(
-    bgSidebar: Color(0xff141414),
-    bgCanvas: Color(0xff1a1a1a),
-    bgSurface: Color(0xff212121),
-    bgSurfaceRaised: Color(0xff242424),
-    bgControlHover: Color(0xff242424),
-    bgControlActive: Color(0xff2a2a2a),
-    border: Color.from(alpha: .04, red: 1, green: 1, blue: 1),
-    borderStrong: Color.from(alpha: .045, red: 1, green: 1, blue: 1),
-    textPrimary: Color(0xffffffff),
-    textSecondary: Color(0xffdcdcdc),
-    textMuted: Color(0xff979797),
+    bgSidebar: Color(0xFF070709),
+    bgCanvas: Color(0xFF0A0A0D),
+    bgSurface: Color(0xFF111115),
+    bgSurfaceRaised: Color(0xFF17171D),
+    bgControlHover: Color(0xFF1C1C23),
+    bgControlActive: Color(0xFF23232C),
+    border: Color(0x14FFFFFF),
+    borderStrong: Color(0x24FFFFFF),
+    textPrimary: Color(0xFFF4F4F6),
+    textSecondary: Color(0xFFB4B4BE),
+    textMuted: Color(0xFF7D7D88),
+    accentText: Color(0xFF7DD3FC),
   );
 
   static const light = EntraTheme(
-    bgSidebar: Color(0xfff5f5f6),
-    bgCanvas: Color(0xfff5f5f6),
-    bgSurface: Color(0xffffffff),
-    bgSurfaceRaised: Color(0xfffcfcfc),
-    bgControlHover: Color(0xfff0f0f2),
-    bgControlActive: Color(0xffe8e8eb),
-    border: Color(0x12141414),
-    borderStrong: Color(0x1a141414),
-    textPrimary: Color(0xff141414),
-    textSecondary: Color(0xff3a3a3c),
-    textMuted: Color(0xff6b6b70),
+    bgSidebar: Color(0xFFF4F4F6),
+    bgCanvas: Color(0xFFFAFAFB),
+    bgSurface: Color(0xFFFFFFFF),
+    bgSurfaceRaised: Color(0xFFFFFFFF),
+    bgControlHover: Color(0xFFEEEEF1),
+    bgControlActive: Color(0xFFE5E5EA),
+    border: Color(0x14111114),
+    borderStrong: Color(0x27111114),
+    textPrimary: Color(0xFF111114),
+    textSecondary: Color(0xFF404047),
+    textMuted: Color(0xFF63636D),
+    accentText: Color(0xFF0284C7),
   );
+
+  static const fontFallback = [
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Noto Sans SC',
+    'Microsoft YaHei',
+    'sans-serif',
+  ];
 
   final Color bgSidebar;
   final Color bgCanvas;
@@ -55,22 +66,48 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   final Color textPrimary;
   final Color textSecondary;
   final Color textMuted;
+  final Color accentText;
 
-  Color get accent => const Color(0xff007cf7);
-  Color get accentText => const Color(0xff0064c8);
-  Color get providerCodex => const Color(0xff8e4fc0);
-  Color get providerGrok => const Color(0xff16849b);
-  Color get success => const Color(0xff1fa85a);
-  Color get warning => const Color(0xfff08a00);
-  Color get danger => const Color(0xffe8222d);
-  BorderRadius get groupedRadius => const BorderRadius.all(Radius.circular(16));
+  Color get accent => const Color(0xFF38BDF8);
+  bool get isDark =>
+      ThemeData.estimateBrightnessForColor(bgCanvas) == Brightness.dark;
+  Color get sidebarSelection =>
+      isDark ? const Color(0xFF16161D) : bgControlActive;
+  Color get primaryFill =>
+      isDark ? const Color(0xFFF4F4F6) : const Color(0xFF111114);
+  Color get primaryInk => isDark ? const Color(0xFF09090B) : Colors.white;
+  Color get success =>
+      isDark ? const Color(0xFF68D391) : const Color(0xFF187A41);
+  Color get warning =>
+      isDark ? const Color(0xFFF3BE6B) : const Color(0xFF925500);
+  Color get danger =>
+      isDark ? const Color(0xFFF4848B) : const Color(0xFFB82435);
+  BorderRadius get groupedRadius => BorderRadius.circular(12);
 
-  TextStyle get monospace => TextStyle(
-    fontFamily: 'monospace',
-    fontFamilyFallback: const ['Menlo', 'Consolas', 'DejaVu Sans Mono'],
+  TextStyle get pageTitle => TextStyle(
+    color: textPrimary,
+    fontSize: 22,
+    height: 1.25,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -.4,
+  );
+  TextStyle get heading => TextStyle(
+    color: textPrimary,
+    fontSize: 15,
+    height: 1.4,
+    fontWeight: FontWeight.w600,
+  );
+  TextStyle get body =>
+      TextStyle(color: textPrimary, fontSize: 13.5, height: 1.55);
+  TextStyle get meta => TextStyle(
+    color: textMuted,
     fontSize: 12,
     height: 1.45,
     fontFeatures: const [FontFeature.tabularFigures()],
+  );
+  TextStyle get monospace => meta.copyWith(
+    fontFamily: 'monospace',
+    fontFamilyFallback: const ['Menlo', 'Consolas', ...fontFallback],
     color: textSecondary,
   );
 
@@ -78,8 +115,8 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
       Theme.of(context).extension<EntraTheme>()!;
 
   Color providerColor(String? kind) => switch (kind) {
-    'codex-app-server' => providerCodex,
-    'grok-acp' => providerGrok,
+    'codex-app-server' => accentText,
+    'grok-acp' => textSecondary,
     _ => textMuted,
   };
 
@@ -91,52 +128,217 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
 
   static ThemeData data(Brightness brightness) {
     final tokens = brightness == Brightness.dark ? dark : light;
+    final radius = BorderRadius.circular(8);
+    final shape = RoundedRectangleBorder(borderRadius: radius);
+    final popover = shape.copyWith(
+      side: BorderSide(color: tokens.borderStrong),
+    );
+    OutlineInputBorder fieldBorder(Color color, [double width = 1]) =>
+        OutlineInputBorder(
+          borderRadius: radius,
+          borderSide: BorderSide(color: color, width: width),
+        );
+    final overlay = WidgetStateProperty.resolveWith<Color?>((states) {
+      if (states.contains(WidgetState.focused)) {
+        return tokens.accent.withValues(alpha: .16);
+      }
+      if (states.contains(WidgetState.pressed)) return tokens.bgControlActive;
+      if (states.contains(WidgetState.hovered)) return tokens.bgControlHover;
+      return Colors.transparent;
+    });
+    final flat = ButtonStyle(
+      shape: WidgetStatePropertyAll(shape),
+      minimumSize: const WidgetStatePropertyAll(Size(0, 34)),
+      padding: const WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      ),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      elevation: const WidgetStatePropertyAll(0),
+      shadowColor: const WidgetStatePropertyAll(Colors.transparent),
+      textStyle: WidgetStatePropertyAll(
+        tokens.body.copyWith(fontWeight: FontWeight.w600),
+      ),
+      overlayColor: overlay,
+    );
     final base = ThemeData(
       brightness: brightness,
       fontFamily: 'Inter',
-      colorScheme:
-          ColorScheme.fromSeed(
-            seedColor: tokens.accent,
-            brightness: brightness,
-          ).copyWith(
-            primary: tokens.accent,
-            onPrimary: const Color(0xffffffff),
-            surface: tokens.bgSurface,
-            onSurface: tokens.textPrimary,
-            onSurfaceVariant: tokens.textMuted,
-            outline: tokens.borderStrong,
-            error: tokens.danger,
-            surfaceTint: Colors.transparent,
-          ),
+      fontFamilyFallback: fontFallback,
+      colorScheme: ColorScheme(
+        brightness: brightness,
+        primary: tokens.accentText,
+        onPrimary: tokens.primaryInk,
+        primaryContainer: tokens.bgControlActive,
+        onPrimaryContainer: tokens.textPrimary,
+        secondary: tokens.textSecondary,
+        onSecondary: tokens.bgCanvas,
+        secondaryContainer: tokens.bgControlActive,
+        onSecondaryContainer: tokens.textPrimary,
+        tertiary: tokens.textSecondary,
+        onTertiary: tokens.bgCanvas,
+        error: tokens.danger,
+        onError: tokens.bgCanvas,
+        surface: tokens.bgSurface,
+        onSurface: tokens.textPrimary,
+        onSurfaceVariant: tokens.textSecondary,
+        surfaceContainer: tokens.bgSurface,
+        surfaceContainerHigh: tokens.bgSurfaceRaised,
+        surfaceContainerHighest: tokens.bgControlActive,
+        outline: tokens.borderStrong,
+        outlineVariant: tokens.border,
+        surfaceTint: Colors.transparent,
+      ),
       scaffoldBackgroundColor: tokens.bgCanvas,
-      dividerColor: tokens.borderStrong,
+      dividerColor: tokens.border,
+      dividerTheme: DividerThemeData(color: tokens.border, thickness: 1),
       hoverColor: tokens.bgControlHover,
+      splashFactory: NoSplash.splashFactory,
+      iconTheme: IconThemeData(color: tokens.textSecondary, size: 18),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          foregroundColor: tokens.textSecondary,
+          minimumSize: const Size.square(34),
+          padding: const EdgeInsets.all(7),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: shape,
+        ).copyWith(overlayColor: overlay),
+      ),
       extensions: [tokens],
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          backgroundColor: tokens.accentText,
-          foregroundColor: Colors.white,
+        style: flat.copyWith(
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.disabled)
+                ? tokens.bgControlActive
+                : tokens.primaryFill,
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.disabled)
+                ? tokens.textMuted
+                : tokens.primaryInk,
+          ),
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return tokens.accent.withValues(alpha: .24);
+            }
+            return states.contains(WidgetState.hovered) ||
+                    states.contains(WidgetState.pressed)
+                ? tokens.primaryInk.withValues(alpha: .12)
+                : Colors.transparent;
+          }),
         ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: flat.copyWith(
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.disabled)
+                ? tokens.textMuted
+                : tokens.textPrimary,
+          ),
+          side: WidgetStateProperty.resolveWith(
+            (states) => BorderSide(
+              color: states.contains(WidgetState.focused)
+                  ? tokens.accent
+                  : tokens.borderStrong,
+            ),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: flat.copyWith(
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.disabled)
+                ? tokens.textMuted
+                : tokens.textSecondary,
+          ),
+        ),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? tokens.primaryFill
+              : Colors.transparent,
+        ),
+        checkColor: WidgetStatePropertyAll(tokens.primaryInk),
+        side: BorderSide(color: tokens.borderStrong),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? tokens.primaryInk
+              : tokens.textMuted,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? tokens.primaryFill
+              : tokens.bgControlActive,
+        ),
+        trackOutlineColor: WidgetStatePropertyAll(tokens.borderStrong),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: tokens.bgSurfaceRaised,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        titleTextStyle: tokens.heading,
+        contentTextStyle: tokens.body,
         shape: RoundedRectangleBorder(
           borderRadius: tokens.groupedRadius,
           side: BorderSide(color: tokens.borderStrong),
         ),
       ),
-      inputDecorationTheme: InputDecorationTheme(
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: BorderSide(color: tokens.borderStrong),
+      popupMenuTheme: PopupMenuThemeData(
+        color: tokens.bgSurfaceRaised,
+        surfaceTintColor: Colors.transparent,
+        shape: popover,
+        textStyle: tokens.body,
+        elevation: 0,
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: tokens.body,
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(tokens.bgSurfaceRaised),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(popover),
+          elevation: const WidgetStatePropertyAll(0),
         ),
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: tokens.group(color: tokens.bgSurfaceRaised),
+        textStyle: tokens.meta.copyWith(color: tokens.textPrimary),
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: tokens.accent,
+        linearTrackColor: tokens.bgControlActive,
+        linearMinHeight: 3,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: tokens.bgSurface,
+        border: fieldBorder(tokens.borderStrong),
+        enabledBorder: fieldBorder(tokens.borderStrong),
+        disabledBorder: fieldBorder(tokens.border),
+        focusedBorder: fieldBorder(tokens.accent, 1.5),
+        errorBorder: fieldBorder(tokens.danger),
+        focusedErrorBorder: fieldBorder(tokens.danger, 1.5),
+        hintStyle: tokens.body.copyWith(color: tokens.textMuted),
+        labelStyle: tokens.body.copyWith(color: tokens.textSecondary),
+        helperStyle: tokens.meta,
         isDense: true,
       ),
     );
+    final text = base.textTheme;
     return base.copyWith(
-      textTheme: base.textTheme.apply(
-        bodyColor: tokens.textPrimary,
-        displayColor: tokens.textPrimary,
+      textTheme: text.copyWith(
+        headlineSmall: text.headlineSmall?.merge(tokens.pageTitle),
+        titleLarge: text.titleLarge?.merge(tokens.pageTitle),
+        titleMedium: text.titleMedium?.merge(tokens.heading),
+        titleSmall: text.titleSmall?.merge(tokens.heading),
+        bodyLarge: text.bodyLarge?.merge(tokens.body),
+        bodyMedium: text.bodyMedium?.merge(tokens.body),
+        bodySmall: text.bodySmall?.merge(tokens.meta),
+        labelLarge: text.labelLarge?.merge(tokens.body),
+        labelMedium: text.labelMedium?.merge(tokens.meta),
+        labelSmall: text.labelSmall?.merge(tokens.meta),
       ),
     );
   }
@@ -154,6 +356,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     Color? textPrimary,
     Color? textSecondary,
     Color? textMuted,
+    Color? accentText,
   }) => EntraTheme(
     bgSidebar: bgSidebar ?? this.bgSidebar,
     bgCanvas: bgCanvas ?? this.bgCanvas,
@@ -166,6 +369,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     textPrimary: textPrimary ?? this.textPrimary,
     textSecondary: textSecondary ?? this.textSecondary,
     textMuted: textMuted ?? this.textMuted,
+    accentText: accentText ?? this.accentText,
   );
 
   @override
@@ -183,6 +387,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
       textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
       textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
       textMuted: Color.lerp(textMuted, other.textMuted, t)!,
+      accentText: Color.lerp(accentText, other.accentText, t)!,
     );
   }
 }

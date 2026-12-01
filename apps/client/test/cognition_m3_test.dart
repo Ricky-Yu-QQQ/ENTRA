@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:entra_client/contracts/entra_contracts.g.dart';
+import 'package:entra_client/l10n/app_strings.dart';
 import 'package:entra_client/main.dart';
 import 'package:entra_client/services/demo_entra_client.dart';
 import 'package:entra_client/services/entra_api_client.dart';
 import 'package:entra_client/state/workspace_controller.dart';
 import 'package:entra_client/ui/dream_view.dart';
 import 'package:entra_client/ui/memory_view.dart';
+import 'package:entra_client/ui/widgets/workspace_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -49,10 +51,10 @@ void main() {
     expect(find.text('Agent checklist'), findsOneWidget);
 
     Future<void> choose(String scope) async {
-      await _tap(tester, find.widgetWithText(ChoiceChip, scope));
+      await _tap(tester, find.widgetWithText(ManagerSegment, scope));
       expect(
         tester
-            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, scope))
+            .widget<ManagerSegment>(find.widgetWithText(ManagerSegment, scope))
             .selected,
         isTrue,
       );
@@ -351,7 +353,7 @@ void main() {
       );
       await _mount(tester, client);
       await _openTab(tester, 'Memory');
-      await _tap(tester, find.widgetWithText(ChoiceChip, 'user.public'));
+      await _tap(tester, find.widgetWithText(ManagerSegment, 'user.public'));
       await _tap(tester, find.byTooltip('$action memory'));
       await client.deleteMemory(created.id, expectedVersion: 1);
       final reads = client.memoryReads.length;
@@ -689,7 +691,13 @@ Future<void> _mount(
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
-    EntraApp(controller: WorkspaceController(client, isDemo: true)),
+    EntraApp(
+      controller: WorkspaceController(
+        client,
+        initialLocale: AppLocale.en,
+        isDemo: true,
+      ),
+    ),
   );
   await tester.pumpAndSettle();
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:entra_client/contracts/entra_contracts.g.dart';
+import 'package:entra_client/l10n/app_strings.dart';
 import 'package:entra_client/main.dart';
 import 'package:entra_client/services/device_credentials_store.dart';
 import 'package:entra_client/services/ed25519_verify.dart';
@@ -324,6 +325,7 @@ void main() {
       );
       final controller = WorkspaceController(
         fixture.client,
+        initialLocale: AppLocale.en,
         credentialsStore: fixture.store,
       );
       await controller.start();
@@ -342,6 +344,7 @@ void main() {
       )..rejectPairedToken = true;
       final restarted = WorkspaceController(
         revoked.client,
+        initialLocale: AppLocale.en,
         credentialsStore: revoked.store,
       );
       addTearDown(restarted.dispose);
@@ -731,6 +734,7 @@ class _Fixture {
     addTearDown(tester.view.resetDevicePixelRatio);
     final controller = WorkspaceController(
       client,
+      initialLocale: AppLocale.en,
       credentialsStore: store,
       now: () => now,
     );

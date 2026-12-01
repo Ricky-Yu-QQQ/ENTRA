@@ -998,10 +998,11 @@ class DemoEntraClient implements EntraClient {
         'createdAt': _now,
       }),
     );
+    final chinese = RegExp(r'[\u4e00-\u9fff]').hasMatch(content);
     final step = {
       'id': '$runId-context',
       'kind': 'thinking',
-      'label': 'Load workspace context',
+      'label': chinese ? '加载工作区上下文' : 'Load workspace context',
       'startedAt': _now,
     };
     const metrics = {
@@ -1018,13 +1019,31 @@ class DemoEntraClient implements EntraClient {
       'step': {...step, 'status': 'running'},
     });
     final surfaces = _liveSurfaces[conversationId] = [
-      if (RegExp(r'\bform\b', caseSensitive: false).hasMatch(content))
+      if (content.contains('审批') ||
+          RegExp(r'\bapproval\b', caseSensitive: false).hasMatch(content))
+        A2uiSurface(
+          surfaceId: '$runId-approval',
+          rootId: 'review-approval',
+          components: [
+            A2uiComponent(
+              id: 'review-approval',
+              type: 'Approval',
+              props: {
+                'summary': chinese
+                    ? '批准提交工作区检查结果。'
+                    : 'Approve the workspace review for submission.',
+              },
+            ),
+          ],
+        ),
+      if (content.contains('表单') ||
+          RegExp(r'\bform\b', caseSensitive: false).hasMatch(content))
         A2uiSurface(
           surfaceId: '$runId-form',
           rootId: 'review-form',
-          title: 'Review notes',
-          components: const [
-            A2uiComponent(
+          title: chinese ? '检查备注' : 'Review notes',
+          components: [
+            const A2uiComponent(
               id: 'review-form',
               type: 'Form',
               props: {'actionName': 'submit_review'},
@@ -1033,29 +1052,33 @@ class DemoEntraClient implements EntraClient {
             A2uiComponent(
               id: 'notes',
               type: 'Input',
-              props: {'label': 'Notes', 'name': 'notes'},
+              props: {'label': chinese ? '备注' : 'Notes', 'name': 'notes'},
             ),
             A2uiComponent(
               id: 'submit',
               type: 'Button',
-              props: {'label': 'Save', 'actionName': 'submit_review'},
+              props: {
+                'label': chinese ? '保存' : 'Save',
+                'actionName': 'submit_review',
+              },
             ),
           ],
         ),
-      if (RegExp(r'\bchart\b', caseSensitive: false).hasMatch(content))
+      if (content.contains('图表') ||
+          RegExp(r'\bchart\b', caseSensitive: false).hasMatch(content))
         A2uiSurface(
           surfaceId: '$runId-chart',
           rootId: 'review-chart',
-          title: 'Workspace review',
-          components: const [
+          title: chinese ? '任务执行汇总' : 'Workspace review',
+          components: [
             A2uiComponent(
               id: 'review-chart',
               type: 'Chart',
               props: {
                 'chartType': 'bar',
                 'data': [
-                  {'label': 'Reviewed', 'value': 4},
-                  {'label': 'Follow-up', 'value': 1},
+                  {'label': chinese ? '已检查' : 'Reviewed', 'value': 4},
+                  {'label': chinese ? '待跟进' : 'Follow-up', 'value': 1},
                 ],
               },
             ),
@@ -1067,11 +1090,13 @@ class DemoEntraClient implements EntraClient {
         'surface': surface.toJson(),
       });
     }
-    const chunks = [
-      'The demo received your message. ',
-      'You can expand the trace to inspect each step, ',
-      'or copy this response from the message card.',
-    ];
+    final chunks = chinese
+        ? const ['演示智能体已收到你的消息。', '展开执行链路即可查看各个步骤，', '也可以直接复制这条回复。']
+        : const [
+            'The demo received your message. ',
+            'You can expand the trace to inspect each step, ',
+            'or copy this response from the message card.',
+          ];
     _timers[conversationId] = Timer.periodic(
       const Duration(milliseconds: 220),
       (timer) {

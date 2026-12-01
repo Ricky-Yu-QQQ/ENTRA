@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
@@ -23,23 +24,27 @@ Future<SkillModel?> _editSkill(
   return showManagerForm(
     context,
     controller: controller,
-    title: skill == null ? 'New skill' : 'Edit skill',
-    submitLabel: skill == null ? 'Create skill' : 'Save skill',
+    title: skill == null
+        ? context.l10n(UiText.newSkillTitle)
+        : context.l10n(UiText.editSkill),
+    submitLabel: skill == null
+        ? context.l10n(UiText.createSkill)
+        : context.l10n(UiText.saveSkill),
     fields: (enabled) => [
       if (skill == null)
         ManagerField(
-          label: 'Slug',
+          label: context.l10n(UiText.slug),
           enabled: enabled,
           onSaved: (value) => slug = value,
         ),
       ManagerField(
-        label: 'Name',
+        label: context.l10n(UiText.name),
         enabled: enabled,
         initialValue: skill?.name,
         onSaved: (value) => name = value,
       ),
       ManagerField(
-        label: 'Description',
+        label: context.l10n(UiText.description),
         enabled: enabled,
         initialValue: skill?.description,
         lines: 2,
@@ -47,16 +52,18 @@ Future<SkillModel?> _editSkill(
       ),
       if (skill == null) ...[
         ManagerSelect(
-          label: 'Scope',
+          label: context.l10n(UiText.scope),
           enabled: enabled,
           initialValue: scope,
-          choices: {for (final scope in _skillScopes) scope: scope},
+          choices: {
+            for (final scope in _skillScopes) scope: context.l10n.code(scope),
+          },
           onSaved: (value) => scope = value!,
         ),
         ManagerField(
-          label: 'Owner ID',
+          label: context.l10n(UiText.ownerId),
           enabled: enabled,
-          hint: 'User, project, or agent ID',
+          hint: context.l10n(UiText.skillOwnerHint),
           onSaved: (value) => owner = value,
         ),
       ],
@@ -65,7 +72,7 @@ Future<SkillModel?> _editSkill(
         enabled: enabled,
         initialValue: skill?.markdownContent,
         lines: 4,
-        hint: '# Skill name\n\n## Instructions',
+        hint: context.l10n(UiText.skillMarkdownHint),
         preserveWhitespace: true,
         onSaved: (value) => markdown = value,
       ),
@@ -113,33 +120,30 @@ class _SkillsViewState extends State<SkillsView> {
           key: const PageStorageKey('skills-view'),
           children: [
             ManagerHeader(
-              title: 'Skills',
-              addLabel: 'New Skill',
+              title: context.l10n(UiText.skills),
+              addLabel: context.l10n(UiText.newSkill),
               onAdd: _newSkill,
               onRefresh: controller.loadingSkills
                   ? null
                   : controller.refreshSkills,
             ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Wrap(
-                spacing: 7,
-                runSpacing: 4,
-                children: [
-                  for (final scope in [null, ..._skillScopes])
-                    FilterChip(
-                      label: Text(scope ?? 'All'),
-                      selected: scope == _scope,
-                      onSelected: (_) => setState(() => _scope = scope),
-                    ),
-                ],
-              ),
+            ManagerSegmentedControl<String?>(
+              segments: {
+                null: context.l10n(UiText.all),
+                for (final scope in _skillScopes)
+                  scope: context.l10n.code(scope),
+              },
+              value: _scope,
+              onChanged: (scope) => setState(() => _scope = scope),
             ),
+            const SizedBox(height: 12),
             ManagerLoadState(
               loading: controller.loadingSkills,
               error: controller.skillError,
               emptyMessage: skills.isEmpty
-                  ? (_scope == null ? 'No skills yet.' : 'No matching skills.')
+                  ? (_scope == null
+                        ? context.l10n(UiText.noSkills)
+                        : context.l10n(UiText.noMatchingSkills))
                   : null,
             ),
             for (final skill in skills)
@@ -176,18 +180,18 @@ class _SkillCardState extends State<_SkillCard> {
     final result = await showManagerForm(
       context,
       controller: controller,
-      title: 'Validate ${skill.name}',
-      submitLabel: 'Validate',
+      title: context.l10n(UiText.validateSkill, [skill.name]),
+      submitLabel: context.l10n(UiText.validate),
       fields: (enabled) => [
         ManagerField(
-          label: 'Sample prompt',
+          label: context.l10n(UiText.samplePrompt),
           enabled: enabled,
           optional: true,
           lines: 2,
           onSaved: (value) => prompt = value.isEmpty ? null : value,
         ),
         ManagerField(
-          label: 'Expected keyword',
+          label: context.l10n(UiText.expectedKeyword),
           enabled: enabled,
           optional: true,
           onSaved: (value) => keyword = value.isEmpty ? null : value,
@@ -198,11 +202,15 @@ class _SkillCardState extends State<_SkillCard> {
         samplePrompt: prompt,
         expectedKeyword: keyword,
       ),
-      failureMessage: (result) =>
-          result.passed ? null : 'Validation failed. ${result.details}',
+      failureMessage: (result) => result.passed
+          ? null
+          : context.l10n(UiText.validationFailed, [result.details]),
     );
     if (mounted && result != null) {
-      showManagerMessage(context, 'Validation passed. ${result.details}');
+      showManagerMessage(
+        context,
+        context.l10n(UiText.validationPassed, [result.details]),
+      );
     }
   }
 
@@ -235,7 +243,7 @@ class _SkillCardState extends State<_SkillCard> {
           runSpacing: 6,
           children: [
             _ValidationBadge(skill.validationStatus),
-            ManagerBadge(skill.scope),
+            ManagerBadge(context.l10n.code(skill.scope)),
             Text(
               '${skill.slug} · v${skill.currentVersion}',
               style: theme.monospace,
@@ -244,21 +252,23 @@ class _SkillCardState extends State<_SkillCard> {
         ),
         if (skill.description.isNotEmpty)
           Text(skill.description, style: TextStyle(color: theme.textSecondary)),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            ManagerBadge('Retrieved ${metrics.retrievedCount}'),
-            ManagerBadge('Loaded ${metrics.loadedCount}'),
-            ManagerBadge('Used ${metrics.usedCount}'),
-            ManagerBadge('Succeeded ${metrics.succeededCount}'),
-            ManagerBadge('Failed ${metrics.failedCount}'),
-            ManagerBadge('Modified ${metrics.userModifiedCount}'),
+        _SkillMetricsLine(
+          labels: [
+            context.l10n(UiText.retrieved, [metrics.retrievedCount]),
+            context.l10n(UiText.loaded, [metrics.loadedCount]),
+            context.l10n(UiText.used, [metrics.usedCount]),
+            context.l10n(UiText.succeeded, [metrics.succeededCount]),
+            context.l10n(UiText.skillFailed, [metrics.failedCount]),
+            context.l10n(UiText.modified, [metrics.userModifiedCount]),
           ],
         ),
         if (skill.installedAgentIds.isNotEmpty)
           Text(
-            'Installed on ${skill.installedAgentIds.map((id) => managerAgentName(controller, id)).join(', ')}',
+            context.l10n(UiText.installedOn, [
+              skill.installedAgentIds
+                  .map((id) => managerAgentName(controller, id))
+                  .join(', '),
+            ]),
             style: theme.monospace,
           ),
         Wrap(
@@ -266,13 +276,13 @@ class _SkillCardState extends State<_SkillCard> {
           children: [
             OutlinedButton(
               onPressed: busy ? null : _validate,
-              child: const Text('Validate'),
+              child: Text(context.l10n(UiText.validate)),
             ),
             TextButton(
               onPressed: busy
                   ? null
                   : () => _editSkill(context, controller, skill),
-              child: const Text('Edit skill'),
+              child: Text(context.l10n(UiText.editSkill)),
             ),
             TextButton.icon(
               onPressed: () => showDialog<void>(
@@ -281,7 +291,7 @@ class _SkillCardState extends State<_SkillCard> {
                     _VersionsDialog(skill: skill, controller: controller),
               ),
               icon: const Icon(Icons.history, size: 18),
-              label: const Text('Versions'),
+              label: Text(context.l10n(UiText.versions)),
             ),
           ],
         ),
@@ -293,15 +303,17 @@ class _SkillCardState extends State<_SkillCard> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 240),
                   child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Install to agent',
+                    decoration: InputDecoration(
+                      labelText: context.l10n(UiText.installToAgent),
                       contentPadding: EdgeInsets.symmetric(horizontal: 10),
                     ),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
                         isExpanded: true,
+                        dropdownColor: theme.bgSurfaceRaised,
+                        borderRadius: BorderRadius.circular(8),
                         value: selected,
-                        hint: const Text('Select agent'),
+                        hint: Text(context.l10n(UiText.pickAgent)),
                         items: [
                           for (final agent in agents)
                             DropdownMenuItem(
@@ -330,11 +342,37 @@ class _SkillCardState extends State<_SkillCard> {
                           agentId: selected,
                         ),
                       ),
-                child: const Text('Install'),
+                child: Text(context.l10n(UiText.install)),
               ),
             ],
           ),
         if (busy) const LinearProgressIndicator(),
+      ],
+    );
+  }
+}
+
+class _SkillMetricsLine extends StatelessWidget {
+  const _SkillMetricsLine({required this.labels});
+
+  final List<String> labels;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = EntraTheme.of(context).meta;
+    return Wrap(
+      spacing: 5,
+      runSpacing: 4,
+      children: [
+        for (final (index, label) in labels.indexed)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 5,
+            children: [
+              if (index > 0) Text('·', style: style),
+              Text(label, style: style),
+            ],
+          ),
       ],
     );
   }
@@ -349,7 +387,7 @@ class _ValidationBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return ManagerBadge(
-      status,
+      context.l10n.code(status),
       color: switch (status) {
         'verified' => theme.success,
         'candidate' => theme.warning,
@@ -381,7 +419,7 @@ class _VersionsDialogState extends State<_VersionsDialog> {
     final theme = EntraTheme.of(context);
     return AlertDialog(
       scrollable: true,
-      title: Text('${widget.skill.name} versions'),
+      title: Text(context.l10n(UiText.skillVersions, [widget.skill.name])),
       content: SizedBox(
         width: 520,
         child: FutureBuilder(
@@ -396,12 +434,14 @@ class _VersionsDialogState extends State<_VersionsDialog> {
                 ManagerLoadState(
                   loading: loading,
                   error: snapshot.error?.toString(),
-                  emptyMessage: versions.isEmpty ? 'No versions yet.' : null,
+                  emptyMessage: versions.isEmpty
+                      ? context.l10n(UiText.noVersions)
+                      : null,
                 ),
                 if (snapshot.hasError && !loading)
                   TextButton(
                     onPressed: () => setState(() => _versions = _load()),
-                    child: const Text('Reload versions'),
+                    child: Text(context.l10n(UiText.reloadVersions)),
                   ),
                 for (final version in versions)
                   ExpansionTile(
@@ -409,7 +449,9 @@ class _VersionsDialogState extends State<_VersionsDialog> {
                     tilePadding: EdgeInsets.zero,
                     childrenPadding: const EdgeInsets.only(bottom: 10),
                     initiallyExpanded: version == versions.first,
-                    title: Text('Version ${version.version}'),
+                    title: Text(
+                      context.l10n(UiText.version, [version.version]),
+                    ),
                     subtitle: Wrap(
                       spacing: 8,
                       runSpacing: 4,
@@ -439,7 +481,7 @@ class _VersionsDialogState extends State<_VersionsDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
+          child: Text(context.l10n(UiText.close)),
         ),
       ],
     );

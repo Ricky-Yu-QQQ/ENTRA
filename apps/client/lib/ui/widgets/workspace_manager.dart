@@ -1,25 +1,46 @@
 import 'package:flutter/material.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../services/entra_api_client.dart';
 import '../../state/workspace_controller.dart';
 import '../../theme/entra_theme.dart';
 
 class ManagerPage extends StatelessWidget {
-  const ManagerPage({super.key, required this.children, this.maxWidth = 900});
+  const ManagerPage({super.key, required this.children})
+    : itemBuilder = null,
+      itemCount = null;
 
-  final List<Widget> children;
-  final double maxWidth;
+  const ManagerPage.builder({
+    super.key,
+    required this.itemBuilder,
+    required this.itemCount,
+  }) : children = null;
+
+  final List<Widget>? children;
+  final IndexedWidgetBuilder? itemBuilder;
+  final int? itemCount;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.topCenter,
-    child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
-        children: children,
-      ),
-    ),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final inset = constraints.maxWidth >= 640 ? 28.0 : 16.0;
+      final padding = EdgeInsets.fromLTRB(inset, 23, inset, 28);
+      final scroll = switch (children) {
+        final children? => ListView(padding: padding, children: children),
+        null => ListView.builder(
+          padding: padding,
+          itemCount: itemCount,
+          itemBuilder: itemBuilder!,
+        ),
+      };
+      return Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 980),
+          child: scroll,
+        ),
+      );
+    },
   );
 }
 
@@ -29,35 +50,146 @@ class ManagerHeader extends StatelessWidget {
     required this.title,
     required this.addLabel,
     required this.onAdd,
-    required this.onRefresh,
+    this.onRefresh,
+    this.refreshLabel,
+    this.icon = const Icon(Icons.add, size: 16),
+    this.secondary = false,
   });
 
   final String title;
   final String addLabel;
   final VoidCallback? onAdd;
   final VoidCallback? onRefresh;
+  final String? refreshLabel;
+  final Widget icon;
+  final bool secondary;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(title, style: Theme.of(context).textTheme.headlineSmall),
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 15),
+      child: Row(
+        spacing: 6,
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: secondary ? theme.heading : theme.pageTitle,
+            ),
+          ),
+          if (onRefresh != null || refreshLabel != null)
+            IconButton(
+              onPressed: onRefresh,
+              tooltip:
+                  refreshLabel ??
+                  context.l10n(UiText.refreshPage, [
+                    context.l10n.isChinese ? title : title.toLowerCase(),
+                  ]),
+              icon: const Icon(Icons.refresh, size: 17),
+            ),
+          if (secondary)
+            OutlinedButton.icon(
+              onPressed: onAdd,
+              icon: icon,
+              label: Text(addLabel),
+            )
+          else
+            FilledButton.icon(
+              onPressed: onAdd,
+              icon: icon,
+              label: Text(addLabel),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class ManagerSegmentedControl<T> extends StatelessWidget {
+  const ManagerSegmentedControl({
+    super.key,
+    required this.segments,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final Map<T, String> segments;
+  final T value;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.bgSurface,
+            border: Border.all(color: theme.borderStrong),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 2,
+              children: [
+                for (final MapEntry(:key, :value) in segments.entries)
+                  ManagerSegment(
+                    label: value,
+                    selected: key == this.value,
+                    onPressed: () => onChanged(key),
+                  ),
+              ],
+            ),
+          ),
         ),
-        IconButton(
-          onPressed: onRefresh,
-          tooltip: 'Refresh ${title.toLowerCase()}',
-          icon: const Icon(Icons.refresh, size: 18),
+      ),
+    );
+  }
+}
+
+class ManagerSegment extends StatelessWidget {
+  const ManagerSegment({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(6),
+    );
+    return Semantics(
+      selected: selected,
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(0, 29),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          shape: shape,
+          backgroundColor: selected
+              ? theme.bgControlActive
+              : Colors.transparent,
+          foregroundColor: selected ? theme.textPrimary : theme.textSecondary,
+          textStyle: theme.meta.copyWith(
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          ),
         ),
-        FilledButton.icon(
-          onPressed: onAdd,
-          icon: const Icon(Icons.add, size: 18),
-          label: Text(addLabel),
-        ),
-      ],
-    ),
-  );
+        child: Text(label),
+      ),
+    );
+  }
 }
 
 class ManagerCard extends StatelessWidget {
@@ -67,9 +199,10 @@ class ManagerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    margin: const EdgeInsets.only(bottom: 10),
-    padding: const EdgeInsets.all(14),
-    decoration: EntraTheme.of(context).group(),
+    padding: const EdgeInsets.symmetric(vertical: 15),
+    decoration: BoxDecoration(
+      border: Border(bottom: BorderSide(color: EntraTheme.of(context).border)),
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
@@ -87,22 +220,9 @@ class ManagerBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color?.withValues(alpha: .13) ?? theme.bgControlActive,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: theme.textSecondary,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
+    return Text(
+      label,
+      style: theme.meta.copyWith(color: color ?? theme.textSecondary),
     );
   }
 }
@@ -128,7 +248,7 @@ class ManagerLoadState extends StatelessWidget {
         child: LinearProgressIndicator(),
       );
     }
-    final message = error ?? emptyMessage;
+    final message = error == null ? emptyMessage : context.l10n.error(error!);
     if (message == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -161,7 +281,7 @@ void showManagerMessage(BuildContext context, String message) {
   if (!context.mounted) return;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(message)));
+    ..showSnackBar(SnackBar(content: Text(context.l10n.error(message))));
 }
 
 Future<void> runManagerAction(
@@ -277,7 +397,7 @@ class _ManagerFormState<T> extends State<_ManagerForm<T>> {
                 Semantics(
                   liveRegion: true,
                   child: Text(
-                    error,
+                    context.l10n.error(error),
                     style: TextStyle(color: EntraTheme.of(context).danger),
                   ),
                 ),
@@ -288,7 +408,7 @@ class _ManagerFormState<T> extends State<_ManagerForm<T>> {
       actions: [
         TextButton(
           onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.l10n(UiText.cancel)),
         ),
         FilledButton(
           onPressed: _saving ? null : _save,
@@ -339,7 +459,9 @@ class ManagerField extends StatelessWidget {
     ),
     validator: (value) {
       if (!optional && (value == null || value.trim().isEmpty)) {
-        return 'Enter ${label.toLowerCase()}.';
+        return context.l10n(UiText.enterField, [
+          context.l10n.isChinese ? label : label.toLowerCase(),
+        ]);
       }
       return validator?.call(value?.trim());
     },
@@ -374,12 +496,13 @@ class ManagerSelect extends StatelessWidget {
       initialValue: initialValue ?? (optional ? '' : null),
       isExpanded: true,
       dropdownColor: theme.bgSurfaceRaised,
+      borderRadius: BorderRadius.circular(8),
       decoration: InputDecoration(labelText: label),
       items: [
         if (optional)
           DropdownMenuItem(
             value: '',
-            child: Text('None', style: textStyle),
+            child: Text(context.l10n(UiText.none), style: textStyle),
           ),
         for (final MapEntry(:key, :value) in choices.entries)
           DropdownMenuItem(
@@ -391,8 +514,11 @@ class ManagerSelect extends StatelessWidget {
             ),
           ),
       ],
-      validator: (value) =>
-          value == null && !optional ? 'Select ${label.toLowerCase()}.' : null,
+      validator: (value) => value == null && !optional
+          ? context.l10n(UiText.selectField, [
+              context.l10n.isChinese ? label : label.toLowerCase(),
+            ])
+          : null,
       onChanged: enabled ? (_) {} : null,
       onSaved: (value) => onSaved(value == '' ? null : value),
     );

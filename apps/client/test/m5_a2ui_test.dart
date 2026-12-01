@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:entra_client/a2ui/a2ui_renderer.dart';
 import 'package:entra_client/contracts/entra_contracts.g.dart';
+import 'package:entra_client/l10n/app_strings.dart';
 import 'package:entra_client/main.dart';
 import 'package:entra_client/services/demo_entra_client.dart';
 import 'package:entra_client/services/entra_api_client.dart';
@@ -55,7 +56,11 @@ void main() {
         return _response(body);
       }),
     );
-    final controller = WorkspaceController(client, isDemo: true);
+    final controller = WorkspaceController(
+      client,
+      initialLocale: AppLocale.en,
+      isDemo: true,
+    );
     await tester.pumpWidget(EntraApp(controller: controller));
     await tester.pumpAndSettle();
 
@@ -239,7 +244,11 @@ void main() {
   ) async {
     _viewport(tester, _desktop);
     final client = DemoEntraClient();
-    final controller = WorkspaceController(client, isDemo: true);
+    final controller = WorkspaceController(
+      client,
+      initialLocale: AppLocale.en,
+      isDemo: true,
+    );
     await tester.pumpWidget(EntraApp(controller: controller));
     await tester.pumpAndSettle();
     expect(
@@ -394,10 +403,16 @@ void main() {
         (tester) async {
           _viewport(tester, size);
           final client = _RelayClient();
-          final controller = WorkspaceController(client, isDemo: true)
-            ..setThemeMode(
-              brightness == Brightness.light ? ThemeMode.light : ThemeMode.dark,
-            );
+          final controller =
+              WorkspaceController(
+                client,
+                initialLocale: AppLocale.en,
+                isDemo: true,
+              )..setThemeMode(
+                brightness == Brightness.light
+                    ? ThemeMode.light
+                    : ThemeMode.dark,
+              );
           await tester.pumpWidget(EntraApp(controller: controller));
           await tester.pumpAndSettle();
           expect(client.statusReads, 1);
@@ -416,7 +431,7 @@ void main() {
             relayUrl: 'https://edge.example',
             lastSyncAt: _time,
           );
-          await _tap(tester, find.widgetWithText(TextButton, 'Refresh'));
+          await _tap(tester, find.widgetWithText(FilledButton, 'Refresh'));
           expect(client.statusReads, 3);
           expect(find.text('connected'), findsOneWidget);
           expect(find.text('https://edge.example'), findsOneWidget);
@@ -724,6 +739,7 @@ void main() {
     _viewport(tester, _mobile);
     final controller = WorkspaceController(
       _RelayClient(empty: true),
+      initialLocale: AppLocale.en,
       isDemo: true,
     )..setTab(WorkspaceTab.providers);
     await tester.pumpWidget(EntraApp(controller: controller));
@@ -1267,7 +1283,11 @@ Future<WorkspaceController> _mountJournal(
       },
     ),
   );
-  final controller = WorkspaceController(client, isDemo: true);
+  final controller = WorkspaceController(
+    client,
+    initialLocale: AppLocale.en,
+    isDemo: true,
+  );
   await tester.pumpWidget(EntraApp(controller: controller));
   await tester.pumpAndSettle();
   return controller;

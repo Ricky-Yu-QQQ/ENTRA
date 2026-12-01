@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../theme/entra_theme.dart';
 import '../ui/widgets/content_preview.dart';
 
@@ -136,20 +137,26 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
     final surfaceBody = surface.version == '0.9.1'
         ? _render(context, surface.rootId, components, {}, 0, budget)
         : _StatusLabel(
-            label: 'Unsupported A2UI version: ${budget.text(surface.version)}',
+            label: context.l10n(UiText.a2uiVersion, [
+              budget.text(surface.version),
+            ]),
             color: colors.warning,
           );
     final content = Semantics(
       container: true,
       child: _Group(
+        raised: true,
         children: [
           if (title.isNotEmpty)
             Text(title, style: Theme.of(context).textTheme.titleMedium),
           if (_submitted)
-            _StatusLabel(label: 'Submitted', color: colors.success),
+            _StatusLabel(
+              label: context.l10n(UiText.submitted),
+              color: colors.success,
+            ),
           if (budget.truncated)
             Text(
-              'Some content was truncated to fit display limits.',
+              context.l10n(UiText.a2uiTruncated),
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(color: colors.textMuted),
             ),
@@ -157,7 +164,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           if (_error case final String error when !_submitted)
             Semantics(
               liveRegion: true,
-              child: Text(error, style: TextStyle(color: colors.danger)),
+              child: Text(
+                context.l10n.error(error),
+                style: TextStyle(color: colors.danger),
+              ),
             ),
         ],
       ),
@@ -184,10 +194,10 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
       if (depth >= maxDepth) budget.truncated = true;
       return _StatusLabel(
         label: depth >= maxDepth
-            ? 'A2UI nesting limit reached'
+            ? context.l10n(UiText.a2uiNesting)
             : component == null
-            ? 'Missing A2UI component: ${budget.text(id)}'
-            : 'Repeated A2UI component: ${budget.text(id)}',
+            ? context.l10n(UiText.a2uiMissing, [budget.text(id)])
+            : context.l10n(UiText.a2uiRepeated, [budget.text(id)]),
         color: colors.warning,
       );
     }
@@ -239,6 +249,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         return MarkdownProse(
           content: _safeMarkdown(
             budget.text(props['text'] ?? props['content']),
+            context.l10n,
           ),
         );
       case 'Card':
@@ -280,7 +291,9 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                     form: submitsForm ? form : null,
                   )
                 : null,
-            child: Text(budget.text(props['label'], 'Submit')),
+            child: Text(
+              budget.text(props['label'], context.l10n(UiText.submit)),
+            ),
           ),
         );
       case 'Input':
@@ -305,7 +318,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                 ? budget.text(props['placeholder'])
                 : null,
           ),
-          validator: _validator(props),
+          validator: _validator(props, context.l10n),
         );
       case 'Select':
         final options = _selectOptions(props['options'], budget);
@@ -320,6 +333,8 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           key: ValueKey((id, Object.hashAll(options.keys))),
           initialValue: value(),
           isExpanded: true,
+          dropdownColor: colors.bgSurfaceRaised,
+          borderRadius: BorderRadius.circular(8),
           decoration: InputDecoration(
             labelText: budget.text(props['label'], _fieldName(component)),
           ),
@@ -335,7 +350,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
               : (value) {
                   if (value != null) _selections[id] = value;
                 },
-          validator: _validator(props),
+          validator: _validator(props, context.l10n),
         );
       case 'Form':
         final scope = _FormScope(
@@ -357,7 +372,12 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                     onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
                         ? () => _submit(component, scope.action, form: scope)
                         : null,
-                    child: Text(budget.text(props['submitLabel'], 'Submit')),
+                    child: Text(
+                      budget.text(
+                        props['submitLabel'],
+                        context.l10n(UiText.submit),
+                      ),
+                    ),
                   ),
                 ),
             ],
@@ -376,7 +396,9 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         return _Group(
           children: [
             _StatusLabel(
-              label: budget.text(props['riskLevel'], 'Approval required'),
+              label: props['riskLevel'] is String
+                  ? context.l10n.code(budget.text(props['riskLevel']))
+                  : context.l10n(UiText.approvalRequired),
               color: colors.warning,
             ),
             if (props['summary'] case final String summary)
@@ -396,20 +418,23 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                   onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
                       ? () => _submit(component, 'approve')
                       : null,
-                  child: const Text('Approve'),
+                  child: Text(context.l10n(UiText.approve)),
                 ),
                 OutlinedButton(
                   onPressed: _canAct && _hasSafeDeclaredActionUrls(component)
                       ? () => _submit(component, 'reject')
                       : null,
-                  child: const Text('Reject'),
+                  child: Text(context.l10n(UiText.reject)),
                 ),
               ],
             ),
           ],
         );
       case 'Progress':
-        final label = budget.text(props['label'], 'Progress');
+        final label = budget.text(
+          props['label'],
+          context.l10n(UiText.progress),
+        );
         final number =
             _number(props['value']) ?? (_number(props['percent']) ?? 0) / 100;
         final value = number.clamp(0.0, 1.0).toDouble();
@@ -424,7 +449,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
                 Text('${(value * 100).round()}%'),
                 if (props['status'] case final String status)
                   Text(
-                    budget.text(status),
+                    context.l10n.code(budget.text(status)),
                     style: TextStyle(color: colors.textMuted),
                   ),
               ],
@@ -442,7 +467,9 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
         return _fileList(context, props['files'], budget);
       default:
         return _StatusLabel(
-          label: 'Unsupported A2UI component: ${budget.text(component.type)}',
+          label: context.l10n(UiText.a2uiComponent, [
+            budget.text(component.type),
+          ]),
           color: colors.warning,
         );
     }
@@ -510,9 +537,13 @@ void _addField(
   form?.fields.add((name: _fieldName(component), value: value));
 }
 
-FormFieldValidator<String>? _validator(Map<String, dynamic> props) =>
-    props['required'] == true
-    ? (value) => value == null || value.trim().isEmpty ? 'Required' : null
+FormFieldValidator<String>? _validator(
+  Map<String, dynamic> props,
+  AppStrings strings,
+) => props['required'] == true
+    ? (value) => value == null || value.trim().isEmpty
+          ? strings(UiText.required)
+          : null
     : null;
 
 Map<String, String> _selectOptions(Object? source, _RenderBudget budget) {
@@ -598,7 +629,7 @@ final _markdownLink = RegExp(
 );
 final _markdownAutolink = RegExp(r'<([a-zA-Z][a-zA-Z0-9+.-]*:[^<>\n]*)>');
 
-String _safeMarkdown(String markdown) => markdown
+String _safeMarkdown(String markdown, AppStrings strings) => markdown
     .replaceAllMapped(_markdownLink, (match) {
       final label = match.group(2)!;
       final target = match.group(3)!;
@@ -610,7 +641,8 @@ String _safeMarkdown(String markdown) => markdown
       return match.group(1) == '!' || uri == null ? label : '$label ($uri)';
     })
     .replaceAllMapped(_markdownAutolink, (match) {
-      return _httpUrl(match.group(1))?.toString() ?? '[Blocked link]';
+      return _httpUrl(match.group(1))?.toString() ??
+          strings(UiText.blockedLink);
     });
 
 String _string(Object? value, [String fallback = '']) =>
@@ -619,18 +651,26 @@ String _string(Object? value, [String fallback = '']) =>
 num? _number(Object? value) => value is num && value.isFinite ? value : null;
 
 class _Group extends StatelessWidget {
-  const _Group({required this.children});
+  const _Group({required this.children, this.raised = false});
 
   final List<Widget> children;
+  final bool raised;
 
   @override
   Widget build(BuildContext context) {
     final colors = EntraTheme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) => DecoratedBox(
-        decoration: colors.group(color: colors.bgSurfaceRaised),
+        decoration: raised
+            ? colors.group()
+            : BoxDecoration(
+                border: Border(left: BorderSide(color: colors.borderStrong)),
+              ),
+
         child: Padding(
-          padding: EdgeInsets.all(constraints.maxWidth < 250 ? 6 : 12),
+          padding: raised
+              ? EdgeInsets.all(constraints.maxWidth < 250 ? 8 : 14)
+              : const EdgeInsets.only(left: 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 10,
@@ -649,19 +689,17 @@ class _StatusLabel extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.centerLeft,
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .10),
-        border: Border.all(color: color.withValues(alpha: .28)),
-        borderRadius: BorderRadius.circular(8),
+  Widget build(BuildContext context) => Row(
+    spacing: 7,
+    children: [
+      Icon(Icons.circle, size: 6, color: color),
+      Flexible(
+        child: Text(
+          label,
+          style: EntraTheme.of(context).meta.copyWith(color: color),
+        ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Text(label, style: Theme.of(context).textTheme.bodySmall),
-      ),
-    ),
+    ],
   );
 }
 
@@ -674,12 +712,17 @@ Widget _table(
       .items(props['columns'], 8)
       .whereType<String>()
       .toList();
-  if (columns.isEmpty) return const Text('No table columns');
+  if (columns.isEmpty) return Text(context.l10n(UiText.noColumns));
   final rows = budget.items(props['rows'], 30, weight: columns.length);
   return SingleChildScrollView(
     scrollDirection: Axis.horizontal,
     child: DataTable(
-      headingRowColor: WidgetStatePropertyAll(EntraTheme.of(context).bgCanvas),
+      headingRowColor: WidgetStatePropertyAll(
+        EntraTheme.of(context).bgSurfaceRaised,
+      ),
+      horizontalMargin: 12,
+      columnSpacing: 20,
+      dividerThickness: 1,
       dataRowMinHeight: 38,
       dataRowMaxHeight: 68,
       columns: [
@@ -721,12 +764,12 @@ class _Chart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (points.isEmpty) return const Text('No chart data');
+    if (points.isEmpty) return Text(context.l10n(UiText.noChartData));
     return LayoutBuilder(
       builder: (context, constraints) => Semantics(
         container: true,
         label:
-            '${line ? 'Line' : 'Bar'} chart. '
+            '${context.l10n(line ? UiText.lineChart : UiText.barChart)} '
             '${points.map((point) => '${point.label}: ${point.value}').join(', ')}',
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -843,7 +886,10 @@ class _ChartPainter extends CustomPainter {
       text: TextSpan(
         text: text,
         style: TextStyle(
-          fontSize: 11,
+          fontFamily: 'Inter',
+          fontFamilyFallback: EntraTheme.fontFallback,
+          fontSize: 12,
+          fontFeatures: const [FontFeature.tabularFigures()],
           fontWeight: label ? FontWeight.normal : FontWeight.w600,
           color: label ? colors.textMuted : colors.textPrimary,
         ),
@@ -867,7 +913,7 @@ class _ChartPainter extends CustomPainter {
 Widget _fileList(BuildContext context, Object? files, _RenderBudget budget) {
   final entries = budget.items(files, 32).whereType<Map>().toList();
   if (entries.isEmpty) {
-    return const Text('No files');
+    return Text(context.l10n(UiText.noFiles));
   }
   final theme = EntraTheme.of(context);
   return Column(
@@ -888,7 +934,7 @@ Widget _fileList(BuildContext context, Object? files, _RenderBudget budget) {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 spacing: 3,
                 children: [
-                  Text(budget.text(file['name'], 'File')),
+                  Text(budget.text(file['name'], context.l10n(UiText.file))),
                   if ((_filePath(budget.text(file['path'])) ??
                           _httpUrl(budget.text(file['url']))?.toString())
                       case final String path)
@@ -904,7 +950,7 @@ Widget _fileList(BuildContext context, Object? files, _RenderBudget budget) {
                         ),
                       if (file['status'] case final String status)
                         Text(
-                          budget.text(status),
+                          context.l10n.code(budget.text(status)),
                           style: TextStyle(color: theme.textMuted),
                         ),
                     ],

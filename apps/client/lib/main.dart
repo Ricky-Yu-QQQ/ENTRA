@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'l10n/app_strings.dart';
 import 'services/demo_entra_client.dart';
 import 'services/entra_api_client.dart';
 import 'state/workspace_controller.dart';
@@ -56,15 +58,24 @@ class _EntraAppState extends State<EntraApp> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
-    valueListenable: widget.controller.themeChanges,
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      widget.controller.themeChanges,
+      widget.controller.localeChanges,
+    ]),
     child: WorkspaceShell(controller: widget.controller),
-    builder: (context, mode, child) => MaterialApp(
+    builder: (context, child) => MaterialApp(
       title: 'ENTRA',
       debugShowCheckedModeBanner: false,
       theme: _lightTheme,
       darkTheme: _darkTheme,
-      themeMode: mode,
+      themeMode: widget.controller.themeMode,
+      locale: widget.controller.locale.locale,
+      supportedLocales: AppLocale.values.map((value) => value.locale),
+      localizationsDelegates: const [
+        AppStrings.delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ],
       home: child,
     ),
   );

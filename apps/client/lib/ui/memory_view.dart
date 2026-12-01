@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/workspace_manager.dart';
 
 const _memoryScopes = ['user.public', 'project.shared', 'agent.private'];
 const _memoryTypes = ['profile', 'log', 'note', 'outcome_ref'];
@@ -74,123 +76,103 @@ class _MemoryViewState extends State<MemoryView> {
       final memories = _controller.memories;
       final error = _controller.memoryError;
       final loading = _controller.loadingMemories;
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 830),
-          child: ListView.builder(
-            key: const PageStorageKey('memory-view'),
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-            itemCount: memories.length + 1,
-            itemBuilder: (context, index) {
-              if (index > 0) {
-                final memory = memories[index - 1];
-                return _MemoryCard(
-                  key: ValueKey(memory.id),
-                  memory: memory,
-                  onEdit: () => _openDialog(memory: memory),
-                  onDelete: () => _openDialog(memory: memory, deleting: true),
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Memory',
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                      ),
-                      FilledButton.icon(
-                        onPressed: () => _openDialog(),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('New memory'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _search,
-                    textInputAction: TextInputAction.search,
-                    decoration: InputDecoration(
-                      labelText: 'Search memories',
-                      prefixIcon: const Icon(Icons.search, size: 18),
-                      suffixIcon: ValueListenableBuilder(
-                        valueListenable: _search,
-                        builder: (context, value, _) => value.text.isEmpty
-                            ? const SizedBox.shrink()
-                            : IconButton(
-                                tooltip: 'Clear memory search',
-                                onPressed: () {
-                                  _search.clear();
-                                  _searchMemories(scope);
-                                },
-                                icon: const Icon(Icons.clear, size: 18),
-                              ),
-                      ),
-                      fillColor: theme.bgSurface,
-                      filled: true,
-                    ),
-                    onChanged: (_) {
-                      _searchTimer?.cancel();
-                      _searchTimer = Timer(
-                        const Duration(milliseconds: 300),
-                        () => _searchMemories(_controller.memoryScope),
-                      );
-                    },
-                    onSubmitted: (_) => _searchMemories(scope),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      for (final filter in <String?>[null, ..._memoryScopes])
-                        ChoiceChip(
-                          label: Text(filter ?? 'All'),
-                          selected: scope == filter,
-                          backgroundColor: theme.bgSurface,
-                          selectedColor: theme.bgControlActive,
-                          onSelected: (_) => _searchMemories(filter),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  if (loading)
-                    const LinearProgressIndicator(
-                      semanticsLabel: 'Loading memories',
-                    ),
-                  if (error != null)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Could not load memories. $error',
-                            style: TextStyle(color: theme.danger),
+      return ManagerPage.builder(
+        key: const PageStorageKey('memory-view'),
+        itemCount: memories.length + 1,
+        itemBuilder: (context, index) {
+          if (index > 0) {
+            final memory = memories[index - 1];
+            return _MemoryCard(
+              key: ValueKey(memory.id),
+              memory: memory,
+              onEdit: () => _openDialog(memory: memory),
+              onDelete: () => _openDialog(memory: memory, deleting: true),
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ManagerHeader(
+                title: context.l10n(UiText.memory),
+                addLabel: context.l10n(UiText.newMemory),
+                onAdd: _openDialog,
+              ),
+              TextField(
+                controller: _search,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  labelText: context.l10n(UiText.searchMemories),
+                  prefixIcon: const Icon(Icons.search, size: 18),
+                  suffixIcon: ValueListenableBuilder(
+                    valueListenable: _search,
+                    builder: (context, value, _) => value.text.isEmpty
+                        ? const SizedBox.shrink()
+                        : IconButton(
+                            tooltip: context.l10n(UiText.clearMemorySearch),
+                            onPressed: () {
+                              _search.clear();
+                              _searchMemories(scope);
+                            },
+                            icon: const Icon(Icons.clear, size: 18),
                           ),
-                        ),
-                        TextButton(
-                          onPressed: () => _searchMemories(scope),
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    )
-                  else if (!loading && memories.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 20),
+                  ),
+                  fillColor: theme.bgSurface,
+                  filled: true,
+                ),
+                onChanged: (_) {
+                  _searchTimer?.cancel();
+                  _searchTimer = Timer(
+                    const Duration(milliseconds: 300),
+                    () => _searchMemories(_controller.memoryScope),
+                  );
+                },
+                onSubmitted: (_) => _searchMemories(scope),
+              ),
+              const SizedBox(height: 8),
+              ManagerSegmentedControl<String?>(
+                segments: {
+                  null: context.l10n(UiText.all),
+                  for (final filter in _memoryScopes)
+                    filter: context.l10n.code(filter),
+                },
+                value: scope,
+                onChanged: _searchMemories,
+              ),
+              const SizedBox(height: 12),
+              if (loading)
+                LinearProgressIndicator(
+                  semanticsLabel: context.l10n(UiText.loadingMemories),
+                ),
+              if (error != null)
+                Row(
+                  children: [
+                    Expanded(
                       child: Text(
-                        scope == null && _controller.memoryQuery == null
-                            ? 'No memory entries yet.'
-                            : 'No matching memories.',
-                        style: TextStyle(color: theme.textMuted),
+                        context.l10n(UiText.loadMemoryError, [
+                          context.l10n.error(error),
+                        ]),
+                        style: TextStyle(color: theme.danger),
                       ),
                     ),
-                ],
-              );
-            },
-          ),
-        ),
+                    TextButton(
+                      onPressed: () => _searchMemories(scope),
+                      child: Text(context.l10n(UiText.retry)),
+                    ),
+                  ],
+                )
+              else if (!loading && memories.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Text(
+                    scope == null && _controller.memoryQuery == null
+                        ? context.l10n(UiText.noMemories)
+                        : context.l10n(UiText.noMatchingMemories),
+                    style: TextStyle(color: theme.textMuted),
+                  ),
+                ),
+            ],
+          );
+        },
       );
     },
   );
@@ -212,110 +194,78 @@ class _MemoryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     final protected = memory.editedBy == 'user';
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 6, 14, 13),
-      decoration: theme.group(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return ManagerCard(
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(memory.title, style: theme.heading)),
+            IconButton(
+              tooltip: context.l10n(UiText.editMemory),
+              onPressed: onEdit,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+            ),
+            IconButton(
+              tooltip: context.l10n(UiText.deleteMemory),
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline, size: 18),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 5,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ManagerBadge(context.l10n.code(memory.scope)),
+            ManagerBadge(context.l10n.code(memory.type)),
+            ManagerBadge(
+              protected
+                  ? context.l10n(UiText.protectedMemory)
+                  : context.l10n.code(memory.editedBy),
+              color: switch (memory.editedBy) {
+                'user' => theme.warning,
+                _ => null,
+              },
+            ),
+            Text('v${memory.version}', style: theme.monospace),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          memory.content,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: theme.textSecondary, height: 1.45),
+        ),
+        if (memory.sources.isNotEmpty)
+          ExpansionTile(
+            key: PageStorageKey('memory-evidence-${memory.id}'),
+            tilePadding: EdgeInsets.zero,
+            dense: true,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            title: Text(
+              context.l10n(UiText.evidenceCount, [memory.sources.length]),
+            ),
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Text(
-                  memory.title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 15,
+              for (final source in memory.sources)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: theme.group(color: theme.bgSurfaceRaised),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(source.transcriptId, style: theme.monospace),
+                      const SizedBox(height: 4),
+                      Text('“${source.quote}”'),
+                    ],
                   ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Edit memory',
-                onPressed: onEdit,
-                icon: const Icon(Icons.edit_outlined, size: 18),
-              ),
-              IconButton(
-                tooltip: 'Delete memory',
-                onPressed: onDelete,
-                icon: const Icon(Icons.delete_outline, size: 18),
-              ),
             ],
           ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 5,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _MemoryBadge(memory.scope, color: theme.accent),
-              _MemoryBadge(memory.type),
-              _MemoryBadge(
-                protected ? 'user · protected' : memory.editedBy,
-                color: switch (memory.editedBy) {
-                  'user' => theme.warning,
-                  'dream' => theme.providerCodex,
-                  'agent' => theme.providerGrok,
-                  _ => null,
-                },
-              ),
-              Text('v${memory.version}', style: theme.monospace),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            memory.content,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: theme.textSecondary, height: 1.45),
-          ),
-          if (memory.sources.isNotEmpty)
-            ExpansionTile(
-              key: PageStorageKey('memory-evidence-${memory.id}'),
-              tilePadding: EdgeInsets.zero,
-              dense: true,
-              shape: const Border(),
-              collapsedShape: const Border(),
-              title: Text('Evidence (${memory.sources.length})'),
-              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final source in memory.sources)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(10),
-                    decoration: theme.group(color: theme.bgSurfaceRaised),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(source.transcriptId, style: theme.monospace),
-                        const SizedBox(height: 4),
-                        Text('“${source.quote}”'),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MemoryBadge extends StatelessWidget {
-  const _MemoryBadge(this.label, {this.color});
-
-  final String label;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: color?.withValues(alpha: .14) ?? theme.bgControlActive,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(label, style: theme.monospace.copyWith(fontSize: 11)),
+      ],
     );
   }
 }
@@ -359,8 +309,9 @@ class _MemoryDialogState extends State<_MemoryDialog> {
     _ => '',
   };
 
-  String? _required(String? value) =>
-      value == null || value.trim().isEmpty ? 'Required' : null;
+  String? _required(String? value) => value == null || value.trim().isEmpty
+      ? context.l10n(UiText.required)
+      : null;
 
   Future<void> _submit() async {
     if (_saving || _submitBlocked) return;
@@ -478,10 +429,10 @@ class _MemoryDialogState extends State<_MemoryDialog> {
         scrollable: true,
         title: Text(
           deleting
-              ? 'Delete memory?'
+              ? context.l10n(UiText.deleteMemoryTitle)
               : memory == null
-              ? 'New memory'
-              : 'Edit memory',
+              ? context.l10n(UiText.newMemory)
+              : context.l10n(UiText.editMemory),
         ),
         content: SizedBox(
           width: 440,
@@ -492,16 +443,28 @@ class _MemoryDialogState extends State<_MemoryDialog> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (deleting)
-                  Text('Delete “${memory!.title}” (v${memory.version})?')
+                  Text(
+                    context.l10n(UiText.deleteMemoryConfirm, [
+                      memory!.title,
+                      memory.version,
+                    ]),
+                  )
                 else ...[
                   if (memory == null) ...[
                     DropdownButtonFormField<String>(
-                      decoration: const InputDecoration(labelText: 'Scope'),
+                      decoration: InputDecoration(
+                        labelText: context.l10n(UiText.scope),
+                      ),
+                      dropdownColor: theme.bgSurfaceRaised,
+                      borderRadius: BorderRadius.circular(8),
                       isExpanded: true,
                       initialValue: _scope,
                       items: [
                         for (final scope in _memoryScopes)
-                          DropdownMenuItem(value: scope, child: Text(scope)),
+                          DropdownMenuItem(
+                            value: scope,
+                            child: Text(context.l10n.code(scope)),
+                          ),
                       ],
                       onChanged: _saving
                           ? null
@@ -514,22 +477,32 @@ class _MemoryDialogState extends State<_MemoryDialog> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _owner,
-                      decoration: const InputDecoration(labelText: 'Owner ID'),
+                      decoration: InputDecoration(
+                        labelText: context.l10n(UiText.ownerId),
+                      ),
                       enabled: !_saving,
                       validator: _required,
                     ),
                   ] else
                     Text(
-                      '${memory.scope} · ${memory.ownerId} · v${memory.version}',
+                      '${context.l10n.code(memory.scope)} · ${memory.ownerId} · v${memory.version}',
                       style: theme.monospace,
                     ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
-                    decoration: const InputDecoration(labelText: 'Type'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n(UiText.type),
+                    ),
+                    dropdownColor: theme.bgSurfaceRaised,
+                    borderRadius: BorderRadius.circular(8),
+                    isExpanded: true,
                     initialValue: _type,
                     items: [
                       for (final type in {..._memoryTypes, _type})
-                        DropdownMenuItem(value: type, child: Text(type)),
+                        DropdownMenuItem(
+                          value: type,
+                          child: Text(context.l10n.code(type)),
+                        ),
                     ],
                     onChanged: _saving
                         ? null
@@ -540,15 +513,17 @@ class _MemoryDialogState extends State<_MemoryDialog> {
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _title,
-                    decoration: const InputDecoration(labelText: 'Title'),
+                    decoration: InputDecoration(
+                      labelText: context.l10n(UiText.title),
+                    ),
                     enabled: !_saving,
                     validator: _required,
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _content,
-                    decoration: const InputDecoration(
-                      labelText: 'Content',
+                    decoration: InputDecoration(
+                      labelText: context.l10n(UiText.content),
                       alignLabelWithHint: true,
                     ),
                     enabled: !_saving,
@@ -566,7 +541,10 @@ class _MemoryDialogState extends State<_MemoryDialog> {
                     padding: const EdgeInsets.only(top: 12),
                     child: Semantics(
                       liveRegion: true,
-                      child: Text(error, style: TextStyle(color: theme.danger)),
+                      child: Text(
+                        context.l10n.error(error),
+                        style: TextStyle(color: theme.danger),
+                      ),
                     ),
                   ),
                 if (_latestMemory case final latest? when !_submitBlocked)
@@ -578,7 +556,7 @@ class _MemoryDialogState extends State<_MemoryDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Server version v${latest.version}',
+                          context.l10n(UiText.serverVersion, [latest.version]),
                           style: theme.monospace,
                         ),
                         Text(latest.title),
@@ -593,14 +571,22 @@ class _MemoryDialogState extends State<_MemoryDialog> {
         actions: [
           TextButton(
             onPressed: _saving ? null : () => Navigator.of(context).pop(),
-            child: Text(_submitBlocked ? 'Close' : 'Cancel'),
+            child: Text(
+              _submitBlocked
+                  ? context.l10n(UiText.close)
+                  : context.l10n(UiText.cancel),
+            ),
           ),
           FilledButton(
             style: deleting
                 ? FilledButton.styleFrom(backgroundColor: theme.danger)
                 : null,
             onPressed: _saving || _submitBlocked ? null : _submit,
-            child: Text(deleting ? 'Delete' : 'Save'),
+            child: Text(
+              deleting
+                  ? context.l10n(UiText.delete)
+                  : context.l10n(UiText.save),
+            ),
           ),
         ],
       ),

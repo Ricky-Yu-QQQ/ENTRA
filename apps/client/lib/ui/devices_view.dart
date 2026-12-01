@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/workspace_manager.dart';
 import 'widgets/qr_matrix.dart';
 
 class DevicesView extends StatefulWidget {
@@ -36,13 +38,9 @@ class _DevicesViewState extends State<DevicesView> {
       final value = await _scannerChannel.invokeMethod<String>('scan');
       if (mounted && value != null) _pairingInput.text = value;
     } on PlatformException {
-      _showInputNotice(
-        'Camera scanning is unavailable. Paste the pairing JSON or code.',
-      );
+      _showInputNotice(UiText.scannerUnavailable);
     } on MissingPluginException {
-      _showInputNotice(
-        'Camera scanning is unavailable. Paste the pairing JSON or code.',
-      );
+      _showInputNotice(UiText.scannerUnavailable);
     } finally {
       if (mounted) setState(() => _scanning = false);
     }
@@ -53,19 +51,19 @@ class _DevicesViewState extends State<DevicesView> {
       final value = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       if (!mounted) return;
       if (value == null || value.trim().isEmpty) {
-        _showInputNotice('Copy the pairing JSON or code first.');
+        _showInputNotice(UiText.copyPairingFirst);
         return;
       }
       _pairingInput.text = value;
     } on PlatformException {
-      _showInputNotice('Paste the pairing JSON or code into the text field.');
+      _showInputNotice(UiText.pastePairingField);
     }
   }
 
-  void _showInputNotice(String message) {
+  void _showInputNotice(UiText message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+        .showSnackBar(SnackBar(content: Text(context.l10n(message))));
   }
 
   Future<void> _redeem() async {
@@ -99,228 +97,213 @@ class _DevicesViewState extends State<DevicesView> {
         controller.enablingServe;
     final inputBusy = networkBusy || _scanning || controller.creatingPairing;
     final canScan = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 830),
-        child: ListView(
-          key: const PageStorageKey('devices-view'),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+    return ManagerPage(
+      key: const PageStorageKey('devices-view'),
+      children: [
+        ManagerHeader(
+          title: context.l10n(UiText.devices),
+          addLabel: context.l10n(
+            controller.creatingPairing
+                ? UiText.generating
+                : UiText.generatePairing,
+          ),
+          icon: const Icon(Icons.qr_code, size: 16),
+          onAdd: !active || inputBusy
+              ? null
+              : () {
+                  setState(() => _showRedeemFeedback = false);
+                  unawaited(controller.createPairingSession());
+                },
+          refreshLabel: context.l10n(UiText.refreshDevices),
+          onRefresh: controller.loadingDevices || networkBusy
+              ? null
+              : () {
+                  setState(() => _showRedeemFeedback = false);
+                  unawaited(controller.refreshDevices());
+                },
+        ),
+        if (controller.loadingDevices) const LinearProgressIndicator(),
+        if (error != null && !_showRedeemFeedback)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              context.l10n.error(error),
+              style: TextStyle(color: theme.danger),
+            ),
+          ),
+        _DevicePanel(
+          title: 'Tailscale TCP Serve',
+          icon: Icons.lan_outlined,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Devices',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ),
-                IconButton(
-                  onPressed: controller.loadingDevices || networkBusy
-                      ? null
-                      : () {
-                          setState(() => _showRedeemFeedback = false);
-                          unawaited(controller.refreshDevices());
-                        },
-                  tooltip: 'Refresh devices and network status',
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
+            _DeviceBadge(
+              text: status == null
+                  ? context.l10n(UiText.statusUnavailable)
+                  : active
+                  ? context.l10n(UiText.tcpActive)
+                  : context.l10n(UiText.tcpInactive),
+              color: active ? theme.success : theme.textMuted,
             ),
-            if (controller.loadingDevices) const LinearProgressIndicator(),
-            if (error != null && !_showRedeemFeedback)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(error, style: TextStyle(color: theme.danger)),
-              ),
-            _DevicePanel(
-              title: 'Tailscale TCP Serve',
-              icon: Icons.lan_outlined,
-              children: [
-                _DeviceBadge(
-                  text: status == null
-                      ? 'Status unavailable'
-                      : active
-                      ? 'TCP active'
-                      : 'TCP inactive',
-                  color: active ? theme.success : theme.textMuted,
-                ),
-                const SizedBox(height: 12),
-                _NetworkValue(label: 'Tailnet IP', value: status?.tailnetIp),
-                _NetworkValue(label: 'MagicDNS', value: status?.magicDns),
-                const SizedBox(height: 10),
-                Text(
-                  'Use TCP forwarding to reach the daemon over your Tailnet.',
-                  style: TextStyle(color: theme.textSecondary),
-                ),
-                SelectableText(
-                  status?.commandHint ??
-                      'tailscale serve --tcp=$port tcp://127.0.0.1:$port',
-                  style: theme.monospace,
-                ),
-              ],
+            const SizedBox(height: 12),
+            _NetworkValue(
+              label: context.l10n(UiText.tailnetIp),
+              value: status?.tailnetIp,
             ),
-            _DevicePanel(
-              title: 'Pair New Device',
-              icon: Icons.qr_code_2,
-              children: [
-                Text(
-                  active
-                      ? 'Generate a one-time QR code. It expires in 5 minutes.'
-                      : 'Enable TCP Serve before generating a pairing QR.',
-                  style: TextStyle(color: theme.textSecondary),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: !active || inputBusy
-                          ? null
-                          : () {
-                              setState(() => _showRedeemFeedback = false);
-                              unawaited(controller.createPairingSession());
-                            },
-                      icon: const Icon(Icons.qr_code),
-                      label: Text(
-                        controller.creatingPairing
-                            ? 'Generating…'
-                            : 'Generate Pairing QR',
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: active || inputBusy
-                          ? null
-                          : () {
-                              setState(() => _showRedeemFeedback = false);
-                              unawaited(controller.enableTailscaleServe());
-                            },
-                      icon: const Icon(Icons.power_settings_new),
-                      label: Text(
-                        controller.enablingServe
-                            ? 'Enabling…'
-                            : 'Enable TCP Serve',
-                      ),
-                    ),
-                  ],
-                ),
-                if (controller.pairingSession case final payload?)
-                  _PairingCode(
-                    key: ObjectKey(payload),
-                    payload: payload,
-                    now: controller.now,
-                  ),
-              ],
+            _NetworkValue(label: 'MagicDNS', value: status?.magicDns),
+            const SizedBox(height: 10),
+            Text(
+              context.l10n(UiText.tailnetForwarding),
+              style: TextStyle(color: theme.textSecondary),
             ),
-            _DevicePanel(
-              title: 'Pair This Device',
-              icon: Icons.phonelink_setup,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (canScan)
-                      OutlinedButton.icon(
-                        onPressed: inputBusy ? null : _scanQr,
-                        icon: const Icon(Icons.qr_code_scanner),
-                        label: const Text('Scan Pairing QR'),
-                      ),
-                    TextButton.icon(
-                      onPressed: inputBusy ? null : _pastePairing,
-                      icon: const Icon(Icons.content_paste),
-                      label: const Text('Paste JSON or Code'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _pairingInput,
-                  enabled: !controller.redeemingPairing,
-                  decoration: const InputDecoration(
-                    labelText: 'Pairing JSON or pair code',
-                    border: OutlineInputBorder(),
-                  ),
-                  minLines: 2,
-                  maxLines: 4,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _endpointInput,
-                  enabled: !controller.redeemingPairing,
-                  decoration: const InputDecoration(
-                    labelText: 'Tailnet endpoint (optional for a code)',
-                    hintText: 'host.example.ts.net:3192',
-                    helperText: 'Leave blank to use the current server.',
-                    border: OutlineInputBorder(),
-                  ),
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                ),
-                const SizedBox(height: 10),
-                FilledButton.icon(
-                  onPressed: inputBusy ? null : _redeem,
-                  icon: const Icon(Icons.link),
-                  label: Text(
-                    controller.redeemingPairing
-                        ? 'Pairing…'
-                        : 'Redeem and Connect',
-                  ),
-                ),
-                if (_showRedeemFeedback && error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(error, style: TextStyle(color: theme.danger)),
-                  ),
-                if (controller.tailnetLoginUrl != null)
-                  TextButton(
-                    onPressed: controller.redeemingPairing
-                        ? null
-                        : controller.openTailnetLogin,
-                    child: const Text('Sign in to Tailscale'),
-                  ),
-                if (controller.deviceCredentials case final credentials?) ...[
-                  const SizedBox(height: 8),
-                  _DeviceBadge(text: 'Paired', color: theme.success),
-                  const SizedBox(height: 4),
-                  SelectableText(
-                    '${credentials.tailnetEndpoint}',
-                    style: theme.monospace,
-                  ),
-                ],
-              ],
-            ),
-            _DevicePanel(
-              title: 'Connected Devices',
-              icon: Icons.devices_outlined,
-              children: [
-                if (controller.devices.isEmpty)
-                  Text(
-                    controller.loadingDevices
-                        ? 'Loading devices…'
-                        : 'No paired devices.',
-                    style: TextStyle(color: theme.textMuted),
-                  ),
-                for (final device in controller.devices)
-                  _DeviceRow(
-                    device: device,
-                    revoking: controller.isRevokingDevice(device.id),
-                    onRevoke: controller.redeemingPairing
-                        ? null
-                        : () {
-                            setState(() => _showRedeemFeedback = false);
-                            unawaited(controller.revokeDevice(device.id));
-                          },
-                  ),
-              ],
+            SelectableText(
+              status?.commandHint ??
+                  'tailscale serve --tcp=$port tcp://127.0.0.1:$port',
+              style: theme.monospace,
             ),
           ],
         ),
-      ),
+        _DevicePanel(
+          title: context.l10n(UiText.pairNewDevice),
+          icon: Icons.qr_code_2,
+          children: [
+            Text(
+              active
+                  ? context.l10n(UiText.pairingQrHint)
+                  : context.l10n(UiText.pairingNeedsServe),
+              style: TextStyle(color: theme.textSecondary),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: active || inputBusy
+                  ? null
+                  : () {
+                      setState(() => _showRedeemFeedback = false);
+                      unawaited(controller.enableTailscaleServe());
+                    },
+              icon: const Icon(Icons.power_settings_new, size: 16),
+              label: Text(
+                context.l10n(
+                  controller.enablingServe ? UiText.enabling : UiText.enableTcp,
+                ),
+              ),
+            ),
+            if (controller.pairingSession case final payload?)
+              _PairingCode(
+                key: ObjectKey(payload),
+                payload: payload,
+                now: controller.now,
+              ),
+          ],
+        ),
+        _DevicePanel(
+          title: context.l10n(UiText.pairThisDevice),
+          icon: Icons.phonelink_setup,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (canScan)
+                  OutlinedButton.icon(
+                    onPressed: inputBusy ? null : _scanQr,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: Text(context.l10n(UiText.scanPairing)),
+                  ),
+                TextButton.icon(
+                  onPressed: inputBusy ? null : _pastePairing,
+                  icon: const Icon(Icons.content_paste),
+                  label: Text(context.l10n(UiText.pastePairing)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _pairingInput,
+              enabled: !controller.redeemingPairing,
+              decoration: InputDecoration(
+                labelText: context.l10n(UiText.pairingInput),
+              ),
+              minLines: 2,
+              maxLines: 4,
+              autocorrect: false,
+              enableSuggestions: false,
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _endpointInput,
+              enabled: !controller.redeemingPairing,
+              decoration: InputDecoration(
+                labelText: context.l10n(UiText.tailnetEndpoint),
+                hintText: 'host.example.ts.net:3192',
+                helperText: context.l10n(UiText.tailnetEndpointHint),
+              ),
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              enableSuggestions: false,
+            ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: inputBusy ? null : _redeem,
+              icon: const Icon(Icons.link),
+              label: Text(
+                controller.redeemingPairing
+                    ? context.l10n(UiText.pairing)
+                    : context.l10n(UiText.redeemConnect),
+              ),
+            ),
+            if (_showRedeemFeedback && error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  context.l10n.error(error),
+                  style: TextStyle(color: theme.danger),
+                ),
+              ),
+            if (controller.tailnetLoginUrl != null)
+              TextButton(
+                onPressed: controller.redeemingPairing
+                    ? null
+                    : controller.openTailnetLogin,
+                child: Text(context.l10n(UiText.signInTailscale)),
+              ),
+            if (controller.deviceCredentials case final credentials?) ...[
+              const SizedBox(height: 8),
+              _DeviceBadge(
+                text: context.l10n(UiText.paired),
+                color: theme.success,
+              ),
+              const SizedBox(height: 4),
+              SelectableText(
+                '${credentials.tailnetEndpoint}',
+                style: theme.monospace,
+              ),
+            ],
+          ],
+        ),
+        _DevicePanel(
+          title: context.l10n(UiText.connectedDevices),
+          icon: Icons.devices_outlined,
+          children: [
+            if (controller.devices.isEmpty)
+              Text(
+                controller.loadingDevices
+                    ? context.l10n(UiText.loadingDevices)
+                    : context.l10n(UiText.noPairedDevices),
+                style: TextStyle(color: theme.textMuted),
+              ),
+            for (final device in controller.devices)
+              _DeviceRow(
+                device: device,
+                revoking: controller.isRevokingDevice(device.id),
+                onRevoke: controller.redeemingPairing
+                    ? null
+                    : () {
+                        setState(() => _showRedeemFeedback = false);
+                        unawaited(controller.revokeDevice(device.id));
+                      },
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -340,15 +323,16 @@ class _DevicePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return Container(
-      margin: const EdgeInsets.only(top: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: theme.group(),
+      padding: const EdgeInsets.symmetric(vertical: 15),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: theme.border)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, size: 19, color: theme.accent),
+              Icon(icon, size: 18, color: theme.textMuted),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -381,7 +365,7 @@ class _NetworkValue extends StatelessWidget {
       children: [
         Text(label, style: TextStyle(color: EntraTheme.of(context).textMuted)),
         SelectableText(
-          value?.isNotEmpty == true ? value! : 'Unavailable',
+          value?.isNotEmpty == true ? value! : context.l10n(UiText.unavailable),
           style: EntraTheme.of(context).monospace,
         ),
       ],
@@ -427,8 +411,9 @@ class _PairingCodeState extends State<_PairingCode> {
     if (_remaining() == 0) return;
     await Clipboard.setData(ClipboardData(text: _json));
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Pairing JSON copied')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(context.l10n(UiText.pairingCopied))));
   }
 
   @override
@@ -447,10 +432,10 @@ class _PairingCodeState extends State<_PairingCode> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (_seconds == 0)
-            const Text('Pairing code expired')
+            Text(context.l10n(UiText.pairingExpired))
           else ...[
             Text(
-              'Expires in $minutes:$seconds',
+              context.l10n(UiText.pairingExpires, [minutes, seconds]),
               style: EntraTheme.of(context).monospace,
             ),
             const SizedBox(height: 10),
@@ -459,7 +444,7 @@ class _PairingCodeState extends State<_PairingCode> {
             TextButton.icon(
               onPressed: _copy,
               icon: const Icon(Icons.copy_outlined),
-              label: const Text('Copy JSON'),
+              label: Text(context.l10n(UiText.copyJson)),
             ),
           ],
         ],
@@ -490,8 +475,6 @@ class _DeviceRow extends StatelessWidget {
       'macos' || 'windows' || 'linux' => Icons.computer,
       _ => Icons.devices_other,
     };
-    final seen = DateTime.tryParse(device.lastSeenAt)?.toLocal();
-    final formatted = seen == null ? null : MaterialLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
@@ -512,9 +495,11 @@ class _DeviceRow extends StatelessWidget {
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 Text(
-                  seen == null
-                      ? 'Last seen ${device.lastSeenAt.isEmpty ? 'unknown' : device.lastSeenAt}'
-                      : 'Last seen ${formatted!.formatShortDate(seen)} · ${formatted.formatTimeOfDay(TimeOfDay.fromDateTime(seen))}',
+                  context.l10n(UiText.lastSeen, [
+                    device.lastSeenAt.isEmpty
+                        ? context.l10n(UiText.unknown)
+                        : managerTimestamp(context, device.lastSeenAt),
+                  ]),
                   style: TextStyle(color: theme.textMuted, fontSize: 12),
                 ),
               ],
@@ -522,11 +507,18 @@ class _DeviceRow extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           if (device.revoked)
-            _DeviceBadge(text: 'Revoked', color: theme.danger)
+            _DeviceBadge(
+              text: context.l10n(UiText.revoked),
+              color: theme.danger,
+            )
           else
             TextButton(
               onPressed: revoking ? null : onRevoke,
-              child: Text(revoking ? 'Revoking…' : 'Revoke'),
+              child: Text(
+                revoking
+                    ? context.l10n(UiText.revoking)
+                    : context.l10n(UiText.revoke),
+              ),
             ),
         ],
       ),
@@ -541,21 +533,12 @@ class _DeviceBadge extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: .12),
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: color,
-          fontWeight: FontWeight.w600,
-          fontSize: 12,
-        ),
-      ),
-    ),
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(Icons.circle, size: 6, color: color),
+      const SizedBox(width: 6),
+      Text(text, style: EntraTheme.of(context).meta.copyWith(color: color)),
+    ],
   );
 }

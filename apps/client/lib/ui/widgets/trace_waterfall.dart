@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../contracts/entra_contracts.g.dart';
+import '../../l10n/app_strings.dart';
 import '../../theme/entra_theme.dart';
 import 'content_preview.dart';
 
@@ -22,7 +23,9 @@ class _TraceWaterfallState extends State<TraceWaterfall> {
     final theme = EntraTheme.of(context);
     final metrics = widget.metrics;
     return DecoratedBox(
-      decoration: theme.group(color: theme.bgSurfaceRaised),
+      decoration: BoxDecoration(
+        border: Border.symmetric(horizontal: BorderSide(color: theme.border)),
+      ),
       child: Material(
         color: Colors.transparent,
         child: Column(
@@ -34,14 +37,14 @@ class _TraceWaterfallState extends State<TraceWaterfall> {
                 borderRadius: theme.groupedRadius,
                 onTap: () => setState(() => _expanded = !_expanded),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Row(
                     children: [
                       Icon(Icons.timeline, size: 17, color: theme.textMuted),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Run trace',
+                          context.l10n(UiText.runTrace),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -50,8 +53,8 @@ class _TraceWaterfallState extends State<TraceWaterfall> {
                       ),
                       if (widget.steps.isNotEmpty)
                         Text(
-                          '${widget.steps.length} steps',
-                          style: theme.monospace,
+                          context.l10n(UiText.stepCount, [widget.steps.length]),
+                          style: theme.meta,
                         ),
                       const SizedBox(width: 6),
                       Icon(
@@ -66,7 +69,7 @@ class _TraceWaterfallState extends State<TraceWaterfall> {
             ),
             if (metrics != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: TraceMetricsBadges(metrics: metrics),
               ),
             if (_expanded)
@@ -78,7 +81,7 @@ class _TraceWaterfallState extends State<TraceWaterfall> {
                   padding: const EdgeInsets.all(12),
                   child: widget.steps.isEmpty
                       ? Text(
-                          'No steps reported.',
+                          context.l10n(UiText.noSteps),
                           style: TextStyle(color: theme.textMuted),
                         )
                       : _StepTimeline(steps: widget.steps, metrics: metrics),
@@ -105,32 +108,24 @@ class TraceMetricsBadges extends StatelessWidget {
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Text('TTFT ${metrics.ttftMs.round()} ms', style: theme.monospace),
         Text(
-          '${metrics.outputTokensPerSec.toStringAsFixed(1)} tok/s',
-          style: theme.monospace,
+          context.l10n(UiText.firstToken, [metrics.ttftMs.round()]),
+          style: theme.meta,
+        ),
+        Text(
+          context.l10n(UiText.tokenRate, [
+            metrics.outputTokensPerSec.toStringAsFixed(1),
+          ]),
+          style: theme.meta,
         ),
         Tooltip(
-          message:
-              '${metrics.cachedInputTokens} of ${metrics.inputTokens} input tokens cached',
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: theme.success.withValues(alpha: .13),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-              child: Text(
-                'Cache Hit ${percentage.toStringAsFixed(0)}%',
-                style: theme.monospace.copyWith(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: Theme.of(context).brightness == Brightness.light
-                      ? const Color(0xff187a41)
-                      : theme.success,
-                ),
-              ),
-            ),
+          message: context.l10n(UiText.cacheDetail, [
+            metrics.cachedInputTokens,
+            metrics.inputTokens,
+          ]),
+          child: Text(
+            context.l10n(UiText.cacheHit, [percentage.toStringAsFixed(0)]),
+            style: theme.meta.copyWith(color: theme.success),
           ),
         ),
       ],
@@ -209,16 +204,24 @@ class _StepRow extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 15, color: color, semanticLabel: step.status),
+              Icon(
+                icon,
+                size: 15,
+                color: color,
+                semanticLabel: context.l10n.code(step.status),
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   label,
-                  style: TextStyle(fontSize: 12, color: theme.textSecondary),
+                  style: theme.meta.copyWith(color: theme.textSecondary),
                 ),
               ),
               const SizedBox(width: 8),
-              Text('${step.durationMs.round()} ms', style: theme.monospace),
+              Text(
+                context.l10n(UiText.durationMs, [step.durationMs.round()]),
+                style: theme.meta,
+              ),
             ],
           ),
           if (step.detail case final String detail when detail.isNotEmpty)
@@ -231,14 +234,14 @@ class _StepRow extends StatelessWidget {
                     detail,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: theme.textMuted),
+                    style: theme.meta,
                   ),
                   Wrap(
                     spacing: 8,
                     children: [
                       TextButton(
                         onPressed: () => copyContent(context, detail),
-                        child: const Text('Copy'),
+                        child: Text(context.l10n(UiText.copy)),
                       ),
                       TextButton(
                         onPressed: () => showContentPreview(
@@ -246,7 +249,7 @@ class _StepRow extends StatelessWidget {
                           title: label,
                           content: detail,
                         ),
-                        child: const Text('Expand Preview'),
+                        child: Text(context.l10n(UiText.expandTracePreview)),
                       ),
                     ],
                   ),

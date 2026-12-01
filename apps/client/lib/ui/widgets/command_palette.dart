@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme/entra_theme.dart';
+import '../../l10n/app_strings.dart';
 
 class CommandPaletteEntry {
   const CommandPaletteEntry({
@@ -49,7 +50,7 @@ class CommandPalette extends StatefulWidget {
 }
 
 class _CommandPaletteState extends State<CommandPalette> {
-  static const _itemHeight = 50.0;
+  static const _itemHeight = 39.0;
   final _scroll = ScrollController();
   String _query = '';
   int _highlight = 0;
@@ -110,8 +111,9 @@ class _CommandPaletteState extends State<CommandPalette> {
                       child: TextField(
                         autofocus: true,
                         key: const ValueKey('command-palette-query'),
-                        decoration: const InputDecoration(
-                          hintText: 'Search workspace…',
+                        decoration: InputDecoration(
+                          filled: false,
+                          hintText: context.l10n(UiText.searchWorkspace),
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
@@ -127,7 +129,7 @@ class _CommandPaletteState extends State<CommandPalette> {
                       ),
                     ),
                     IconButton(
-                      tooltip: 'Close command palette',
+                      tooltip: context.l10n(UiText.closePalette),
                       icon: const Icon(Icons.close, size: 18),
                       onPressed: () => Navigator.of(context).pop(),
                     ),
@@ -138,7 +140,7 @@ class _CommandPaletteState extends State<CommandPalette> {
                   child: results.isEmpty
                       ? Center(
                           child: Text(
-                            'No matching commands',
+                            context.l10n(UiText.noCommands),
                             style: TextStyle(color: theme.textMuted),
                           ),
                         )
@@ -154,7 +156,7 @@ class _CommandPaletteState extends State<CommandPalette> {
                               selectedColor: theme.textPrimary,
                               selectedTileColor: theme.bgControlActive,
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(9),
+                                borderRadius: BorderRadius.circular(8),
                               ),
                               leading: Icon(
                                 entry.icon,
@@ -169,7 +171,7 @@ class _CommandPaletteState extends State<CommandPalette> {
                               trailing: Text(
                                 entry.category,
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   color: theme.textMuted,
                                 ),
                               ),

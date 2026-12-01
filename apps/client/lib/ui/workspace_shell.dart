@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
@@ -17,6 +18,15 @@ import 'tasks_view.dart';
 import 'widgets/command_palette.dart';
 import 'widgets/message_card.dart';
 import 'widgets/trace_waterfall.dart';
+
+String _providerLabel(BuildContext context, ProviderProfile provider) =>
+    switch (provider.kind) {
+      'simulated' => context.l10n(UiText.simulated),
+      'codex-app-server' => 'Codex',
+      'grok-acp' => 'Grok',
+      'acp-generic' => 'ACP',
+      _ => provider.name,
+    };
 
 class WorkspaceShell extends StatefulWidget {
   const WorkspaceShell({super.key, required this.controller});
@@ -46,15 +56,15 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     try {
       await CommandPalette.show(context, [
         CommandPaletteEntry(
-          label: 'New conversation',
-          category: 'Command',
+          label: context.l10n(UiText.newConversation),
+          category: context.l10n(UiText.command),
           icon: Icons.add,
           onSelected: controller.newConversation,
         ),
         for (final agent in controller.agents)
           CommandPaletteEntry(
             label: agent.name,
-            category: 'Agent',
+            category: context.l10n(UiText.agent),
             keywords:
                 '${agent.role} ${controller.providerFor(agent.providerId)?.name ?? ''}',
             icon: Icons.smart_toy_outlined,
@@ -63,20 +73,20 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         for (final conversation in controller.conversations)
           CommandPaletteEntry(
             label: conversation.title,
-            category: 'Conversation',
+            category: context.l10n(UiText.conversation),
             icon: Icons.chat_bubble_outline,
             onSelected: () => controller.selectConversation(conversation.id),
           ),
         for (final tab in WorkspaceTab.values)
           CommandPaletteEntry(
-            label: 'Open ${tab.label}',
-            category: 'Workspace',
+            label: context.l10n(UiText.openTab, [context.l10n(tab.title)]),
+            category: context.l10n(UiText.workspace),
             icon: tab.icon,
             onSelected: () => controller.setTab(tab),
           ),
         CommandPaletteEntry(
-          label: 'Toggle theme',
-          category: 'Command',
+          label: context.l10n(UiText.toggleTheme),
+          category: context.l10n(UiText.command),
           icon: Icons.contrast,
           onSelected: () => _toggleTheme(context),
         ),
@@ -119,8 +129,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               bottomNavigationBar: desktop
                   ? null
                   : NavigationBar(
-                      height: 62,
+                      height: 54,
                       backgroundColor: tokens.bgSidebar,
+                      indicatorColor: tokens.bgControlActive,
+                      indicatorShape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      elevation: 0,
                       selectedIndex: _mobileTabs.contains(controller.activeTab)
                           ? _mobileTabs.indexOf(controller.activeTab)
                           : _mobileTabs.length,
@@ -135,11 +150,11 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                         for (final tab in _mobileTabs)
                           NavigationDestination(
                             icon: Icon(tab.icon),
-                            label: tab.label,
+                            label: context.l10n(tab.title),
                           ),
-                        const NavigationDestination(
-                          icon: Icon(Icons.more_horiz),
-                          label: 'More',
+                        NavigationDestination(
+                          icon: const Icon(Icons.more_horiz),
+                          label: context.l10n(UiText.more),
                         ),
                       ],
                     ),
@@ -147,12 +162,14 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                   ? null
                   : Drawer(
                       backgroundColor: tokens.bgSidebar,
+                      shape: const RoundedRectangleBorder(),
                       child: SafeArea(child: sidebar),
                     ),
               endDrawer: desktop || !showContext
                   ? null
                   : Drawer(
                       backgroundColor: tokens.bgSidebar,
+                      shape: const RoundedRectangleBorder(),
                       child: SafeArea(
                         child: _ContextPanel(controller: controller),
                       ),
@@ -184,20 +201,12 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                               }
                             },
                     ),
-                    if (!desktop)
-                      Container(
-                        width: double.infinity,
-                        color: tokens.bgSidebar,
-                        alignment: Alignment.centerLeft,
-                        padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
-                        child: _ConnectionBadge(controller: controller),
-                      ),
                     Expanded(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           if (desktop && _sidebarOpen) ...[
-                            SizedBox(width: 224, child: sidebar),
+                            SizedBox(width: 256, child: sidebar),
                             const VerticalDivider(width: 1),
                           ],
                           Expanded(
@@ -282,105 +291,144 @@ class _TopBar extends StatelessWidget {
                   .where((part) => part.isNotEmpty)
                   .lastOrNull ??
               projectId;
+    final search = context.l10n(UiText.searchWorkspace);
     return Container(
-      height: 55,
-      padding: EdgeInsets.symmetric(horizontal: desktop ? 12 : 5),
+      key: const ValueKey('workspace-top-bar'),
+      height: 48,
+      padding: EdgeInsets.symmetric(horizontal: desktop ? 12 : 6),
       decoration: BoxDecoration(
-        color: theme.bgSidebar,
-        border: Border(bottom: BorderSide(color: theme.borderStrong)),
+        color: theme.bgCanvas,
+        border: Border(bottom: BorderSide(color: theme.border)),
       ),
       child: Row(
         children: [
           _TopBarIconButton(
             desktop: desktop,
             onPressed: onSidebar,
-            tooltip: desktop
-                ? (sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar')
-                : 'Open navigation',
+            tooltip: context.l10n(
+              desktop
+                  ? (sidebarOpen
+                        ? UiText.collapseSidebar
+                        : UiText.expandSidebar)
+                  : UiText.openNavigation,
+            ),
             icon: Icon(
               desktop ? Icons.view_sidebar_outlined : Icons.menu,
-              size: 20,
+              size: 18,
             ),
           ),
-          if (desktop) ...[
-            const SizedBox(width: 7),
-            const _Brand(),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 13),
-              child: Text('/', style: TextStyle(color: theme.textMuted)),
-            ),
-          ],
+          const SizedBox(width: 6),
           Expanded(
             child: desktop
                 ? Text(
-                    project == null ? 'Workspace' : 'Workspace / $project',
+                    project == null
+                        ? context.l10n(UiText.workspace)
+                        : context.l10n(UiText.workspaceProject, [project]),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w500,
-                      fontSize: 13,
-                    ),
+                    style: theme.body.copyWith(fontWeight: FontWeight.w600),
                   )
-                : const Align(alignment: Alignment.centerLeft, child: _Brand()),
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: _ConnectionBadge(controller: controller),
+                  ),
           ),
           if (desktop) ...[
-            TextButton(
+            OutlinedButton(
               onPressed: onSearch,
-              style: TextButton.styleFrom(
+              style: OutlinedButton.styleFrom(
                 foregroundColor: theme.textSecondary,
                 backgroundColor: theme.bgSurface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(9),
-                  side: BorderSide(color: theme.borderStrong),
-                ),
+                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 9),
               ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(Icons.search, size: 16),
                   const SizedBox(width: 7),
-                  const Text('Search'),
-                  const SizedBox(width: 18),
                   Text(
-                    mac ? '⌘ K' : 'Ctrl K',
-                    style: theme.monospace.copyWith(color: theme.textMuted),
+                    search,
+                    style: theme.meta.copyWith(color: theme.textSecondary),
                   ),
+                  const SizedBox(width: 20),
+                  Text(mac ? '⌘K' : 'Ctrl K', style: theme.meta),
                 ],
               ),
             ),
-            const SizedBox(width: 10),
-            TextButton(
-              onPressed: () => controller.setTab(WorkspaceTab.providers),
-              style: TextButton.styleFrom(foregroundColor: theme.textSecondary),
-              child: const Text('Providers'),
-            ),
-            _TopBarIconButton(
-              desktop: desktop,
-              onPressed: () => controller.setTab(WorkspaceTab.devices),
-              tooltip: 'Devices',
-              icon: const Icon(Icons.devices_outlined, size: 18),
-            ),
+            const SizedBox(width: 12),
+            _ConnectionBadge(controller: controller),
+            const SizedBox(width: 8),
           ] else
             IconButton(
               onPressed: onSearch,
-              tooltip: 'Search workspace',
-              icon: const Icon(Icons.search, size: 20),
+              tooltip: search,
+              icon: const Icon(Icons.search, size: 18),
             ),
-          if (desktop)
-            Flexible(child: _ConnectionBadge(controller: controller)),
+          OutlinedButton(
+            key: const ValueKey('workspace-locale-toggle'),
+            onPressed: controller.toggleLocale,
+            style: OutlinedButton.styleFrom(
+              backgroundColor: theme.bgSurface,
+              minimumSize: const Size(0, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: Tooltip(
+              message: context.l10n(UiText.toggleLocale),
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: '中',
+                      style: TextStyle(
+                        color: context.l10n.isChinese
+                            ? theme.textPrimary
+                            : theme.textMuted,
+                      ),
+                    ),
+                    TextSpan(
+                      text: ' / ',
+                      style: TextStyle(color: theme.textMuted),
+                    ),
+                    TextSpan(
+                      text: 'EN',
+                      style: TextStyle(
+                        color: context.l10n.isChinese
+                            ? theme.textMuted
+                            : theme.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+                style: theme.meta.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          const SizedBox(width: 3),
           _TopBarIconButton(
             desktop: desktop,
             onPressed: onTheme,
-            tooltip: 'Toggle theme',
-            icon: const Icon(Icons.contrast, size: 19),
+            tooltip: context.l10n(UiText.toggleTheme),
+            icon: Icon(
+              theme.isDark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+              size: 18,
+            ),
           ),
           if (onContext case final onPressed?)
-            _TopBarIconButton(
-              desktop: desktop,
-              onPressed: onPressed,
-              tooltip: desktop && controller.rightPanelOpen
-                  ? 'Collapse context'
-                  : 'Open context',
-              icon: const Icon(Icons.tune, size: 19),
+            Semantics(
+              label: context.l10n(UiText.contextPanel),
+              child: _TopBarIconButton(
+                desktop: desktop,
+                onPressed: onPressed,
+                tooltip: context.l10n(
+                  desktop && controller.rightPanelOpen
+                      ? UiText.collapseContext
+                      : UiText.openContext,
+                ),
+                icon: const Icon(Icons.vertical_split_outlined, size: 18),
+              ),
             ),
         ],
       ),
@@ -424,20 +472,14 @@ class _Brand extends StatelessWidget {
   const _Brand();
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(Icons.hub_outlined, color: EntraTheme.of(context).accent, size: 20),
-      const SizedBox(width: 7),
-      const Text(
-        'ENTRA',
-        style: TextStyle(
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.2,
-          fontSize: 14,
-        ),
-      ),
-    ],
+  Widget build(BuildContext context) => const Text(
+    'ENTRA',
+    maxLines: 1,
+    style: TextStyle(
+      fontWeight: FontWeight.w700,
+      letterSpacing: 1.1,
+      fontSize: 14,
+    ),
   );
 }
 
@@ -450,36 +492,36 @@ class _ConnectionBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     final (label, color) = switch (controller.connection) {
-      EntraConnection.connected when controller.isDemo => (
-        'Demo',
-        theme.accent,
-      ),
-      EntraConnection.connected => ('Connected', theme.success),
-      EntraConnection.connecting => ('Connecting', theme.textMuted),
-      EntraConnection.reconnecting => ('Reconnecting', theme.warning),
-      EntraConnection.disconnected => ('Offline', theme.danger),
+      EntraConnection.connected => (UiText.connected, theme.success),
+      EntraConnection.connecting => (UiText.connecting, theme.textMuted),
+      EntraConnection.reconnecting => (UiText.reconnecting, theme.warning),
+      EntraConnection.disconnected => (UiText.offline, theme.danger),
     };
-    return Container(
+    final text = context.l10n(label);
+    final sequence = context.l10n(UiText.sequence);
+    final seq = controller.lastSeq;
+    return Tooltip(
       key: const ValueKey('workspace-connection-status'),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .11),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.circle, size: 7, color: color),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              '$label · Seq ${controller.lastSeq}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: theme.textSecondary, fontSize: 11),
+      message: '$text · $sequence $seq',
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.circle, size: 6, color: color),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                context.l10n.isChinese
+                    ? '$text · $seq'
+                    : '$text · $sequence $seq',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.meta.copyWith(color: theme.textSecondary),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -496,6 +538,25 @@ class _Sidebar extends StatelessWidget {
     action();
   }
 
+  Widget _agentEntry(BuildContext context, AgentModel agent) {
+    final theme = EntraTheme.of(context);
+    final provider = controller.providerFor(agent.providerId);
+    return _SideEntry(
+      title: agent.name,
+      subtitle: provider == null ? null : _providerLabel(context, provider),
+      icon: Icons.circle,
+      color: switch (provider?.status) {
+        'auth_required' => theme.warning,
+        'error' || 'unavailable' => theme.danger,
+        _ => theme.providerColor(provider?.kind),
+      },
+      selected:
+          controller.activeTab == WorkspaceTab.chat &&
+          agent.id == controller.activeAgentId,
+      onTap: () => _navigate(() => controller.selectAgent(agent.id)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
@@ -507,12 +568,16 @@ class _Sidebar extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(12, 13, 12, 16),
         children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(8, 6, 8, 14),
+            child: _Brand(),
+          ),
           _SectionLabel(
-            label: 'Agents',
+            label: context.l10n(UiText.agents),
             action: controller.providers.isEmpty
                 ? null
                 : IconButton(
-                    tooltip: 'Add agent',
+                    tooltip: context.l10n(UiText.addAgent),
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.add, size: 17),
                     onPressed:
@@ -527,25 +592,23 @@ class _Sidebar extends StatelessWidget {
                           ),
                   ),
           ),
-          if (agents.isEmpty) const _MutedLine('No agents'),
-          for (final agent in agents)
+          if (agents.isEmpty) _MutedLine(context.l10n(UiText.noAgents)),
+          for (final agent in agents) _agentEntry(context, agent),
+          const SizedBox(height: 12),
+          _SectionLabel(label: context.l10n(UiText.workspace)),
+          for (final tab in WorkspaceTab.values)
             _SideEntry(
-              title: agent.name,
-              subtitle: controller.providerFor(agent.providerId)?.name,
-              icon: Icons.smart_toy_outlined,
-              color: theme.providerColor(
-                controller.providerFor(agent.providerId)?.kind,
-              ),
-              selected:
-                  controller.activeTab == WorkspaceTab.chat &&
-                  agent.id == controller.activeAgentId,
-              onTap: () => _navigate(() => controller.selectAgent(agent.id)),
+              title: context.l10n(tab.title),
+              navigation: true,
+              icon: tab.icon,
+              selected: controller.activeTab == tab,
+              onTap: () => _navigate(() => controller.setTab(tab)),
             ),
           const SizedBox(height: 12),
           _SectionLabel(
-            label: 'Conversations',
+            label: context.l10n(UiText.conversations),
             action: IconButton(
-              tooltip: 'New conversation',
+              tooltip: context.l10n(UiText.newConversation),
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.add, size: 17),
               onPressed: controller.activeAgentId == null
@@ -553,7 +616,8 @@ class _Sidebar extends StatelessWidget {
                   : () => _navigate(controller.newConversation),
             ),
           ),
-          if (conversations.isEmpty) const _MutedLine('No conversations'),
+          if (conversations.isEmpty)
+            _MutedLine(context.l10n(UiText.noConversations)),
           for (final conversation in conversations)
             _SideEntry(
               title: conversation.title,
@@ -564,15 +628,6 @@ class _Sidebar extends StatelessWidget {
               onTap: () => _navigate(
                 () => controller.selectConversation(conversation.id),
               ),
-            ),
-          const SizedBox(height: 12),
-          const _SectionLabel(label: 'Workspace'),
-          for (final tab in WorkspaceTab.values)
-            _SideEntry(
-              title: tab.label,
-              icon: tab.icon,
-              selected: controller.activeTab == tab,
-              onTap: () => _navigate(() => controller.setTab(tab)),
             ),
         ],
       ),
@@ -598,9 +653,8 @@ class _SectionLabel extends StatelessWidget {
               label,
               style: TextStyle(
                 color: EntraTheme.of(context).textMuted,
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
-                letterSpacing: .25,
               ),
             ),
           ),
@@ -634,6 +688,7 @@ class _SideEntry extends StatelessWidget {
     this.selected = false,
     this.subtitle,
     this.color,
+    this.navigation = false,
   });
 
   final String title;
@@ -642,52 +697,86 @@ class _SideEntry extends StatelessWidget {
   final Color? color;
   final VoidCallback onTap;
   final bool selected;
+  final bool navigation;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final shape = BorderRadius.circular(9);
+    final shape = BorderRadius.circular(8);
+    final agent = icon == Icons.circle;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Semantics(
         selected: selected,
         child: Material(
-          color: selected ? theme.bgControlActive : Colors.transparent,
+          color: selected ? theme.sidebarSelection : Colors.transparent,
           borderRadius: shape,
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
             borderRadius: shape,
             hoverColor: theme.bgControlHover,
             onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(icon, color: color ?? theme.textMuted, size: 16),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      ),
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                if (selected && navigation)
+                  Positioned(
+                    left: 0,
+                    top: 8,
+                    bottom: 8,
+                    child: SizedBox(
+                      width: 2,
+                      child: ColoredBox(color: theme.accent),
                     ),
                   ),
-                  if (subtitle case final String label)
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 10, color: theme.textMuted),
-                      ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 34),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
                     ),
-                ],
-              ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          child: Icon(
+                            icon,
+                            color: color ?? theme.textMuted,
+                            size: agent ? 6 : 16,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: agent ? null : 1,
+                            overflow: agent ? null : TextOverflow.ellipsis,
+                            style: theme.body.copyWith(
+                              height: 1.35,
+                              fontWeight: selected
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        if (subtitle case final label?) ...[
+                          const SizedBox(width: 8),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 68),
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.meta,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -720,7 +809,7 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller,
     builder: (context, _) => AlertDialog(
-      title: const Text('New agent'),
+      title: Text(context.l10n(UiText.newAgent)),
       content: SizedBox(
         width: 340,
         child: Form(
@@ -731,21 +820,31 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
             children: [
               TextFormField(
                 autofocus: true,
-                decoration: const InputDecoration(labelText: 'Name'),
+                decoration: InputDecoration(
+                  labelText: context.l10n(UiText.name),
+                ),
                 onChanged: (value) => _name = value,
                 validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Enter a name'
+                    ? context.l10n(UiText.enterName)
                     : null,
               ),
               DropdownButtonFormField<String>(
                 initialValue: _providerId,
                 isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Provider'),
+                dropdownColor: EntraTheme.of(context).bgSurfaceRaised,
+                borderRadius: BorderRadius.circular(8),
+                decoration: InputDecoration(
+                  labelText: context.l10n(UiText.provider),
+                ),
                 items: [
                   for (final provider in widget.controller.providers)
                     DropdownMenuItem(
                       value: provider.id,
-                      child: Text(provider.name),
+                      child: Text(
+                        provider.kind == 'simulated' && context.l10n.isChinese
+                            ? _providerLabel(context, provider)
+                            : provider.name,
+                      ),
                     ),
                 ],
                 onChanged: (value) {
@@ -754,7 +853,7 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
               ),
               if (widget.controller.error case final String error)
                 Text(
-                  error,
+                  context.l10n.error(error),
                   style: TextStyle(color: EntraTheme.of(context).danger),
                 ),
             ],
@@ -764,21 +863,30 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(context.l10n(UiText.cancel)),
         ),
         FilledButton(
           onPressed: widget.controller.creating ? null : _create,
-          child: const Text('Create agent'),
+          child: Text(context.l10n(UiText.createAgent)),
         ),
       ],
     ),
   );
 }
 
-class _ConversationPane extends StatelessWidget {
+class _ConversationPane extends StatefulWidget {
   const _ConversationPane({required this.controller});
 
   final WorkspaceController controller;
+
+  @override
+  State<_ConversationPane> createState() => _ConversationPaneState();
+}
+
+class _ConversationPaneState extends State<_ConversationPane> {
+  final _composer = GlobalKey<_ComposerState>();
+
+  WorkspaceController get controller => widget.controller;
 
   @override
   Widget build(BuildContext context) {
@@ -871,9 +979,9 @@ class _ConversationPane extends StatelessWidget {
       key: const ValueKey('workspace-conversation'),
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(20, 13, 12, 13),
+          padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
           decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: theme.borderStrong)),
+            border: Border(bottom: BorderSide(color: theme.border)),
           ),
           child: Row(
             children: [
@@ -883,13 +991,12 @@ class _ConversationPane extends StatelessWidget {
                   children: [
                     Text(
                       conversation?.title ??
-                          (agent != null ? 'New conversation' : 'Conversation'),
+                          (agent != null
+                              ? context.l10n(UiText.newConversation)
+                              : context.l10n(UiText.conversation)),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
+                      style: theme.heading,
                     ),
                     if (agent != null)
                       Padding(
@@ -897,14 +1004,12 @@ class _ConversationPane extends StatelessWidget {
                         child: Text(
                           [
                             agent.name,
-                            if (provider != null) provider.name,
+                            if (provider != null)
+                              _providerLabel(context, provider),
                           ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: theme.textMuted,
-                          ),
+                          style: theme.meta,
                         ),
                       ),
                   ],
@@ -912,7 +1017,7 @@ class _ConversationPane extends StatelessWidget {
               ),
               IconButton(
                 onPressed: agent == null ? null : controller.newConversation,
-                tooltip: 'Start a new conversation',
+                tooltip: context.l10n(UiText.startNewConversation),
                 icon: const Icon(Icons.edit_square, size: 18),
               ),
             ],
@@ -925,10 +1030,12 @@ class _ConversationPane extends StatelessWidget {
                       controller.loadingMessages ||
                       (controller.refreshing && agent == null),
                   agent: agent,
+                  onStarter: (prompt) =>
+                      _composer.currentState?.insertStarter(prompt),
                 )
               : LayoutBuilder(
                   builder: (context, constraints) {
-                    final inset = ((constraints.maxWidth - 830) / 2).clamp(
+                    final inset = ((constraints.maxWidth - 780) / 2).clamp(
                       14.0,
                       double.infinity,
                     );
@@ -959,6 +1066,7 @@ class _ConversationPane extends StatelessWidget {
                 ),
         ),
         _Composer(
+          key: _composer,
           controller: controller,
           draftKey: conversation?.id ?? 'new-${agent?.id}',
         ),
@@ -968,24 +1076,91 @@ class _ConversationPane extends StatelessWidget {
 }
 
 class _ConversationEmpty extends StatelessWidget {
-  const _ConversationEmpty({required this.loading, this.agent});
+  const _ConversationEmpty({
+    required this.loading,
+    required this.agent,
+    required this.onStarter,
+  });
 
   final bool loading;
   final AgentModel? agent;
+  final ValueChanged<String> onStarter;
 
   @override
   Widget build(BuildContext context) {
     if (loading) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
-    return _EmptyState(
-      icon: Icons.chat_bubble_outline,
-      title: agent == null
-          ? 'No conversation selected'
-          : 'Start a conversation',
-      detail: agent == null
-          ? 'Add or select an agent to start.'
-          : 'Send a message to ${agent!.name}.',
+    final strings = context.l10n;
+    final theme = EntraTheme.of(context);
+    final title = strings.isChinese
+        ? strings(UiText.welcome)
+        : strings(
+            agent == null
+                ? UiText.noConversationSelected
+                : UiText.startConversation,
+          );
+    final detail = strings.isChinese
+        ? strings(UiText.welcomeDetail)
+        : agent == null
+        ? strings(UiText.selectAgentDetail)
+        : strings(UiText.sendToAgent, [agent!.name]);
+    const starters = [
+      (UiText.starterReview, Icons.difference_outlined),
+      (UiText.starterApproval, Icons.fact_check_outlined),
+      (UiText.starterChart, Icons.bar_chart_outlined),
+    ];
+    return Align(
+      alignment: const Alignment(0, -.24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 530),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(title, style: theme.pageTitle),
+              const SizedBox(height: 8),
+              Text(
+                detail,
+                style: theme.body.copyWith(color: theme.textSecondary),
+              ),
+              const SizedBox(height: 24),
+              for (final (label, icon) in starters)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 7),
+                  child: OutlinedButton(
+                    onPressed: agent == null
+                        ? null
+                        : () => onStarter(strings(label)),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: theme.bgSurface,
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 8,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(icon, size: 16, color: theme.textMuted),
+                        const SizedBox(width: 10),
+                        Expanded(child: Text(strings(label))),
+                        const SizedBox(width: 8),
+                        Icon(
+                          Icons.north_east,
+                          size: 14,
+                          color: theme.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1011,7 +1186,7 @@ class _PendingApproval extends StatelessWidget {
           )
         : ParamFormCard(
             title: approval.summary.isEmpty
-                ? 'Parameter confirmation'
+                ? context.l10n(UiText.parameterConfirmation)
                 : approval.summary,
             fields: fields,
             submitting: resolving,
@@ -1022,7 +1197,11 @@ class _PendingApproval extends StatelessWidget {
 }
 
 class _Composer extends StatefulWidget {
-  const _Composer({required this.controller, required this.draftKey});
+  const _Composer({
+    super.key,
+    required this.controller,
+    required this.draftKey,
+  });
 
   final WorkspaceController controller;
   final String draftKey;
@@ -1033,6 +1212,16 @@ class _Composer extends StatefulWidget {
 
 class _ComposerState extends State<_Composer> {
   final _input = TextEditingController();
+  final _focus = FocusNode();
+
+  void insertStarter(String prompt) {
+    _input.value = TextEditingValue(
+      text: prompt,
+      selection: TextSelection.collapsed(offset: prompt.length),
+    );
+    _focus.requestFocus();
+  }
+
   final _drafts = <String, String>{};
 
   @override
@@ -1075,11 +1264,19 @@ class _ComposerState extends State<_Composer> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 3, 14, 14),
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 802),
-          child: DecoratedBox(
-            decoration: theme.group(),
+          constraints: const BoxConstraints(maxWidth: 780),
+          child: ListenableBuilder(
+            listenable: _focus,
+            builder: (context, child) => DecoratedBox(
+              decoration: theme.group().copyWith(
+                border: Border.all(
+                  color: _focus.hasFocus ? theme.accent : theme.borderStrong,
+                ),
+              ),
+              child: child,
+            ),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(13, 6, 8, 6),
               child: Row(
@@ -1100,15 +1297,17 @@ class _ComposerState extends State<_Composer> {
                       child: TextField(
                         key: const ValueKey('workspace-composer'),
                         controller: _input,
+                        focusNode: _focus,
                         enabled: agentName != null,
                         minLines: 1,
                         maxLines: 5,
                         decoration: InputDecoration(
+                          filled: false,
                           hintText: agentName == null
-                              ? 'Select an agent'
+                              ? context.l10n(UiText.selectAgent)
                               : online
-                              ? 'Message $agentName…'
-                              : 'Waiting for connection…',
+                              ? context.l10n(UiText.messageAgent, [agentName])
+                              : context.l10n(UiText.waitingConnection),
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
@@ -1117,7 +1316,7 @@ class _ComposerState extends State<_Composer> {
                             vertical: 12,
                           ),
                         ),
-                        style: const TextStyle(fontSize: 13),
+                        style: theme.body,
                       ),
                     ),
                   ),
@@ -1126,12 +1325,17 @@ class _ComposerState extends State<_Composer> {
                     valueListenable: _input,
                     builder: (context, value, _) => IconButton.filled(
                       style: IconButton.styleFrom(
-                        backgroundColor: theme.accentText,
-                        foregroundColor: Colors.white,
+                        backgroundColor: theme.primaryFill,
+                        foregroundColor: theme.primaryInk,
+                        disabledBackgroundColor: theme.bgControlActive,
+                        disabledForegroundColor: theme.textMuted,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                       ),
                       tooltip: controller.isStreaming
-                          ? 'Stop response'
-                          : 'Send message',
+                          ? context.l10n(UiText.stopResponse)
+                          : context.l10n(UiText.sendMessage),
                       onPressed: controller.isStreaming
                           ? online && !controller.isCancelling
                                 ? controller.cancelRun
@@ -1162,6 +1366,7 @@ class _ComposerState extends State<_Composer> {
 
   @override
   void dispose() {
+    _focus.dispose();
     _input.dispose();
     super.dispose();
   }
@@ -1199,17 +1404,25 @@ class _ContextPanel extends StatelessWidget {
     final status = pending > 0
         ? 'Waiting for approval'
         : controller.runStatus ?? (controller.isStreaming ? 'Running' : 'Idle');
+    final statusLabel = switch (status) {
+      'Waiting for approval' => context.l10n(UiText.waitingApproval),
+      'Running' => context.l10n(UiText.running),
+      'Completed' => context.l10n(UiText.completed),
+      'Failed' => context.l10n(UiText.failed),
+      'Idle' => context.l10n(UiText.idle),
+      _ => context.l10n.code(status),
+    };
     return ColoredBox(
       key: const ValueKey('workspace-context'),
       color: theme.bgSidebar,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 21, 16, 17),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
             child: Text(
-              'Task & Context',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+              context.l10n(UiText.contextTitle),
+              style: theme.heading,
             ),
           ),
           const Divider(height: 1),
@@ -1217,9 +1430,9 @@ class _ContextPanel extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
               children: [
-                const _SectionLabel(label: 'Status / Run'),
+                _SectionLabel(label: context.l10n(UiText.runStatus)),
                 DecoratedBox(
-                  decoration: theme.group(),
+                  decoration: theme.group(color: theme.bgSurfaceRaised),
                   child: Padding(
                     padding: const EdgeInsets.all(11),
                     child: Column(
@@ -1242,8 +1455,10 @@ class _ContextPanel extends StatelessWidget {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                status,
-                                style: const TextStyle(fontSize: 12),
+                                statusLabel,
+                                style: theme.meta.copyWith(
+                                  color: theme.textPrimary,
+                                ),
                               ),
                             ),
                           ],
@@ -1265,8 +1480,9 @@ class _ContextPanel extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-                const _SectionLabel(label: 'Conversation tasks'),
-                if (tasks.isEmpty) const _MutedLine('No linked tasks'),
+                _SectionLabel(label: context.l10n(UiText.conversationTasks)),
+                if (tasks.isEmpty)
+                  _MutedLine(context.l10n(UiText.noLinkedTasks)),
                 for (final task in tasks)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
@@ -1287,25 +1503,25 @@ class _ContextPanel extends StatelessWidget {
                       if (scaffold.isEndDrawerOpen) scaffold.closeEndDrawer();
                       controller.setTab(WorkspaceTab.tasks);
                     },
-                    child: const Text('View tasks'),
+                    child: Text(context.l10n(UiText.viewTasks)),
                   ),
                 ),
                 const SizedBox(height: 10),
-                const _SectionLabel(label: 'Trace summary'),
+                _SectionLabel(label: context.l10n(UiText.traceSummary)),
                 if (metrics != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: TraceMetricsBadges(metrics: metrics),
                   )
                 else
-                  const _MutedLine('No trace metrics'),
+                  _MutedLine(context.l10n(UiText.noTraceMetrics)),
                 const SizedBox(height: 10),
-                const _SectionLabel(label: 'Active Memory'),
+                _SectionLabel(label: context.l10n(UiText.activeMemory)),
                 if (memories.isEmpty)
-                  const _MutedLine('No active memory')
+                  _MutedLine(context.l10n(UiText.noActiveMemory))
                 else
                   Container(
-                    decoration: theme.group(),
+                    decoration: theme.group(color: theme.bgSurfaceRaised),
                     padding: const EdgeInsets.all(11),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1322,7 +1538,9 @@ class _ContextPanel extends StatelessWidget {
                           ),
                         if (memories.length > 3)
                           Text(
-                            '+${memories.length - 3} more',
+                            context.l10n(UiText.moreEntries, [
+                              memories.length - 3,
+                            ]),
                             style: theme.monospace.copyWith(
                               color: theme.textMuted,
                             ),
@@ -1331,8 +1549,9 @@ class _ContextPanel extends StatelessWidget {
                     ),
                   ),
                 const SizedBox(height: 10),
-                const _SectionLabel(label: 'Artifacts / Files'),
-                if (artifacts.isEmpty) const _MutedLine('No artifacts'),
+                _SectionLabel(label: context.l10n(UiText.artifacts)),
+                if (artifacts.isEmpty)
+                  _MutedLine(context.l10n(UiText.noArtifacts)),
                 for (final artifact in artifacts)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -1342,8 +1561,8 @@ class _ContextPanel extends StatelessWidget {
                     ),
                   ),
                 const SizedBox(height: 10),
-                const _SectionLabel(label: 'Loaded skills'),
-                const _MutedLine('No loaded skills'),
+                _SectionLabel(label: context.l10n(UiText.loadedSkills)),
+                _MutedLine(context.l10n(UiText.noLoadedSkills)),
               ],
             ),
           ),
@@ -1380,55 +1599,11 @@ class _WorkspacePage extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({
-    required this.icon,
-    required this.title,
-    required this.detail,
-  });
-
-  final IconData icon;
-  final String title;
-  final String detail;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 46,
-              height: 46,
-              decoration: theme.group(),
-              child: Icon(icon, size: 21, color: theme.textMuted),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              detail,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: theme.textMuted),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 bool _isAuthError(String error) {
   final lower = error.toLowerCase();
   return lower.contains('local access or device token required') ||
       lower.contains('local access token required') ||
+      lower.contains('local access token is required') ||
       lower.contains('unauthorized');
 }
 
@@ -1473,7 +1648,15 @@ class _ErrorBarState extends State<_ErrorBar> {
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
+    final strings = context.l10n;
+    final error =
+        widget.onSignInToken != null &&
+            strings.isChinese &&
+            widget.error != UiText.accessTokenRequired.en
+        ? strings(UiText.authRequired)
+        : strings.error(widget.error);
     return ColoredBox(
+      key: const ValueKey('workspace-error-banner'),
       color: theme.danger.withValues(alpha: .1),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 4, 4, 6),
@@ -1487,9 +1670,9 @@ class _ErrorBarState extends State<_ErrorBar> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Tooltip(
-                    message: widget.error,
+                    message: error,
                     child: Text(
-                      widget.error,
+                      error,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: theme.textPrimary, fontSize: 12),
@@ -1498,10 +1681,10 @@ class _ErrorBarState extends State<_ErrorBar> {
                 ),
                 TextButton(
                   onPressed: widget.onRetry,
-                  child: const Text('Retry'),
+                  child: Text(context.l10n(UiText.retry)),
                 ),
                 IconButton(
-                  tooltip: 'Dismiss error',
+                  tooltip: context.l10n(UiText.dismissError),
                   icon: const Icon(Icons.close, size: 17),
                   onPressed: widget.onDismiss,
                 ),
@@ -1522,10 +1705,10 @@ class _ErrorBarState extends State<_ErrorBar> {
                             color: theme.textPrimary,
                             fontSize: 12,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             isDense: true,
-                            hintText: 'Local access token',
-                            contentPadding: EdgeInsets.symmetric(
+                            hintText: context.l10n(UiText.accessToken),
+                            contentPadding: const EdgeInsets.symmetric(
                               horizontal: 10,
                               vertical: 8,
                             ),
@@ -1539,7 +1722,7 @@ class _ErrorBarState extends State<_ErrorBar> {
                       onPressed: _submitting
                           ? null
                           : () => unawaited(_submit()),
-                      child: const Text('Sign in'),
+                      child: Text(context.l10n(UiText.signIn)),
                     ),
                   ],
                 ),

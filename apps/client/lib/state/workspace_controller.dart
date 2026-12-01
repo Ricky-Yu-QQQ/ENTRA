@@ -5,33 +5,40 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../services/device_credentials_store.dart';
 import '../services/entra_api_client.dart';
 import '../services/tailnet_service.dart';
 
 enum WorkspaceTab {
-  chat('Chat', Icons.chat_bubble_outline),
-  tasks('Tasks', Icons.checklist),
-  memory('Memory', Icons.layers_outlined),
-  dream('Dream', Icons.nightlight_outlined),
-  skills('Skills', Icons.auto_awesome_outlined),
-  outcomes('Outcomes', Icons.flag_outlined),
-  devices('Devices', Icons.devices_outlined),
-  providers('Providers', Icons.extension_outlined);
+  chat(UiText.chat, Icons.chat_bubble_outline),
+  tasks(UiText.tasks, Icons.checklist),
+  memory(UiText.memory, Icons.layers_outlined),
+  dream(UiText.dream, Icons.nightlight_outlined),
+  skills(UiText.skills, Icons.handyman_outlined),
+  outcomes(UiText.outcomes, Icons.flag_outlined),
+  devices(UiText.devices, Icons.devices_outlined),
+  providers(UiText.providers, Icons.extension_outlined);
 
-  const WorkspaceTab(this.label, this.icon);
-  final String label;
+  const WorkspaceTab(this.title, this.icon);
+
+  final UiText title;
   final IconData icon;
+  String get label => title.en;
 }
 
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController(
     this.client, {
     this.isDemo = false,
+    ThemeMode initialThemeMode = ThemeMode.dark,
+    AppLocale initialLocale = AppLocale.zh,
     TailnetService? tailnetService,
     DeviceCredentialsStore? credentialsStore,
     DateTime Function()? now,
-  }) : _tailnet = tailnetService ?? TailnetService(),
+  }) : _themeMode = ValueNotifier(initialThemeMode),
+       _locale = ValueNotifier(initialLocale),
+       _tailnet = tailnetService ?? TailnetService(),
        _credentials =
            credentialsStore ??
            (isDemo
@@ -58,7 +65,8 @@ class WorkspaceController extends ChangeNotifier {
   bool _loaded = false;
   bool _creating = false;
   EntraConnection _connection = EntraConnection.disconnected;
-  final _themeMode = ValueNotifier(ThemeMode.system);
+  final ValueNotifier<ThemeMode> _themeMode;
+  final ValueNotifier<AppLocale> _locale;
   WorkspaceTab _activeTab = WorkspaceTab.chat;
   bool _rightPanelOpen = true;
   String? _error;
@@ -139,6 +147,8 @@ class WorkspaceController extends ChangeNotifier {
   bool get restoringCredentials => _restoringCredentials;
   bool get enablingServe => _enablingServe;
   bool isRevokingDevice(String id) => _revokingDevices.contains(id);
+  AppLocale get locale => _locale.value;
+  ValueListenable<AppLocale> get localeChanges => _locale;
   ThemeMode get themeMode => _themeMode.value;
   ValueListenable<ThemeMode> get themeChanges => _themeMode;
   WorkspaceTab get activeTab => _activeTab;
@@ -533,6 +543,11 @@ class WorkspaceController extends ChangeNotifier {
     final byTime = first.createdAt.compareTo(second.createdAt);
     return byTime == 0 ? first.id.compareTo(second.id) : byTime;
   }
+
+  void setLocale(AppLocale value) => _locale.value = value;
+
+  void toggleLocale() =>
+      setLocale(locale == AppLocale.zh ? AppLocale.en : AppLocale.zh);
 
   void setThemeMode(ThemeMode mode) {
     _themeMode.value = mode;
@@ -2105,6 +2120,7 @@ class WorkspaceController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _themeMode.dispose();
+    _locale.dispose();
     client.connection.removeListener(_onConnection);
     unawaited(_subscription?.cancel());
     unawaited(_syncSubscription?.cancel());

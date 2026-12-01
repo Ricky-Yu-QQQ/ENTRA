@@ -2,19 +2,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme/entra_theme.dart';
+import '../../l10n/app_strings.dart';
 
 Future<void> copyContent(BuildContext context, String content) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
-  String result;
+  UiText result;
   try {
     await Clipboard.setData(ClipboardData(text: content));
-    result = 'Copied to clipboard';
+    result = UiText.copied;
   } catch (_) {
-    result = 'Clipboard unavailable';
+    result = UiText.clipboardUnavailable;
   }
   if (context.mounted) {
     messenger?.showSnackBar(
-      SnackBar(content: Text(result), duration: const Duration(seconds: 2)),
+      SnackBar(
+        content: Text(context.l10n(result)),
+        duration: const Duration(seconds: 2),
+      ),
     );
   }
 }
@@ -61,13 +65,16 @@ Future<void> showContentPreview(
               children: [
                 Expanded(
                   child: Text(
-                    'Preview · $title',
+                    context.l10n(UiText.previewTitle, [title]),
                     style: Theme.of(dialogContext).textTheme.titleMedium,
                   ),
                 ),
-                CopyContentButton(content: content, tooltip: 'Copy preview'),
+                CopyContentButton(
+                  content: content,
+                  tooltip: context.l10n(UiText.copyPreview),
+                ),
                 IconButton(
-                  tooltip: 'Close preview',
+                  tooltip: context.l10n(UiText.closePreview),
                   icon: const Icon(Icons.close),
                   onPressed: () => Navigator.of(dialogContext).pop(),
                 ),
@@ -106,7 +113,7 @@ class MarkdownProse extends StatelessWidget {
       _proseSpan(content, theme),
       maxLines: maxLines,
       overflow: maxLines == null ? null : TextOverflow.ellipsis,
-      style: TextStyle(color: theme.textSecondary, height: 1.55, fontSize: 13),
+      style: theme.body.copyWith(color: theme.textSecondary),
     );
   }
 }
@@ -127,10 +134,8 @@ TextSpan _proseSpan(String prose, EntraTheme theme) {
           TextSpan(
             style: TextStyle(
               color: theme.textPrimary,
-              fontSize: (23 - 2 * heading.group(1)!.length)
-                  .clamp(14, 21)
-                  .toDouble(),
-              fontWeight: FontWeight.w700,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
             ),
             children: _inlineSpans(heading.group(2)!, theme),
           )

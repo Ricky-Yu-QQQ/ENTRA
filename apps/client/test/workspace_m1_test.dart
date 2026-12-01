@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:entra_client/contracts/entra_contracts.g.dart';
+import 'package:entra_client/l10n/app_strings.dart';
 import 'package:entra_client/main.dart';
 import 'package:entra_client/services/demo_entra_client.dart';
 import 'package:entra_client/services/entra_api_client.dart';
@@ -35,6 +36,7 @@ Future<WorkspaceController> _pumpWorkspace(
   addTearDown(tester.view.resetDevicePixelRatio);
   final controller = WorkspaceController(
     client ?? DemoEntraClient(),
+    initialLocale: AppLocale.en,
     isDemo: true,
   )..setThemeMode(mode);
   await tester.pumpWidget(EntraApp(controller: controller));
@@ -51,17 +53,17 @@ void main() {
     (tester) async {
       await _pumpWorkspace(tester);
       final dark = _tokens(tester);
-      expect(dark.bgSidebar, const Color(0xff141414));
-      expect(dark.bgCanvas, const Color(0xff1a1a1a));
-      expect(dark.bgSurface, const Color(0xff212121));
-      expect(dark.bgSurfaceRaised, const Color(0xff242424));
-      expect(dark.bgControlActive, const Color(0xff2a2a2a));
-      expect(dark.border.a, closeTo(.04, .00001));
-      expect(dark.border.r, 1);
-      expect(dark.textPrimary, const Color(0xffffffff));
-      expect(dark.textSecondary, const Color(0xffdcdcdc));
-      expect(dark.textMuted, const Color(0xff979797));
-      expect(dark.groupedRadius, BorderRadius.circular(16));
+      expect(dark.bgSidebar, const Color(0xff070709));
+      expect(dark.bgCanvas, const Color(0xff0a0a0d));
+      expect(dark.bgSurface, const Color(0xff111115));
+      expect(dark.bgSurfaceRaised, const Color(0xff17171d));
+      expect(dark.bgControlActive, const Color(0xff23232c));
+      expect(dark.border, const Color(0x14ffffff));
+      expect(dark.borderStrong, const Color(0x24ffffff));
+      expect(dark.textPrimary, const Color(0xfff4f4f6));
+      expect(dark.textSecondary, const Color(0xffb4b4be));
+      expect(dark.textMuted, const Color(0xff7d7d88));
+      expect(dark.groupedRadius, BorderRadius.circular(12));
       expect(dark.monospace.fontFamily, 'monospace');
       expect(
         Theme.of(tester.element(find.byKey(_conversation)))
@@ -74,23 +76,28 @@ void main() {
       await tester.tap(find.byTooltip('Toggle theme'));
       await tester.pumpAndSettle();
       final light = _tokens(tester);
-      expect(light.bgCanvas, const Color(0xfff5f5f6));
-      expect(light.bgSidebar, light.bgCanvas);
+      expect(light.bgCanvas, const Color(0xfffafafb));
+      expect(light.bgSidebar, const Color(0xfff4f4f6));
       expect(light.bgSurface, const Color(0xffffffff));
-      expect(light.bgSurfaceRaised, const Color(0xfffcfcfc));
-      expect(light.bgControlHover, const Color(0xfff0f0f2));
-      expect(light.bgControlActive, const Color(0xffe8e8eb));
-      expect(light.textPrimary, const Color(0xff141414));
-      expect(light.textSecondary, const Color(0xff3a3a3c));
-      expect(light.textMuted, const Color(0xff6b6b70));
+      expect(light.bgSurfaceRaised, const Color(0xffffffff));
+      expect(light.bgControlHover, const Color(0xffeeeef1));
+      expect(light.bgControlActive, const Color(0xffe5e5ea));
+      expect(light.textPrimary, const Color(0xff111114));
+      expect(light.textSecondary, const Color(0xff404047));
+      expect(light.textMuted, const Color(0xff63636d));
+      expect(dark.accentText, const Color(0xff7dd3fc));
+      expect(light.accentText, const Color(0xff0284c7));
       for (final theme in [dark, light]) {
-        expect(theme.accent, const Color(0xff007cf7));
-        expect(theme.providerCodex, const Color(0xff8e4fc0));
-        expect(theme.providerGrok, const Color(0xff16849b));
-        expect(theme.success, const Color(0xff1fa85a));
-        expect(theme.warning, const Color(0xfff08a00));
-        expect(theme.danger, const Color(0xffe8222d));
+        expect(theme.accent, const Color(0xff38bdf8));
+        expect(theme.providerColor('codex-app-server'), theme.accentText);
+        expect(theme.providerColor('grok-acp'), theme.textSecondary);
       }
+      expect(dark.success, const Color(0xff68d391));
+      expect(dark.warning, const Color(0xfff3be6b));
+      expect(dark.danger, const Color(0xfff4848b));
+      expect(light.success, const Color(0xff187a41));
+      expect(light.warning, const Color(0xff925500));
+      expect(light.danger, const Color(0xffb82435));
       expect(
         dark.lerp(light, .5).bgCanvas,
         Color.lerp(dark.bgCanvas, light.bgCanvas, .5),
@@ -168,12 +175,25 @@ void main() {
             ),
           )
           .color!;
-      expect(background, EntraTheme.of(label).accentText);
-      expect(background, const Color(0xff0064c8));
-      expect(foreground, Colors.white);
+      final tokens = EntraTheme.of(label);
+      expect(background, tokens.primaryFill);
+      expect(foreground, tokens.primaryInk);
       expect(
-        (foreground.computeLuminance() + .05) /
-            (background.computeLuminance() + .05),
+        background,
+        brightness == Brightness.dark
+            ? const Color(0xfff4f4f6)
+            : const Color(0xff111114),
+      );
+      expect(
+        foreground,
+        brightness == Brightness.dark ? const Color(0xff09090b) : Colors.white,
+      );
+      final luminances = [
+        foreground.computeLuminance(),
+        background.computeLuminance(),
+      ]..sort();
+      expect(
+        (luminances.last + .05) / (luminances.first + .05),
         greaterThanOrEqualTo(4.5),
       );
     }
@@ -712,7 +732,10 @@ void main() {
         message('first-a', '02', seq: 1),
         message('legacy', '01'),
       ]);
-      final controller = WorkspaceController(client);
+      final controller = WorkspaceController(
+        client,
+        initialLocale: AppLocale.en,
+      );
       addTearDown(controller.dispose);
       Iterable<String> ids() =>
           controller.messages.map((message) => message.id);

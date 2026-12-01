@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/workspace_manager.dart';
 
 class ProvidersView extends StatelessWidget {
   const ProvidersView({super.key, required this.controller});
@@ -15,45 +17,43 @@ class ProvidersView extends StatelessWidget {
     builder: (context, _) {
       final theme = EntraTheme.of(context);
       final providers = controller.providers;
-      return Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 830),
-          child: ListView(
-            padding: const EdgeInsets.all(16),
+      return ManagerPage(
+        key: const PageStorageKey('providers-view'),
+        children: [
+          ManagerHeader(
+            title: context.l10n(UiText.providers),
+            addLabel: context.l10n(UiText.refresh),
+            icon: const Icon(Icons.refresh, size: 16),
+            onAdd: controller.loadingEdgeRelay
+                ? null
+                : controller.refreshEdgeRelayStatus,
+          ),
+          ManagerCard(
             children: [
-              Text('Providers', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              _Panel(
-                children: [
-                  Text(
-                    'Sandbox posture',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  Text(
-                    'L1 isolates the home directory and environment. '
-                    'L2 adds an OS sandbox and task worktree isolation. '
-                    'L3 uses optional Docker isolation.',
-                    style: TextStyle(color: theme.textSecondary),
-                  ),
-                ],
+              Text(
+                context.l10n(UiText.sandboxPosture),
+                style: Theme.of(context).textTheme.titleSmall,
               ),
-              const SizedBox(height: 10),
-              _EdgeRelayCard(controller: controller),
-              const SizedBox(height: 10),
-              if (providers.isEmpty)
-                const _Panel(children: [Text('No providers configured.')]),
-              for (final provider in providers)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _ProviderCard(
-                    key: ValueKey(provider.id),
-                    provider: provider,
-                  ),
-                ),
+              Text(
+                context.l10n(UiText.sandboxDetail),
+                style: TextStyle(color: theme.textSecondary),
+              ),
             ],
           ),
-        ),
+          const SizedBox(height: 10),
+          _EdgeRelayCard(controller: controller),
+          const SizedBox(height: 10),
+          if (providers.isEmpty)
+            ManagerCard(children: [Text(context.l10n(UiText.noProviders))]),
+          for (final provider in providers)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _ProviderCard(
+                key: ValueKey(provider.id),
+                provider: provider,
+              ),
+            ),
+        ],
       );
     },
   );
@@ -71,11 +71,15 @@ class _ProviderCard extends StatelessWidget {
     final kind = switch (provider.kind) {
       'codex-app-server' => 'Codex CLI',
       'grok-acp' => 'Grok Build',
-      'acp-generic' => 'Generic ACP',
-      'simulated' => 'Simulated',
+      'acp-generic' => context.l10n(UiText.genericAcp),
+      'simulated' => context.l10n(UiText.simulated),
       _ => provider.kind,
     };
-    final title = provider.name.isEmpty ? kind : provider.name;
+    final title =
+        provider.name.isEmpty ||
+            (provider.kind == 'simulated' && context.l10n.isChinese)
+        ? kind
+        : provider.name;
     final status = provider.status.isEmpty ? 'unknown' : provider.status;
     final color = switch (status) {
       'ready' => theme.success,
@@ -84,8 +88,8 @@ class _ProviderCard extends StatelessWidget {
       _ => theme.textMuted,
     };
     final sandbox = switch (provider.isolationMode) {
-      'l1-home' => 'L1 · Isolated home',
-      'l2-sandbox' => 'L2 · OS sandbox',
+      'l1-home' => context.l10n(UiText.isolatedHome),
+      'l2-sandbox' => context.l10n(UiText.osSandbox),
       'l3-docker' => 'L3 · Docker',
       _ => null,
     };
@@ -98,7 +102,7 @@ class _ProviderCard extends StatelessWidget {
       if (capabilities.supportsMediaInput) 'supportsMediaInput',
       if (capabilities.reportsCacheMetrics) 'reportsCacheMetrics',
     ];
-    return _Panel(
+    return ManagerCard(
       children: [
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -111,7 +115,7 @@ class _ProviderCard extends StatelessWidget {
               size: 18,
             ),
             Text(title, style: Theme.of(context).textTheme.titleMedium),
-            _Pill(label: status, color: color),
+            ManagerBadge(context.l10n.code(status), color: color),
           ],
         ),
         Text(
@@ -126,7 +130,10 @@ class _ProviderCard extends StatelessWidget {
         Wrap(
           spacing: 6,
           runSpacing: 6,
-          children: [for (final feature in features) _Pill(label: feature)],
+          children: [
+            for (final feature in features)
+              ManagerBadge(context.l10n.code(feature)),
+          ],
         ),
       ],
     );
@@ -142,27 +149,13 @@ class _EdgeRelayCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final status = controller.edgeRelayStatus;
     final theme = EntraTheme.of(context);
-    return _Panel(
+    return ManagerCard(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Edge Relay',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-            TextButton.icon(
-              onPressed: controller.loadingEdgeRelay
-                  ? null
-                  : controller.refreshEdgeRelayStatus,
-              icon: const Icon(Icons.refresh, size: 17),
-              label: const Text('Refresh'),
-            ),
-          ],
-        ),
-        _Pill(
-          label: status.enabled ? status.status : 'Disabled (dormant)',
+        Text(context.l10n(UiText.edgeRelay), style: theme.heading),
+        ManagerBadge(
+          status.enabled
+              ? context.l10n.code(status.status)
+              : context.l10n(UiText.disabledRelay),
           color: status.enabled && status.status == 'connected'
               ? theme.success
               : theme.textMuted,
@@ -171,59 +164,18 @@ class _EdgeRelayCard extends StatelessWidget {
           Text(url, style: theme.monospace),
         if (status.lastSyncAt case final String time)
           Text(
-            'Last sync · $time',
+            context.l10n(UiText.lastSync, [time]),
             style: TextStyle(color: theme.textSecondary),
           ),
         if (controller.edgeRelayError case final String error)
           Semantics(
             liveRegion: true,
-            child: Text(error, style: TextStyle(color: theme.danger)),
+            child: Text(
+              context.l10n.error(error),
+              style: TextStyle(color: theme.danger),
+            ),
           ),
       ],
-    );
-  }
-}
-
-class _Panel extends StatelessWidget {
-  const _Panel({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: EntraTheme.of(context).group(),
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 7,
-        children: children,
-      ),
-    ),
-  );
-}
-
-class _Pill extends StatelessWidget {
-  const _Pill({required this.label, this.color});
-
-  final String label;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = EntraTheme.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color?.withValues(alpha: .12) ?? theme.bgCanvas,
-        border: Border.all(
-          color: color?.withValues(alpha: .32) ?? theme.borderStrong,
-        ),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Text(label, style: Theme.of(context).textTheme.bodySmall),
-      ),
     );
   }
 }

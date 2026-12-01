@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:entra_client/contracts/entra_contracts.g.dart';
+import 'package:entra_client/l10n/app_strings.dart';
 import 'package:entra_client/main.dart';
 import 'package:entra_client/services/demo_entra_client.dart';
 import 'package:entra_client/services/entra_api_client.dart';
@@ -10,6 +11,7 @@ import 'package:entra_client/theme/entra_theme.dart';
 import 'package:entra_client/ui/outcomes_view.dart';
 import 'package:entra_client/ui/skills_view.dart';
 import 'package:entra_client/ui/tasks_view.dart';
+import 'package:entra_client/ui/widgets/workspace_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -27,7 +29,7 @@ void main() {
     expect(_within(panel, 'Review release checks'), findsOneWidget);
     await _tap(tester, _within(panel, 'View tasks'));
     expect(find.byType(TasksView), findsOneWidget);
-    expect(find.byType(FilterChip), findsNWidgets(8));
+    expect(find.byType(ManagerSegment), findsNWidgets(8));
 
     await _tap(tester, _filter('FAILED'));
     expect(find.text('Review release checks'), findsNothing);
@@ -394,7 +396,11 @@ void main() {
     'Task list ignores stale reads and refreshes on WebSocket updates',
     () async {
       final client = _M4Client();
-      final controller = WorkspaceController(client, isDemo: true);
+      final controller = WorkspaceController(
+        client,
+        initialLocale: AppLocale.en,
+        isDemo: true,
+      );
       addTearDown(controller.dispose);
       await controller.start();
       final old = Completer<List<TaskModel>>();
@@ -441,7 +447,11 @@ void main() {
     final socket = _M4Socket();
     final responses = _workspaceResponses();
     final fixture = _HttpFixture(responses, socket: socket);
-    final controller = WorkspaceController(fixture.client, isDemo: true);
+    final controller = WorkspaceController(
+      fixture.client,
+      initialLocale: AppLocale.en,
+      isDemo: true,
+    );
     addTearDown(controller.dispose);
     await controller.start();
     expect(controller.skills, isEmpty);
@@ -796,8 +806,10 @@ void main() {
 }
 
 Finder _card(String id) => find.byKey(ValueKey(id));
-Finder _filter(String label) =>
-    find.descendant(of: find.byType(FilterChip), matching: find.text(label));
+Finder _filter(String label) => find.descendant(
+  of: find.byType(ManagerSegment),
+  matching: find.text(label),
+);
 Finder _within(Finder parent, String text) =>
     find.descendant(of: parent, matching: find.text(text));
 Finder _dialogText(String text, {bool richText = false}) => find.descendant(
@@ -841,14 +853,17 @@ Future<WorkspaceController> _mount(
   WidgetTester tester,
   EntraClient client, {
   Size size = const Size(1280, 800),
-  ThemeMode theme = ThemeMode.light,
+  ThemeMode theme = ThemeMode.dark,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final controller = WorkspaceController(client, isDemo: true)
-    ..setThemeMode(theme);
+  final controller = WorkspaceController(
+    client,
+    initialLocale: AppLocale.en,
+    isDemo: true,
+  )..setThemeMode(theme);
   await tester.pumpWidget(EntraApp(controller: controller));
   await tester.pumpAndSettle();
   return controller;

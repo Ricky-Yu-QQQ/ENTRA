@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
 import 'widgets/workspace_manager.dart';
@@ -29,17 +30,21 @@ class _OutcomesViewState extends State<OutcomesView> {
     final saved = await showManagerForm(
       context,
       controller: controller,
-      title: outcome == null ? 'New outcome' : 'Edit outcome',
-      submitLabel: outcome == null ? 'Create outcome' : 'Save outcome',
+      title: outcome == null
+          ? context.l10n(UiText.newOutcomeTitle)
+          : context.l10n(UiText.editOutcome),
+      submitLabel: outcome == null
+          ? context.l10n(UiText.createOutcome)
+          : context.l10n(UiText.saveOutcome),
       fields: (enabled) => [
         ManagerField(
-          label: 'Title',
+          label: context.l10n(UiText.title),
           enabled: enabled,
           initialValue: outcome?.title,
           onSaved: (value) => title = value,
         ),
         ManagerField(
-          label: 'Aim',
+          label: context.l10n(UiText.aim),
           enabled: enabled,
           initialValue: outcome?.aim,
           lines: 2,
@@ -47,7 +52,7 @@ class _OutcomesViewState extends State<OutcomesView> {
         ),
         if (outcome != null)
           ManagerSelect(
-            label: 'Status',
+            label: context.l10n(UiText.status),
             enabled: enabled,
             initialValue: status,
             choices: {
@@ -56,21 +61,21 @@ class _OutcomesViewState extends State<OutcomesView> {
             onSaved: (value) => status = value!,
           ),
         ManagerField(
-          label: 'Needs',
+          label: context.l10n(UiText.needs),
           enabled: enabled,
           initialValue: outcome?.needs.join('\n'),
           optional: true,
           lines: 2,
-          hint: 'One need per line',
+          hint: context.l10n(UiText.needPerLine),
           onSaved: (value) => needs = _lines(value),
         ),
         ManagerField(
-          label: 'Results',
+          label: context.l10n(UiText.results),
           enabled: enabled,
           initialValue: outcome?.results.join('\n'),
           optional: true,
           lines: 2,
-          hint: 'One result per line',
+          hint: context.l10n(UiText.resultPerLine),
           onSaved: (value) => results = _lines(value),
         ),
       ],
@@ -112,19 +117,23 @@ class _OutcomesViewState extends State<OutcomesView> {
     await showManagerForm(
       context,
       controller: controller,
-      title: routine == null ? 'New routine' : 'Edit routine',
-      submitLabel: routine == null ? 'Create routine' : 'Save routine',
+      title: routine == null
+          ? context.l10n(UiText.newRoutineTitle)
+          : context.l10n(UiText.editRoutine),
+      submitLabel: routine == null
+          ? context.l10n(UiText.createRoutine)
+          : context.l10n(UiText.saveRoutine),
       fields: (enabled) => [
         if (routine == null) ...[
           ManagerSelect(
-            label: 'Agent',
+            label: context.l10n(UiText.agent),
             enabled: enabled,
             choices: {for (final agent in agents) agent.id: agent.name},
             initialValue: agentId,
             onSaved: (value) => agentId = value!,
           ),
           ManagerSelect(
-            label: 'Outcome',
+            label: context.l10n(UiText.outcome),
             enabled: enabled,
             optional: true,
             choices: {
@@ -135,25 +144,25 @@ class _OutcomesViewState extends State<OutcomesView> {
           ),
         ],
         ManagerField(
-          label: 'Title',
+          label: context.l10n(UiText.title),
           enabled: enabled,
           initialValue: routine?.title,
           onSaved: (value) => title = value,
         ),
         ManagerField(
-          label: 'Prompt',
+          label: context.l10n(UiText.prompt),
           enabled: enabled,
           initialValue: routine?.prompt,
           lines: 3,
           onSaved: (value) => prompt = value,
         ),
         ManagerField(
-          label: 'Interval (minutes)',
+          label: context.l10n(UiText.interval),
           enabled: enabled,
           initialValue: interval.toString(),
           keyboardType: TextInputType.number,
           validator: (value) => (int.tryParse(value ?? '') ?? 0) < 1
-              ? 'Enter a whole number of minutes greater than zero.'
+              ? context.l10n(UiText.positiveMinutes)
               : null,
           onSaved: (value) => interval = int.parse(value),
         ),
@@ -195,35 +204,30 @@ class _OutcomesViewState extends State<OutcomesView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ManagerHeader(
-              title: 'Outcomes',
-              addLabel: 'New Outcome',
+              title: context.l10n(UiText.outcomes),
+              addLabel: context.l10n(UiText.newOutcome),
               onAdd: _editOutcome,
               onRefresh: controller.loadingOutcomes
                   ? null
                   : controller.refreshOutcomes,
             ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Wrap(
-                spacing: 7,
-                runSpacing: 4,
-                children: [
-                  for (final status in [null, ..._outcomeStatuses])
-                    FilterChip(
-                      label: Text(status ?? 'All'),
-                      selected: status == _status,
-                      onSelected: (_) => setState(() => _status = status),
-                    ),
-                ],
-              ),
+            ManagerSegmentedControl<String?>(
+              segments: {
+                null: context.l10n(UiText.all),
+                for (final status in _outcomeStatuses)
+                  status: context.l10n.code(status),
+              },
+              value: _status,
+              onChanged: (status) => setState(() => _status = status),
             ),
+            const SizedBox(height: 12),
             ManagerLoadState(
               loading: controller.loadingOutcomes,
               error: controller.outcomeError,
               emptyMessage: outcomes.isEmpty
                   ? (_status == null
-                        ? 'No outcomes yet.'
-                        : 'No matching outcomes.')
+                        ? context.l10n(UiText.noOutcomes)
+                        : context.l10n(UiText.noMatchingOutcomes))
                   : null,
             ),
             for (final outcome in outcomes)
@@ -240,8 +244,9 @@ class _OutcomesViewState extends State<OutcomesView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ManagerHeader(
-              title: 'Routines',
-              addLabel: 'New Routine',
+              title: context.l10n(UiText.routines),
+              secondary: true,
+              addLabel: context.l10n(UiText.newRoutine),
               onAdd: controller.agents.isEmpty ? null : _editRoutine,
               onRefresh: controller.loadingRoutines
                   ? null
@@ -250,7 +255,9 @@ class _OutcomesViewState extends State<OutcomesView> {
             ManagerLoadState(
               loading: controller.loadingRoutines,
               error: controller.routineError,
-              emptyMessage: routines.isEmpty ? 'No routines yet.' : null,
+              emptyMessage: routines.isEmpty
+                  ? context.l10n(UiText.noRoutines)
+                  : null,
             ),
             for (final routine in routines)
               _RoutineCard(
@@ -264,7 +271,6 @@ class _OutcomesViewState extends State<OutcomesView> {
         return LayoutBuilder(
           builder: (context, constraints) => ManagerPage(
             key: const PageStorageKey('outcomes-view'),
-            maxWidth: 1160,
             children: constraints.maxWidth >= 800
                 ? [
                     Row(
@@ -305,7 +311,7 @@ class _OutcomeCard extends StatelessWidget {
           runSpacing: 6,
           children: [
             ManagerBadge(
-              outcome.status,
+              context.l10n.code(outcome.status),
               color: switch (outcome.status) {
                 'active' => theme.accent,
                 'blocked' => theme.danger,
@@ -314,21 +320,31 @@ class _OutcomeCard extends StatelessWidget {
                 _ => null,
               },
             ),
-            ManagerBadge('${outcome.taskIds.length} linked tasks'),
-            ManagerBadge('${outcome.routineIds.length} linked routines'),
+            ManagerBadge(
+              context.l10n(UiText.linkedTasks, [outcome.taskIds.length]),
+            ),
+            ManagerBadge(
+              context.l10n(UiText.linkedRoutines, [outcome.routineIds.length]),
+            ),
           ],
         ),
         Text(outcome.aim, style: TextStyle(color: theme.textSecondary)),
         if (outcome.needs.isNotEmpty)
-          _OutcomeItems(label: 'Needs', values: outcome.needs),
+          _OutcomeItems(
+            label: context.l10n(UiText.needs),
+            values: outcome.needs,
+          ),
         if (outcome.results.isNotEmpty)
-          _OutcomeItems(label: 'Results', values: outcome.results),
+          _OutcomeItems(
+            label: context.l10n(UiText.results),
+            values: outcome.results,
+          ),
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
             onPressed: onEdit,
             icon: const Icon(Icons.edit_outlined, size: 16),
-            label: const Text('Edit outcome'),
+            label: Text(context.l10n(UiText.editOutcome)),
           ),
         ),
       ],
@@ -384,9 +400,11 @@ class _RoutineCard extends StatelessWidget {
               ),
             ),
             Tooltip(
-              message: routine.enabled ? 'Disable routine' : 'Enable routine',
+              message: routine.enabled
+                  ? context.l10n(UiText.disableRoutine)
+                  : context.l10n(UiText.enableRoutine),
               child: Semantics(
-                label: 'Schedule for ${routine.title}',
+                label: context.l10n(UiText.routineSchedule, [routine.title]),
                 child: Switch(
                   value: routine.enabled,
                   onChanged: busy
@@ -408,18 +426,24 @@ class _RoutineCard extends StatelessWidget {
           spacing: 8,
           runSpacing: 6,
           children: [
-            ManagerBadge('Every ${routine.intervalMinutes} min'),
+            ManagerBadge(
+              context.l10n(UiText.routineInterval, [routine.intervalMinutes]),
+            ),
             ManagerBadge(managerAgentName(controller, routine.agentId)),
             if (outcome != null) ManagerBadge(outcome.title),
           ],
         ),
         Text(
-          'Last run · ${managerTimestamp(context, routine.lastRunAt)}',
-          style: theme.monospace,
+          context.l10n(UiText.lastRun, [
+            managerTimestamp(context, routine.lastRunAt),
+          ]),
+          style: theme.meta,
         ),
         Text(
-          'Next run · ${managerTimestamp(context, routine.nextRunAt)}',
-          style: theme.monospace,
+          context.l10n(UiText.nextRun, [
+            managerTimestamp(context, routine.nextRunAt),
+          ]),
+          style: theme.meta,
         ),
         Wrap(
           spacing: 6,
@@ -434,16 +458,16 @@ class _RoutineCard extends StatelessWidget {
                       if (context.mounted) {
                         showManagerMessage(
                           context,
-                          'Task created · ${result.task.title}',
+                          context.l10n(UiText.taskCreated, [result.task.title]),
                         );
                       }
                     }),
               icon: const Icon(Icons.play_arrow, size: 18),
-              label: const Text('Run Now'),
+              label: Text(context.l10n(UiText.runNow)),
             ),
             TextButton(
               onPressed: busy ? null : onEdit,
-              child: const Text('Edit routine'),
+              child: Text(context.l10n(UiText.editRoutine)),
             ),
           ],
         ),

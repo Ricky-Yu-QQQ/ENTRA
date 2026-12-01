@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../contracts/entra_contracts.g.dart';
+import '../l10n/app_strings.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
 import 'widgets/workspace_manager.dart';
@@ -41,41 +42,41 @@ class _TasksViewState extends State<TasksView> {
     final task = await showManagerForm(
       context,
       controller: controller,
-      title: 'New task',
-      submitLabel: 'Create task',
+      title: context.l10n(UiText.newTaskTitle),
+      submitLabel: context.l10n(UiText.createTask),
       fields: (enabled) => [
         ManagerSelect(
-          label: 'Agent',
+          label: context.l10n(UiText.agent),
           enabled: enabled,
           choices: {for (final agent in agents) agent.id: agent.name},
           initialValue: agentId,
           onSaved: (value) => agentId = value!,
         ),
         ManagerField(
-          label: 'Title',
+          label: context.l10n(UiText.title),
           enabled: enabled,
           onSaved: (value) => title = value,
         ),
         ManagerField(
-          label: 'Description',
+          label: context.l10n(UiText.description),
           enabled: enabled,
           lines: 3,
           onSaved: (value) => description = value,
         ),
         ManagerSelect(
-          label: 'Priority',
+          label: context.l10n(UiText.priority),
           enabled: enabled,
           initialValue: priority,
-          choices: const {
-            'low': 'Low',
-            'medium': 'Medium',
-            'high': 'High',
-            'urgent': 'Urgent',
+          choices: {
+            'low': context.l10n(UiText.low),
+            'medium': context.l10n(UiText.medium),
+            'high': context.l10n(UiText.high),
+            'urgent': context.l10n(UiText.urgent),
           },
           onSaved: (value) => priority = value!,
         ),
         ManagerSelect(
-          label: 'Outcome',
+          label: context.l10n(UiText.outcome),
           enabled: enabled,
           optional: true,
           initialValue: outcomeId,
@@ -83,10 +84,10 @@ class _TasksViewState extends State<TasksView> {
           onSaved: (value) => outcomeId = value,
         ),
         ManagerField(
-          label: 'Max attempts',
+          label: context.l10n(UiText.maxAttempts),
           enabled: enabled,
           optional: true,
-          hint: 'Defaults to 3',
+          hint: context.l10n(UiText.defaultAttempts),
           keyboardType: TextInputType.number,
           validator: (value) {
             if (value == null || value.isEmpty) return null;
@@ -94,7 +95,7 @@ class _TasksViewState extends State<TasksView> {
             return attempts == null ||
                     attempts < 1 ||
                     attempts > 9007199254740991
-                ? 'Enter a valid positive whole number of attempts.'
+                ? context.l10n(UiText.invalidAttempts)
                 : null;
           },
           onSaved: (value) => maxAttempts = int.tryParse(value, radix: 10),
@@ -104,7 +105,7 @@ class _TasksViewState extends State<TasksView> {
           onSaved: (value) => autoStart = value!,
           builder: (field) => CheckboxListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Start immediately'),
+            title: Text(context.l10n(UiText.startImmediately)),
             value: field.value,
             onChanged: enabled ? field.didChange : null,
           ),
@@ -138,33 +139,30 @@ class _TasksViewState extends State<TasksView> {
           key: const PageStorageKey('tasks-view'),
           children: [
             ManagerHeader(
-              title: 'Tasks',
-              addLabel: 'New Task',
+              title: context.l10n(UiText.tasks),
+              addLabel: context.l10n(UiText.newTask),
               onAdd: controller.agents.isEmpty ? null : _newTask,
               onRefresh: controller.loadingTasks
                   ? null
                   : controller.refreshTasks,
             ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Wrap(
-                spacing: 7,
-                runSpacing: 4,
-                children: [
-                  for (final status in [null, ..._taskFilters])
-                    FilterChip(
-                      label: Text(status ?? 'All'),
-                      selected: status == _status,
-                      onSelected: (_) => setState(() => _status = status),
-                    ),
-                ],
-              ),
+            ManagerSegmentedControl<String?>(
+              segments: {
+                null: context.l10n(UiText.all),
+                for (final status in _taskFilters)
+                  status: context.l10n.code(status),
+              },
+              value: _status,
+              onChanged: (status) => setState(() => _status = status),
             ),
+            const SizedBox(height: 12),
             ManagerLoadState(
               loading: controller.loadingTasks,
               error: controller.taskError,
               emptyMessage: tasks.isEmpty
-                  ? (_status == null ? 'No tasks yet.' : 'No matching tasks.')
+                  ? (_status == null
+                        ? context.l10n(UiText.noTasks)
+                        : context.l10n(UiText.noMatchingTasks))
                   : null,
             ),
             for (final task in tasks)
@@ -228,7 +226,7 @@ class _TaskCardState extends State<_TaskCard> {
           children: [
             TaskStatusBadge(task.status),
             ManagerBadge(
-              task.priority,
+              context.l10n.code(task.priority),
               color: switch (task.priority) {
                 'urgent' => theme.danger,
                 'high' => theme.warning,
@@ -236,8 +234,11 @@ class _TaskCardState extends State<_TaskCard> {
               },
             ),
             Text(
-              '${task.attemptCount}/${task.maxAttempts} attempts',
-              style: theme.monospace,
+              context.l10n(UiText.attempts, [
+                task.attemptCount,
+                task.maxAttempts,
+              ]),
+              style: theme.meta,
             ),
           ],
         ),
@@ -247,15 +248,15 @@ class _TaskCardState extends State<_TaskCard> {
           spacing: 12,
           runSpacing: 4,
           children: [
-            Text(
-              managerAgentName(controller, task.agentId),
-              style: theme.monospace,
-            ),
-            if (outcome != null) Text(outcome.title, style: theme.monospace),
+            Text(managerAgentName(controller, task.agentId), style: theme.meta),
+            if (outcome != null) Text(outcome.title, style: theme.meta),
           ],
         ),
         if (task.errorMessage case final message?)
-          Text(message, style: TextStyle(color: theme.danger)),
+          Text(
+            context.l10n.error(message),
+            style: TextStyle(color: theme.danger),
+          ),
         Wrap(
           spacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -266,7 +267,7 @@ class _TaskCardState extends State<_TaskCard> {
                 if (_showEvents) controller.loadTaskEvents(task.id);
               },
               icon: Icon(_showEvents ? Icons.expand_less : Icons.expand_more),
-              label: const Text('Timeline'),
+              label: Text(context.l10n(UiText.timeline)),
             ),
             if (task.status == 'CREATED')
               OutlinedButton(
@@ -276,7 +277,7 @@ class _TaskCardState extends State<_TaskCard> {
                         context,
                         () => controller.startTask(task.id),
                       ),
-                child: const Text('Start'),
+                child: Text(context.l10n(UiText.start)),
               ),
             if (canRetry)
               OutlinedButton(
@@ -286,7 +287,7 @@ class _TaskCardState extends State<_TaskCard> {
                         context,
                         () => controller.retryTask(task.id),
                       ),
-                child: const Text('Retry'),
+                child: Text(context.l10n(UiText.retry)),
               ),
             if (canResume)
               OutlinedButton(
@@ -296,7 +297,7 @@ class _TaskCardState extends State<_TaskCard> {
                         context,
                         () => controller.resumeTask(task.id),
                       ),
-                child: const Text('Resume'),
+                child: Text(context.l10n(UiText.resume)),
               ),
             if (canCancel)
               TextButton(
@@ -306,7 +307,7 @@ class _TaskCardState extends State<_TaskCard> {
                         context,
                         () => controller.cancelTask(task.id),
                       ),
-                child: const Text('Cancel'),
+                child: Text(context.l10n(UiText.cancel)),
               ),
           ],
         ),
@@ -326,7 +327,7 @@ class TaskStatusBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return ManagerBadge(
-      status,
+      context.l10n.code(status),
       color: switch (status) {
         'RUNNING' || 'RETRYING' => theme.accent,
         'COMPLETED' => theme.success,
@@ -357,19 +358,21 @@ class _TaskTimeline extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 8,
           children: [
-            const Text(
-              'Task events',
+            Text(
+              context.l10n(UiText.taskEvents),
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
             ManagerLoadState(
               loading: controller.loadingTaskEvents(id),
               error: error,
-              emptyMessage: events.isEmpty ? 'No events yet.' : null,
+              emptyMessage: events.isEmpty
+                  ? context.l10n(UiText.noEvents)
+                  : null,
             ),
             if (error != null)
               TextButton(
                 onPressed: () => controller.loadTaskEvents(id),
-                child: const Text('Reload events'),
+                child: Text(context.l10n(UiText.reloadEvents)),
               ),
             for (final event in events) _TimelineEvent(event: event),
           ],
@@ -402,13 +405,15 @@ class _TimelineEvent extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(event.type.replaceAll('_', ' ')),
+              Text(context.l10n.code(event.type.replaceAll('_', ' '))),
               Text(
                 '#${event.seq} · ${managerTimestamp(context, event.createdAt)}',
-                style: theme.monospace,
+                style: theme.meta,
               ),
-              if (status is String) Text(status, style: theme.monospace),
-              if (detail is String) Text(detail),
+              if (status is String)
+                Text(context.l10n.code(status), style: theme.meta),
+              if (detail is String)
+                Text(context.l10n.code(context.l10n.error(detail))),
             ],
           ),
         ),

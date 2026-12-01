@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../a2ui/a2ui_renderer.dart';
+import '../../l10n/app_strings.dart';
 import '../../contracts/entra_contracts.g.dart';
 import '../../theme/entra_theme.dart';
 import 'content_preview.dart';
@@ -27,10 +28,10 @@ class MessageCard extends StatelessWidget {
     final name =
         author ??
         switch (message.role) {
-          'user' => 'You',
-          'tool' => 'Tool',
-          'system' => 'System',
-          _ => 'Agent',
+          'user' => context.l10n(UiText.you),
+          'tool' => context.l10n(UiText.tool),
+          'system' => context.l10n(UiText.system),
+          _ => context.l10n(UiText.agent),
         };
     final hasTrace =
         message.traceSteps.isNotEmpty || message.traceMetrics != null;
@@ -44,11 +45,18 @@ class MessageCard extends StatelessWidget {
     return Align(
       alignment: user ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: user ? 530 : 740),
+        constraints: BoxConstraints(maxWidth: user ? 530 : 780),
         child: DecoratedBox(
-          decoration: tokens.group(color: user ? tokens.bgSurfaceRaised : null),
+          decoration: user
+              ? BoxDecoration(
+                  color: tokens.bgSurfaceRaised,
+                  borderRadius: tokens.groupedRadius,
+                )
+              : const BoxDecoration(),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 10, 12),
+            padding: user
+                ? const EdgeInsets.fromLTRB(13, 4, 9, 11)
+                : const EdgeInsets.symmetric(vertical: 3),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -60,9 +68,8 @@ class MessageCard extends StatelessWidget {
                       child: Text(
                         name,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
+                        style: tokens.body.copyWith(
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
@@ -70,23 +77,20 @@ class MessageCard extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(left: 8),
                         child: Text(
-                          'Streaming',
-                          style: TextStyle(
-                            color: tokens.textMuted,
-                            fontSize: 11,
-                          ),
+                          context.l10n(UiText.streaming),
+                          style: tokens.meta,
                         ),
                       ),
                     if (content.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       CopyContentButton(
                         content: content,
-                        tooltip: 'Copy message',
+                        tooltip: context.l10n(UiText.copyMessage),
                       ),
                       if (canExpand)
                         _PreviewButton(
                           content: content,
-                          title: '$name response',
+                          title: context.l10n(UiText.responseTitle, [name]),
                           formatted: message.role != 'tool',
                         ),
                     ] else
@@ -104,7 +108,7 @@ class MessageCard extends StatelessWidget {
                   )
                 else if (streaming && message.a2uiSurfaces.isEmpty)
                   Text(
-                    'Waiting for a response…',
+                    context.l10n(UiText.waitingResponse),
                     style: TextStyle(color: tokens.textMuted),
                   ),
                 for (final surface in message.a2uiSurfaces)
@@ -152,15 +156,26 @@ class ApprovalCard extends StatelessWidget {
     return _Card(
       icon: Icons.shield_outlined,
       iconColor: theme.warning,
-      title: pending ? 'Approval required' : 'Approval ${approval.status}',
+      title: pending
+          ? context.l10n(UiText.approvalRequired)
+          : context.l10n(UiText.approvalStatus, [
+              context.l10n.code(approval.status),
+            ]),
       subtitle: [
         approval.toolName,
-        if (approval.riskLevel.isNotEmpty) '${approval.riskLevel} risk',
+        if (approval.riskLevel.isNotEmpty)
+          context.l10n(UiText.riskLevel, [
+            context.l10n.code(approval.riskLevel),
+          ]),
       ].where((value) => value.isNotEmpty).join(' · '),
       children: [
         if (approval.summary.isNotEmpty) Text(approval.summary),
         if (command.isNotEmpty)
-          _CodeBlock(content: command, title: 'Command', compact: true),
+          _CodeBlock(
+            content: command,
+            title: context.l10n(UiText.command),
+            compact: true,
+          ),
         if (pending)
           Wrap(
             spacing: 8,
@@ -168,11 +183,11 @@ class ApprovalCard extends StatelessWidget {
             children: [
               FilledButton(
                 onPressed: resolving ? null : () => onResolve(true),
-                child: const Text('Approve'),
+                child: Text(context.l10n(UiText.approve)),
               ),
               OutlinedButton(
                 onPressed: resolving ? null : () => onResolve(false),
-                child: const Text('Reject'),
+                child: Text(context.l10n(UiText.reject)),
               ),
             ],
           ),
@@ -215,7 +230,7 @@ class _ParamFormCardState extends State<ParamFormCard> {
           initialValue: field.value,
           enabled: !widget.submitting,
           onChanged: (value) => _values[field.key] = value,
-          decoration: InputDecoration(labelText: field.key),
+          decoration: InputDecoration(labelText: context.l10n.code(field.key)),
         ),
       Wrap(
         spacing: 8,
@@ -227,12 +242,12 @@ class _ParamFormCardState extends State<ParamFormCard> {
                     for (final field in widget.fields.entries)
                       field.key: _values[field.key] ?? field.value,
                   }),
-            child: const Text('Confirm parameters'),
+            child: Text(context.l10n(UiText.confirmParams)),
           ),
           if (widget.onReject != null)
             OutlinedButton(
               onPressed: widget.submitting ? null : widget.onReject,
-              child: const Text('Reject'),
+              child: Text(context.l10n(UiText.reject)),
             ),
         ],
       ),
@@ -253,13 +268,17 @@ class ArtifactDiffCard extends StatelessWidget {
     final load = loadContent;
     return _Card(
       icon: diff ? Icons.difference_outlined : Icons.description_outlined,
-      title: artifact.name.isEmpty ? 'Artifact' : artifact.name,
+      title: artifact.name.isEmpty
+          ? context.l10n(UiText.artifact)
+          : artifact.name,
       subtitle: artifact.path,
       children: [
         if (preview != null && preview.isNotEmpty)
           _CodeBlock(
             content: preview,
-            title: diff ? 'Diff' : 'Preview',
+            title: diff
+                ? context.l10n(UiText.diff)
+                : context.l10n(UiText.preview),
             compact: true,
             diff: diff,
           )
@@ -311,13 +330,17 @@ class _ArtifactPreviewState extends State<_ArtifactPreview> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const LinearProgressIndicator(semanticsLabel: 'Loading preview');
+      return LinearProgressIndicator(
+        semanticsLabel: context.l10n(UiText.loadingPreview),
+      );
     }
     if (_content case final content?) {
-      if (content.isEmpty) return const Text('This artifact is empty.');
+      if (content.isEmpty) return Text(context.l10n(UiText.artifactEmpty));
       return _CodeBlock(
         content: content,
-        title: widget.diff ? 'Diff' : 'Preview',
+        title: widget.diff
+            ? context.l10n(UiText.diff)
+            : context.l10n(UiText.preview),
         compact: true,
         diff: widget.diff,
       );
@@ -326,7 +349,11 @@ class _ArtifactPreviewState extends State<_ArtifactPreview> {
       alignment: Alignment.centerLeft,
       child: TextButton(
         onPressed: _load,
-        child: Text(_failed ? 'Retry loading preview' : 'Load preview'),
+        child: Text(
+          _failed
+              ? context.l10n(UiText.retryPreview)
+              : context.l10n(UiText.loadPreview),
+        ),
       ),
     );
   }
@@ -351,7 +378,7 @@ class _Card extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return DecoratedBox(
-      decoration: theme.group(),
+      decoration: theme.group(color: theme.bgSurfaceRaised),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -406,7 +433,7 @@ class WorkspaceMarkdown extends StatelessWidget {
       return _CodeBlock(
         content: content,
         compact: compact,
-        title: 'Tool output',
+        title: context.l10n(UiText.toolOutput),
       );
     }
     final blocks = <Widget>[];
@@ -424,7 +451,7 @@ class WorkspaceMarkdown extends StatelessWidget {
       blocks.add(
         _CodeBlock(
           content: match.group(2)!.trimRight(),
-          title: language.isEmpty ? 'Code' : language,
+          title: language.isEmpty ? context.l10n(UiText.code) : language,
           compact: compact,
           diff: language == 'diff',
         ),
@@ -478,7 +505,10 @@ class _CodeBlock extends StatelessWidget {
                     style: theme.monospace.copyWith(color: theme.textMuted),
                   ),
                 ),
-                CopyContentButton(content: content, tooltip: 'Copy $title'),
+                CopyContentButton(
+                  content: content,
+                  tooltip: context.l10n(UiText.copyTitle, [title]),
+                ),
                 if (compact)
                   _PreviewButton(content: content, title: title, diff: diff),
               ],
@@ -557,7 +587,7 @@ class _PreviewButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => IconButton(
-    tooltip: 'Expand preview',
+    tooltip: context.l10n(UiText.expandPreview),
     visualDensity: VisualDensity.compact,
     icon: const Icon(Icons.open_in_full, size: 15),
     color: EntraTheme.of(context).textMuted,
