@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { MemoryService } from "@entra/cognition";
+import { MemoryService, SkillEngine } from "@entra/cognition";
 import { MessageSchema, TaskEventSchema, type DreamRun, type TaskEvent } from "@entra/contracts";
 import { ProviderRegistry, SimulatedProviderDriver, type SessionConfig } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -239,10 +239,13 @@ describe("ConversationService", () => {
     await symlink(workspace, alias);
     const rules = join(workspace, "AGENTS.md");
     await writeFile(rules, "Keep the old rule.");
+    await mkdir(join(workspace, "docs"));
+    await writeFile(join(workspace, "docs", "ARCHITECTURE.md"), "Supplementary design details.\n".repeat(400));
     const script = join(root, "codex-fixture.mjs");
     await writeFile(script, `
       import { createInterface } from "node:readline";
-      import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+      import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+      import assert from "node:assert/strict";
       import { randomUUID } from "node:crypto";
       import { join } from "node:path";
       const home = process.env.CODEX_HOME;
@@ -268,8 +271,20 @@ describe("ConversationService", () => {
         }
         if (method === "turn/start") {
           const turnId = randomUUID();
-          appendFileSync(session, params.input[0].text + "\\n");
+          const text = params.input[0].text;
+          appendFileSync(session, text + "\\n");
           reply({ turn: { id: turnId } });
+          const update = text.split("<instructions_update>\\n")[1]?.split("\\n</instructions_update>")[0];
+          for (const skill of (update ? JSON.parse(update).skills : []) ?? []) {
+            assert.equal(skill.instructions, undefined);
+            const file = skill.path;
+            assert.ok(file.startsWith(join(home, "tmp", "entra-instructions-")) && existsSync(file));
+            if (!text.startsWith("Read the ledger")) continue;
+            assert.equal(readFileSync(file, "utf8"), "# Ledger procedure\\n\\n1. Confirm the journal balances.");
+            const notify = (method, item) => send({ method, params: { threadId: params.threadId, turnId, item } });
+            notify("item/started", { id: "skill-read", type: "commandExecution", command: "cat " + file });
+            notify("item/completed", { id: "skill-read", type: "commandExecution", status: "completed", aggregatedOutput: "Read" });
+          }
           send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: turnId, status: "completed" } } });
         }
       });
@@ -322,8 +337,16 @@ describe("ConversationService", () => {
     const secret = memories.createMemory(access, {
       scope: "agent.private", ownerId: a.id, type: "note", title: "Private cue", content: "Private native recall",
     });
+    const skills = new SkillEngine(first.db, files);
+    const skill = skills.createOrUpdateSkill({
+      slug: "ledger-procedure", name: "Ledger procedure", description: "Read accounts from a ledger",
+      scope: "agent.private", ownerId: a.id, markdownContent: "# Ledger procedure\n\n1. Confirm the journal balances.",
+    });
+    skills.validateSkill(skill.id);
+    skills.installSkill(skill.id, a.id);
+    skills.stop();
     const [thread, peer, external] = [a, b, outsider].map((agent) => first.conversations.createConversation(agent.id, "Review"));
-    const [session, peerSession, externalSession] = await Promise.all([thread, peer, external].map(({ id }) => first.submit(id, "Review")));
+    const [session, peerSession, externalSession] = await Promise.all([thread, peer, external].map(({ id }) => first.submit(id, "Read the ledger")));
     const history = (saved: typeof session) => readFile(join(saved.isolatedHomeDir, "sessions", saved.externalSessionId), "utf8");
     expect(session.isolatedHomeDir).toBe(join(legacyHome, `${a.id}-${a.projectId}`));
     expect(new Set([session, peerSession, externalSession].map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(3);
@@ -333,13 +356,27 @@ describe("ConversationService", () => {
     expect(await history(peerSession)).toContain(shared.content);
     expect(await history(peerSession)).not.toContain(secret.content);
     expect(await history(externalSession)).not.toContain(shared.content);
+    expect(await history(session)).toContain("Read docs/ARCHITECTURE.md (revision ");
+    expect(await history(session)).not.toContain("Supplementary design details.");
+    expect(await history(session)).toContain("SKILL.md");
+    expect(await history(session)).not.toContain(skill.markdownContent);
+    expect(await history(peerSession)).not.toContain("SKILL.md\"");
+    expect(await history(externalSession)).not.toContain("SKILL.md\"");
+    const secondTurn = await first.submit(thread.id, "Skip the ledger this time");
+    expect(secondTurn).toMatchObject({ id: session.id, lastPromptHash: session.lastPromptHash, compactionEpoch: 0 });
+    expect(first.db.getSkill(skill.id)?.metrics).toMatchObject({ retrievedCount: 2, loadedCount: 1, usedCount: 1 });
+    await vi.waitFor(async () => expect((await readdir(join(session.isolatedHomeDir, "tmp")))
+      .filter((entry) => entry.startsWith("entra-instructions-"))).toEqual([]));
     await first.stop();
 
     const reopened = await boot();
     new MemoryService(reopened.db, files).deleteMemory(access, secret.id, secret.version);
-    const resumed = await reopened.submit(thread.id, "After restart");
+    reopened.db.upsertSkill({ ...reopened.db.getSkill(skill.id)!, installedAgentIds: [] });
+    const resumed = await reopened.submit(thread.id, "After restart, review the ledger");
     expect(resumed.id).toBe(session.id);
-    expect((await history(resumed)).split("After restart").at(-1)).toContain(`"removed_memories":["${secret.id}"]`);
+    const resumption = (await history(resumed)).split("After restart").at(-1);
+    expect(resumption).toContain(`"removed_memories":["${secret.id}"]`);
+    expect(resumption).not.toContain('"skills":');
     await reopened.stop();
 
     await writeFile(rules, "Apply the updated rule.");
@@ -402,15 +439,15 @@ describe("ConversationService", () => {
     expect(first.lastPromptHash).toBe(createHash("sha256").update(systemPrompt).digest("hex"));
     const initialUpdate = update();
     expect(initialUpdate.memories).toEqual(expect.arrayContaining([projectMemory, privateMemory]
-      .map(({ id, title, content }) => ({ id, title, content }))));
+      .map(({ id, title, content, scope }) => ({ id, title, content, scope }))));
     expect(initialUpdate.memories).toHaveLength(2);
 
-    const { id, title, content } = memories.updateMemory(access, projectMemory.id, 1, { content: "Weekly sync on Friday." });
+    const { id, title, content, scope } = memories.updateMemory(access, projectMemory.id, 1, { content: "Weekly sync on Friday." });
     memories.deleteMemory(access, privateMemory.id, 1);
     const second = await submit("Continue reviewing");
     expect(second).toMatchObject({ id: first.id, lastPromptHash: first.lastPromptHash });
     expect(resume).toHaveBeenLastCalledWith(first.id, expect.objectContaining({ systemPrompt, compactionEpoch: 0 }));
-    expect(update()).toEqual({ memories: [{ id, title, content }], removed_memories: [privateMemory.id] });
+    expect(update()).toEqual({ memories: [{ id, title, content, scope }], removed_memories: [privateMemory.id] });
 
     expect((await submit("Keep going")).lastPromptHash).toBe(first.lastPromptHash);
     expect(prompt.mock.lastCall![1].text).toBe("Keep going");
@@ -530,6 +567,9 @@ describe("ConversationService", () => {
     execFileSync("git", ["add", "tracked.txt"], { cwd: repository });
     execFileSync("git", ["-c", "user.name=Entra Test", "-c", "user.email=entra@example.com", "commit", "-qm", "Initial"],
       { cwd: repository });
+    const uncommittedRule = "Apply the source architecture rule.\n".repeat(350);
+    await mkdir(join(repository, "docs"));
+    await writeFile(join(repository, "docs", "ARCHITECTURE.md"), uncommittedRule);
     const { agents, files, driver, journal, conversations } = await setup();
     const agent = agents.createAgent({ name: "Git agent", providerId: "simulated", workspacePath: repository });
     const conversation = conversations.createConversation(agent.id, "Git");
@@ -561,6 +601,7 @@ describe("ConversationService", () => {
     await waitForEvent(journal, next.runId, "run_finished");
     expect(conversations.getRunTrace(next.runId).run.worktreePath).toBe(conversations.getRunTrace(runId).run.worktreePath);
     expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.lastCall?.[0].systemPrompt).toContain(uncommittedRule);
   });
 
   it("collects raw workspace changes with provider-writable Git config and attributes present", async () => {

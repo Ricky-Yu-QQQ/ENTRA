@@ -110,12 +110,17 @@ function activeRoutineTask(database: EntraDatabase, routineId: string, exceptTas
   `).get(routineId, exceptTaskId);
 }
 
-/** A manual retry must respect the same claim as a scheduled trigger. */
-export function checkRoutineTaskRetry(database: EntraDatabase, taskId: string): void {
+export function routineIdForTask(database: EntraDatabase, taskId: string): string | undefined {
   if (!database.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name = 'cognition_routine_tasks'").get()) return;
   const claim = database.sqlite.prepare("SELECT routine_id FROM cognition_routine_tasks WHERE task_id = ?").get(taskId);
-  if (typeof claim?.routine_id === "string" && activeRoutineTask(database, claim.routine_id, taskId)) {
-    throw new CognitionServiceError(409, `Routine ${claim.routine_id} already has an active task`);
+  return typeof claim?.routine_id === "string" ? claim.routine_id : undefined;
+}
+
+/** A manual retry must respect the same claim as a scheduled trigger. */
+export function checkRoutineTaskRetry(database: EntraDatabase, taskId: string): void {
+  const routineId = routineIdForTask(database, taskId);
+  if (routineId && activeRoutineTask(database, routineId, taskId)) {
+    throw new CognitionServiceError(409, `Routine ${routineId} already has an active task`);
   }
 }
 

@@ -489,11 +489,14 @@ describe("TaskEngine", () => {
     skills.installSkill(skill.id, agent.id);
     expect(agents.getAgent(agent.id).skillIds).toEqual([skill.id]);
     const create = vi.spyOn(driver, "createSession").mockRejectedValueOnce(new Error("Provider offline"));
+    const prompt = vi.spyOn(driver, "prompt");
     const task = engine.createTask({ ...request, agentId: agent.id, autoStart: true });
     await expect(waitForStatus(engine, task.id, "FAILED")).resolves.toMatchObject({ errorMessage: "Provider offline" });
-    expect(create.mock.calls[0][0].systemPrompt).toContain("Confirm the quarter totals.");
+    expect(create.mock.calls[0][0].systemPrompt).not.toContain("Confirm the quarter totals.");
+    expect(prompt).not.toHaveBeenCalled();
     engine.retryTask(task.id);
     await waitForStatus(engine, task.id, "COMPLETED");
+    expect(prompt.mock.lastCall?.[1].text).toContain("Confirm the quarter totals.");
     expect(db.listTaskRuns(task.id)).toMatchObject([{ status: "FAILED", attempt: 1 }, { status: "COMPLETED", attempt: 2 }]);
   });
 });

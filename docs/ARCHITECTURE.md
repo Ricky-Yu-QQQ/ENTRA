@@ -96,7 +96,7 @@ flowchart TB
     end
 
     subgraph COG["Cognitive Layer"]
-        COMPOSER["PromptComposer<br/>(compactionEpoch 冻结保 Cache + Skill 指针)"]
+        COMPOSER["PromptComposer<br/>(稳定指令 + 当轮上下文)"]
         MEM["Memory Service<br/>(user.public / project.shared / agent.private)"]
         DREAM["Dream Agent<br/>(独立轻量模型 · 证据复核 · 版本防覆盖)"]
         OUTCOME["Outcome & Routine Manager"]
@@ -247,12 +247,12 @@ export interface AgentProvider {
 保留 Grok-inspired 认知体系的核心价值，同时融入在真实双 CLI 调优中验证过的缓存与提示词纪律：
 
 ### 7.1 PromptComposer（保 KV Cache 命中率 + 按需卸载）
-1. **保留原厂 Base Prompt**：不强行清空 Codex CLI 与 Grok Build 的原厂系统指令，避免破坏它们对自家工具（`exec`、`search_tool` 等）的调用策略与并行习惯。
-2. **按 `compactionEpoch` 冻结系统前缀**：
-   - 将稳定的「基础原则 + Agent 身份 + 长期项目约束 + 用户公开偏好」在当前 `compactionEpoch` 内冻结注入原生指令层，保证前缀字节级稳定以最大化 KV Cache 命中率；
-   - 运行期间产生的动态增量变化（如新加载记忆、状态变更）仅以短 **`<instructions_update>`** 追加在最新输入侧，不回改历史前缀。
-3. **重型手册按需卸载（`SKILL.md` 指针）**：参考 `SKILL_BACKED_BASE_HEADINGS` 机制，不把冗长的工具/工作流手册常驻 System Prompt，而是用 1 行路径指针按需引导 Agent 读取对应 `SKILL.md`。
-4. **零 LLM 规则续跑**：不引入额外 LLM 调用去做 `finish-check`，改用纯确定性规则判断续跑条件，节省延迟与 Token 成本。
+1. 保留原生系统提示。ENTRA 的指令通过 Codex 的 `developerInstructions` 或 Grok 创建会话时的 `_meta.rules` 注入。Grok 恢复会话时沿用已保存的规则。通用 ACP 优先使用协商出的原生系统提示能力。
+2. 稳定指令包括回应方式、权限与审批、Agent 身份、项目规则和公开偏好。对可选段落按 12 KiB 的前缀预算择优保留，权限与项目规则始终保留。项目的 `AGENTS.md` 内联。超过 8 KiB 的 `docs/ARCHITECTURE.md` 在执行目录有同版本文件时改为版本化引用。
+3. 最新消息末尾的 `<instructions_update>` 携带已授权的记忆差量、例程来源和本轮命中的技能。Codex 与 Grok 获得本轮私有目录中的 `SKILL.md` 路径和版本，最多使用 4 KiB 的技能引用。运行结束后删除临时文件。通用 ACP 在本轮收到技能正文。技能匹配变化时，原生会话和稳定前缀可以继续复用。
+4. `compactionEpoch` 绑定稳定前缀。项目规则、Agent 身份或可见范围变化后按会话恢复逻辑更新前缀。任务继续、停止和重试沿用现有状态机。
+
+运行时正文见 [ENTRA 提示词](../packages/core/src/run-prompt.ts)。
 
 ### 7.2 三层记忆（Memory Service）
 - **三种作用域**：

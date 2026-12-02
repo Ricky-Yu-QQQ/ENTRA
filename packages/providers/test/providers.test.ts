@@ -254,6 +254,9 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       if (process.env.ACP_EXPECT_DEFAULT) {
         assert.deepEqual(process.argv.slice(2), ["agent", "stdio", "--leader-socket", join(process.env.HOME, "leader.sock")]);
         assert.equal(process.env.TMPDIR, join(process.env.HOME, "tmp"));
+        assert.equal(process.env.GROK_CLAUDE_RULES_ENABLED, "0");
+        assert.equal(process.env.GROK_CURSOR_RULES_ENABLED, "0");
+        assert.equal(process.env.GROK_CODEX_RULES_ENABLED, "0");
       }
       reply(id, { protocolVersion: process.env.ACP_WRONG_VERSION ? 2 : 1,
         agentCapabilities: { loadSession: !process.env.ACP_NO_LOAD, promptCapabilities: { image: true },
@@ -278,8 +281,15 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
         assert.ok(sessionId.startsWith("acp-"));
         text("replayed history");
       }
-      if (params._meta) assert.equal(params._meta.rules, "Stable instructions\n\nProject instructions");
-      if (process.env.ACP_SYSTEM_PROMPT) assert.deepEqual(params.systemPrompt, {
+      if (process.env.GROK_HOME === process.env.HOME) {
+        assert.equal(params.systemPrompt, undefined);
+        if (method === "session/load") assert.equal(params._meta, undefined);
+        else {
+          assert.deepEqual(params._meta.agentProfile,
+            { name: "entra", description: "ENTRA workspace assistant", discoverSkills: false });
+          if (process.env.ACP_NATIVE_RULES) assert.equal(params._meta.rules, "Stable instructions\n\nProject instructions");
+        }
+      } else if (process.env.ACP_SYSTEM_PROMPT) assert.deepEqual(params.systemPrompt, {
         mode: "append", content: [{ type: "text", text: "Stable instructions" }],
       });
       reply(id, { ...(method === "session/new" ? { sessionId } : {}),
@@ -725,7 +735,7 @@ describe("Grok ACP", () => {
   it("negotiates capabilities and maps streaming updates, permission options and usage", async () => {
     vi.stubEnv("GROK_TEST_HOST", "host-grok-secret");
     vi.stubEnv("ANTHROPIC_TEST_HOST", "host-anthropic-secret");
-    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp", { providerEnv: { ACP_NATIVE_RULES: "1" } })));
     expect(await driver.initialize()).toMatchObject({
       supportsResume: true, supportsSteer: false, supportsMediaInput: true, authStatus: "ready", authMethods: [],
     });
@@ -823,14 +833,33 @@ describe("Grok ACP", () => {
     await stream.next("run_finished");
   });
 
-  it("uses append-mode system prompts when advertised", async () => {
-    const driver = keep(new GrokAcpDriver(await fakeOptions("acp", { providerEnv: { ACP_SYSTEM_PROMPT: "1" } })));
-    const session = await driver.createSession({ workspacePath: workspace, systemPrompt: "Stable instructions" });
+  it("sets Grok's native rules once, even when standard system prompts are advertised", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp", {
+      providerEnv: { ACP_SYSTEM_PROMPT: "1", ACP_NATIVE_RULES: "1" },
+    })));
+    const session = await driver.createSession({
+      workspacePath: workspace, systemPrompt: "Stable instructions", projectInstructions: "Project instructions",
+    });
     expect(await driver.resume(session.id)).toEqual(session);
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "context-only" });
+    expect(await stream.next("trace_metrics")).toBeDefined();
+    await stream.next("run_finished");
   });
 });
 
 describe("Generic ACP provider", () => {
+  it("appends standard system instructions when the agent advertises support", async () => {
+    vi.stubEnv("PATH", root);
+    const options = await fakeOptions("acp", { providerEnv: { ACP_GENERIC: "1", ACP_SYSTEM_PROMPT: "1" } });
+    const driver = keep(new AcpDriver({
+      ...options, command: process.execPath, buildArgs: (home) => [...options.args!, "--sandbox-home", home],
+    }));
+    const session = await driver.createSession({ workspacePath: workspace, systemPrompt: "Stable instructions" });
+    expect(await driver.resume(session.id)).toEqual(session);
+  });
+
   it("builds argv using its isolated home, authenticates, streams, cancels and resumes", async () => {
     vi.stubEnv("ANTHROPIC_TEST_HOST", "host-secret");
     const options = await fakeOptions("acp");

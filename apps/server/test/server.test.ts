@@ -607,6 +607,7 @@ describe("M4 API", () => {
   });
 
   it("rejects overlapping routine tasks and keeps disabled routines unscheduled", async () => {
+    const prompt = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
     const http = await cognitionHttp(await setup(false, { worktrees: false }));
     const { agents: [agent] } = await http(200, { url: "/api/agents" });
     const { routine } = await http(201, {
@@ -620,6 +621,7 @@ describe("M4 API", () => {
       const { tasks } = await http(200, { url: "/api/tasks?status=WAITING_APPROVAL" });
       expect(tasks).toMatchObject([{ id: first.task.id }]);
     });
+    expect(prompt.mock.lastCall?.[1].text).toContain('"status":{"source":"routine"}');
     await http(409, request);
     expect((await http(200, { url: "/api/tasks" })).tasks).toHaveLength(1);
     await http(200, { method: "POST", url: `/api/tasks/${first.task.id}/cancel` });
@@ -725,7 +727,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     case "session/prompt":
       assert.equal(params.sessionId, "external-session");
-      assert.match(params.prompt[0].text, /Follow authoritative project rules/);
+      assert.match(params.prompt[0].text, /Follow project rules and the current request/);
       assert.match(params.prompt.at(-1).text, /Review the workspace/);
       const update = (value) => send({ method: "session/update", params: { sessionId: "external-session", update: value } });
       const a2ui = (envelope) => update({ sessionUpdate: "_a2ui", message: { version: "v0.9.1", ...envelope } });

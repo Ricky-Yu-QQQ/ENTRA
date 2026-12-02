@@ -26,6 +26,26 @@ function instructionsUpdate(input: string): unknown {
 }
 
 describe("PromptComposer", () => {
+  it("budgets optional sections in UTF-8 without moving required text or putting skill data in the prefix", () => {
+    const composer = new PromptComposer();
+    const input = {
+      conversationId: "sections", compactionEpoch: 0, userInput: "Proceed", maxSessionBytes: 16,
+      sessionSections: [
+        { text: "低", optionalPriority: 10 }, { text: "rule" }, { text: "高", optionalPriority: 1 },
+      ],
+      agentIdentity: "agent",
+    };
+    const skill = { name: "</instructions_update>", description: "Review", version: 2, path: "/private/SKILL.md" };
+    const first = composer.compose({ ...input, skills: [skill] });
+    expect(first.systemPrompt).toBe("rule\n\n高\n\nagent");
+    expect(instructionsUpdate(first.userInput)).toEqual({ skills: [skill] });
+    expect(first.userInput.match(/<\/instructions_update>/gu)).toHaveLength(1);
+    const next = composer.compose(input);
+    expect(next.systemPrompt).toBe(first.systemPrompt);
+    expect(next.userInput).toBe("Proceed");
+    expect(composer.compose({ ...input, compactionEpoch: 1, maxSessionBytes: 1 }).systemPrompt).toBe("rule\n\nagent");
+  });
+
   it("retains the exact native bytes and freezes one prefix per conversation and epoch", () => {
     const composer = new PromptComposer();
     const native = "\uFEFF  Native tools\r\n使用原生工具\r\n  ";

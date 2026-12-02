@@ -1,17 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
-  AuthoritativeProjectRules, budgetPromptMemories, composePromptPrefix, MemoryService, PromptComposer, SkillEngine,
+  budgetPromptMemories, composePromptPrefix, MemoryService, PromptComposer, routineIdForTask, SkillEngine,
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
   maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation, type Message,
-  type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
+  type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
 import type { EntraDatabase } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
+import { loadProjectPromptRules, prepareRunPromptSkills, promptAgentProfile, sessionPromptBudget, sessionPromptSections,
+  type RunPromptSkills } from "./run-prompt.js";
 import { openWorktree, RunArtifacts, type RunWorktree } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
 
@@ -67,7 +69,8 @@ interface Execution {
   recallChanged?: boolean;
   contextFull?: boolean;
   settled?: () => void;
-  loadedSkills?: Skill[];
+  promptSkills?: RunPromptSkills;
+  skillReadCalls?: Map<string, string[]>;
   toolSkillReads?: Set<string>;
 }
 
@@ -404,20 +407,17 @@ export class ExecutionCoordinator {
         .filter((memory) => memory.scope !== "project.shared" || memory.ownerId === conversation.projectId);
       const stable = authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile");
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
-      const selectedSkills = this.skills.retrieveForRun(run, content);
       const composeInput = {
         conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
-        basePrinciples: "Use recalled memories as context. Follow authoritative project rules and the current request when applicable.",
-        agentIdentity: [agent.name, agent.role, agent.description].filter(Boolean).join("\n"),
-        authoritativeProjectRules: (this.options.loadAuthoritativeProjectRules ?? loadAuthoritativeProjectRules)(workspacePath),
+        sessionSections: sessionPromptSections(agent), maxSessionBytes: sessionPromptBudget,
+        agentIdentity: promptAgentProfile(agent),
+        authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
+          ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
         userPreferences: stable.length ? budgetPromptMemories(stable)
           .map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
-        manuals: selectedSkills.map(({ name, markdownContent }) => ({ heading: name, content: markdownContent })),
-        workspaceRoot: execution.worktree?.path ?? workspacePath,
         userInput: content,
       };
       const { systemPrompt, prefixHash } = composePromptPrefix(composeInput);
-      execution.loadedSkills = this.skills.markLoaded(run, selectedSkills);
       const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
       const epoch = conversation.compactionEpoch
         + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
@@ -493,10 +493,18 @@ export class ExecutionCoordinator {
         }
       });
       if (!this.isActive(execution) || execution.cancellation) return;
+      const profile = this.database.getProvider(provider.id);
+      const nativeFiles = profile?.isolationMode !== "l3-docker" &&
+        (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
+      const promptSkills = execution.promptSkills = prepareRunPromptSkills(
+        this.agents.files, home, run.id, this.skills.retrieveForRun(run, content), nativeFiles,
+      );
+      this.skills.markLoaded(run, promptSkills.inline);
       const previousMemories = resumed ? JSON.parse(baseline!.recall) as PromptMemory[] : [];
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
         ...composeInput, compactionEpoch: epoch, memories,
-        previousMemories,
+        previousMemories, skills: promptSkills.references,
+        status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
       execution.recall = memories;
       execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
@@ -511,9 +519,13 @@ export class ExecutionCoordinator {
   }
 
   private recordSkillOutcome(execution: Execution, status: TaskRun["status"]): void {
+    const promptSkills = execution.promptSkills;
+    if (!promptSkills) return;
     try {
+      const read = [...promptSkills.files.values()].filter(({ id }) => execution.toolSkillReads?.has(id));
+      this.skills.markLoaded(execution.run, read);
       this.skills.recordRunOutcome(
-        execution.run, execution.loadedSkills ?? [], execution.chunks.join(""),
+        execution.run, [...promptSkills.inline, ...read], execution.chunks.join(""),
         execution.toolSkillReads ?? new Set(), status,
       );
     } catch (error) {
@@ -623,14 +635,8 @@ export class ExecutionCoordinator {
         break;
     }
 
-    if ((event.type === "tool_call" || event.type === "tool_update") && event.status === "completed") {
-      const step = steps?.[0];
-      const detail = [step?.detail, run.traceSteps.find(({ id }) => id === step?.id)?.detail].join("\n");
-      for (const skill of execution.loadedSkills ?? []) {
-        if (detail.includes(`${skill.scope}/${skill.ownerId}/${skill.slug}/SKILL.md`)) {
-          (execution.toolSkillReads ??= new Set()).add(skill.id);
-        }
-      }
+    if (event.type === "tool_call" || event.type === "tool_update") {
+      this.observeSkillTool(execution, event, steps?.[0]?.detail ?? undefined);
     }
 
     const { type } = event;
@@ -648,6 +654,25 @@ export class ExecutionCoordinator {
       const { type: _type, ...detail } = payload;
       append(runEvent(run, type, { ...detail, ...trace }, now));
     });
+  }
+
+  private observeSkillTool(execution: Execution, event: Extract<ProviderEvent, { type: "tool_call" | "tool_update" }>,
+    detail?: string): void {
+    const { promptSkills } = execution;
+    if (!promptSkills) return;
+    if (event.type === "tool_call" && detail) {
+      const paths = [...promptSkills.files].filter(([path]) => detail.includes(path));
+      if (paths.length) (execution.skillReadCalls ??= new Map()).set(event.toolCallId, paths.map(([, skill]) => skill.id));
+    }
+    if (event.status !== "completed") return;
+    for (const id of execution.skillReadCalls?.get(event.toolCallId) ?? []) {
+      (execution.toolSkillReads ??= new Set()).add(id);
+    }
+    const oldDetail = execution.run.traceSteps.find(({ id }) => id === event.toolCallId)?.detail;
+    for (const { scope, ownerId, slug, id } of promptSkills.inline) {
+      const path = `${scope}/${ownerId}/${slug}/SKILL.md`;
+      if (detail?.includes(path) || oldDetail?.includes(path)) (execution.toolSkillReads ??= new Set()).add(id);
+    }
   }
 
   private requestApproval(execution: Execution, event: Extract<ProviderEvent, { type: "approval_requested" }>, now: string) {
@@ -794,12 +819,16 @@ export class ExecutionCoordinator {
         execution.unsubscribe?.();
         if (execution.handle) await execution.provider.close(execution.handle.id);
       } finally {
-        const previousSession = blocking && execution.previousSessionId && this.database.getAgentSession(execution.previousSessionId);
-        const preserveWorktree = !execution.run.sessionId && execution.previousSessionId &&
-          (!blocking || (previousSession && previousSession.status !== "invalid"));
-        if (!keepSession && !preserveWorktree) {
-          if (execution.handle) this.openedSessions.delete(execution.handle.id);
-          await execution.worktree?.remove();
+        try {
+          execution.promptSkills?.dispose?.();
+        } finally {
+          const previousSession = blocking && execution.previousSessionId && this.database.getAgentSession(execution.previousSessionId);
+          const preserveWorktree = !execution.run.sessionId && execution.previousSessionId &&
+            (!blocking || (previousSession && previousSession.status !== "invalid"));
+          if (!keepSession && !preserveWorktree) {
+            if (execution.handle) this.openedSessions.delete(execution.handle.id);
+            await execution.worktree?.remove();
+          }
         }
       }
     }).finally(() => {
@@ -860,11 +889,6 @@ export class ExecutionCoordinator {
   private fail(execution: Execution, error: unknown): void {
     this.finish(execution, { type: "run_failed", error: error instanceof Error ? error.message : String(error) });
   }
-}
-
-function loadAuthoritativeProjectRules(workspacePath: string): string {
-  return new AuthoritativeProjectRules(workspacePath).load()
-    .map(({ path, content }) => `${path}\n${content}`).join("\n\n");
 }
 
 function runEvent(run: TaskRun, type: TaskEvent["type"], payload: TaskEvent["payload"], createdAt: string): Omit<TaskEvent, "seq"> {

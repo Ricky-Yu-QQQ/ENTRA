@@ -107,10 +107,17 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       }
     }
     const params: RpcRecord = { cwd, mcpServers };
-    if (instructions && record(caps.sessionCapabilities).systemPrompt) {
+    const systemPrompt = record(caps.sessionCapabilities).systemPrompt;
+    if (this.grokCompatibility) {
+      // Grok keeps its native rules with the session. Reopen it without injecting a second copy.
+      if (externalId === undefined) {
+        params._meta = {
+          ...(instructions ? { rules: instructions } : {}),
+          agentProfile: { name: "entra", description: "ENTRA workspace assistant", discoverSkills: false },
+        };
+      }
+    } else if (instructions && systemPrompt) {
       params.systemPrompt = { mode: "append", content: [{ type: "text", text: instructions }] };
-    } else if (instructions && this.grokCompatibility) {
-      params._meta = { rules: instructions };
     }
     const response = record(await (externalId === undefined
       ? rpc.request("session/new", params)
@@ -120,7 +127,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     if (config.modelName) await this.setModel(rpc, id, response, config.modelName);
     return { externalId: id, state: {
       supportsImages: record(caps.promptCapabilities).image === true,
-      promptInstructions: instructions && !params.systemPrompt && !params._meta ? instructions : undefined,
+      promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,
     } };
   }
 
