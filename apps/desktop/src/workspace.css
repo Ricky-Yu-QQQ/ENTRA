@@ -450,33 +450,12 @@ pre {
   width: 42px;
   height: 42px;
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border-radius: 49% 51% 47% 53%;
-  background: radial-gradient(ellipse at 32% 23%, #a578ff 0%, #8955ed 40%, #6441be 86%);
-  box-shadow: inset 0 0 0 1px #ffffff15;
-  transform: rotate(-6deg);
-}
-.avatar i {
-  width: 4px;
-  height: 10px;
-  border-radius: 8px;
-  background: #ede6ff;
-  box-shadow: 0 0 3px #ffffff44;
-}
-.avatar i + i {
-  height: 9px;
+  display: block;
+  object-fit: contain;
 }
 .avatar.tiny {
   width: 17px;
   height: 17px;
-  gap: 2px;
-}
-.avatar.tiny i {
-  width: 2px;
-  height: 4px;
 }
 .empty-list,
 .empty-line {

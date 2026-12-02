@@ -24,6 +24,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/avatars/
     - assets/fonts/OFL.txt
     - assets/fonts/NotoSansSC-OFL.txt
   fonts:

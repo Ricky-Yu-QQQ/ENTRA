@@ -1,0 +1,132 @@
+:root {
+  --bg: #f4f3ef;
+  --panel: #ffffff;
+  --text: #1c1b18;
+  --muted: #6e6b64;
+  --border: #e5e2da;
+  --accent: #1c1b18;
+  --chip-bg: #f5f4f0;
+  --chip-active: #1c1b18;
+  --chip-active-text: #ffffff;
+}
+[data-theme="dark"] {
+  --bg: #111215;
+  --panel: #1a1c20;
+  --text: #f3f4f6;
+  --muted: #9ca3af;
+  --border: #2b2e35;
+  --accent: #f3f4f6;
+  --chip-bg: #24272e;
+  --chip-active: #f3f4f6;
+  --chip-active-text: #111215;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1fr 400px;
+  transition: background 0.25s, color 0.25s;
+}
+@media (max-width: 920px) { body { grid-template-columns: 1fr; } }
+.hidden { display: none !important; }
+.stage-wrap {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 28px; position: relative; overflow: hidden;
+}
+.top-bar {
+  position: absolute; top: 20px; left: 24px; right: 24px;
+  display: flex; justify-content: space-between; align-items: center; z-index: 5; flex-wrap: wrap; gap: 8px;
+}
+.brand { font-weight: 700; font-size: 15px; }
+.top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.icon-btn {
+  cursor: pointer; border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  padding: 7px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+}
+.icon-btn.active { background: var(--chip-active); color: var(--chip-active-text); }
+.avatar-stage { width: min(100%, 370px); aspect-ratio: 1; cursor: pointer; user-select: none; }
+.bot-svg { width: 100%; height: 100%; overflow: visible; }
+.felt-canvas { display: block; width: 100%; height: 100%; }
+.squad-stage {
+  display: grid; grid-template-columns: repeat(2, 210px); gap: 14px; margin: 36px 0 10px;
+}
+.squad-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 20px;
+  padding: 8px; text-align: center; cursor: pointer;
+}
+.squad-card-slot { width: 190px; height: 180px; margin: 0 auto; }
+.squad-card-label { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.state-dock {
+  margin-top: 8px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
+  background: var(--panel); padding: 7px; border-radius: 999px; border: 1px solid var(--border);
+}
+.state-btn {
+  border: none; background: transparent; color: var(--muted); padding: 7px 13px;
+  border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.state-btn.active { background: var(--chip-active); color: var(--chip-active-text); }
+.stage-hint { margin-top: 12px; font-size: 12px; color: var(--muted); }
+.inspector {
+  background: var(--panel); border-left: 1px solid var(--border);
+  padding: 20px 18px 30px; overflow-y: auto; max-height: 100vh;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.section-title { font-size: 13px; font-weight: 700; color: var(--muted); margin-bottom: 7px; }
+.material-picker { border: 0; min-width: 0; }
+.material-options {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 3px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--chip-bg);
+}
+.material-options label { position: relative; min-width: 0; cursor: pointer; }
+.material-options input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.material-options span {
+  display: block; padding: 8px 4px; text-align: center; border-radius: 8px;
+  font-size: 13px; font-weight: 600;
+}
+.material-options input:checked + span { background: var(--chip-active); color: var(--chip-active-text); }
+.material-options input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chip-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.chip-grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
+.chip-grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.chip {
+  border: 1px solid var(--border); background: var(--chip-bg); color: var(--text);
+  border-radius: 10px; padding: 8px 5px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.chip.active, .toggle-pill.active {
+  background: var(--chip-active); color: var(--chip-active-text); border-color: var(--chip-active);
+}
+.swatch-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.swatch { width: 28px; height: 28px; border-radius: 50%; cursor: pointer; border: 2px solid rgba(0,0,0,0.1); }
+.swatch.active { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+.color-picker-wrap {
+  position: relative; width: 28px; height: 28px; border-radius: 50%; overflow: hidden;
+  border: 2px dashed var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.color-picker-wrap input { position: absolute; inset: -6px; width: 40px; height: 40px; opacity: 0; cursor: pointer; }
+.toggle-row { display: flex; gap: 8px; }
+.toggle-pill {
+  flex: 1; display: flex; justify-content: space-between; padding: 8px 11px;
+  border-radius: 10px; border: 1px solid var(--border); background: var(--chip-bg); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.preset-bar { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.preset-btn {
+  flex-shrink: 0; padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--chip-bg); color: var(--text); cursor: pointer;
+}
+.json-box {
+  font-family: ui-monospace, monospace; font-size: 11px; background: var(--chip-bg);
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px; color: var(--muted);
+  max-height: 100px; overflow: auto; display: none;
+}
+.json-box.show { display: block; }
+
+@media (max-width: 600px) {
+  .stage-wrap { padding: 18px; }
+  .top-bar { position: static; align-self: stretch; margin-bottom: 8px; }
+  .inspector { max-height: none; border-left: 0; border-top: 1px solid var(--border); }
+  .squad-stage { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px; }
+  .squad-card-slot { width: 100%; height: auto; aspect-ratio: 1; }
+}

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bot Avatar Studio</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="stage-wrap">
+    <div class="top-bar">
+      <h1 class="brand">Bot Avatar Studio</h1>
+      <div class="top-actions">
+        <button class="icon-btn" id="squadBtn">👥 团队同屏</button>
+        <button class="icon-btn" id="randomBtn">🎲 随机捏脸</button>
+        <button class="icon-btn" id="themeBtn">🌗 切换背景</button>
+        <button class="icon-btn" id="exportBtn">{ } 导出配置</button>
+      </div>
+    </div>
+
+    <div class="avatar-stage" id="avatarStage" title="点击戳一戳 Bot！"></div>
+    <div class="squad-stage hidden" id="squadStage"></div>
+
+    <div class="state-dock" id="stateDock">
+      <button class="state-btn active" data-state="idle">🙂 待机</button>
+      <button class="state-btn" data-state="thinking">🤔 思考中</button>
+      <button class="state-btn" data-state="coding">💻 写代码</button>
+      <button class="state-btn" data-state="vibe">🎵 听歌律动</button>
+      <button class="state-btn" data-state="happy">✨ 开心</button>
+      <button class="state-btn" data-state="sleepy">😴 打盹</button>
+    </div>
+    <p class="stage-hint">移动鼠标看看它的视线，点一下让它弹起来。</p>
+  </main>
+
+  <aside class="inspector">
+    <fieldset class="material-picker">
+      <legend class="section-title">材质</legend>
+      <div class="material-options" id="materialGrid">
+        <label><input type="radio" name="material" value="toon"><span>手绘漫画</span></label>
+        <label><input type="radio" name="material" value="flat"><span>纯色</span></label>
+        <label><input type="radio" name="material" value="plush" checked><span>毛绒</span></label>
+      </div>
+    </fieldset>
+
+    <div>
+      <h2 class="section-title">预设</h2>
+      <div class="preset-bar" id="presetBar">
+        <button class="preset-btn" data-preset="dotPlush">🧸 Dot 蜜桃毛绒</button>
+        <button class="preset-btn" data-preset="nuphosEng">☕ Nuphos 工程师</button>
+        <button class="preset-btn" data-preset="grokOrb">🔮 Grok 曜石光球</button>
+        <button class="preset-btn" data-preset="vibeCat">🎧 猫耳 DJ</button>
+        <button class="preset-btn" data-preset="cloudScholar">☁️ 云朵学者</button>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="section-title">形状</h2>
+      <div class="chip-grid" id="shapeGrid">
+        <button class="chip active" data-val="orb">经典圆球</button>
+        <button class="chip" data-val="squircle">软糖方圆</button>
+        <button class="chip" data-val="cloud">蓬松云朵</button>
+        <button class="chip" data-val="ears">萌宠猫耳</button>
+        <button class="chip" data-val="heart">饱满爱心</button>
+        <button class="chip" data-val="triangle">学者三角</button>
+        <button class="chip" data-val="drop">灵动水滴</button>
+        <button class="chip" data-val="star">四角星芒</button>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="section-title">配色</h2>
+      <div class="swatch-row" id="colorRow">
+        <div class="swatch active" data-color="#ff8da6" style="background:#ff8da6"></div>
+        <div class="swatch" data-color="#ffd166" style="background:#ffd166"></div>
+        <div class="swatch" data-color="#6ec6ff" style="background:#6ec6ff"></div>
+        <div class="swatch" data-color="#6ee7b7" style="background:#6ee7b7"></div>
+        <div class="swatch" data-color="#b69cff" style="background:#b69cff"></div>
+        <div class="swatch" data-color="#ff8c61" style="background:#ff8c61"></div>
+        <div class="swatch" data-color="#f3efe6" style="background:#f3efe6"></div>
+        <div class="swatch" data-color="#272a35" style="background:#272a35"></div>
+        <label class="color-picker-wrap">🎨<input type="color" id="customColorInput" value="#ff8da6"/></label>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="section-title">表情</h2>
+      <div class="chip-grid cols-3" id="eyeGrid">
+        <button class="chip active" data-val="classic">经典胶囊</button>
+        <button class="chip" data-val="lashes">翘睫毛眼</button>
+        <button class="chip" data-val="sparkle">星光水汪</button>
+        <button class="chip" data-val="toonDot">漫画豆豆</button>
+        <button class="chip" data-val="cyber">极客 >_</button>
+        <button class="chip" data-val="arc">温柔弯弯</button>
+      </div>
+      <div class="toggle-row" style="margin-top:8px;">
+        <div class="toggle-pill active" id="toggleBrows"><span>🤨 拟人眉毛</span><span>ON</span></div>
+        <div class="toggle-pill active" id="toggleBlush"><span>😊 元气腮红</span><span>ON</span></div>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="section-title">配件</h2>
+      <div class="chip-grid cols-2" id="headphoneGrid" style="margin-bottom:7px;">
+        <button class="chip" data-val="none">无耳机</button>
+        <button class="chip active" data-val="studio">🎧 头戴式耳机</button>
+      </div>
+      <div class="chip-grid cols-3" id="glassesGrid" style="margin-bottom:7px;">
+        <button class="chip active" data-val="none">无眼镜</button>
+        <button class="chip" data-val="round">👓 圆框眼镜</button>
+        <button class="chip" data-val="shades">🕶️ 酷黑墨镜</button>
+      </div>
+      <div class="chip-grid cols-4" id="hatGrid">
+        <button class="chip active" data-val="none">无头饰</button>
+        <button class="chip" data-val="beret">🎨 贝雷帽</button>
+        <button class="chip" data-val="sprout">🌱 小呆毛</button>
+        <button class="chip" data-val="bowtie">🎀 领结</button>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="section-title">道具</h2>
+      <div class="chip-grid cols-4" id="propGrid">
+        <button class="chip active" data-val="none">无小手</button>
+        <button class="chip" data-val="coffee">☕ 端咖啡</button>
+        <button class="chip" data-val="keyboard">⌨️ 敲键盘</button>
+        <button class="chip" data-val="wave">👋 打招呼</button>
+      </div>
+    </div>
+
+    <pre class="json-box" id="jsonBox"></pre>
+  </aside>
+
+  <script type="module" src="./src/studio.js"></script>
+</body>
+</html>

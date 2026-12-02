@@ -611,18 +611,19 @@ void main() {
   testWidgets('Agent avatars use distinct faces and presence rings', (
     tester,
   ) async {
-    const circle = ValueKey('avatar-circle');
-    const square = ValueKey('avatar-square');
+    const entra = ValueKey('avatar-entra');
+    const build = ValueKey('avatar-build');
     const thinking = ValueKey('avatar-thinking');
     const working = ValueKey('avatar-working');
+    const offline = ValueKey('avatar-offline');
     await tester.pumpWidget(
       MaterialApp(
         theme: EntraTheme.data(Brightness.dark),
         home: const Scaffold(
           body: Row(
             children: [
-              AgentAvatar(key: circle, agentId: 'entra', showBadge: false),
-              AgentAvatar(key: square, agentId: 'build', showBadge: false),
+              AgentAvatar(key: entra, agentId: 'entra', showBadge: false),
+              AgentAvatar(key: build, agentId: 'build', showBadge: false),
               AgentAvatar(
                 key: thinking,
                 agentId: 'research',
@@ -633,6 +634,11 @@ void main() {
                 agentId: 'ops',
                 status: AgentPresence.working,
               ),
+              AgentAvatar(
+                key: offline,
+                agentId: 'entra',
+                status: AgentPresence.offline,
+              ),
             ],
           ),
         ),
@@ -642,11 +648,18 @@ void main() {
       of: find.byKey(key),
       matching: find.byType(CustomPaint),
     );
-    final a = tester.widget<CustomPaint>(paints(circle)).painter!;
-    final b = tester.widget<CustomPaint>(paints(square)).painter!;
-    expect(a.shouldRepaint(b), isTrue);
-    expect(paints(thinking), findsNWidgets(2));
-    expect(paints(working), findsNWidgets(2));
+    String portrait(Key key) {
+      final image = tester.widget<Image>(
+        find.descendant(of: find.byKey(key), matching: find.byType(Image)),
+      );
+      return (image.image as AssetImage).assetName;
+    }
+
+    expect(portrait(entra), 'assets/avatars/felt-iris.webp');
+    expect(portrait(build), 'assets/avatars/felt-ocean.webp');
+    expect(portrait(offline), 'assets/avatars/felt-offline.webp');
+    expect(paints(thinking), findsOneWidget);
+    expect(paints(working), findsOneWidget);
     expect(
       tester
           .widget<CustomPaint>(paints(thinking).first)

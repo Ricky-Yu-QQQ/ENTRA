@@ -28,10 +28,13 @@ export function IconButton(p: {
 }
 export function Avatar(p: { small?: boolean }) {
   return (
-    <span class="avatar" classList={{ tiny: p.small }} aria-hidden="true">
-      <i />
-      <i />
-    </span>
+    <img
+      class="avatar"
+      classList={{ tiny: p.small }}
+      src={new URL("../../client/assets/avatars/felt-iris.webp", import.meta.url).href}
+      alt=""
+      draggable={false}
+    />
   );
 }
 export function Modal(p: { title: string; close(): void; children: JSX.Element }) {

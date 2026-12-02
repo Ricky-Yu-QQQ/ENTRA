@@ -149,16 +149,12 @@ enum AgentPresence {
 }
 
 enum _AvatarTone {
-  iris(Color(0xFF8E62E4)),
-  lilac(Color(0xFFAE78C7)),
-  ocean(Color(0xFF5389CA)),
-  jade(Color(0xFF499E88)),
-  ochre(Color(0xFFC7924E)),
-  lagoon(Color(0xFF5A9FAE));
-
-  const _AvatarTone(this.color);
-
-  final Color color;
+  iris,
+  lilac,
+  ocean,
+  jade,
+  ochre,
+  lagoon;
 
   static _AvatarTone resolve(String id, String? provider) {
     final key = id.toLowerCase();
@@ -225,9 +221,13 @@ class AgentAvatar extends StatelessWidget {
     final theme = EntraTheme.of(context);
     final offline = status == AgentPresence.offline;
     final tone = _AvatarTone.resolve(agentId, provider);
-    final face = CustomPaint(
-      size: Size.square(size),
-      painter: _AvatarPainter(tone, offline),
+    final face = Image.asset(
+      'assets/avatars/felt-${offline ? 'offline' : tone.name}.webp',
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      excludeFromSemantics: true,
+      gaplessPlayback: true,
     );
     final badgeSize = math.max(10.0, (size * .34).roundToDouble());
     final badgeBackground = badgeBgColor ?? theme.bgCanvas;
@@ -353,65 +353,6 @@ class _AvatarRing extends CustomPainter {
   @override
   bool shouldRepaint(covariant _AvatarRing oldDelegate) =>
       oldDelegate.color != color || oldDelegate.dashed != dashed;
-}
-
-class _AvatarPainter extends CustomPainter {
-  const _AvatarPainter(this.tone, this.offline);
-
-  final _AvatarTone tone;
-  final bool offline;
-  static final _grain = () {
-    final random = math.Random(24);
-    return List.generate(
-      220,
-      (_) => Offset(random.nextDouble() * 100, random.nextDouble() * 100),
-    );
-  }();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.scale(size.width / 100, size.height / 100);
-    const orb = Rect.fromLTWH(3, 3, 94, 94);
-    final base = offline ? const Color(0xFF858389) : tone.color;
-    canvas.drawOval(
-      orb,
-      Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-.5, -.65),
-          radius: 1.5,
-          colors: [
-            Color.lerp(base, Colors.white, .40)!,
-            base,
-            Color.lerp(base, Colors.black, .32)!,
-          ],
-          stops: const [0, .48, 1],
-        ).createShader(orb),
-    );
-    canvas.save();
-    canvas.clipPath(Path()..addOval(orb));
-    final grain = Paint();
-    for (final (i, point) in _grain.indexed) {
-      grain.color = i.isEven
-          ? const Color(0x17FFFFFF)
-          : const Color(0x13000000);
-      canvas.drawCircle(point, i.isEven ? .8 : 1.2, grain);
-    }
-    canvas.restore();
-    final eye = Paint()..color = const Color(0xFFF8F3FF);
-    for (final x in [36.0, 56.0]) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(x, 40, 8, 19),
-          const Radius.circular(4),
-        ),
-        eye,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _AvatarPainter oldDelegate) =>
-      oldDelegate.tone != tone || oldDelegate.offline != offline;
 }
 
 class ProviderGlyph extends StatelessWidget {
