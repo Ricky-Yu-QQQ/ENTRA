@@ -92,6 +92,7 @@ let initialized = false;
 let threadId;
 let turnId;
 let started = 0;
+let replayUsage = false;
 let pendingApproval = false;
 const signedIn = join(process.env.CODEX_HOME, "signed-in");
 const finishLogin = join(process.env.CODEX_HOME, "finish-login");
@@ -137,7 +138,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.ok(initialized);
       assert.deepEqual(params, { type: "chatgptDeviceCode" });
       const loginId = "login-" + process.pid;
-      reply(id, { type: "chatgptDeviceCode", loginId, verificationUrl: "https://example.invalid/device", userCode: "ABCD" });
+      reply(id, { type: "chatgptDeviceCode", loginId, verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD" });
       const interval = setInterval(() => {
         if (!existsSync(finishLogin)) return;
         clearInterval(interval);
@@ -152,16 +153,22 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.ok(initialized);
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.approvalPolicy, "on-request");
+      assert.deepEqual(params.config, {
+        project_doc_max_bytes: 0,
+        features: { skip_host_skill_discovery: true, skill_search: false },
+        skills: { include_instructions: false, bundled: { enabled: false } },
+        ...(params.model ? { mcp_servers: { example: {
+          url: "https://example.invalid", http_headers: { "X-Test": "value" },
+        } } } : {}),
+      });
       if (method === "thread/resume") {
         assert.equal(params.excludeTurns, true);
         totals = { inputTokens: 1000, cachedInputTokens: 500, outputTokens: 125 };
+        replayUsage = true;
       }
       if (params.model) {
         assert.equal(params.model, "codex-test");
         assert.equal(params.developerInstructions, "Stable instructions\n\nProject instructions");
-        assert.deepEqual(params.config, { mcp_servers: { example: {
-          url: "https://example.invalid", http_headers: { "X-Test": "value" },
-        } } });
       }
       threadId = params.threadId || "thread-" + basename(params.cwd) + "-" + process.pid;
       reply(id, { thread: { id: threadId } });
@@ -172,6 +179,10 @@ lines.on("line", report(({ id, method, params, result }) => {
       if (text === "invalid") { error(id, "provider rejected prompt"); return; }
       if (text === "no-ack") return;
       if (text === "crash") { reply(id, { turn: { id: "crash-turn" } }); process.stdout.end(() => process.exit(9)); return; }
+      if (replayUsage) {
+        update("thread/tokenUsage/updated", { turnId: "previous-turn", tokenUsage: { total: totals, last: totals } });
+        replayUsage = false;
+      }
       turnId = "turn-" + (++started);
       update("turn/started", { turn: { id: turnId, status: "inProgress" } });
       update("item/agentMessage/delta", { threadId: "other-thread", delta: "wrong" });
@@ -224,6 +235,7 @@ let promptId;
 let cancelling = false;
 let authenticated = false;
 const authMethods = [{ id: "grok.com", name: "Grok", description: "Sign in with Grok" }];
+if (process.env.ACP_CACHED_AUTH) authMethods.unshift({ id: "cached_token", name: "Cached login" });
 const update = (sessionUpdate, extra) => notify("session/update", { sessionId, update: { sessionUpdate, ...extra } });
 const text = (text) => update("agent_message_chunk", { content: { type: "text", text } });
 const usage = { input_tokens: 60, input_tokens_details: { cached_tokens: 30 }, output_tokens: 12 };
@@ -257,6 +269,11 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
         assert.equal(process.env.GROK_CLAUDE_RULES_ENABLED, "0");
         assert.equal(process.env.GROK_CURSOR_RULES_ENABLED, "0");
         assert.equal(process.env.GROK_CODEX_RULES_ENABLED, "0");
+        assert.equal(process.env.GROK_CLAUDE_AGENTS_ENABLED, "0");
+        assert.equal(process.env.GROK_CURSOR_AGENTS_ENABLED, "0");
+        assert.equal(process.env.GROK_CLAUDE_SKILLS_ENABLED, "0");
+        assert.equal(process.env.GROK_CURSOR_SKILLS_ENABLED, "0");
+        assert.equal(process.env.GROK_CODEX_SKILLS_ENABLED, "0");
       }
       reply(id, { protocolVersion: process.env.ACP_WRONG_VERSION ? 2 : 1,
         agentCapabilities: { loadSession: !process.env.ACP_NO_LOAD, promptCapabilities: { image: true },
@@ -264,7 +281,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
           mcpCapabilities: { http: true } }, authMethods: process.env.ACP_AUTH ? authMethods : [] });
       break;
     case "authenticate":
-      assert.deepEqual(params, { methodId: "grok.com" });
+      assert.deepEqual(params, { methodId: process.env.ACP_CACHED_AUTH ? "cached_token" : "grok.com" });
       if (process.env.XAI_API_KEY !== "isolated-test-key") { error(id, "Credentials required", -32000); return; }
       authenticated = true;
       reply(id);
@@ -286,7 +303,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
         if (method === "session/load") assert.equal(params._meta, undefined);
         else {
           assert.deepEqual(params._meta.agentProfile,
-            { name: "entra", description: "ENTRA workspace assistant", discoverSkills: false });
+            { name: "entra", description: "ENTRA workspace assistant", agentsMd: false, discoverSkills: false });
           if (process.env.ACP_NATIVE_RULES) assert.equal(params._meta.rules, "Stable instructions\n\nProject instructions");
         }
       } else if (process.env.ACP_SYSTEM_PROMPT) assert.deepEqual(params.systemPrompt, {
@@ -312,6 +329,10 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       if (input === "context-only") {
         update("usage_update", { used: 42, size: 1000, cost: { amount: 0.02, currency: "USD" } });
         reply(id, { stopReason: "end_turn" });
+        return;
+      }
+      if (input === "grok-cache") {
+        reply(id, { stopReason: "end_turn", _meta: { usage: { inputTokens: 14567, cachedReadTokens: 14464, outputTokens: 68 } } });
         return;
       }
       if (input === "uncached" || input === "zero-cache") {
@@ -374,6 +395,7 @@ describe("L1 isolation", () => {
     expect(env).toEqual({
       HOME: home, CODEX_HOME: home, GROK_HOME: join(home, ".grok"),
       XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"),
+      XDG_DATA_HOME: join(home, ".data"), XDG_STATE_HOME: join(home, ".state"),
       TMPDIR: join(home, "tmp"), OPENAI_API_KEY: "profile-key", PATH: ambient.PATH, LANG: ambient.LANG, TERM: ambient.TERM,
     });
     const grok = buildIsolatedEnv(home, { hostEnv: ambient, provider: "grok" });
@@ -483,6 +505,43 @@ describe("L2 isolation", () => {
     expect(() => buildSandboxCommand(paths, target, "win32")).toThrow("unavailable");
   });
 
+  it("hides host and stale runtime instructions while preserving the workspace and ENTRA-staged skills", async () => {
+    const home = await ensureIsolatedHome(join(root, "isolated"));
+    const host = join(root, "host");
+    const paths = { workspacePath: workspace, isolatedHomeDir: home, hostHomeDir: host, provider: "grok" as const };
+    const previousRules = join(home, "rules", "previous.md");
+    const previousSkill = join(home, "skills", "previous", "SKILL.md");
+    const previousGuide = join(home, "AGENTS.md");
+    const hostGuide = join(host, "AGENTS.override.md");
+    const hostSkill = join(host, ".agents", "skills", "global", "SKILL.md");
+    const workspaceGuide = join(workspace, "AGENTS.md");
+    const staged = join(home, "tmp", "entra-instructions-run", "1", "SKILL.md");
+    const denied = [previousRules, previousSkill, previousGuide, hostGuide, hostSkill];
+    for (const file of [...denied, workspaceGuide, staged]) {
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, "fixture instruction");
+    }
+    const linux = buildBwrapArgs(paths, { command: "/bin/cat", args: [staged] });
+    for (const folder of [join(home, "rules"), join(home, "skills")]) {
+      const index = linux.indexOf(folder);
+      expect(linux.slice(index - 1, index + 3)).toEqual(["--tmpfs", folder, "--remount-ro", folder]);
+    }
+    expect(linux.slice(linux.indexOf(previousGuide) - 2, linux.indexOf(previousGuide) + 1))
+      .toEqual(["--ro-bind", "/dev/null", previousGuide]);
+    const codex = buildSeatbeltProfile({ ...paths, provider: "codex" });
+    expect(codex).toContain('(subpath "/etc/codex/skills")');
+
+    if (process.platform === "darwin") {
+      const read = (file: string) => {
+        const target = buildSandboxCommand(paths, { command: "/bin/cat", args: [file] });
+        return exec(target.command, [...target.args], { cwd: workspace, env: { PATH: root } });
+      };
+      for (const file of denied) await expect(read(file)).rejects.toThrow();
+      for (const file of [workspaceGuide, staged]) expect((await read(file)).stdout).toBe("fixture instruction");
+      for (const file of denied) expect(await readFile(file, "utf8")).toBe("fixture instruction");
+    }
+  });
+
   it("allows provider installs reached through executable aliases while protecting host state", async () => {
     const home = await ensureIsolatedHome(join(root, "isolated"));
     const host = join(root, "host");
@@ -518,6 +577,26 @@ describe("L2 isolation", () => {
     }
     expect(() => buildSeatbeltProfile(paths, join(grok, "auth.json"))).toThrow("protected host directory");
     expect(() => buildBwrapArgs(paths, { command: join(grok, "auth.json"), args: [] })).toThrow("protected host directory");
+  });
+
+  it.each(["default", "configured"])("opens only the downloaded Grok binary under the %s CLI home", async (location) => {
+    const host = join(root, "host");
+    const grok = location === "default" ? join(host, ".grok") : join(root, "custom-grok");
+    vi.stubEnv("GROK_HOME", location === "default" ? undefined : grok);
+    const downloads = join(grok, "downloads");
+    const launcher = join(grok, "bin", "grok");
+    const binary = join(downloads, "grok-macos-aarch64");
+    const sibling = join(downloads, "grok-linux-aarch64");
+    await Promise.all([mkdir(downloads, { recursive: true }), mkdir(join(grok, "bin"), { recursive: true })]);
+    await Promise.all([writeFile(binary, ""), writeFile(sibling, "")]);
+    await symlink(binary, launcher);
+    const paths = { workspacePath: workspace, isolatedHomeDir: await ensureIsolatedHome(join(root, "isolated")), hostHomeDir: host };
+    const profile = buildSeatbeltProfile(paths, launcher);
+    expect(profile).toContain(`(require-not (require-any (literal ${JSON.stringify(launcher)}) (literal ${JSON.stringify(binary)})))`);
+    expect(profile).not.toContain(`(subpath ${JSON.stringify(downloads)})`);
+    expect(() => buildSeatbeltProfile(paths, sibling)).toThrow("protected host directory");
+    await symlink(binary, join(grok, "auth.json"));
+    expect(() => buildSeatbeltProfile(paths, launcher)).toThrow("protected host directory");
   });
 
   it("creates a detached worktree and diffs tracked, staged and untracked changes without altering the source checkout", async () => {
@@ -607,11 +686,12 @@ describe("Codex app-server", () => {
     expect(await driver.initialize()).toMatchObject({ authStatus: "auth_required" });
     expect(await optional.initialize()).toMatchObject({ authStatus: "ready" });
     const [challenge, duplicate] = await Promise.all([driver.startDeviceLogin(), driver.startDeviceLogin()]);
-    expect(challenge).toEqual({ type: "chatgptDeviceCode", loginId: expect.any(String),
-      verificationUrl: "https://example.invalid/device", userCode: "ABCD" });
-    expect(duplicate).toEqual(challenge);
+    expect(challenge).toMatchObject({ type: "chatgptDeviceCode", loginId: expect.any(String),
+      verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD" });
+    expect(duplicate).toBe(challenge);
     expect(await driver.initialize()).toMatchObject({ authStatus: "auth_required" });
     await writeFile(join(options.isolatedHomeDir, "finish-login"), "");
+    expect(await challenge.completion).toBe(true);
     await vi.waitFor(async () => {
       expect(await driver.initialize()).toMatchObject({ authStatus: "ready" });
     });
@@ -714,7 +794,9 @@ describe("Grok ACP", () => {
   it("launches agent stdio with a private leader socket and authenticates advertised methods", async () => {
     const options = await fakeOptions("acp", {
       command: join(root, "acp.mjs"), args: undefined,
-      providerEnv: { ACP_EXPECT_DEFAULT: "1", ACP_AUTH: "1", XAI_API_KEY: "isolated-test-key" },
+      providerEnv: {
+        ACP_EXPECT_DEFAULT: "1", ACP_AUTH: "1", XAI_API_KEY: "isolated-test-key", GROK_CLAUDE_SKILLS_ENABLED: "1",
+      },
     });
     const driver = keep(new GrokAcpDriver(options));
     expect(await driver.initialize()).toMatchObject({
@@ -766,11 +848,22 @@ describe("Grok ACP", () => {
     await stream.next("run_finished", "image");
   });
 
+  it("uses Grok's advertised cached login when probing, starting and restoring a session", async () => {
+    const authEnv = { ACP_AUTH: "1", ACP_CACHED_AUTH: "1" };
+    const options = await fakeOptions("acp", { providerEnv: { ...authEnv, XAI_API_KEY: "isolated-test-key" } });
+    const driver = keep(new GrokAcpDriver(options));
+    expect((await driver.initialize()).authStatus).toBe("ready");
+    const session = await driver.createSession({ workspacePath: workspace });
+    await expect(driver.resume(session.id)).resolves.toEqual(session);
+    const missingLogin = keep(new GrokAcpDriver({ ...options, providerEnv: authEnv }));
+    expect((await missingLogin.initialize()).authStatus).toBe("auth_required");
+  });
+
   it("reports ACP context usage and only computes cache rates from reported cache counts", async () => {
     const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
     const session = await driver.createSession({ workspacePath: workspace });
     const stream = await track(driver, session.id);
-    for (const runId of ["context-only", "uncached", "zero-cache"]) {
+    for (const runId of ["context-only", "uncached", "zero-cache", "grok-cache"]) {
       await driver.prompt(session.id, { text: runId, runId });
       await stream.next("run_finished", runId);
     }
@@ -784,6 +877,9 @@ describe("Grok ACP", () => {
       expect(stream.latestMetrics(runId)).not.toHaveProperty("cacheHitRate");
     }
     expect(stream.metrics("zero-cache")).toMatchObject({ inputTokens: 30, cachedInputTokens: 0, cacheHitRate: 0, outputTokens: 4 });
+    expect(stream.metrics("grok-cache")).toMatchObject({
+      inputTokens: 14567, cachedInputTokens: 14464, cacheHitRate: 14464 / 14567, outputTokens: 68,
+    });
   });
 
   it("cancels pending permissions and loads a session without replaying history into the next run", async () => {

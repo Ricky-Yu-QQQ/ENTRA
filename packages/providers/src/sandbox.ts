@@ -1,13 +1,14 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { configPaths } from "./env-isolation.js";
-import { canonicalPath, isWithin, protectedHostPaths } from "./paths.js";
+import { canonicalPath, hostRunnerHome, isWithin, protectedHostPaths, runtimeInstructionPaths } from "./paths.js";
 
 export interface SandboxPaths {
   workspacePath: string;
   isolatedHomeDir: string;
   hostHomeDir?: string;
+  provider?: "codex" | "grok";
 }
 
 export interface SpawnCommand {
@@ -25,10 +26,8 @@ function sandboxPaths(paths: SandboxPaths) {
   const home = canonicalPath(paths.isolatedHomeDir);
   const host = resolve(paths.hostHomeDir ?? homedir());
   const hostAliases = [...new Set([host, canonicalPath(host)])];
-  const grokHomes = [...new Set(hostAliases.flatMap((path) => {
-    const grokHome = join(path, ".grok");
-    return [grokHome, canonicalPath(grokHome)];
-  }))];
+  const grokHomes = [...new Set(hostAliases.flatMap((path) => [join(path, ".grok"), hostRunnerHome(path, "grok")])
+    .flatMap((path) => [path, canonicalPath(path)]))];
   const personalPaths = [...hostAliases.flatMap(protectedHostPaths),
     ...grokHomes.flatMap((path) => GROK_STATE.map((name) => join(path, name)))];
   const sensitive = [...new Set(personalPaths.flatMap((path) => [path, canonicalPath(path)]))];
@@ -40,8 +39,11 @@ function sandboxPaths(paths: SandboxPaths) {
   }
   const tmpDir = join(home, "tmp");
   if (canonicalPath(tmpDir) !== tmpDir) throw new Error(`Isolated temporary directory cannot be a symbolic link: ${tmpDir}`);
-  const protectedConfig = configPaths(home).filter(existsSync);
-  return { workspace, home, tmpDir, sensitive, protectedConfig, hostAliases, grokHomes };
+  const instructionPaths = paths.provider
+    ? [...new Set(runtimeInstructionPaths(home, paths.provider).flatMap((path) => [path, canonicalPath(path)]))]
+    : [];
+  const protectedConfig = configPaths(home).filter((path) => !instructionPaths.includes(path) && existsSync(path));
+  return { workspace, home, tmpDir, sensitive, protectedConfig, instructionPaths, hostAliases, grokHomes };
 }
 
 function executablePaths(paths: ReturnType<typeof sandboxPaths>, executable?: string) {
@@ -51,9 +53,14 @@ function executablePaths(paths: ReturnType<typeof sandboxPaths>, executable?: st
     .find((path) => binary !== path && isWithin(binary, path));
   const allowedGrokBins = grokBin ? paths.grokHomes.map((path) => join(path, "bin"))
     .filter((path) => canonicalPath(path) === grokBin) : [];
+  // The official launcher can be a symlink from bin/grok to a single downloaded executable.
+  const grokDownload = binary && /^grok-(?:macos|linux)-(?:aarch64|x86_64)$/u.test(basename(binary))
+    && paths.grokHomes.some((root) => dirname(binary) === join(root, "downloads")
+      && canonicalPath(join(root, "bin", "grok")) === binary);
+  const allowedGrokFiles = grokDownload ? files : [];
   for (const file of files) {
     if (paths.sensitive.some((path) => isWithin(file, path) &&
-      !(paths.grokHomes.includes(path) && allowedGrokBins.some((bin) => isWithin(file, bin))))) {
+      !(paths.grokHomes.includes(path) && (allowedGrokBins.some((bin) => isWithin(file, bin)) || allowedGrokFiles.includes(file))))) {
       throw new Error(`Executable is inside a protected host directory: ${file}`);
     }
   }
@@ -63,7 +70,7 @@ function executablePaths(paths: ReturnType<typeof sandboxPaths>, executable?: st
     return parent !== library && isWithin(parent, library);
   });
   const installDirs = grokBin ? [grokBin] : libraryInstall && parent ? [parent] : [];
-  return { files, installDirs, allowedGrokBins };
+  return { files, installDirs, allowedGrokBins, allowedGrokFiles };
 }
 
 function filters(paths: readonly string[]): string {
@@ -72,8 +79,8 @@ function filters(paths: readonly string[]): string {
 
 export function buildSeatbeltProfile(paths: SandboxPaths, executable?: string): string {
   const resolved = sandboxPaths(paths);
-  const { workspace, home, tmpDir, sensitive, protectedConfig, grokHomes } = resolved;
-  const { files, installDirs, allowedGrokBins } = executablePaths(resolved, executable);
+  const { workspace, home, tmpDir, sensitive, protectedConfig, instructionPaths, grokHomes } = resolved;
+  const { files, installDirs, allowedGrokBins, allowedGrokFiles } = executablePaths(resolved, executable);
   const writable = filters([...new Set([workspace, home, tmpDir])]);
   const runtime = filters(["/System", "/usr", "/bin", "/sbin", "/Library/Apple", "/opt/homebrew",
     "/private/etc", "/dev/fd", "/private/var/db/dyld", "/private/var/db/timezone"]);
@@ -81,6 +88,9 @@ export function buildSeatbeltProfile(paths: SandboxPaths, executable?: string): 
   const command = files.map((path) => `(literal ${JSON.stringify(path)})`).join(" ");
   const readDenied = sensitive.map((path) => {
     const bin = join(path, "bin");
+    if (grokHomes.includes(path) && allowedGrokFiles.length) {
+      return `(require-all ${filters([path])} (require-not (require-any ${command})))`;
+    }
     return grokHomes.includes(path) && allowedGrokBins.includes(bin)
       ? `(require-all ${filters([path])} (require-not ${filters([bin])}))`
       : filters([path]);
@@ -88,12 +98,15 @@ export function buildSeatbeltProfile(paths: SandboxPaths, executable?: string): 
   return [
     "(version 1)",
     "(deny default)",
+    // On newer macOS releases dyld opens the Cryptex graft points before main() runs.
+    ...(existsSync("/System/Library/Sandbox/Profiles/dyld-support.sb") ? ['(import "dyld-support.sb")'] : []),
     "(allow process* signal sysctl-read mach-lookup ipc-posix-shm* network*)",
     "(allow file-read-metadata)",
     `(allow file-read* ${runtime} ${writable} ${devices} ${filters(installDirs)} ${command})`,
     `(allow file-write* ${writable} (literal "/dev/null"))`,
     `(deny file-read* process-exec ${readDenied})`,
     `(deny file-write* ${filters(sensitive)})`,
+    ...(instructionPaths.length ? [`(deny file-read* file-write* ${filters(instructionPaths)})`] : []),
     ...(protectedConfig.length ? [`(deny file-write* ${filters(protectedConfig)})`] : []),
     "",
   ].join("\n");
@@ -101,7 +114,7 @@ export function buildSeatbeltProfile(paths: SandboxPaths, executable?: string): 
 
 export function buildBwrapArgs(paths: SandboxPaths, target: SpawnCommand): string[] {
   const resolved = sandboxPaths(paths);
-  const { workspace, home, tmpDir, sensitive, protectedConfig, grokHomes } = resolved;
+  const { workspace, home, tmpDir, sensitive, protectedConfig, instructionPaths, grokHomes } = resolved;
   const { files, installDirs, allowedGrokBins } = executablePaths(resolved, target.command);
   const args = ["--die-with-parent", "--new-session", "--unshare-all", "--share-net", "--cap-drop", "ALL",
     "--proc", "/proc", "--dev", "/dev"];
@@ -118,13 +131,14 @@ export function buildBwrapArgs(paths: SandboxPaths, target: SpawnCommand): strin
     }
   }
   for (const path of protectedConfig) args.push("--ro-bind", path, path);
-  const readableDirs = [...LINUX_RUNTIME_DIRS, ...installDirs];
-  for (const path of sensitive) {
+  const readableDirs = [workspace, home, ...LINUX_RUNTIME_DIRS, ...installDirs];
+  for (const path of new Set([...sensitive, ...instructionPaths])) {
     if (!readableDirs.some((root) => isWithin(path, root)) || !existsSync(path)) continue;
     if (grokHomes.includes(path) && allowedGrokBins.includes(join(path, "bin"))) {
       args.push("--tmpfs", path, "--ro-bind", canonicalPath(join(path, "bin")), join(path, "bin"));
     } else if (statSync(path).isDirectory()) {
       args.push("--tmpfs", path);
+      if (instructionPaths.includes(path)) args.push("--remount-ro", path);
     } else {
       args.push("--ro-bind", "/dev/null", path);
     }

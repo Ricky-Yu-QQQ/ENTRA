@@ -863,7 +863,7 @@ class _CodeBlock extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.monospace.copyWith(color: theme.textMuted),
+                    style: theme.code.copyWith(color: theme.textMuted),
                   ),
                 ),
                 CopyContentButton(
@@ -896,7 +896,7 @@ class _CodeText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final style = theme.monospace;
+    final style = theme.code;
     if (!diff) {
       return Text(
         content,

@@ -1,0 +1,76 @@
+import { createEffect, on, onCleanup, onMount, type Accessor } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
+import { RuntimeModelSchema, type ProviderProfile, type RuntimeModel } from "@entra/contracts";
+import { api } from "./api";
+
+const refreshInterval = 5 * 60_000;
+const retryInterval = 60_000;
+
+type CatalogEntry = { models?: RuntimeModel[]; failed: boolean };
+type CatalogTarget = { kind: ProviderProfile["kind"]; version: string; refreshAt: number };
+
+export function createRuntimeCatalog(providers: Accessor<readonly ProviderProfile[]>) {
+  const [entries, setEntries] = createStore<Record<string, CatalogEntry | undefined>>(Object.create(null));
+  const targets = new Map<string, CatalogTarget>();
+  const pending = new Set<string>();
+  let disposed = false;
+
+  function refreshDue() {
+    if (disposed || document.visibilityState === "hidden") return;
+    const now = Date.now();
+    for (const [id, target] of targets) {
+      if (target.refreshAt <= now) void refresh(id);
+    }
+  }
+
+  async function refresh(id: string) {
+    const target = targets.get(id);
+    if (!target || pending.has(id) || disposed) return;
+    pending.add(id);
+    target.refreshAt = Date.now() + refreshInterval;
+    setEntries(id, (previous) => ({ ...previous, failed: false }));
+    try {
+      const data = await api<{ models: unknown }>(`providers/${encodeURIComponent(id)}/models`);
+      const models = RuntimeModelSchema.array().parse(data.models);
+      if (!disposed && targets.get(id) === target) setEntries(id, reconcile({ models, failed: false }));
+    } catch {
+      if (!disposed && targets.get(id) === target) {
+        target.refreshAt = Date.now() + retryInterval;
+        setEntries(id, "failed", true);
+      }
+    } finally {
+      pending.delete(id);
+      // A credential or runtime change during the request needs a fresh result.
+      if (targets.get(id) !== target) refreshDue();
+    }
+  }
+
+  createEffect(on(providers, (profiles) => {
+    const ready = new Map(profiles.filter(({ kind, status }) => kind !== "simulated" && status === "ready")
+      .map((profile) => [profile.id, profile]));
+    for (const [id, target] of targets) {
+      if (ready.get(id)?.kind === target.kind) continue;
+      targets.delete(id);
+      setEntries(id, undefined);
+    }
+    for (const { id, kind, updatedAt } of ready.values()) {
+      if (targets.get(id)?.version !== updatedAt) targets.set(id, { kind, version: updatedAt, refreshAt: 0 });
+    }
+    refreshDue();
+  }));
+  onMount(() => {
+    const timer = setInterval(refreshDue, retryInterval);
+    window.addEventListener("focus", refreshDue);
+    document.addEventListener("visibilitychange", refreshDue);
+    onCleanup(() => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshDue);
+      document.removeEventListener("visibilitychange", refreshDue);
+    });
+  });
+  onCleanup(() => { disposed = true; });
+
+  return { entries, retry: refresh };
+}
+
+export type RuntimeCatalog = ReturnType<typeof createRuntimeCatalog>;

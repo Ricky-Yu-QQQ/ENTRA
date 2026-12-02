@@ -34,6 +34,8 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     required this.accentText,
   });
 
+  static const fontFamily = 'Inter';
+
   static const dark = EntraTheme(
     bgTopBar: Color(0xFF0D0D0D),
     bgRail: Color(0xFF0D0D0D),
@@ -172,7 +174,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
   BorderRadius get groupedRadius => BorderRadius.circular(16);
 
   TextStyle get pageTitle => TextStyle(
-    fontFamily: 'Inter',
+    fontFamily: fontFamily,
     fontFamilyFallback: fontFallback,
     color: textPrimary,
     fontSize: 24,
@@ -181,7 +183,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     letterSpacing: -.4,
   );
   TextStyle get heading => TextStyle(
-    fontFamily: 'Inter',
+    fontFamily: fontFamily,
     fontFamilyFallback: fontFallback,
     color: textPrimary,
     fontSize: 15,
@@ -189,7 +191,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     fontWeight: FontWeight.w600,
   );
   TextStyle get body => TextStyle(
-    fontFamily: 'Inter',
+    fontFamily: fontFamily,
     fontFamilyFallback: fontFallback,
     color: textPrimary,
     fontSize: 13.5,
@@ -197,18 +199,14 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     height: 1.55,
   );
   TextStyle get meta => TextStyle(
-    fontFamily: 'Inter',
+    fontFamily: fontFamily,
     fontFamilyFallback: fontFallback,
     color: textMuted,
     fontSize: 12,
     height: 1.45,
     fontFeatures: const [FontFeature.tabularFigures()],
   );
-  TextStyle get monospace => meta.copyWith(
-    fontFamily: 'monospace',
-    fontFamilyFallback: const ['Menlo', 'Consolas', ...fontFallback],
-    color: textSecondary,
-  );
+  TextStyle get code => meta.copyWith(color: textSecondary);
 
   static EntraTheme of(BuildContext context) =>
       Theme.of(context).extension<EntraTheme>()!;
@@ -261,7 +259,7 @@ class EntraTheme extends ThemeExtension<EntraTheme> {
     );
     final base = ThemeData(
       brightness: brightness,
-      fontFamily: 'Inter',
+      fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
       colorScheme: ColorScheme(
         brightness: brightness,

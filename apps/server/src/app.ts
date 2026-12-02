@@ -8,12 +8,13 @@ import {
   type MemoryLocation,
 } from "@entra/cognition";
 import {
-  A2uiActionSchema, AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema, OutcomeSchema, RoutineSchema, SkillSchema,
-  TaskSchema, type TaskEvent,
+  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
+  TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import {
   type AgentService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
-  isPairCode, localUserId, maxPairingTtlSeconds, PairingService, RunArtifacts, ServiceError, TailscaleService, TaskEngine,
+  isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
+  RunArtifacts, saveAgentInstructions, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
 import { DockerSandboxExecutor } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -25,7 +26,7 @@ import { z } from "zod";
 import { A2uiActionJournal } from "./a2ui-actions.js";
 import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
-import { formatAuthority, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
+import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 
 export interface EntraServerOptions {
   dataDir?: string;
@@ -33,6 +34,7 @@ export interface EntraServerOptions {
   simulatedProviders?: boolean;
   logger?: boolean;
   authToken?: string;
+  localDebug?: boolean;
   allowedHosts?: readonly string[];
   trustedWorkspaces?: readonly string[];
   worktrees?: boolean;
@@ -59,12 +61,23 @@ declare module "fastify" {
 const createAgentBody = z.object({
   name: z.string().trim().min(1),
   providerId: z.string().min(1),
+  modelName: ModelNameSchema.nullish(),
+  avatarId: AgentAvatarSchema.nullish(),
+  avatarDesign: AgentAvatarDesignSchema.nullish(),
+  reasoningEffort: ReasoningEffortSchema.nullish(),
   role: z.string().optional(),
   description: z.string().optional(),
   workspacePath: z.string().trim().min(1).optional(),
   projectId: z.string().trim().min(1).nullish(),
   memoryScopes: AgentSchema.shape.memoryScopes.optional(),
 });
+const updateAgentProfileBody = createAgentBody.pick({ name: true, description: true, avatarId: true, avatarDesign: true })
+  .partial().strict()
+  .refine((changes) => Object.values(changes).some((value) => value !== undefined), "An agent profile change is required");
+const updateAgentInstructionsBody = z.object({
+  content: z.string(),
+  expectedVersion: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
+}).strict();
 const createConversationBody = z.object({ agentId: z.string().min(1), title: z.string() });
 const promptBody = z.object({ content: z.string().refine((content) => content.trim().length > 0, "Content is required") });
 const resolveApprovalBody = z.object({
@@ -109,6 +122,9 @@ const triggerDreamBody = z.object({
   trigger: DreamRunSchema.shape.trigger.optional(), conversationId: z.string().min(1).optional(), agentId: agentIdField,
   background: z.boolean().default(false),
 });
+const agentDreamBody = triggerDreamBody.omit({ agentId: true }).extend({
+  scope: MemoryItemSchema.shape.scope.default("agent.private"),
+}).strict();
 const requiredText = z.string().refine((value) => value.trim().length > 0, "Required");
 const idParams = z.object({ id: requiredText }).strict();
 const emptyBody = z.object({}).strict().optional();
@@ -128,7 +144,10 @@ const createSkillBody = SkillSchema.pick({ slug: true, name: true, description: 
   .extend({ slug: requiredText, name: requiredText, ownerId: requiredText, sourceTaskId: requiredText.nullish() }).strict();
 const validateSkillBody = z.object({ samplePrompt: z.string().optional(), expectedKeyword: z.string().optional() })
   .strict().optional();
-const installSkillBody = z.object({ agentId: requiredText }).strict();
+const agentIdObject = z.object({ agentId: requiredText }).strict();
+const skillVersionQuery = z.object({ expectedVersion: z.string().regex(/^\d+$/u)
+  .refine((v) => Number.isSafeInteger(Number(v))).optional() }).strict();
+const usageQuery = z.object({ days: z.enum(["7", "30", "90"]).default("30") }).strict();
 const createOutcomeBody = OutcomeSchema.pick({ needs: true, results: true }).partial()
   .extend({ ownerId: requiredText.optional(), title: requiredText, aim: requiredText }).strict();
 const updateOutcomeBody = OutcomeSchema.pick({ status: true, needs: true, results: true, routineIds: true, taskIds: true })
@@ -172,6 +191,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const artifacts = new RunArtifacts(files);
   const tailscale = options.tailscale ?? new TailscaleService();
   const edgeRelay = new EdgeRelayAdapter(options.edgeRelay);
+  const localDebug = options.localDebug === true;
+  let localAccessProbe: Promise<boolean> | undefined;
+  function canDebugLocally(port: number) {
+    // Share in-flight checks across the parallel requests made when a page opens.
+    return localAccessProbe ??= tailscale.canBootstrapLocalSession(port).finally(() => { localAccessProbe = undefined; });
+  }
   const getPort = () => {
     const address = app.server.address();
     return address && typeof address === "object" ? address.port : options.port || 3192;
@@ -217,7 +242,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   // For each agent, recall after the previous run's changes and audit have committed.
   const queueDream = (input: DreamRunInput) => {
     const key = JSON.stringify([input.userId, input.agentId, agents.getAgent(input.agentId).projectId,
-      input.conversationId, input.trigger, input.since]);
+      input.conversationId, input.trigger, input.since, input.scope]);
     const existing = dreamRequests.get(key);
     if (existing) return existing;
     const run = dream.startRun(input);
@@ -253,7 +278,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   app.addHook("onReady", async () => {
     files.acquireDaemonLock();
     try {
-      const token = options.authToken ?? process.env.ENTRA_LOCAL_TOKEN ?? loadLocalToken(files.dataDir);
+      const token = localDebug ? undefined : options.authToken ?? process.env.ENTRA_LOCAL_TOKEN ?? loadLocalToken(files.dataDir);
       const allowedHosts = options.allowedHosts ?? (process.env.ENTRA_ALLOWED_HOSTS ?? "")
         .split(",").map((host) => host.trim()).filter(Boolean);
       database = new EntraDatabase(join(files.dataDir, "entra.sqlite"));
@@ -331,7 +356,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     try {
       await routines?.stop();
       tasks?.stop();
-      const shutdown = await Promise.allSettled([execution?.shutdown(), tailscale.close()]);
+      const shutdown = await Promise.allSettled([execution?.shutdown(), tailscale.close(), agents?.stopRunnerLogins()]);
       await Promise.allSettled(dreamJobs.values());
       try {
         if (database) skills?.flushMirrors();
@@ -352,6 +377,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
   app.addHook("onRequest", async (request, reply) => {
     auth.guard(request, getPort());
+    if (localDebug && !isLocalDebugRequest(request, app.server.address()))
+      throw new ServiceError(403, "Local debug requires a loopback connection to this port");
     if (!request.url.startsWith("/") && request.url !== "*") throw new ServiceError(400, "Invalid request path");
     const path = requestPath(request.url);
     const route = request.routeOptions.url ?? "";
@@ -366,7 +393,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     if (authenticatedPath.test(path) || authenticatedPath.test(route)
       || (path === "/health" && request.method !== "GET")) {
       const token = route === "/ws" ? (request.query as { token?: unknown }).token : undefined;
-      const principal = auth.authenticate(request, token);
+      let principal = auth.authenticate(request, token);
+      if (!principal && localDebug && request.headers.authorization === undefined && token === undefined) {
+        // TCP Serve reaches this listener over loopback as well. Check for that forwarding before accepting anonymous requests.
+        if (!await canDebugLocally(getPort())) {
+          throw new ServiceError(403, "Local debug requires a port without Tailscale Serve forwarding");
+        }
+        principal = { kind: "admin" };
+      }
       if (!principal) throw new ServiceError(401, "Local access or device token required");
       request.authPrincipal = principal;
     }
@@ -448,24 +482,119 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (sockets) await Promise.all([...sockets].map(disconnectRevokedDevice));
       return { device };
     });
-    routes.get("/api/network/tailscale", refreshTailscale);
+    routes.get("/api/network/tailscale", async () => ({
+      ...await refreshTailscale(), ...(localDebug ? { localDebug: true } : {}),
+    }));
     routes.get("/api/network/edge-relay", () => edgeRelay.getStatus());
     routes.post("/api/network/tailscale/serve", async (request, reply) => {
       requireAdmin(request);
+      if (localDebug) throw new ServiceError(409, "Tailscale Serve requires an authenticated workspace");
       const result = await tailscale.enableTcpServe(getPort());
       if (result.active) await refreshTailscale();
       return reply.code(result.active ? 200 : 502).send(result);
     });
 
     routes.get("/api/providers", () => ({ providers: agents.listProviders() }));
-    routes.get("/api/agents", () => ({ agents: agents.listAgents() }));
-    routes.post("/api/agents", (request, reply) =>
-      reply.code(201).send({ agent: agents.createAgent(parseBody(createAgentBody, request.body)) }));
-
-    routes.patch("/api/agents/:id/provider", (request) => {
+    routes.get("/api/providers/:id/models", async (request, reply) => {
       const { id } = parseBody(idParams, request.params);
-      const { providerId } = parseBody(createAgentBody.pick({ providerId: true }).strict(), request.body);
-      return { agent: execution!.switchAgentProvider(id, providerId) };
+      reply.header("Cache-Control", "no-store");
+      return { models: await agents.listProviderModels(id) };
+    });
+    routes.get("/api/providers/local-auth", (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      return { providerIds: agents.listRunnerAuthImports() };
+    });
+    routes.post("/api/providers/:id/import", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return { provider: await agents.importRunnerAuth(id) };
+    });
+    routes.post("/api/providers/:id/check", async (request) => {
+      requireAdmin(request);
+      const { id } = parseBody(idParams, request.params);
+      parseBody(emptyBody, request.body);
+      return { provider: await agents.checkRunner(id) };
+    });
+    routes.route({
+      method: ["GET", "POST", "DELETE"],
+      url: "/api/providers/:id/login",
+      handler(request, reply) {
+        requireAdmin(request);
+        reply.header("Cache-Control", "no-store");
+        const { id } = parseBody(idParams, request.params);
+        parseBody(emptyBody, request.body);
+        if (request.method === "POST") return agents.startRunnerLogin(id);
+        if (request.method === "DELETE") return agents.cancelRunnerLogin(id);
+        return agents.runnerLogin(id);
+      },
+    });
+    routes.get("/api/usage", (request) => {
+      const { days } = parseBody(usageQuery, request.query);
+      const end = new Date();
+      end.setUTCHours(24, 0, 0, 0);
+      const start = new Date(end.getTime() - Number(days) * 86400000);
+      return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10),
+        usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString()) };
+    });
+    routes.get("/api/agents", () => ({ agents: agents.listAgents() }));
+    // Older desktop bookmarks contained only a record ID. Resolve the owning agent without returning other records.
+    routes.get("/api/agent-links/:section/:id", (request) => {
+      const { id, section } = parseBody(idParams.extend({ section: z.enum(["memory", "dream", "skills"]) }), request.params);
+      const { agentId } = parseBody(agentIdObject.partial(), request.query);
+      let owner: string | undefined;
+      if (section === "dream") owner = dream.findRunAgent(localUserId, id);
+      else {
+        const registered = database!.listAgents();
+        const preferred = registered.find((a) => a.id === agentId);
+        const candidates = preferred ? [preferred, ...registered.filter((a) => a.id !== preferred.id)] : registered;
+        if (section === "memory") {
+          const item = database!.getMemory(id);
+          if (item) owner = candidates.find((a) => memoryContextFor(item, a.id))?.id;
+        } else {
+          const item = database!.getSkill(id);
+          if (item) owner = candidates.find((a) => canAccessSkill(item, a))?.id;
+        }
+      }
+      if (!owner) throw new ServiceError(404, "Record was not found");
+      return { agentId: owner };
+    });
+    routes.post("/api/agents", async (request, reply) => {
+      const input = parseBody(createAgentBody, request.body);
+      if (input.avatarDesign && (!input.description?.trim() || !input.modelName)) {
+        throw new ServiceError(400, "An agent responsibility and an explicit model are required");
+      }
+      await validateRuntimeModel(agents, input);
+      return reply.code(201).send({ agent: agents.createAgent(input) });
+    });
+
+    routes.patch("/api/agents/:id", (request) => {
+      const { id } = parseBody(idParams, request.params);
+      return { agent: agents.updateAgentProfile(id, parseBody(updateAgentProfileBody, request.body)) };
+    });
+
+    routes.get("/api/agents/:id/instructions", (request, reply) => {
+      requireAdmin(request);
+      const { id } = parseBody(idParams, request.params);
+      reply.header("Cache-Control", "no-store");
+      return loadAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)));
+    });
+
+    routes.patch("/api/agents/:id/instructions", { bodyLimit: 6 * maxAgentInstructionsBytes + 1024 }, (request) => {
+      requireAdmin(request);
+      const { id } = parseBody(idParams, request.params);
+      const { content, expectedVersion } = parseBody(updateAgentInstructionsBody, request.body);
+      return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
+    });
+
+    routes.patch("/api/agents/:id/provider", async (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const input = parseBody(createAgentBody.pick({ providerId: true, modelName: true, reasoningEffort: true }).strict(), request.body);
+      await validateRuntimeModel(agents, input);
+      return { agent: execution!.switchAgentProvider(id, input.providerId,
+        input.modelName === undefined ? undefined : input) };
     });
 
     routes.get("/api/tasks", (request) => ({ tasks: tasks.listTasks(parseBody(taskQuery, request.query)) }));
@@ -499,24 +628,71 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { events: tasks.getTaskEvents(id) };
     });
 
+    function skillForAgent<T extends Skill>(skill: T, agent?: Agent): T {
+      if (!agent) return skill;
+      return {
+        ...skill,
+        installedAgentIds: skill.installedAgentIds.filter((id) => id === agent.id),
+        metrics: skill.scope === "agent.private" ? skill.metrics : database!.getAgentSkillMetrics(skill.id, agent.id),
+        sourceTaskId: skill.sourceTaskId && database!.getTask(skill.sourceTaskId)?.agentId !== agent.id ? null : skill.sourceTaskId,
+      };
+    }
+    const skillParams = idParams.extend({ agentId: requiredText.optional() });
+    const requireVisibleSkill = (id: string, agentId: string) => {
+      const agent = agents.getAgent(agentId);
+      if (!canAccessSkill(skills.getSkill(id), agent)) throw new ServiceError(404, "Skill was not found");
+      return agent;
+    };
+    const skillContext = (params: unknown) => {
+      const { id, agentId } = parseBody(skillParams, params);
+      return { id, agent: agentId ? requireVisibleSkill(id, agentId) : undefined };
+    };
     routes.get("/api/skills", (request) => ({ skills: skills.listSkills(parseBody(skillQuery, request.query)) }));
-    routes.post("/api/skills", (request, reply) => {
-      const skill = skills.createOrUpdateSkill(parseBody(createSkillBody, request.body));
-      return reply.code(201).send({ skill });
+    routes.get("/api/agents/:agentId/skills", (request) => {
+      const agent = agents.getAgent(parseBody(agentIdObject, request.params).agentId);
+      return { skills: skills.listAgentSkills(agent).map((skill) => skillForAgent(skill, agent)) };
     });
-    routes.post("/api/skills/:id/validate", (request) => {
-      const { id } = parseBody(idParams, request.params);
-      const result = skills.validateSkill(id, parseBody(validateSkillBody, request.body));
-      return { ...result, details: result.details.join("; ") || (result.passed ? "Validated" : "Validation failed") };
-    });
+    for (const root of ["/api/skills", "/api/agents/:agentId/skills"]) {
+      routes.post(root, (request, reply) => {
+        const { agentId } = parseBody(agentIdObject.partial(), request.params);
+        const agent = agentId ? agents.getAgent(agentId) : undefined;
+        const input = parseBody(createSkillBody, request.body);
+        if (agent && !canAccessSkill(input, agent)) throw new ServiceError(403, "The skill is outside this agent's scope");
+        if (agent && input.sourceTaskId && database!.getTask(input.sourceTaskId)?.agentId !== agent.id) {
+          throw new ServiceError(404, "Source task was not found for this agent");
+        }
+        const { expectedVersion } = parseBody(skillVersionQuery, request.query);
+        const skill = skills.createOrUpdateSkill(input, expectedVersion === undefined ? undefined : Number(expectedVersion));
+        return reply.code(201).send({ skill: skillForAgent(skill, agent) });
+      });
+      routes.post(root + "/:id/validate", (request) => {
+        const { id, agent } = skillContext(request.params);
+        const result = skills.validateSkill(id, parseBody(validateSkillBody, request.body));
+        return { ...result, skill: skillForAgent(result.skill, agent),
+          details: result.details.join("; ") || (result.passed ? "Validated" : "Validation failed") };
+      });
+      routes.get(root + "/:id/versions", (request) => {
+        const { id } = skillContext(request.params);
+        return { versions: skills.listVersions(id) };
+      });
+    }
+    for (const method of ["POST", "DELETE"] as const) {
+      routes.route({ method, url: "/api/agents/:agentId/skills/:id/installation", handler(request) {
+        const { id, agentId } = parseBody(skillParams.required(), request.params);
+        const agent = requireVisibleSkill(id, agentId);
+        parseBody(emptyBody, request.body);
+        const skill = method === "POST" ? skills.installSkill(id, agent.id) : skills.uninstallSkill(id, agent.id);
+        return { skill: skillForAgent(skill, agent) };
+      } });
+    }
     routes.post("/api/skills/:id/install", (request) => {
       const { id } = parseBody(idParams, request.params);
-      const { agentId } = parseBody(installSkillBody, request.body);
+      const { agentId } = parseBody(agentIdObject, request.body);
       return { skill: skills.installSkill(id, agentId) };
     });
-    routes.get("/api/skills/:id/versions", (request) => {
-      const { id } = parseBody(idParams, request.params);
-      return { versions: skills.listVersions(id) };
+    routes.delete("/api/skills/:id/installations/:agentId", (request) => {
+      const { id, agentId } = parseBody(idParams.extend({ agentId: requiredText }), request.params);
+      return { skill: skills.uninstallSkill(id, agentId) };
     });
 
     routes.get("/api/outcomes", () => ({ outcomes: outcomes.listOutcomes() }));
@@ -530,7 +706,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const actor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
       return { outcome: outcomes.updateOutcome(id, { ...input, actor }) };
     });
-    routes.get("/api/routines", () => ({ routines: routines.listRoutines() }));
+    routes.get("/api/routines", (request) => {
+      const { agentId } = parseBody(agentIdObject.partial(), request.query);
+      return { routines: routines.listRoutines(agentId) };
+    });
     routes.post("/api/routines", (request, reply) => {
       const routine = routines.createRoutine(parseBody(createRoutineBody, request.body));
       return reply.code(201).send({ routine });
@@ -558,9 +737,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { agentId, ...input } = parseBody(createMemoryBody, request.body);
       const context = memoryContextFor(input, agentId);
       if (!context) throw new MemoryAccessError("Memory scope or owner is outside the caller's access");
-      for (const { messageId } of input.sources ?? []) {
-        if (messageId != null && !database?.getMessage(messageId)) {
+      for (const { messageId, transcriptId } of input.sources ?? []) {
+        const message = messageId == null ? undefined : database!.getMessage(messageId);
+        if (messageId != null && !message) {
           throw new ServiceError(400, `Memory source message ${messageId} was not found`);
+        }
+        if (agentId && (database!.getConversation(transcriptId)?.agentId !== agentId ||
+            (message && message.conversationId !== transcriptId))) {
+          throw new ServiceError(404, "Source transcript was not found for this agent");
         }
       }
       const memory = mutateMemory(() => memories.createMemory(context, input));
@@ -583,10 +767,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       runs: agents.listAgents().flatMap(({ id: agentId }) => dream.listRuns({ userId: localUserId, agentId }))
         .sort((left, right) => right.startedAt.localeCompare(left.startedAt)),
     }));
-    routes.post("/api/dream/trigger", async (request, reply) => {
-      const { agentId, conversationId, trigger = "manual", background } = parseBody(
-        triggerDreamBody, request.body === undefined ? {} : request.body,
-      );
+    routes.get("/api/agents/:agentId/dream/runs", (request) => {
+      const { agentId } = parseBody(agentIdObject, request.params);
+      agents.getAgent(agentId);
+      return { runs: dream.listRuns({ userId: localUserId, agentId }) };
+    });
+    async function triggerDream(request: FastifyRequest, reply: FastifyReply, agentId: string | undefined,
+      { conversationId, trigger = "manual", background }: z.output<typeof triggerDreamBody>, scope?: MemoryLocation["scope"]) {
       const conversation = conversationId === undefined ? undefined : database?.getConversation(conversationId);
       if (conversationId !== undefined && !conversation) throw new ServiceError(404, "Conversation was not found");
       const targetAgentId = agentId ?? conversation?.agentId ?? conversations.listConversations()[0]?.agentId
@@ -596,7 +783,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (conversation && (conversation.agentId !== agent.id || (conversation.projectId ?? null) !== (agent.projectId ?? null))) {
         throw new ServiceError(403, "The agent does not have access to this conversation");
       }
-      const { run, completion } = queueDream({ userId: localUserId, agentId: agent.id, conversationId, trigger });
+      if (scope && !memories.authorizedOwners({ userId: localUserId, agentId: agent.id }).some((owner) => owner.scope === scope)) {
+        throw new MemoryAccessError("Memory scope is outside this agent's access");
+      }
+      const { run, completion } = queueDream({ userId: localUserId, agentId: agent.id, conversationId, trigger, scope });
       if (background) {
         void completion.catch(logDreamError);
         return reply.code(202).send({ run });
@@ -607,10 +797,26 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         request.log.warn({ err: error, runId: run.id }, "Dream run failed");
         throw new ServiceError(502, `Dream run ${run.id} failed`);
       }
+    }
+    routes.post("/api/dream/trigger", (request, reply) => {
+      const body = parseBody(triggerDreamBody, request.body === undefined ? {} : request.body);
+      return triggerDream(request, reply, body.agentId, body);
+    });
+    routes.post("/api/agents/:agentId/dream/runs", (request, reply) => {
+      const { agentId } = parseBody(agentIdObject, request.params);
+      const body = parseBody(agentDreamBody, request.body === undefined ? {} : request.body);
+      return triggerDream(request, reply, agentId, body, body.scope);
     });
 
-    routes.get<{ Querystring: { cursor?: string } }>("/api/conversations", (request) => ({
+    routes.get("/api/agents/:agentId/artifacts", (request) => {
+      const { agentId } = parseBody(agentIdObject, request.params);
+      if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
+      return { artifacts: database!.listAgentArtifacts(agentId) };
+    });
+    routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string } }>("/api/conversations", (request) => ({
       conversations: conversations.listConversations(),
+      ...(request.query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
+      ...(request.query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
       ...(request.query.cursor === "1" ? journal.snapshot() : {}),
     }));
     routes.post("/api/conversations", (request, reply) => {
@@ -637,10 +843,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       ({ cancelled: await conversations.cancelRun(params.id) }));
     routes.get<{ Params: { id: string } }>("/api/runs/:id/trace", ({ params }) =>
       conversations.getRunTrace(params.id));
-    routes.get<{ Params: { id: string } }>("/api/artifacts/:id", ({ params }, reply) => {
+    routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {
       const { artifact, content } = artifacts.read(params.id);
+      reply.header("Cache-Control", "no-store");
+      if (query.encoding === "base64") return { content: content.toString("base64") };
       return reply.type(artifact.mimeType).header("Content-Disposition", "attachment")
-        .header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store").send(content);
+        .header("X-Content-Type-Options", "nosniff").send(content);
     });
     routes.post<{ Params: { id: string } }>("/api/approvals/:id/resolve", async (request) =>
       ({ approval: await conversations.resolveApproval(request.params.id, parseBody(resolveApprovalBody, request.body)) }));
@@ -729,7 +937,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   return app;
 }
 
-function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+function parseBody<Output, Input>(schema: z.ZodType<Output, z.ZodTypeDef, Input>, body: unknown): Output {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw invalidBody(parsed.error);
   return parsed.data;
@@ -793,4 +1001,19 @@ function disconnectRevokedDevice(socket: websocket.WebSocket): Promise<void> {
     });
     socket.close(deviceRevokedCloseCode, "Device revoked");
   });
+}
+
+async function validateRuntimeModel(
+  agents: AgentService,
+  input: { providerId: string; modelName?: string | null; reasoningEffort?: string | null },
+): Promise<void> {
+  if (!input.modelName) {
+    if (input.reasoningEffort) throw new ServiceError(400, "Select a model before setting reasoning effort");
+    return;
+  }
+  const model = (await agents.listProviderModels(input.providerId)).find(({ id }) => id === input.modelName);
+  if (!model) throw new ServiceError(400, "The selected model is unavailable in this runtime");
+  if (input.reasoningEffort && !model.reasoningEfforts?.includes(input.reasoningEffort)) {
+    throw new ServiceError(400, "The selected model does not support this reasoning effort");
+  }
 }

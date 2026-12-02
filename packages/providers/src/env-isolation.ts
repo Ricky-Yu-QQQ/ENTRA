@@ -5,11 +5,11 @@ import { basename, join, resolve } from "node:path";
 import { canonicalPath, isWithin, protectedHostPaths } from "./paths.js";
 
 const PROVIDER_DIRS = [".codex", ".grok"];
-const HOME_DIRS = [...PROVIDER_DIRS, ".config", ".cache", "tmp"];
+const HOME_DIRS = [...PROVIDER_DIRS, ".config", ".cache", ".data", ".state", "tmp"];
 const CONFIG_FILES = ["config.toml", "managed_config.toml"];
 const CONFIG_NAMES = [...CONFIG_FILES, "hooks", "skills"];
 const HOST_ENV = ["PATH", "LANG", "TERM"];
-const RESERVED_ENV = new Set([...HOST_ENV, "HOME", "CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR"]);
+const RESERVED_ENV = new Set([...HOST_ENV, "HOME", "CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR"]);
 
 export interface IsolatedEnvOptions {
   provider?: "codex" | "grok";
@@ -71,6 +71,8 @@ export function buildIsolatedEnv(homeDir: string, options: IsolatedEnvOptions = 
     GROK_HOME: options.provider === "grok" ? home : join(home, ".grok"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_CACHE_HOME: join(home, ".cache"),
+    XDG_DATA_HOME: join(home, ".data"),
+    XDG_STATE_HOME: join(home, ".state"),
     TMPDIR: join(home, "tmp"),
   };
 }

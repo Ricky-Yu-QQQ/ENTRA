@@ -47,6 +47,9 @@ export const agents = sqliteTable("agents", {
   status: text("status").$type<Agent["status"]>().notNull(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  avatarId: text("avatar_id").$type<NonNullable<Agent["avatarId"]>>(),
+  avatarDesign: text("avatar_design", { mode: "json" }).$type<NonNullable<Agent["avatarDesign"]>>(),
+  reasoningEffort: text("reasoning_effort"),
 }, (t) => [index("agents_provider_idx").on(t.providerId)]);
 
 export const agentProviderSelections = sqliteTable("agent_provider_selections", {

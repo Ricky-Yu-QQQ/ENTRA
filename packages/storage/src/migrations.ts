@@ -317,6 +317,17 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 4,
+    sql: `ALTER TABLE agents ADD COLUMN avatar_id TEXT`,
+  },
+  {
+    version: 5,
+    sql: `
+      ALTER TABLE agents ADD COLUMN avatar_design TEXT;
+      ALTER TABLE agents ADD COLUMN reasoning_effort TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

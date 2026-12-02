@@ -4,6 +4,50 @@ export const CX = 160;
 export const CY = 158;
 export const ANGLES = Float32Array.from({ length: RAY_COUNT }, (_, i) => (i / RAY_COUNT) * Math.PI * 2);
 
+// Front outline from mint-cat-solid.html, in the original 128-unit coordinates.
+const catCurves = [
+  [19, 59, 23, 54, 27, 49],
+  [28, 39, 30, 26, 36, 24],
+  [43, 21, 51, 28, 55, 35],
+  [61, 34, 67, 34, 73, 35],
+  [80, 27, 87, 21, 93, 24],
+  [99, 27, 101, 40, 102, 49],
+  [108, 57, 113, 68, 113, 78],
+  [113, 93, 102, 103, 83, 104],
+  [83, 104, 45, 104, 45, 104],
+  [26, 103, 15, 94, 15, 79],
+  [15, 74, 16, 69, 17, 66],
+];
+
+function sampleCatRadii() {
+  const outline = [];
+  let x = 17, y = 66;
+  for (const [ax, ay, bx, by, endX, endY] of catCurves) {
+    for (let step = 0; step < 16; step++) {
+      const t = step / 16, u = 1 - t;
+      const curveX = u ** 3 * x + 3 * u ** 2 * t * ax + 3 * u * t ** 2 * bx + t ** 3 * endX;
+      const curveY = u ** 3 * y + 3 * u ** 2 * t * ay + 3 * u * t ** 2 * by + t ** 3 * endY;
+      outline.push([(curveX - 64) / 49, (curveY - 64) / 49]);
+    }
+    x = endX;
+    y = endY;
+  }
+
+  // Use the same radial outline for the SVG body, wool texture, and accessory anchors.
+  return Float32Array.from(ANGLES, (angle) => {
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    for (let i = 0; i < outline.length; i++) {
+      const [x0, y0] = outline[i], [x1, y1] = outline[(i + 1) % outline.length];
+      const a = dx * y0 - dy * x0, b = dx * y1 - dy * x1;
+      if ((a > 0) === (b > 0)) continue;
+      const t = a / (a - b);
+      const radius = dx * (x0 + t * (x1 - x0)) + dy * (y0 + t * (y1 - y0));
+      if (radius > 0) return radius;
+    }
+    throw new Error('The cat outline must surround the avatar center.');
+  });
+}
+
 function angDiff(a, b) {
   let d = (a - b + Math.PI) % (Math.PI * 2);
   if (d < 0) d += Math.PI * 2;
@@ -45,6 +89,7 @@ export const SHAPE_CACHE = {};
 ['orb', 'squircle', 'cloud', 'ears', 'heart', 'triangle', 'drop', 'star'].forEach(k => {
   SHAPE_CACHE[k] = sampleShapeRadii(k);
 });
+SHAPE_CACHE.cat = sampleCatRadii();
 
 export function buildSmoothClosedPath(pts) {
   const n = pts.length;

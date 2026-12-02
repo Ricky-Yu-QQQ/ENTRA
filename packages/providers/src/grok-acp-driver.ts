@@ -1,6 +1,10 @@
+import { execFile, spawn } from "node:child_process";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { stripVTControlCharacters } from "node:util";
 import { AcpDriver } from "./acp-driver.js";
-import type { StdioProviderOptions } from "./types.js";
+import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device-login.js";
+import type { DeviceLogin, InitializeResult, StdioProviderOptions } from "./types.js";
 
 export class GrokAcpDriver extends AcpDriver {
   constructor(options: StdioProviderOptions) {
@@ -10,14 +14,91 @@ export class GrokAcpDriver extends AcpDriver {
       name: "Grok ACP",
       // ENTRA supplies the authorized workspace rules and skill references for these sessions.
       providerEnv: {
+        ...options.providerEnv,
+        GROK_CLAUDE_AGENTS_ENABLED: "0",
+        GROK_CURSOR_AGENTS_ENABLED: "0",
         GROK_CLAUDE_RULES_ENABLED: "0",
         GROK_CURSOR_RULES_ENABLED: "0",
         GROK_CODEX_RULES_ENABLED: "0",
-        ...options.providerEnv,
+        GROK_CLAUDE_SKILLS_ENABLED: "0",
+        GROK_CURSOR_SKILLS_ENABLED: "0",
+        GROK_CODEX_SKILLS_ENABLED: "0",
       },
       buildArgs: options.args === undefined
         ? (home) => ["agent", "stdio", "--leader-socket", join(home, "leader.sock")]
         : undefined,
     }, true);
+  }
+
+  override async initialize(): Promise<InitializeResult> {
+    const result = await super.initialize();
+    if (result.version) return result;
+    const version = await this.cliVersion().catch(() => undefined);
+    return { ...result, version };
+  }
+
+  private async cliVersion(): Promise<string | undefined> {
+    const { target, hostCwd, env, cleanup } = await this.prepareProcess(undefined, () => ["--version"]);
+    try {
+      return await new Promise((resolve) => {
+        const child = execFile(target.command, target.args, {
+          cwd: hostCwd, env, timeout: 2_000, maxBuffer: 4096,
+        }, (error, stdout) => resolve(error ? undefined : /^grok\s+(\d+\.\d+\.\d+(?:-[\w.-]+)?)/imu.exec(stdout)?.[1]));
+        child.stdin?.end();
+      });
+    } finally {
+      await cleanup?.();
+    }
+  }
+
+  async startDeviceLogin(): Promise<DeviceLogin> {
+    const { target, hostCwd, env, cleanup } = await this.prepareProcess(undefined,
+      (home) => ["login", "--device-auth", "--leader-socket", join(home, "leader.sock")]);
+    const child = spawn(target.command, target.args, {
+      cwd: hostCwd, env: { ...env, NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let settle!: (verified: boolean) => void;
+    const completion = new Promise<boolean>((resolve) => { settle = resolve; });
+    let killTimer: NodeJS.Timeout | undefined;
+    const cancel = async () => {
+      if (!killTimer && child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        killTimer = setTimeout(() => child.kill("SIGKILL"), 1000);
+      }
+      await completion;
+    };
+    return new Promise<DeviceLogin>((resolve, reject) => {
+      const noChallenge = () => reject(new Error("Grok did not return a device login challenge"));
+      const startTimer = setTimeout(() => { void cancel(); }, this.options.requestTimeoutMs ?? 30_000);
+      const loginTimer = setTimeout(() => { void cancel(); }, deviceLoginTimeoutMs);
+      child.on("error", noChallenge);
+      child.once("close", (code) => {
+        clearTimeout(startTimer);
+        clearTimeout(loginTimer);
+        clearTimeout(killTimer);
+        Promise.resolve().then(() => cleanup?.()).then(
+          () => settle(code === 0),
+          () => settle(false),
+        ).finally(noChallenge);
+      });
+      let verification: URL | undefined;
+      let issued = false;
+      const readLine = (text: string) => {
+        if (issued) return;
+        const line = stripVTControlCharacters(text).trim();
+        verification ??= deviceLoginUrl(line, "accounts.x.ai");
+        if (!verification) return;
+        const userCode = verification.searchParams.get("user_code")
+          ?? (/^[A-Z0-9]+-[A-Z0-9]+$/u.test(line) ? line : undefined);
+        if (!isDeviceUserCode(userCode)) return;
+        issued = true;
+        clearTimeout(startTimer);
+        resolve({ verificationUrl: verification.href, userCode, completion, cancel });
+      };
+      for (const input of [child.stderr, child.stdout]) {
+        input.on("error", noChallenge);
+        createInterface({ input, crlfDelay: Infinity }).on("line", readLine);
+      }
+    });
   }
 }

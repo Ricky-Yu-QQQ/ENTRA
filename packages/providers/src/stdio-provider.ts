@@ -106,7 +106,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   protected abstract onNotification(session: LiveSession<Run, State>, method: string, params: RpcRecord): void;
   protected abstract onRequest(session: LiveSession<Run, State>, id: RequestId, method: string, params: RpcRecord): void;
 
-  protected abstract probe(rpc: StdioRpc): Promise<Pick<InitializeResult, "authStatus" | "authMethods">>;
+  protected abstract probe(rpc: StdioRpc): Promise<Pick<InitializeResult, "authStatus" | "authMethods" | "version">>;
 
   protected session(id: string): LiveSession<Run, State> {
     const session = this.sessions.get(id);
@@ -149,10 +149,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     this.emit(session, run, event);
   }
 
-  protected async withClient<T>(fn: (rpc: StdioRpc, capabilities: ProviderCapabilities) => Promise<T>): Promise<T> {
-    const { rpc, capabilities } = await this.connect();
+  protected async withClient<T>(fn: (rpc: StdioRpc, capabilities: ProviderCapabilities, cwd: string) => Promise<T>): Promise<T> {
+    const { rpc, capabilities, cwd } = await this.connect();
     try {
-      return await fn(rpc, capabilities);
+      return await fn(rpc, capabilities, cwd);
     } finally {
       await rpc.close();
     }
@@ -195,6 +195,18 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   }
 
   protected async connect(workspace?: string) {
+    const { target, hostCwd, env, cleanup, cwd, home } = await this.prepareProcess(workspace);
+    const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000, cleanup);
+    try {
+      const capabilities = await this.handshake(rpc);
+      return { rpc, capabilities, cwd, home };
+    } catch (error) {
+      await rpc.close();
+      throw error;
+    }
+  }
+
+  protected async prepareProcess(workspace?: string, buildArgs?: (home: string) => readonly string[]) {
     const home = await ensureIsolatedHome(this.options.isolatedHomeDir);
     await protectConfigPaths(home);
     const hostCwd = workspace === undefined ? home : await realpath(workspace);
@@ -206,7 +218,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     let cwd = hostCwd;
     let cleanup: (() => Promise<void>) | undefined;
     const command = this.options.command ?? this.provider;
-    const args = this.options.args ?? (typeof this.defaultArgs === "function" ? this.defaultArgs(providerHome) : this.defaultArgs);
+    const args = buildArgs ? buildArgs(providerHome)
+      : this.options.args ?? (typeof this.defaultArgs === "function" ? this.defaultArgs(providerHome) : this.defaultArgs);
     let target: SpawnCommand = { command, args };
     if (mode === "l3-docker") {
       const docker = this.options.docker;
@@ -220,17 +233,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
       cleanup = attached.cleanup;
       cwd = dockerWorkspace;
     } else if (mode === "l2-sandbox") {
-      target = buildSandboxCommand({ workspacePath: cwd, isolatedHomeDir: home },
+      target = buildSandboxCommand({ workspacePath: cwd, isolatedHomeDir: home, provider },
         { ...target, command: findExecutable(command, cwd, env.PATH) });
     }
-    const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000, cleanup);
-    try {
-      const capabilities = await this.handshake(rpc);
-      return { rpc, capabilities, cwd, home };
-    } catch (error) {
-      await rpc.close();
-      throw error;
-    }
+    return { target, hostCwd, env, cleanup, cwd, home };
   }
 }
 

@@ -1,4 +1,4 @@
-import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, TraceMetrics } from "@entra/contracts";
+import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, RuntimeModel, TraceMetrics } from "@entra/contracts";
 import type { DockerRunOptions, DockerSandboxOptions } from "./docker-sandbox.js";
 
 export interface SessionConfig {
@@ -7,6 +7,7 @@ export interface SessionConfig {
   sessionId?: string;
   agentId?: string;
   modelName?: string | null;
+  reasoningEffort?: string | null;
   systemPrompt?: string;
   projectInstructions?: string;
   compactionEpoch?: number;
@@ -45,6 +46,13 @@ export type ToolStatus = "pending" | "running" | "completed" | "failed" | "cance
 export type ApprovalDecision = "approved" | "rejected";
 export type AuthStatus = "ready" | "auth_required";
 
+export interface DeviceLogin {
+  verificationUrl: string;
+  userCode: string;
+  completion: Promise<boolean>;
+  cancel(): Promise<void>;
+}
+
 export interface AcpAuthMethod {
   id: string;
   name?: string;
@@ -53,6 +61,7 @@ export interface AcpAuthMethod {
 }
 
 export interface InitializeResult extends ProviderCapabilities {
+  version?: string;
   authStatus?: AuthStatus;
   authMethods?: readonly AcpAuthMethod[];
 }
@@ -95,6 +104,7 @@ export type Unsubscribe = () => void;
 export interface AgentProvider {
   readonly id: string;
   initialize(): Promise<InitializeResult>;
+  listModels?(): Promise<RuntimeModel[]>;
   createSession(config: SessionConfig): Promise<AgentSessionHandle>;
   /** Submit a prompt. The subscription receives its terminal outcome. */
   prompt(sessionId: string, input: AgentInput): Promise<void>;

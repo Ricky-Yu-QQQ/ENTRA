@@ -88,7 +88,7 @@ Future<void> showContentPreview(
                       body ??
                       Text(
                         content,
-                        style: EntraTheme.of(dialogContext).monospace,
+                        style: EntraTheme.of(dialogContext).code,
                       ),
                 ),
               ),
@@ -160,7 +160,7 @@ List<TextSpan> _inlineSpans(String text, EntraTheme theme) {
       (final escaped?, _, _) => TextSpan(text: escaped),
       (_, final code?, _) => TextSpan(
         text: code,
-        style: theme.monospace.copyWith(
+        style: theme.code.copyWith(
           fontSize: 12.5,
           color: theme.textPrimary,
           backgroundColor: theme.bgSurfaceRaised,

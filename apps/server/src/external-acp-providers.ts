@@ -32,7 +32,7 @@ const unknownCapabilities = {
   supportsMcp: false, supportsMediaInput: false, reportsCacheMetrics: false,
 };
 
-const builtInIds = new Set(["grok-acp", "codex-app-server", "simulated"]);
+const builtInIds = new Set(["grok-acp", "codex-app-server", "opencode-acp", "simulated"]);
 const digest = (values: readonly string[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 // AgentService uses this segment for profile homes.
 const homeSegment = (id: string) => /^[a-z0-9][a-z0-9-]{0,79}$/u.test(id)

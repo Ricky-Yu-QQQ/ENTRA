@@ -195,10 +195,10 @@ describe("TailscaleService", () => {
     expect(await service.enableTcpServe(port)).toMatchObject({ active: true, command: [macCli, ...args].join(" ") });
   });
 
-  it("only permits local sessions after both CLI locations are accounted for", async () => {
+  it("permits local debug on a port that neither CLI forwards", async () => {
     const exec = vi.fn().mockRejectedValue(missing());
     const service = new TailscaleService({ platform: "darwin", exec });
-    expect(await service.canBootstrapLocalSession(port)).toBe(false);
+    expect(await service.canBootstrapLocalSession(port)).toBe(true);
     expect(exec.mock.calls).toEqual([[macCli, serveStatusArgs], ["tailscale", serveStatusArgs]]);
     exec.mockRejectedValueOnce(missing()).mockResolvedValueOnce({ stdout: "{}" });
     expect(await service.canBootstrapLocalSession(port)).toBe(true);
@@ -206,6 +206,10 @@ describe("TailscaleService", () => {
     expect(await service.canBootstrapLocalSession(port)).toBe(false);
     exec.mockResolvedValueOnce({ stdout: "{}" }).mockResolvedValueOnce({ stdout: JSON.stringify({
       Services: { "svc:entra": { TCP: { 8443: { TCPForward: `[::1]:0${port}`, TerminateTLS: "entra" } } } },
+    }) });
+    expect(await service.canBootstrapLocalSession(port)).toBe(false);
+    exec.mockResolvedValueOnce({ stdout: "{}" }).mockResolvedValueOnce({ stdout: JSON.stringify({
+      Foreground: { session: { Web: { "host.test:443": { Handlers: { "/": { Proxy: `http://127.0.0.1:${port}` } } } } } },
     }) });
     expect(await service.canBootstrapLocalSession(port)).toBe(false);
   });

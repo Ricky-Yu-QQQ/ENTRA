@@ -421,7 +421,7 @@ class _ProposalDiff extends StatelessWidget {
                       if (proposal.evidenceTranscriptId.isNotEmpty)
                         Text(
                           proposal.evidenceTranscriptId,
-                          style: theme.monospace,
+                          style: theme.code,
                         ),
                     ],
                   ),

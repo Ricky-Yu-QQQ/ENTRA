@@ -6,6 +6,7 @@ use tauri::Manager;
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app.manage(daemon::Daemon::new(app.path().app_config_dir()?)?);
@@ -15,6 +16,7 @@ fn main() {
             daemon::connection_info,
             daemon::connect,
             daemon::api_request,
+            daemon::save_artifact,
             daemon::stream_events,
             daemon::close_stream,
         ])

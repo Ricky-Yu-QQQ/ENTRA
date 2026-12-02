@@ -323,7 +323,7 @@ class _StepRow extends StatelessWidget {
                             context.l10n(UiText.durationMs, [
                               step.durationMs.round(),
                             ]),
-                            style: theme.monospace.copyWith(fontSize: 10),
+                            style: theme.code.copyWith(fontSize: 10),
                           ),
                       ],
                     ),

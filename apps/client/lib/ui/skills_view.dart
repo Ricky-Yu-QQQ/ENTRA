@@ -430,7 +430,7 @@ class _SkillCard extends StatelessWidget {
                           ),
                           Text(
                             'v${skill.currentVersion} · ${context.l10n.code(skill.scope)}',
-                            style: theme.monospace,
+                            style: theme.code,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -607,7 +607,7 @@ class _SkillDetailsState extends State<_SkillDetails> {
           children: [
             _ValidationBadge(skill.validationStatus),
             V3Tag(context.l10n.code(skill.scope)),
-            Text(skill.slug, style: theme.monospace),
+            Text(skill.slug, style: theme.code),
           ],
         ),
         if (skill.description.isNotEmpty)
@@ -894,7 +894,7 @@ class _SkillVersionHistoryState extends State<_SkillVersionHistory> {
                     _ValidationBadge(version.validationStatus),
                     Text(
                       managerTimestamp(context, version.createdAt),
-                      style: theme.monospace,
+                      style: theme.code,
                     ),
                   ],
                 ),

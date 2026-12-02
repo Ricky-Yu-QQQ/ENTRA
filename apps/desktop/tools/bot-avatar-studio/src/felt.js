@@ -1,17 +1,21 @@
 import { hexToRgb } from './materials.js';
-import { BASE_R, RAY_COUNT } from './shapes.js';
+import { BASE_R, RAY_COUNT, SHAPE_CACHE } from './shapes.js';
 
 export const FELT_DIAMETER = 248;
 const TEXTURE_PIXELS = 448;
 const TAU = 2 * Math.PI;
 const FELT_IMAGE = new URL('../assets/felt-body.webp', import.meta.url);
 // The center of the wool surface is (384, 384) and its opaque core has radius 238.
-// Keep the soft alpha beyond that radius for the loose fibers around the edge.
 const SOURCE_CENTER = 384;
 const SOURCE_RADIUS = 238;
+// Feather the wool near the same contour used by the flat and toon bodies.
+const EDGE_FEATHER = 3;
 
 let sourcePromise;
 let sampleGrid;
+let portrait;
+const portraits = new Map();
+const portraitLimit = 24;
 
 async function loadFelt() {
   const image = new Image();
@@ -71,7 +75,7 @@ export class FeltBody {
       console.warn('Could not load the felt texture.', error);
       return null;
     });
-    sourcePromise.then(source => { this.source = source; });
+    this.ready = sourcePromise.then(source => { this.source = source; });
   }
 
   render(color, radii, changingShape) {
@@ -91,7 +95,8 @@ export class FeltBody {
         const next = (ray + 1) % RAY_COUNT;
         const radius = BASE_R * (radii[ray] + (radii[next] - radii[ray]) * fractions[index]);
         const output = 4 * index;
-        if (distances[index] > radius * 1.16) {
+        const edge = radius + EDGE_FEATHER - distances[index];
+        if (edge <= 0) {
           target[output + 3] = 0;
           continue;
         }
@@ -104,10 +109,36 @@ export class FeltBody {
         target[output] = tint[shade];
         target[output + 1] = tint[shade + 1];
         target[output + 2] = tint[shade + 2];
-        target[output + 3] = source[input + 3];
+        target[output + 3] = source[input + 3] * Math.min(1, edge / (2 * EDGE_FEATHER));
       }
     }
     this.context.putImageData(this.frame, 0, 0);
     return true;
   }
+}
+
+export function stillFeltImage(color, shape) {
+  const key = `${shape}/${color}`;
+  const cached = portraits.get(key);
+  if (cached) return cached;
+  const image = renderPortrait(color, shape);
+  portraits.set(key, image);
+  if (portraits.size > portraitLimit) portraits.delete(portraits.keys().next().value);
+  return image;
+}
+
+async function renderPortrait(color, shape) {
+  if (!portrait) {
+    const texture = document.createElement('canvas');
+    const felt = new FeltBody(texture);
+    const output = document.createElement('canvas');
+    output.width = output.height = 256;
+    portrait = { texture, felt, output, context: output.getContext('2d') };
+  }
+  const { texture, felt, output, context } = portrait;
+  await felt.ready;
+  if (!context || !felt.render(color, SHAPE_CACHE[shape], false)) return;
+  context.clearRect(0, 0, output.width, output.height);
+  context.drawImage(texture, 0, 0, output.width, output.height);
+  return output.toDataURL('image/png');
 }

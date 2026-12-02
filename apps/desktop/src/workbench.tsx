@@ -1,0 +1,334 @@
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  onCleanup,
+  type Accessor,
+  type JSX,
+} from "solid-js";
+import { Dynamic } from "solid-js/web";
+import { CalendarClock, Database, FileText, ListCheck, MoonStar, Search, Sparkles } from "./icons";
+import { ApiError } from "./api";
+import type { Agent } from "@entra/contracts";
+import { language, t } from "./preferences";
+import { Modal, type ActionForm, type Glyph } from "./ui";
+import type { Workspace } from "./workspace";
+
+export type WorkbenchProps = {
+  w: Workspace;
+  recordId?: string;
+  busy: boolean;
+  act(job: () => Promise<void>): void;
+};
+type Tab = { id: string; label: string; count: number };
+export const path = (page: string, id: string) => "#" + page + "/" + encodeURIComponent(id);
+export const agentSections = {
+  tasks: [ListCheck, "任务", "Tasks"],
+  automations: [CalendarClock, "自动化任务", "Automations"],
+  memory: [Database, "记忆", "Memory"],
+  dream: [MoonStar, "记忆整理", "Memory consolidation"],
+  skills: [Sparkles, "技能", "Skills"],
+  instructions: [FileText, "指令", "Instructions"],
+} as const;
+export type AgentSection = keyof typeof agentSections;
+export const isAgentSection = (value?: string): value is AgentSection =>
+  value !== undefined && Object.hasOwn(agentSections, value);
+export const sectionLabel = (section: AgentSection) => t(agentSections[section][1], agentSections[section][2]);
+export function agentPath(id: string, section?: AgentSection, recordId?: string) {
+  return (
+    path("agents", id) +
+    (section ? "/" + section : "") +
+    (section && recordId ? "/" + encodeURIComponent(recordId) : "")
+  );
+}
+export const find = (query: string, ...values: string[]) =>
+  values.join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+export const date = (value: string) =>
+  new Intl.DateTimeFormat(language(), {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+export const agentName = (w: Workspace, id: string) =>
+  w.agents().find((agent) => agent.id === id)?.name || id;
+export function Read<T>(p: {
+  source: () => string | number;
+  load(): Promise<T>;
+  missingEndpoint?: string;
+  pollWhile?(value: NonNullable<T>): boolean;
+  children: (value: Accessor<NonNullable<T>>, loading: Accessor<boolean>) => JSX.Element;
+}) {
+  const [result, { refetch }] = createResource(p.source, async () => {
+    try {
+      return { value: await p.load(), error: "" };
+    } catch (err) {
+      return {
+        error:
+          err instanceof ApiError && err.status === 404 && p.missingEndpoint
+            ? p.missingEndpoint
+            : err instanceof Error
+              ? err.message
+              : String(err),
+      };
+    }
+  });
+  createEffect(() => {
+    const value = result()?.value;
+    if (value == null || result.loading || !p.pollWhile?.(value)) return;
+    const timer = setTimeout(() => void refetch(), 1500);
+    onCleanup(() => clearTimeout(timer));
+  });
+  return (
+    <Show
+      when={!result()?.error}
+      fallback={
+        <p class="load-error" role="alert">
+          {result()?.error} <button onClick={() => void refetch()}>{t("重试", "Retry")}</button>
+        </p>
+      }
+    >
+      <Show when={result()?.value} fallback={<p class="muted">{t("正在读取…", "Loading…")}</p>}>
+        {(value) => p.children(value, () => result.loading)}
+      </Show>
+    </Show>
+  );
+}
+export function Filters(p: {
+  tabs: Tab[];
+  selected: string;
+  select(value: string): void;
+  query: string;
+  search(value: string): void;
+  label: string;
+}) {
+  return (
+    <div class="list-toolbar">
+      <div class="filter-tabs" role="group" aria-label={t("筛选", "Filters")}>
+        <For each={p.tabs}>
+          {(tab) => (
+            <button type="button" aria-pressed={p.selected === tab.id} onClick={() => p.select(tab.id)}>
+              {tab.label} <span>{tab.count}</span>
+            </button>
+          )}
+        </For>
+      </div>
+      <label class="list-search">
+        <Search size={15} />
+        <input
+          type="search"
+          aria-label={p.label}
+          placeholder={p.label}
+          value={p.query}
+          onInput={(e) => p.search(e.currentTarget.value)}
+        />
+      </label>
+    </div>
+  );
+}
+
+export type ActivityFilter = "all" | "running" | "unread";
+
+export function ActivityTabs(p: { value: ActivityFilter; change(value: ActivityFilter): void }) {
+  const tabs = [
+    ["all", "全部", "All"],
+    ["running", "运行中", "Running"],
+    ["unread", "未读", "Unread"],
+  ] as const;
+  return (
+    <div class="activity-tabs" role="group" aria-label={t("状态筛选", "Filter by status")}>
+      <For each={tabs}>
+        {([id, zh, en]) => (
+          <button type="button" classList={{ selected: p.value === id }} aria-pressed={p.value === id}
+            onClick={() => p.change(id)}>{t(zh, en)}</button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+export function Empty(p: { icon: Glyph; label: string; filtered: boolean; reset(): void }) {
+  return (
+    <div class="planning-empty">
+      <Dynamic component={p.icon} size={26} strokeWidth={1.4} />
+      <strong>{p.filtered ? t("没有匹配的记录", "No matching records") : p.label}</strong>
+      <Show when={p.filtered}>
+        <button onClick={p.reset}>{t("清除筛选", "Clear filters")}</button>
+      </Show>
+    </div>
+  );
+}
+export function Missing(p: { page: string }) {
+  return (
+    <Modal
+      title={t("找不到这条记录", "Record not found")}
+      close={() => {
+        location.hash = p.page;
+      }}
+    >
+      <p>{t("该记录可能已被移除。", "This record may have been removed.")}</p>
+    </Modal>
+  );
+}
+
+export type ManagementProps = WorkbenchProps & { show(form: ActionForm): void };
+export type AgentPageProps = ManagementProps & { agent: Agent };
+export type AgentSectionProps = AgentPageProps & {
+  open(section: AgentSection, recordId?: string): void;
+  openChat(id: string): void;
+  isViewing(recordId?: string): boolean;
+};
+
+export function createRecordActions(w: Workspace) {
+  const [form, setForm] = createSignal<ActionForm>();
+  const [busy, setBusy] = createSignal(false);
+  return {
+    form,
+    closeForm: () => setForm(undefined),
+    show: (value: ActionForm) => setForm(value),
+    get busy() { return busy(); },
+    async act(job: () => Promise<void>) {
+      if (busy()) return;
+      setBusy(true);
+      try {
+        await job();
+      } catch (error) {
+        w.report(error);
+      } finally {
+        setBusy(false);
+      }
+    },
+  };
+}
+
+export function PageHeading(p: { title: string; subheading?: boolean; children?: JSX.Element }) {
+  return (
+    <div class="page-heading">
+      {p.subheading ? <h2>{p.title}</h2> : <h1>{p.title}</h1>}
+      <div class="page-tools">{p.children}</div>
+    </div>
+  );
+}
+
+export function Collection<T>(p: {
+  rows: T[];
+  searchLabel: string;
+  empty: string;
+  icon: Glyph;
+  text(row: T): string;
+  groups?: { id: string; label: string; include(row: T): boolean }[];
+  defaultGroup?: string;
+  children(rows: Accessor<T[]>): JSX.Element;
+}) {
+  const [group, setGroup] = createSignal(p.defaultGroup ?? "all"),
+    [query, setQuery] = createSignal("");
+  const visible = createMemo(() => {
+    const test = p.groups?.find((g) => g.id === group())?.include;
+    return p.rows.filter((row) => (!test || test(row)) && find(query(), p.text(row)));
+  });
+  return (
+    <>
+      <Filters
+        tabs={[
+          ...(p.defaultGroup ? [] : [{ id: "all", label: t("全部", "All"), count: p.rows.length }]),
+          ...(p.groups || []).map((g) => ({
+            id: g.id,
+            label: g.label,
+            count: p.rows.filter(g.include).length,
+          })),
+        ]}
+        selected={group()}
+        select={setGroup}
+        query={query()}
+        search={setQuery}
+        label={p.searchLabel}
+      />
+      <Show
+        when={visible().length}
+        fallback={
+          <Empty
+            icon={p.icon}
+            label={p.empty}
+            filtered={Boolean(query().trim()) || group() !== (p.defaultGroup ?? "all")}
+            reset={() => {
+              setGroup(p.defaultGroup ?? "all");
+              setQuery("");
+            }}
+          />
+        }
+      >
+        {p.children(visible)}
+      </Show>
+    </>
+  );
+}
+
+export function RecordDetail<T extends { id: string }>(p: {
+  id?: string;
+  page: string;
+  rows: T[];
+  title(row: T): string;
+  children(record: Accessor<T>): JSX.Element;
+}) {
+  const selected = () => p.rows.find((row) => row.id === p.id);
+  return (
+    <Show when={p.id}>
+      <Show when={selected()} fallback={<Missing page={p.page} />}>
+        {(record) => (
+          <Modal
+            title={p.title(record())}
+            close={() => {
+              location.hash = p.page;
+            }}
+          >
+            {p.children(record)}
+          </Modal>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+export function PanelRecord<T extends { id: string }>(p: {
+  id?: string;
+  rows: T[];
+  loading: boolean;
+  title(row: T): string;
+  children(record: Accessor<T>): JSX.Element;
+}) {
+  const selected = () => p.rows.find((row) => row.id === p.id);
+  return (
+    <Show when={p.id}>
+      <Show when={selected()} fallback={
+        <p class="context-empty" role="status">
+          {p.loading ? t("正在读取…", "Loading…") : t("找不到这条记录", "Record not found")}
+        </p>
+      }>
+        {(record) => (
+          <article class="context-record">
+            <h3>{p.title(record())}</h3>
+            {p.children(record)}
+          </article>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+export function Facts(p: { entries: [string, JSX.Element][] }) {
+  return (
+    <dl class="record-facts">
+      <For each={p.entries}>
+        {([name, value]) => (
+          <div>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        )}
+      </For>
+    </dl>
+  );
+}

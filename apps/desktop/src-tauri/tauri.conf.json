@@ -30,6 +30,9 @@
     "active": true,
     "targets": "all",
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "../public/THIRD-PARTY-ICONS.txt": "THIRD-PARTY-ICONS.txt"
+    },
     "category": "Productivity"
   }
 }

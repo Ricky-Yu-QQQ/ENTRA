@@ -1,5 +1,5 @@
 import { DEFAULT_CONFIG, normalizeMaterial } from './config.js';
-import { FELT_DIAMETER, FeltBody } from './felt.js';
+import { FELT_DIAMETER, FeltBody, stillFeltImage } from './felt.js';
 import { Spring } from './springs.js';
 import { RAY_COUNT, BASE_R, CX, CY, ANGLES, SHAPE_CACHE, buildSmoothClosedPath } from './shapes.js';
 import { createDefsMarkup, applyMaterial } from './materials.js';
@@ -8,9 +8,10 @@ import { renderFaceAndBlush, renderAccessories, renderHandsAndFX } from './layer
 let instanceSeed = 0;
 
 export class BotAvatar {
-  constructor(container, initialConfig = {}) {
+  constructor(container, initialConfig = {}, { animated = true } = {}) {
     this.uid = `bot-${++instanceSeed}`;
     this.container = container;
+    this.animated = animated;
     this.config = { ...DEFAULT_CONFIG, ...initialConfig };
     this.config.material = normalizeMaterial(this.config.material);
     this.radii = Float32Array.from(SHAPE_CACHE[this.config.shape]);
@@ -28,7 +29,7 @@ export class BotAvatar {
     };
 
     this.pointer = { yaw: 0, pitch: 0, active: false };
-    this.simTime = Math.random() * 5;
+    this.simTime = animated ? Math.random() * 5 : 0;
     this.nextBlink = this.simTime + 1.8;
     this.blinking = false;
     this.lastNow = performance.now();
@@ -36,34 +37,43 @@ export class BotAvatar {
     this.rafId = null;
     this.feltVisible = false;
     this.feltMorphing = false;
+    this.feltRequest = 0;
 
     this._mountMarkup();
     applyMaterial(this.dom, this.config, this.uid);
-    this._loop = this._loop.bind(this);
-    this.rafId = requestAnimationFrame(this._loop);
+    if (animated) {
+      this._loop = this._loop.bind(this);
+      this.rafId = requestAnimationFrame(this._loop);
+    } else {
+      this._renderStill();
+    }
   }
 
   _mountMarkup() {
     const u = this.uid;
+    const feltBounds = `x="${CX - FELT_DIAMETER / 2}" y="${CY - FELT_DIAMETER / 2}"
+      width="${FELT_DIAMETER}" height="${FELT_DIAMETER}"`;
     this.container.innerHTML = `
-      <svg class="bot-svg" viewBox="0 0 320 320" xmlns="http://www.w3.org/2000/svg">
+      <svg class="bot-svg" viewBox="${this.animated ? '0 0 320 320' : '44 31 232 232'}" xmlns="http://www.w3.org/2000/svg">
         <defs>${createDefsMarkup(u)}</defs>
-        <ellipse data-role="groundShadow" cx="160" cy="272" rx="64" ry="12" fill="rgba(0,0,0,0.12)" filter="url(#${u}-blur)"/>
+        ${this.animated ? `<ellipse cx="160" cy="272" rx="64" ry="12" fill="rgba(0,0,0,0.12)" filter="url(#${u}-blur)"/>` : ''}
         <g data-role="rigRoot">
           <g data-role="backAccessory"></g>
           <path data-role="bodyMain" d=""/>
-          <foreignObject data-role="feltLayer" class="hidden" pointer-events="none"
-            x="${CX - FELT_DIAMETER / 2}" y="${CY - FELT_DIAMETER / 2}"
-            width="${FELT_DIAMETER}" height="${FELT_DIAMETER}">
-            <canvas class="felt-canvas" aria-hidden="true"></canvas>
-          </foreignObject>
+          ${this.animated
+            ? `<foreignObject data-role="feltLayer" class="hidden" pointer-events="none" ${feltBounds}>
+                <canvas class="felt-canvas" aria-hidden="true"></canvas>
+              </foreignObject>`
+            : `<image data-role="feltLayer" class="hidden" pointer-events="none" ${feltBounds} />`}
           <g clip-path="url(#${u}-clip)">
-            <path data-role="celShadow" d="" fill="#000" opacity="0"/>
-            <path data-role="halftoneShadow" d="" fill="url(#${u}-halftone)" opacity="0"/>
+            <g data-role="bodyShading">
+              <path data-role="celShadow" d="" fill="#000" opacity="0"/>
+              <path data-role="halftoneShadow" d="" fill="url(#${u}-halftone)" opacity="0"/>
+            </g>
             <g data-role="blushLayer"></g>
             <g data-role="faceLayer"></g>
+            <path data-role="bodyStroke" d="" fill="none" stroke="#1c1917" stroke-width="0" stroke-linejoin="round"/>
           </g>
-          <path data-role="bodyStroke" d="" fill="none" stroke="#1c1917" stroke-width="0" stroke-linejoin="round"/>
           <g data-role="frontAccessory"></g>
           <g data-role="handsProp"></g>
           <g data-role="fxLayer"></g>
@@ -80,15 +90,24 @@ export class BotAvatar {
   getRadiusAt(angleRad) {
     let norm = angleRad % (Math.PI * 2);
     if (norm < 0) norm += Math.PI * 2;
-    const idx = Math.floor((norm / (Math.PI * 2)) * RAY_COUNT) % RAY_COUNT;
-    return this.radii[idx] * BASE_R;
+    const ray = norm / (Math.PI * 2) * RAY_COUNT;
+    const index = Math.floor(ray);
+    const inner = this.radii[index % RAY_COUNT], outer = this.radii[(index + 1) % RAY_COUNT];
+    return (inner + (outer - inner) * (ray - index)) * BASE_R;
   }
 
   setConfig(patch) {
     const shapeChanged = patch.shape && patch.shape !== this.config.shape;
+    const colorChanged = patch.color && patch.color !== this.config.color;
     Object.assign(this.config, patch);
     this.config.material = normalizeMaterial(this.config.material);
     applyMaterial(this.dom, this.config, this.uid);
+    if (!this.animated) {
+      this.radii = SHAPE_CACHE[this.config.shape];
+      if (shapeChanged || colorChanged) this._showFelt(false);
+      this._renderStill();
+      return;
+    }
     if (shapeChanged) {
       this.feltMorphing = true;
       this.springs.scaleX.impulse(1.6);
@@ -109,15 +128,61 @@ export class BotAvatar {
     setTimeout(() => { this.springs.blink.target = 0; }, 140);
   }
 
-  trackClientPoint(clientX, clientY) {
+  trackClientPoint(clientX, clientY, reach) {
     const rect = this.svg.getBoundingClientRect();
-    const nx = Math.max(-1, Math.min(1, (clientX - (rect.left + rect.width / 2)) / 260));
-    const ny = Math.max(-1, Math.min(1, (clientY - (rect.top + rect.height / 2)) / 240));
+    const dx = clientX - (rect.left + rect.width / 2);
+    const dy = clientY - (rect.top + rect.height / 2);
+    if (!rect.width || (reach && Math.hypot(dx, dy) > reach)) {
+      this.clearPointer();
+      return;
+    }
+    const nx = Math.max(-1, Math.min(1, dx / (reach ? reach * 0.72 : 260)));
+    const ny = Math.max(-1, Math.min(1, dy / (reach ? reach * 0.78 : 240)));
     this.pointer = { yaw: nx * 0.52, pitch: ny * 0.38, active: true };
+    if (!this.animated) this._setStillGaze(this.pointer.yaw, this.pointer.pitch);
   }
 
-  clearPointer() {
+  clearPointer(immediate = false) {
     this.pointer.active = false;
+    if (this.animated) return;
+    if (!immediate) {
+      this._setStillGaze(0, 0);
+      return;
+    }
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    const { yaw, pitch, tilt, hatLag } = this.springs;
+    for (const spring of [yaw, pitch, tilt, hatLag]) spring.value = spring.target = spring.vel = 0;
+    this._renderPose();
+  }
+
+  _setStillGaze(yaw, pitch) {
+    const s = this.springs;
+    if (yaw === s.yaw.target && pitch === s.pitch.target) return;
+    s.yaw.target = yaw;
+    s.pitch.target = pitch;
+    if (this.rafId !== null) return;
+    this.lastNow = performance.now();
+    this.rafId = requestAnimationFrame(this._gazeFrame);
+  }
+
+  _gazeFrame = now => {
+    const { yaw, pitch, tilt, hatLag } = this.springs;
+    const dt = Math.max(0, Math.min(1 / 30, (now - this.lastNow) / 1000));
+    this.lastNow = now;
+    let moving = false;
+    for (const spring of [yaw, pitch, tilt, hatLag]) {
+      if (spring === tilt) tilt.target = yaw.value * 9;
+      if (spring === hatLag) hatLag.target = -yaw.vel * 2.8 - tilt.value * 0.45;
+      spring.step(dt);
+      if (Math.abs(spring.value - spring.target) > 0.002 || Math.abs(spring.vel) > 0.012) moving = true;
+      else {
+        spring.value = spring.target;
+        spring.vel = 0;
+      }
+    }
+    this._renderPose();
+    this.rafId = moving ? requestAnimationFrame(this._gazeFrame) : null;
   }
 
   _stepPhysics(dt) {
@@ -159,17 +224,19 @@ export class BotAvatar {
 
   _render() {
     const pts = new Array(RAY_COUNT);
+    let crownY = CY;
     for (let i = 0; i < RAY_COUNT; i++) {
       const r = this.radii[i] * BASE_R;
       const x = CX + Math.cos(ANGLES[i]) * r, y = CY + Math.sin(ANGLES[i]) * r;
       pts[i] = { x, y };
+      crownY = Math.min(crownY, y);
     }
     const d = buildSmoothClosedPath(pts);
-    const { dom, springs: s } = this;
+    const { dom } = this;
     dom.bodyMain.setAttribute('d', d);
     dom.clipBody.setAttribute('d', d);
     dom.bodyStroke.setAttribute('d', d);
-    this._renderFelt();
+    if (this.animated) this._renderFelt();
 
     if (this.config.material === 'toon') {
       const sPts = pts.map(({ x, y }) => ({ x: x - 16, y: y - 18 }));
@@ -179,10 +246,16 @@ export class BotAvatar {
       dom.halftoneShadow.setAttribute('d', crescent);
       dom.halftoneShadow.setAttribute('fill-rule', 'evenodd');
     }
+    this.crownY = crownY;
+    this._renderPose();
+  }
 
+  _renderPose() {
+    const { dom, springs: s } = this;
     dom.rigRoot.setAttribute('transform', `translate(0, ${s.bobY.value.toFixed(2)}) translate(${CX}, ${CY}) rotate(${s.tilt.value.toFixed(2)}) scale(${s.scaleX.value.toFixed(3)}, ${s.scaleY.value.toFixed(3)}) translate(${-CX}, ${-CY})`);
     renderFaceAndBlush(dom, this.config, s.yaw.value, s.pitch.value, s.blink.value, this.simTime, this.uid);
-    renderAccessories(dom, this.config, a => this.getRadiusAt(a), s.yaw.value, s.pitch.value, s.hatLag.value, this.simTime, this.uid);
+    renderAccessories(dom, this.config, { crownY: this.crownY, radiusAt: angle => this.getRadiusAt(angle) },
+      s.yaw.value, s.pitch.value, s.hatLag.value, this.simTime, this.uid);
     renderHandsAndFX(dom, this.config, s.yaw.value, this.simTime);
   }
 
@@ -197,11 +270,31 @@ export class BotAvatar {
       visible = this.felt.render(this.config.color, this.feltMorphing ? this.radii : target, this.feltMorphing);
     }
 
-    if (visible !== this.feltVisible) {
-      this.dom.feltLayer.classList.toggle('hidden', !visible);
-      this.dom.bodyMain.classList.toggle('hidden', visible);
-      this.feltVisible = visible;
+    this._showFelt(visible);
+  }
+
+  _renderStill() {
+    this._render();
+    const { material, color, shape } = this.config;
+    const request = ++this.feltRequest;
+    if (material !== 'plush') {
+      this._showFelt(false);
+      return;
     }
+    void stillFeltImage(color, shape).then(src => {
+      if (request !== this.feltRequest || !src) return;
+      this.dom.feltLayer.setAttribute('href', src);
+      this._showFelt(true);
+    }, () => {
+      if (request === this.feltRequest) this._showFelt(false);
+    });
+  }
+
+  _showFelt(visible) {
+    if (visible === this.feltVisible) return;
+    this.dom.feltLayer.classList.toggle('hidden', !visible);
+    this.dom.bodyMain.classList.toggle('hidden', visible);
+    this.feltVisible = visible;
   }
 
   _loop(now) {
@@ -217,7 +310,8 @@ export class BotAvatar {
   }
 
   destroy() {
-    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.feltRequest++;
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
     this.container.innerHTML = '';
   }
 }

@@ -1,16 +1,91 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
-import { type A2uiComponent, type A2uiSurface } from "@entra/contracts";
+import { Select } from "./select";
+import type { A2uiAction, A2uiComponent, A2uiSurface } from "@entra/contracts";
+import { Check, FileText, ShieldCheck, X } from "./icons";
 import { api } from "./api";
 import { t } from "./preferences";
 import { Markdown } from "./markdown";
 
-export function Surface(p: {
+type SurfaceAction = Pick<A2uiAction, "componentId" | "actionName" | "payload">;
+
+export function ConversationSurface(p: {
   value: A2uiSurface;
   conversationId: string;
   runId?: string | null;
   messageId?: string;
   updated(): void;
 }) {
+  return (
+    <Surface
+      value={p.value}
+      onAction={async (action) => {
+        await api(`conversations/${encodeURIComponent(p.conversationId)}/a2ui-action`, "POST", {
+          ...action,
+          surfaceId: p.value.surfaceId,
+          instanceKey: p.value.instanceKey,
+          targetMessageId: p.messageId,
+          targetRunId: p.runId || undefined,
+        });
+        p.updated();
+      }}
+    />
+  );
+}
+
+type ChartPoint = { label?: string; value: number };
+function SurfaceChart(p: { points: ChartPoint[]; line: boolean }) {
+  const low = () => Math.min(0, ...p.points.map((point) => point.value));
+  const high = () => Math.max(0, ...p.points.map((point) => point.value));
+  const fraction = (value: number) => (value - low()) / (high() - low() || 1);
+  const x = (index: number) => (p.points.length === 1 ? 160 : 8 + (index * 304) / (p.points.length - 1));
+  const y = (value: number) => 82 - fraction(value) * 70;
+  return (
+    <Show when={p.points.length} fallback={<small>{t("暂无图表数据", "No chart data")}</small>}>
+      <Show
+        when={p.line}
+        fallback={
+          <div class="surface-bars">
+            <For each={p.points}>
+              {(point) => (
+                <div>
+                  <span>{point.label}</span>
+                  <span class="bar-track" aria-hidden="true">
+                    <i
+                      style={{
+                        left: Math.min(fraction(0), fraction(point.value)) * 100 + "%",
+                        width: Math.abs(fraction(point.value) - fraction(0)) * 100 + "%",
+                      }}
+                    />
+                  </span>
+                  <b>{point.value}</b>
+                </div>
+              )}
+            </For>
+          </div>
+        }
+      >
+        <div class="surface-line-chart">
+          <svg viewBox="0 0 320 94" aria-hidden="true" preserveAspectRatio="none">
+            <line x1="6" x2="314" y1={y(0)} y2={y(0)} class="chart-axis" />
+            <polyline points={p.points.map((point, i) => x(i) + "," + y(point.value)).join(" ")} />
+            <For each={p.points}>{(point, i) => <circle cx={x(i())} cy={y(point.value)} r="2.7" />}</For>
+          </svg>
+          <ul>
+            <For each={p.points}>
+              {(point) => (
+                <li>
+                  {point.label} <b>{point.value}</b>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
+    </Show>
+  );
+}
+
+export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction): void | Promise<void> }) {
   const [sent, setSent] = createSignal(false),
     [busy, setBusy] = createSignal(false),
     [error, setError] = createSignal("");
@@ -41,17 +116,8 @@ export function Surface(p: {
         ...(extra && typeof extra === "object" ? extra : {}),
         ...values,
       };
-      await api(`conversations/${encodeURIComponent(p.conversationId)}/a2ui-action`, "POST", {
-        surfaceId: p.value.surfaceId,
-        instanceKey: p.value.instanceKey,
-        targetMessageId: p.messageId,
-        targetRunId: p.runId || undefined,
-        componentId: component.id,
-        actionName,
-        payload,
-      });
+      await p.onAction({ componentId: component.id, actionName, payload });
       setSent(true);
-      p.updated();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -63,7 +129,7 @@ export function Surface(p: {
       v = c.props,
       s = (key: string, fallback = "") => (typeof v[key] === "string" ? (v[key] as string) : fallback);
     const kids = () =>
-      node.children.map((child) => render(child, c.type === "Form" ? s("actionName", "submit") : formAction));
+      node.children.map((child) => render(child, c.type === "Form" ? s("actionName") : formAction));
     switch (c.type) {
       case "Text":
         return <p>{s("text", s("content"))}</p>;
@@ -71,24 +137,31 @@ export function Surface(p: {
         return <Markdown text={s("text", s("content"))} report={(e) => setError(String(e))} />;
       case "Card":
         return (
-          <section>
+          <section class="surface-card">
             <Show when={s("title")}>
               <strong>{s("title")}</strong>
             </Show>
-            <p>{s("subtitle")}</p>
+            <Show when={s("subtitle")}>
+              <p class="muted">{s("subtitle")}</p>
+            </Show>
             {kids()}
           </section>
         );
       case "Form":
         return (
           <form
+            class="surface-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void submit(c, s("actionName", "submit"), e.currentTarget);
+              const sourceId =
+                e.submitter instanceof HTMLButtonElement ? e.submitter.dataset.componentId : undefined;
+              const source = sourceId ? p.value.components.find((item) => item.id === sourceId) : c;
+              const action = source?.props.actionName ?? s("actionName");
+              if (source && typeof action === "string" && action) void submit(source, action, e.currentTarget);
             }}
           >
             {kids()}
-            <Show when={!node.children.some((n) => n.component.type === "Button")}>
+            <Show when={s("actionName") && !hasButton(node)}>
               <button class="primary" disabled={locked()}>
                 {s("submitLabel", t("提交", "Submit"))}
               </button>
@@ -109,50 +182,79 @@ export function Surface(p: {
         );
       case "Select":
         return (
-          <label class="field">
+          <div class="field">
             {s("label")}
-            <select name={s("name", c.id)} disabled={locked()}>
-              <For each={Array.isArray(v.options) ? v.options : []}>
-                {(o) => {
-                  const value = typeof o === "string" ? o : String(o?.value || "");
-                  return (
-                    <option value={value} selected={value === s("initialValue")}>
-                      {typeof o === "string" ? o : String(o?.label || value)}
-                    </option>
-                  );
-                }}
-              </For>
-            </select>
-          </label>
+            <Select label={s("label") || s("name", c.id)} name={s("name", c.id)} disabled={locked()}
+              initial={s("initialValue") || undefined}
+              options={(Array.isArray(v.options) ? v.options : []).map((option) => {
+                const value = typeof option === "string" ? option : String(option?.value ?? "");
+                return { value, label: typeof option === "string" ? option : String(option?.label || value) };
+              })} />
+          </div>
         );
       case "Button":
         return (
           <button
-            type="button"
+            class="surface-button"
+            type={formAction === undefined ? "button" : "submit"}
+            data-component-id={c.id}
             disabled={locked() || !s("actionName", formAction || "")}
-            onClick={(e) => void submit(c, s("actionName", formAction || "click"), e.currentTarget.form)}
+            onClick={formAction === undefined ? () => void submit(c, s("actionName")) : undefined}
           >
             {s("label", t("确认", "Confirm"))}
           </button>
         );
       case "Approval":
         return (
-          <section>
+          <section class="surface-approval">
+            <div>
+              <ShieldCheck size={17} />
+              <strong>{t("审批请求", "Approval request")}</strong>
+              <Show when={s("riskLevel")}>
+                {(risk) => (
+                  <small>
+                    {t("风险", "Risk")} · {risk()}
+                  </small>
+                )}
+              </Show>
+            </div>
             <p>{s("summary")}</p>
-            <For each={["approve", "reject"]}>
-              {(a) => (
-                <button disabled={locked()} onClick={() => void submit(c, a)}>
-                  {a === "approve" ? t("批准", "Approve") : t("拒绝", "Reject")}
-                </button>
-              )}
-            </For>
+            <div class="surface-actions">
+              <For each={s("actionName") ? [s("actionName")] : ["approve", "reject"]}>
+                {(a) => (
+                  <button
+                    type="button"
+                    classList={{ "surface-button": a !== "reject" }}
+                    disabled={locked()}
+                    onClick={() => void submit(c, a)}
+                  >
+                    {a === "reject" ? <X size={13} /> : <Check size={13} />}
+                    {a === "approve"
+                      ? t("批准", "Approve")
+                      : a === "reject"
+                        ? t("拒绝", "Reject")
+                        : t("确认", "Confirm")}
+                  </button>
+                )}
+              </For>
+            </div>
           </section>
         );
       case "Progress":
         return (
-          <label>
-            {s("label")} <progress max={1} value={typeof v.value === "number" ? v.value : undefined} />{" "}
-            {s("status")}
+          <label class="surface-progress">
+            <span>
+              {s("label", t("进度", "Progress"))}
+              <b>
+                {typeof v.value === "number"
+                  ? Math.round(Math.max(0, Math.min(1, v.value)) * 100) + "%"
+                  : s("status")}
+              </b>
+            </span>
+            <progress max={1} value={typeof v.value === "number" ? v.value : undefined} />
+            <Show when={s("status") && typeof v.value === "number"}>
+              <small>{s("status")}</small>
+            </Show>
           </label>
         );
       case "Table": {
@@ -163,7 +265,7 @@ export function Surface(p: {
               <thead>
                 <tr>
                   {cols.map((col) => (
-                    <th>{col}</th>
+                    <th scope="col">{col}</th>
                   ))}
                 </tr>
               </thead>
@@ -183,27 +285,36 @@ export function Surface(p: {
         );
       }
       case "Chart": {
-        const data = Array.isArray(v.data) ? v.data : [];
-        const max = Math.max(1, ...data.map((item) => Math.abs(Number(item.value) || 0)));
-        return (
-          <div class="chart">
-            <For each={data}>
-              {(item) => (
-                <div>
-                  <span>{String(item.label || "")}</span>
-                  <meter min="0" max={max} value={Math.abs(Number(item.value))} />
-                  <small>{String(item.value)}</small>
-                </div>
-              )}
-            </For>
-          </div>
-        );
+        const points = Array.isArray(v.data) ? v.data.filter((item) => item && Number.isFinite(item.value)) : [];
+        return <SurfaceChart points={points} line={s("chartType") === "line"} />;
       }
       case "FileList":
         return (
-          <ul>
-            <For each={Array.isArray(v.files) ? v.files : []}>
-              {(file) => <li>{String(file.name || file.path || "")}</li>}
+          <ul class="surface-files">
+            <For each={Array.isArray(v.files) ? v.files.filter((file) => file && typeof file === "object") : []}>
+              {(file) => (
+                <li>
+                  <FileText size={16} />
+                  <div>
+                    <strong>{String(file.name || file.path || "")}</strong>
+                    <Show when={file.path && file.path !== file.name}>
+                      <small>{String(file.path)}</small>
+                    </Show>
+                  </div>
+                  <span>
+                    {[
+                      file.status,
+                      typeof file.sizeBytes === "number"
+                        ? file.sizeBytes < 1024
+                          ? file.sizeBytes + " B"
+                          : Math.round(file.sizeBytes / 1024) + " KiB"
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </li>
+              )}
             </For>
           </ul>
         );
@@ -215,6 +326,11 @@ export function Surface(p: {
         );
     }
   }
+  function hasButton(node: ReturnType<typeof tree>[number]): boolean {
+    return node.children.some(
+      (child) => child.component.type === "Button" || (child.component.type === "Card" && hasButton(child)),
+    );
+  }
   return (
     <div class="surface">
       <Show when={p.value.title}>
@@ -222,7 +338,10 @@ export function Surface(p: {
       </Show>
       {tree().map((n) => render(n))}
       <Show when={sent() || p.value.submitted}>
-        <small>{t("已提交", "Submitted")}</small>
+        <small class="surface-sent" role="status">
+          <Check size={13} />
+          {t("已提交", "Submitted")}
+        </small>
       </Show>
       <Show when={error()}>
         <p class="error">{error()}</p>

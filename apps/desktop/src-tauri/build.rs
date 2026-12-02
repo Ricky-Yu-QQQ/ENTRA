@@ -3,6 +3,7 @@ fn main() {
         "connection_info",
         "connect",
         "api_request",
+        "save_artifact",
         "stream_events",
         "close_stream",
     ];

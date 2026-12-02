@@ -435,7 +435,7 @@ class _MemoryViewState extends State<MemoryView> {
                     context.l10n(UiText.protectedMemory),
                     color: theme.warning,
                   ),
-                Text('v${memory.version}', style: theme.monospace),
+                Text('v${memory.version}', style: theme.code),
               ],
             ),
             Text(
@@ -467,7 +467,7 @@ class _MemoryViewState extends State<MemoryView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(source.transcriptId, style: theme.monospace),
+                          Text(source.transcriptId, style: theme.code),
                           const SizedBox(height: 4),
                           Text('“${source.quote}”'),
                         ],
@@ -881,7 +881,7 @@ class _MemoryDialogState extends State<_MemoryDialog> {
                   ] else
                     Text(
                       '${context.l10n.code(memory.scope)} · ${memory.ownerId} · v${memory.version}',
-                      style: theme.monospace,
+                      style: theme.code,
                     ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
@@ -952,7 +952,7 @@ class _MemoryDialogState extends State<_MemoryDialog> {
                       children: [
                         Text(
                           context.l10n(UiText.serverVersion, [latest.version]),
-                          style: theme.monospace,
+                          style: theme.code,
                         ),
                         Text(latest.title),
                         SelectableText(latest.content),

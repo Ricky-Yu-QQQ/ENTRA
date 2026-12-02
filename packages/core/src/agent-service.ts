@@ -1,12 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { installedSkillIds } from "@entra/cognition";
-import type { Agent, ProviderCapabilities, ProviderProfile } from "@entra/contracts";
 import {
-  CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver, ensureIsolatedHome,
-  type AgentProvider,
+  closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+  rmSync, statSync,
+  type Stats,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { installedSkillIds } from "@entra/cognition";
+import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RuntimeModel } from "@entra/contracts";
+import {
+  AcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver, ensureIsolatedHome, hostRunnerHome,
+  protectedHostPaths,
+  type AgentProvider, type DeviceLogin,
 } from "@entra/providers";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { ServiceError } from "./service-error.js";
@@ -20,6 +25,10 @@ export interface AgentServiceOptions {
 export interface CreateAgentInput {
   name: string;
   providerId: string;
+  modelName?: Agent["modelName"];
+  avatarId?: Agent["avatarId"];
+  avatarDesign?: Agent["avatarDesign"];
+  reasoningEffort?: Agent["reasoningEffort"];
   role?: string;
   description?: string;
   workspacePath?: string;
@@ -29,9 +38,16 @@ export interface CreateAgentInput {
 
 export type AgentWithSkills = Agent & { readonly skillIds: string[] };
 
+interface RunnerLoginAttempt {
+  start: Promise<DeviceLogin>;
+  state: RunnerLogin;
+  done: Promise<void>;
+}
+
 const DEFAULT_PROVIDERS = [
   { id: "codex-app-server", name: "Codex App Server", kind: "codex-app-server", command: "codex", args: ["app-server"] },
   { id: "grok-acp", name: "Grok ACP", kind: "grok-acp", command: "grok", args: ["agent", "stdio"] },
+  { id: "opencode-acp", name: "OpenCode", kind: "opencode-acp", command: "opencode", args: ["acp"] },
   { id: "simulated", name: "Simulated", kind: "simulated", command: "", args: [] },
 ] satisfies Pick<ProviderProfile, "id" | "name" | "kind" | "command" | "args">[];
 
@@ -40,15 +56,16 @@ const UNKNOWN_CAPABILITIES: ProviderCapabilities = {
   supportsMcp: false, supportsMediaInput: false, reportsCacheMetrics: false,
 };
 
-const STARTER_AGENTS = [
+const LEGACY_STARTER_AGENTS = [
   { id: "codex-engineer", name: "Codex Engineer", role: "Engineer", providerId: "codex-app-server" },
   { id: "grok-builder", name: "Grok Builder", role: "Builder", providerId: "grok-acp" },
 ];
 
-const forbiddenWorkspaces = [
-  ...[".ssh", ".aws", ".codex", ".grok"].map((name) => join(homedir(), name)),
-  "/etc", "/System", "/usr", "/bin",
-];
+const defaultMemoryScopes: Agent["memoryScopes"] = ["user.public", "project.shared", "agent.private"];
+const defaultSkillScopes: Agent["skillScopes"] = ["user.global", "project.shared", "agent.private"];
+
+const forbiddenWorkspaces = ["/etc", "/System", "/usr", "/bin"];
+const maxRunnerAuthBytes = 1024 * 1024;
 
 function canonicalPath(path: string): string {
   try {
@@ -84,6 +101,9 @@ export class AgentService {
   private readonly trustedWorkspaces?: readonly string[];
   private readonly injectedSimulatedProvider?: AgentProvider;
   private readonly scopedProviders = new Map<string, AgentProvider>();
+  private readonly runnerLogins = new Map<string, RunnerLoginAttempt>();
+  private readonly runnerChecks = new Map<string, Promise<ProviderProfile>>();
+  private readonly modelCatalogs = new Map<string, { version: string; expires: number; result: Promise<RuntimeModel[]> }>();
   private initialization?: Promise<void>;
 
   constructor(
@@ -111,7 +131,109 @@ export class AgentService {
   }
 
   listProviders(): ProviderProfile[] {
-    return this.database.listProviders();
+    return this.database.listProviders().filter((profile) => this.simulatedProviders || profile.kind !== "simulated");
+  }
+
+  listRunnerAuthImports(): string[] {
+    if (this.simulatedProviders) return [];
+    return this.listProviders().filter((profile) =>
+      (profile.status === "auth_required" || profile.status === "ready") && this.localAuthFile(profile.kind),
+    ).map(({ id }) => id);
+  }
+
+  async importRunnerAuth(id: string): Promise<ProviderProfile> {
+    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id);
+    const profile = this.nativeRunner(id);
+    const login = this.runnerLogins.get(id);
+    const running = this.database.sqlite.prepare(`
+      SELECT 1 FROM task_runs JOIN conversations ON conversations.active_run_id = task_runs.id
+      WHERE task_runs.provider_id = ? LIMIT 1
+    `).get(id);
+    if (this.simulatedProviders || !["auth_required", "ready"].includes(profile.status) || running ||
+      (login && loginInProgress(login.state))) {
+      throw new ServiceError(409, "The runner is unavailable for import or a sign-in is in progress");
+    }
+    const source = this.localAuthFile(profile.kind);
+    if (!source) throw new ServiceError(404, "No supported local CLI authorization was found");
+    const operation = this.verifyRunnerAuth(profile, source);
+    this.runnerChecks.set(id, operation);
+    try {
+      return await operation;
+    } finally {
+      this.runnerChecks.delete(id);
+    }
+  }
+
+  runnerLogin(id: string): RunnerLogin {
+    const profile = this.nativeRunner(id);
+    return this.runnerLogins.get(id)?.state ?? { status: profile.status === "ready" ? "ready" : "idle" };
+  }
+
+  async startRunnerLogin(id: string): Promise<RunnerLogin> {
+    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id);
+    const profile = this.nativeRunner(id);
+    const current = this.runnerLogins.get(id);
+    if (current && loginInProgress(current.state)) {
+      await current.start.catch(() => undefined);
+      return current.state;
+    }
+    if (profile.status === "ready") return { status: "ready" };
+    const driver = this.registry.get(id);
+    if (profile.status !== "auth_required"
+      || !(driver instanceof CodexAppServerDriver || driver instanceof GrokAcpDriver)) {
+      throw new ServiceError(409, "Check that the runner is installed and available before signing in");
+    }
+    const start = driver.startDeviceLogin();
+    const attempt: RunnerLoginAttempt = {
+      start,
+      state: { status: "starting" },
+      done: start.then(async (login) => {
+        attempt.state = { status: "pending", verificationUrl: login.verificationUrl, userCode: login.userCode };
+        attempt.state = await login.completion
+          && this.database.upsertProvider(await this.initializeProfile(profile)).status === "ready"
+          ? { status: "ready" } : { status: "failed" };
+      }).catch(() => { attempt.state = { status: "failed" }; }),
+    };
+    this.runnerLogins.set(id, attempt);
+    await start.catch(() => undefined);
+    return attempt.state;
+  }
+
+  async cancelRunnerLogin(id: string): Promise<RunnerLogin> {
+    this.nativeRunner(id);
+    const attempt = this.runnerLogins.get(id);
+    if (attempt) {
+      await attempt.start.then((login) => login.cancel(), () => undefined);
+      await attempt.done;
+      if (this.runnerLogins.get(id) === attempt) this.runnerLogins.delete(id);
+    }
+    return this.runnerLogin(id);
+  }
+
+  async stopRunnerLogins(): Promise<void> {
+    await Promise.all([...this.runnerLogins.keys()].map((id) => this.cancelRunnerLogin(id)));
+  }
+
+  checkRunner(id: string): Promise<ProviderProfile> {
+    const profile = this.nativeRunner(id);
+    const current = this.runnerLogins.get(id);
+    if (current && loginInProgress(current.state)) return Promise.resolve(profile);
+    const checking = this.runnerChecks.get(id);
+    if (checking) return checking;
+    const probe = this.initializeProfile(profile).then((updated) => {
+      this.runnerLogins.delete(id);
+      return this.database.upsertProvider(updated);
+    }).finally(() => this.runnerChecks.delete(id));
+    this.runnerChecks.set(id, probe);
+    return probe;
+  }
+
+  private nativeRunner(id: string): ProviderProfile {
+    const profile = this.database.getProvider(id);
+    if (!profile || !credentialPath(profile.kind)) {
+      throw new ServiceError(404, "Native runner not found");
+    }
+    return profile;
   }
 
   listAgents(): AgentWithSkills[] {
@@ -134,14 +256,60 @@ export class AgentService {
     return provider;
   }
 
-  createAgent(input: CreateAgentInput): AgentWithSkills {
-    return withSkillIds(this.insertAgent(randomUUID(), input), []);
+  async listProviderModels(id: string): Promise<RuntimeModel[]> {
+    const profile = this.database.getProvider(id);
+    if (!profile) throw new ServiceError(404, `Provider ${id} was not found`);
+    const provider = this.getProvider(id);
+    if (!provider.listModels) return [];
+    const existing = this.modelCatalogs.get(id);
+    if (existing?.version === profile.updatedAt && existing.expires > Date.now()) return existing.result;
+    const result = provider.listModels().catch(() => {
+      if (this.modelCatalogs.get(id)?.result === result) this.modelCatalogs.delete(id);
+      throw new ServiceError(502, "Could not load models for this runtime");
+    });
+    this.modelCatalogs.set(id, { version: profile.updatedAt, expires: Date.now() + 60_000, result });
+    return result;
   }
 
-  selectProvider(agent: Agent, providerId: string): Agent {
+  createAgent(input: CreateAgentInput): AgentWithSkills {
+    if (!this.database.getProvider(input.providerId)) {
+      throw new ServiceError(404, `Provider ${input.providerId} was not found`);
+    }
+    const name = input.name.trim();
+    if (!name) throw new ServiceError(400, "Agent name is required");
+    const projectId = input.projectId?.trim();
+    if (input.projectId != null && !projectId) throw new ServiceError(400, "Project ID is required");
+    const id = randomUUID();
+    const workspacePath = input.workspacePath === undefined
+      ? this.files.ensureDirectory("worktrees", id)
+      : this.validateWorkspace(input.workspacePath);
+    const memoryScopes = input.memoryScopes ?? defaultMemoryScopes;
+    const now = new Date().toISOString();
+    return withSkillIds(this.database.upsertAgent({
+      id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: input.description ?? "",
+      modelName: input.modelName ?? null, avatarId: input.avatarId ?? null,
+      avatarDesign: input.avatarDesign ?? null, reasoningEffort: input.reasoningEffort ?? null,
+      workspacePath, memoryScopes,
+      projectId: projectId ?? (memoryScopes.includes("project.shared") ? workspaceProjectId(workspacePath) : null),
+      skillScopes: defaultSkillScopes,
+      toolPermissions: [], status: "idle", createdAt: now, updatedAt: now,
+    }), []);
+  }
+
+  updateAgentProfile(id: string, changes: Partial<Pick<Agent, "name" | "description" | "avatarId" | "avatarDesign">>): AgentWithSkills {
+    return this.database.transaction(() => {
+      const { skillIds, ...agent } = this.getAgent(id);
+      return withSkillIds(this.database.upsertAgent({
+        ...agent, ...changes, updatedAt: new Date().toISOString(),
+      }), skillIds);
+    });
+  }
+
+  selectProvider(agent: Agent, providerId: string, model?: Pick<Agent, "modelName" | "reasoningEffort">): Agent {
     this.getProvider(providerId);
     this.database.markAgentProviderSelected(agent.id);
-    return this.database.upsertAgent({ ...agent, providerId, modelName: null, updatedAt: new Date().toISOString() });
+    return this.database.upsertAgent({ ...agent, providerId, modelName: model?.modelName ?? null,
+      reasoningEffort: model?.reasoningEffort ?? null, updatedAt: new Date().toISOString() });
   }
 
   getAgentProvider(agent: Agent, projectId: string | null | undefined, accessKey: string) {
@@ -169,7 +337,7 @@ export class AgentService {
       `).run(home, accessKey);
     }
 
-    if (profile.kind !== "simulated") this.copyAuth(profile.isolatedHomeDir, directory, profile.kind);
+    this.copyAuth(profile.isolatedHomeDir, directory, profile.kind);
     // The in-process simulated driver may be injected for testing. Native drivers always use the scoped home.
     let provider = this.scopedProviders.get(home);
     if (!provider) {
@@ -199,7 +367,8 @@ export class AgentService {
       const absolute = resolve(raw);
       const canonical = realpathSync.native(raw);
       const protectedPaths = [
-        this.files.dataDir, ...forbiddenWorkspaces, ...this.database.listProviders().map(({ isolatedHomeDir }) => isolatedHomeDir),
+        this.files.dataDir, ...forbiddenWorkspaces, ...protectedHostPaths(homedir()),
+        ...this.database.listProviders().map(({ isolatedHomeDir }) => isolatedHomeDir),
       ].flatMap((protectedPath) => {
         const lexical = resolve(protectedPath);
         return [lexical, canonicalPath(lexical)];
@@ -217,28 +386,6 @@ export class AgentService {
       if (error instanceof ServiceError) throw error;
     }
     throw new ServiceError(400, "Workspace path must be an accessible directory");
-  }
-
-  private insertAgent(id: string, input: CreateAgentInput, assignProject = true): Agent {
-    if (!this.database.getProvider(input.providerId)) {
-      throw new ServiceError(404, `Provider ${input.providerId} was not found`);
-    }
-    const name = input.name.trim();
-    if (!name) throw new ServiceError(400, "Agent name is required");
-    const projectId = input.projectId?.trim();
-    if (input.projectId != null && !projectId) throw new ServiceError(400, "Project ID is required");
-    const workspacePath = input.workspacePath === undefined
-      ? this.files.ensureDirectory("worktrees", id)
-      : this.validateWorkspace(input.workspacePath);
-    const memoryScopes = input.memoryScopes ?? ["user.public", "project.shared", "agent.private"];
-    const now = new Date().toISOString();
-    return this.database.upsertAgent({
-      id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: input.description ?? "",
-      workspacePath, memoryScopes,
-      projectId: projectId ?? (assignProject && memoryScopes.includes("project.shared") ? workspaceProjectId(workspacePath) : null),
-      skillScopes: ["user.global", "project.shared", "agent.private"],
-      toolPermissions: [], status: "idle", createdAt: now, updatedAt: now,
-    });
   }
 
   private async initializeProfiles(): Promise<void> {
@@ -262,21 +409,7 @@ export class AgentService {
     const initialized = await Promise.all([...profiles.values()].map((profile) => this.initializeProfile(profile)));
     this.database.transaction(() => {
       for (const profile of initialized) this.database.upsertProvider(profile);
-      const seedAgents = this.database.listAgents().length === 0;
-      for (const starter of STARTER_AGENTS) {
-        const providerId = this.database.getProvider(starter.providerId)?.status === "ready"
-          ? starter.providerId : "simulated";
-        if (seedAgents) {
-          this.insertAgent(starter.id, { ...starter, providerId }, false);
-          continue;
-        }
-        const agent = this.database.getAgent(starter.id);
-        const selected = this.database.hasSelectedAgentProvider(starter.id);
-        if (!selected && agent && agent.providerId !== providerId
-          && (agent.providerId === starter.providerId || agent.providerId === "simulated")) {
-          this.database.upsertAgent({ ...agent, providerId, updatedAt: new Date().toISOString() });
-        }
-      }
+      this.removeUnusedStarterAgents();
       // Existing external workspaces gain membership for new conversations. Keep old conversation scopes intact.
       for (const agent of this.database.listAgents()) {
         if (agent.projectId || !agent.memoryScopes.includes("project.shared") ||
@@ -295,6 +428,47 @@ export class AgentService {
     });
   }
 
+  private removeUnusedStarterAgents(): void {
+    for (const starter of LEGACY_STARTER_AGENTS) {
+      const agent = this.database.getAgent(starter.id);
+      if (!agent || agent.name !== starter.name || agent.role !== starter.role
+        || ![starter.providerId, "simulated"].includes(agent.providerId)
+        || agent.description || agent.modelName || agent.projectId || agent.toolPermissions.length || agent.status !== "idle"
+        || JSON.stringify(agent.memoryScopes) !== JSON.stringify(defaultMemoryScopes)
+        || JSON.stringify(agent.skillScopes) !== JSON.stringify(defaultSkillScopes)
+        || this.database.hasSelectedAgentProvider(agent.id)) continue;
+      // The legacy IDs were reserved by the daemon. Keep any of those rows that have since acquired user data.
+      try {
+        const managed = this.files.resolvePath("worktrees", agent.id);
+        if (managed !== agent.workspacePath || (lstatSync(managed, { throwIfNoEntry: false }) && readdirSync(managed).length)) continue;
+      } catch {
+        continue;
+      }
+      if (!this.hasStarterAgentData(agent.id)) this.database.deleteAgent(agent.id);
+    }
+  }
+
+  private hasStarterAgentData(id: string): boolean {
+    const db = this.database.sqlite;
+    const linked = db.prepare(`
+      SELECT 1 FROM conversations WHERE agent_id = $id
+      UNION ALL SELECT 1 FROM tasks WHERE agent_id = $id
+      UNION ALL SELECT 1 FROM agent_sessions WHERE agent_id = $id
+      UNION ALL SELECT 1 FROM task_runs WHERE agent_id = $id
+      UNION ALL SELECT 1 FROM routines WHERE agent_id = $id
+      UNION ALL SELECT 1 FROM skill_usage_events WHERE agent_id = $id
+      UNION ALL SELECT 1 FROM memories WHERE owner_id = $id
+      UNION ALL SELECT 1 FROM outcomes WHERE owner_id = $id
+      UNION ALL SELECT 1 FROM skills
+        WHERE owner_id = $id OR EXISTS (SELECT 1 FROM json_each(installed_agent_ids) WHERE value = $id)
+      UNION ALL SELECT 1 FROM cognition_native_homes WHERE instr(path, $home) > 0
+      LIMIT 1
+    `).get({ $id: id, $home: sep + id + "-" });
+    if (linked) return true;
+    const dreamTable = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cognition_dream_runs'").get();
+    return !!dreamTable && !!db.prepare("SELECT 1 FROM cognition_dream_runs WHERE agent_id = ? LIMIT 1").get(id);
+  }
+
   private async initializeProfile(profile: ProviderProfile): Promise<ProviderProfile> {
     if (profile.kind === "acp-generic" && !this.registry.get(profile.id)) return { ...profile, status: "unavailable" };
     const directory = `${homeSegment(profile.id)}/.profile`;
@@ -307,38 +481,93 @@ export class AgentService {
     const provider = this.registry.get(profile.id) ?? this.createDriver({ ...profile, isolatedHomeDir });
     try {
       if (!provider) return { ...profile, isolatedHomeDir, status: "unavailable", updatedAt };
-      if (profile.kind !== "simulated" && isolatedHomeDir !== profile.isolatedHomeDir) {
-        this.copyAuth(profile.isolatedHomeDir, directory, profile.kind);
+      if (isolatedHomeDir !== profile.isolatedHomeDir) {
+        this.copyAuth(profile.isolatedHomeDir, directory, profile.kind, true);
       }
-      const { authStatus, authMethods: _authMethods, ...capabilities } = await provider.initialize();
+      this.separateImportedRefresh(profile.kind, directory);
+      const { authStatus, authMethods: _authMethods, version, ...capabilities } = await provider.initialize();
       if (!this.registry.get(provider.id)) this.registry.register(provider);
-      return { ...profile, isolatedHomeDir, capabilities, status: authStatus ?? "ready", updatedAt };
+      return { ...profile, isolatedHomeDir, capabilities, version: version ?? profile.version, status: authStatus ?? "ready", updatedAt };
     } catch {
       return { ...profile, isolatedHomeDir, status: "unavailable", updatedAt };
     }
   }
 
-  private copyAuth(sourceHome: string, destination: string, kind: ProviderProfile["kind"]): void {
-    const file = `${destination}/auth.json`;
-    if (lstatSync(this.files.resolvePath("homes", file), { throwIfNoEntry: false })) return;
-    const nativeDirectory = kind === "codex-app-server" ? ".codex" : ".grok";
-    for (const directory of [sourceHome, join(sourceHome, nativeDirectory)]) {
-      if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) continue;
-      let fd: number;
-      try {
-        fd = openSync(join(directory, "auth.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw error;
+  private copyAuth(sourceHome: string, destination: string, kind: ProviderProfile["kind"], authority = false): void {
+    const authPath = credentialPath(kind);
+    if (!authPath) return;
+    const target = `${destination}/${authPath}`;
+    const existing = lstatSync(this.files.resolvePath("homes", target), { throwIfNoEntry: false })
+      ? this.files.read("homes", target) : undefined;
+    if (authority && existing) return;
+    const legacy = kind === "codex-app-server" ? ".codex/auth.json" : ".grok/auth.json";
+    const candidates = kind === "opencode-acp" ? [authPath] : [authPath, legacy];
+    for (const candidate of candidates) {
+      const source = join(sourceHome, candidate);
+      if (!lstatSync(source, { throwIfNoEntry: false })) continue;
+      const contents = readRunnerAuth(source);
+      const next = authority ? contents : authorizationSnapshot(contents, kind);
+      if (!existing?.equals(next)) this.files.write("homes", target, next);
+      return;
+    }
+    if (existing && !authority) {
+      const next = authorizationSnapshot(existing, kind);
+      if (!existing.equals(next)) this.files.write("homes", target, next);
+    }
+  }
+
+  private separateImportedRefresh(kind: ProviderProfile["kind"], directory: string): void {
+    const authPath = credentialPath(kind);
+    const personal = this.localAuthFile(kind);
+    if (!authPath || !personal) return;
+    const target = `${directory}/${authPath}`;
+    if (!lstatSync(this.files.resolvePath("homes", target), { throwIfNoEntry: false })) return;
+    try {
+      const current = this.files.read("homes", target);
+      const hostRefresh = new Set(refreshTokens(readRunnerAuth(personal)));
+      if (refreshTokens(current).some((token) => hostRefresh.has(token))) {
+        this.files.write("homes", target, authorizationSnapshot(current, kind));
       }
-      try {
-        const stat = fstatSync(fd);
-        if (!stat.isFile() || stat.nlink !== 1) throw new Error("Provider auth.json must be a regular file");
-        this.files.write("homes", file, readFileSync(fd));
-        return;
-      } finally {
-        closeSync(fd);
+    } catch {
+      // Legacy provenance is best-effort. A transient host-file failure must not block an independent sign-in.
+    }
+  }
+
+  private localAuthFile(kind: ProviderProfile["kind"]): string | undefined {
+    try {
+      const location = kind === "opencode-acp"
+        ? join(resolve(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")), "opencode")
+        : kind === "codex-app-server" || kind === "grok-acp"
+          ? hostRunnerHome(homedir(), kind === "codex-app-server" ? "codex" : "grok")
+          : undefined;
+      if (!location) return;
+      const file = join(realpathSync.native(location), "auth.json");
+      if (!containsPath(this.files.dataDir, file) && isRunnerAuthFile(lstatSync(file))) return file;
+    } catch {
+      // Detection is advisory, including when the CLI home is inaccessible.
+    }
+  }
+
+  private async verifyRunnerAuth(profile: ProviderProfile, source: string): Promise<ProviderProfile> {
+    const contents = authorizationSnapshot(readRunnerAuth(source), profile.kind);
+    const authPath = credentialPath(profile.kind)!;
+    const directory = homeSegment(profile.id);
+    const staging = mkdtempSync(join(this.files.ensureDirectory("homes", directory), ".import-"));
+    const candidate = `${directory}/${basename(staging)}/${authPath}`;
+    try {
+      // Probe the copy before publishing it so a rejected import leaves the runner profile intact.
+      this.files.write("homes", candidate, contents);
+      const provider = this.createDriver({ ...profile, isolatedHomeDir: staging })!;
+      const result = await provider.initialize().catch(() => undefined);
+      if (result?.authStatus !== "ready") {
+        throw new ServiceError(422, "The runner did not accept the local authorization");
       }
+      const { authStatus: _authStatus, authMethods: _authMethods, version, ...capabilities } = result;
+      this.files.write("homes", `${directory}/.profile/${authPath}`, contents);
+      this.runnerLogins.delete(profile.id);
+      return this.database.upsertProvider({ ...profile, capabilities, version: version ?? profile.version, status: "ready", updatedAt: new Date().toISOString() });
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
     }
   }
 
@@ -352,7 +581,73 @@ export class AgentService {
           || (args.length === 2 && args[0] === "agent" && args[1] === "stdio");
         return new GrokAcpDriver({ ...options, args: preset ? undefined : args });
       }
+      case "opencode-acp": return new AcpDriver({
+        ...options, name: "OpenCode", offersUnauthenticatedModels: true,
+        providerEnv: {
+          OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_SHARE: "1",
+          OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_CONFIG_CONTENT: '{"permission":"ask"}',
+        },
+      });
       case "simulated": return new SimulatedProviderDriver({ id, isolatedHomeDir });
     }
   }
+}
+
+function loginInProgress(login: RunnerLogin): boolean {
+  return login.status === "starting" || login.status === "pending";
+}
+
+function isRunnerAuthFile(stat: Stats): boolean {
+  return stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= maxRunnerAuthBytes
+    && (process.getuid === undefined || stat.uid === process.getuid()) && (stat.mode & 0o022) === 0;
+}
+
+function readRunnerAuth(source: string): Buffer {
+  const missing = new ServiceError(404, "No supported local CLI authorization was found");
+  try {
+    const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (isRunnerAuthFile(fstatSync(fd))) return readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    throw missing;
+  }
+  throw missing;
+}
+
+function credentialPath(kind: ProviderProfile["kind"]): string | undefined {
+  if (kind === "opencode-acp") return ".data/opencode/auth.json";
+  if (kind === "codex-app-server" || kind === "grok-acp") return "auth.json";
+}
+
+function refreshTokens(contents: Buffer): string[] {
+  const tokens: string[] = [];
+  JSON.parse(contents.toString("utf8"), (key, value: unknown) => {
+    if ((key === "refresh_token" || key === "refresh") && typeof value === "string" && value) tokens.push(value);
+    return value;
+  });
+  return tokens;
+}
+
+function authorizationSnapshot(contents: Buffer, kind: ProviderProfile["kind"]): Buffer {
+  let changed = false;
+  let value: unknown;
+  try {
+    value = JSON.parse(contents.toString("utf8"), (key, field: unknown) => {
+      if ((key === "refresh_token" || key === "refresh") && typeof field === "string" && field) {
+        changed = true;
+        // Codex and OpenCode deserialize their credential fields as strings. Grok accepts omission.
+        return kind === "grok-acp" ? undefined : "";
+      }
+      return field;
+    });
+  } catch {
+    throw new ServiceError(422, "Invalid local CLI authorization file");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ServiceError(422, "Invalid local CLI authorization file");
+  }
+  return changed ? Buffer.from(JSON.stringify(value)) : contents;
 }

@@ -1,0 +1,20 @@
+export interface BotAppearance {
+  shape: "orb" | "squircle" | "cloud" | "ears" | "cat" | "heart" | "triangle" | "drop" | "star";
+  material: "toon" | "flat" | "plush";
+  color: string;
+  eyeStyle: "classic" | "lashes" | "sparkle" | "toonDot" | "cyber" | "arc";
+  brows: boolean;
+  browStyle?: "none" | "raised" | "focused";
+  blush: boolean;
+  headphones: "none" | "studio";
+  glasses: "none" | "round" | "shades";
+  hat: "none" | "beret" | "sprout" | "bowtie";
+}
+
+export class BotAvatar {
+  constructor(container: HTMLElement, config?: Partial<BotAppearance>, options?: { animated?: boolean });
+  setConfig(config: Partial<BotAppearance>): void;
+  trackClientPoint(clientX: number, clientY: number, reach?: number): void;
+  clearPointer(immediate?: boolean): void;
+  destroy(): void;
+}

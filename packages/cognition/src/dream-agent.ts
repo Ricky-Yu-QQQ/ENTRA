@@ -29,7 +29,6 @@ const auditedProposalSchema = DreamProposalSchema.extend({
 });
 
 const auditedRunSchema = DreamRunSchema.extend({
-  agentId: DreamProposalSchema.shape.id.optional(),
   projectId: DreamProposalSchema.shape.id.nullable().optional(),
   proposals: auditedProposalSchema.array().default([]),
   failureReason: DreamProposalSchema.shape.id.optional(),
@@ -191,6 +190,7 @@ export class OpenAICompatibleDreamProvider implements DreamModelProvider {
 export interface DreamRunInput extends MemoryAccessContext {
   agentId: string;
   trigger: DreamRun["trigger"];
+  scope?: MemoryLocation["scope"];
   /** Optionally limit an event-triggered run to a single conversation. */
   conversationId?: string;
   since?: string;
@@ -243,7 +243,7 @@ export class DreamAgent {
     const run = auditedRunSchema.parse({
       id: randomUUID(), trigger: input.trigger, status: "running", transcriptCount: 0, proposals: [],
       appliedCount: 0, rejectedCount: 0, startedAt: new Date().toISOString(),
-      agentId: agent.id, projectId,
+      agentId: agent.id, projectId, scope: input.scope,
     });
     this.saveRun(access, projectId, run);
     return run;
@@ -261,6 +261,7 @@ export class DreamAgent {
       run.transcriptCount = transcripts.length;
       const candidates: Candidate[] = [];
       for (const destination of this.memories.authorizedOwners(access)) {
+        if (input.scope !== undefined && destination.scope !== input.scope) continue;
         const scopedTranscripts = this.scopeTranscripts(transcripts, destination);
         if (!scopedTranscripts.length) continue;
         const memories = this.recallMemories(access, destination);
@@ -307,6 +308,13 @@ export class DreamAgent {
       ORDER BY started_at DESC, rowid DESC
     `).all(access.userId, access.agentId, agent.projectId ?? null);
     return rows.map(({ record }) => auditedRunSchema.parse(JSON.parse(String(record))));
+  }
+
+  findRunAgent(userId: string, id: string): string | undefined {
+    const row = this.database.sqlite.prepare("SELECT agent_id, project_id FROM cognition_dream_runs WHERE id = ? AND user_id = ?").get(id, userId);
+    if (!row) return;
+    const agent = this.database.getAgent(String(row.agent_id));
+    if (agent && (agent.projectId ?? null) === row.project_id) return agent.id;
   }
 
   private collectRecentTranscripts(input: DreamRunInput, projectId: string | null, asOf: string): RecentTranscript[] {

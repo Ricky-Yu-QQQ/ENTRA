@@ -71,25 +71,46 @@ function serveObject(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function tcpForwards(value: unknown): TcpForward[] {
+function* serveConfigs(value: unknown): Generator<Record<string, unknown>> {
   const config = serveObject(value);
-  const forwards = Object.entries(serveObject(config.TCP ?? {})).flatMap(([listenPort, entry]) => {
+  yield config;
+  for (const nested of [...Object.values(serveObject(config.Foreground ?? {})), ...Object.values(serveObject(config.Services ?? {}))]) {
+    yield* serveConfigs(nested);
+  }
+}
+
+function tcpForwards(value: unknown): TcpForward[] {
+  return [...serveConfigs(value)].flatMap((config) => Object.entries(serveObject(config.TCP ?? {})).flatMap(([listenPort, entry]) => {
     const { TCPForward, TerminateTLS, ProxyProtocol } = serveObject(entry);
-    if (TCPForward === undefined) return [];
+    if (TCPForward === undefined || (typeof TCPForward === "string" && TCPForward.startsWith("unix:"))) return [];
     const port = typeof TCPForward === "string" ? /:(\d+)$/u.exec(TCPForward)?.[1] : undefined;
     const targetPort = Number(port);
     if (typeof TCPForward !== "string" || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
       throw new Error("Invalid Tailscale TCP forward");
     }
     return [{ listenPort, target: TCPForward, targetPort, raw: !TerminateTLS && !ProxyProtocol }];
-  });
-  return forwards.concat(
-    Object.values(serveObject(config.Foreground ?? {})).flatMap(tcpForwards),
-    Object.values(serveObject(config.Services ?? {})).flatMap(tcpForwards),
-  );
+  }));
+}
+
+function webForwardsTo(value: unknown, port: number): boolean {
+  for (const config of serveConfigs(value)) {
+    for (const site of Object.values(serveObject(config.Web ?? {}))) {
+      for (const handler of Object.values(serveObject(serveObject(site).Handlers ?? {}))) {
+        const { Proxy } = serveObject(handler);
+        if (Proxy === undefined) continue;
+        if (typeof Proxy !== "string") throw new Error("Invalid Tailscale proxy target");
+        const target = URL.parse(Proxy.replace(/^https\+insecure:/u, "https:"));
+        if (target?.protocol === "unix:") continue;
+        if (!target || !["http:", "https:"].includes(target.protocol)) throw new Error("Invalid Tailscale proxy target");
+        if (Number(target.port || (target.protocol === "https:" ? 443 : 80)) === port) return true;
+      }
+    }
+  }
+  return false;
 }
 
 export class TailscaleService {
+  private readonly platform: NodeJS.Platform;
   private readonly commands: readonly [string, string];
   private readonly run: NonNullable<TailscaleServiceOptions["exec"]>;
   private readonly injectedExec: TailscaleServiceOptions["exec"];
@@ -97,8 +118,11 @@ export class TailscaleService {
   private readonly children = new Set<ChildProcess>();
 
   constructor(options: TailscaleServiceOptions = {}) {
-    this.commands = (options.platform ?? process.platform) === "darwin" ? [macCli, "tailscale"] : ["tailscale", macCli];
-    this.run = options.exec ?? ((file, args) => exec(file, args, { timeout: cliTimeout, maxBuffer: maxOutput }));
+    this.platform = options.platform ?? process.platform;
+    this.commands = this.platform === "darwin" ? [macCli, "tailscale"] : ["tailscale", macCli];
+    this.run = options.exec ?? ((file, args) => exec(file, args, {
+      env: this.cliEnv(), timeout: cliTimeout, maxBuffer: maxOutput,
+    }));
     this.injectedExec = options.exec;
   }
 
@@ -132,17 +156,19 @@ export class TailscaleService {
       status.magicDns = dns.replace(/\.$/u, "") || null;
     }
     // The automatic endpoint and its forward must belong to the same Tailscale node.
-    status.serveTcpActive = await this.checkTcpServe(cli, ({ listenPort, target, raw }) =>
-      listenPort === String(port) && target === `127.0.0.1:${port}` && raw) ?? null;
+    status.serveTcpActive = await this.checkServe(cli, (config) =>
+      tcpForwards(config).some(({ listenPort, target, raw }) =>
+        listenPort === String(port) && target === `127.0.0.1:${port}` && raw)) ?? null;
     return status;
   }
 
   async canBootstrapLocalSession(port: number): Promise<boolean> {
     if (this.serving.has(port)) return false;
-    // Both CLIs may be installed. Only a successful check can establish that Serve is inactive.
+    // A missing CLI has no configuration to inspect. A CLI with unreadable status is inconclusive.
     const results = await Promise.all(this.commands.map((file) =>
-      this.checkTcpServe(file, ({ targetPort }) => targetPort === port)));
-    return results.includes(false) && !results.includes(true) && !results.includes(null) && !this.serving.has(port);
+      this.checkServe(file, (config) =>
+        tcpForwards(config).some(({ targetPort }) => targetPort === port) || webForwardsTo(config, port))));
+    return results.every((result) => result === false || result === undefined) && !this.serving.has(port);
   }
 
   enableTcpServe(port: number): Promise<TcpServeResult> {
@@ -182,20 +208,25 @@ export class TailscaleService {
     }
   }
 
-  private async checkTcpServe(file: string, matches: (forward: TcpForward) => boolean): Promise<boolean | null | undefined> {
+  private async checkServe(file: string, matches: (config: unknown) => boolean): Promise<boolean | null | undefined> {
     try {
       const { stdout } = await this.run(file, ["serve", "status", "--json"]);
       const config: unknown = JSON.parse(stdout);
-      return config !== null && tcpForwards(config).some(matches);
+      return config !== null && matches(config);
     } catch (error) {
       return isMissingCli(error) ? undefined : null;
     }
   }
 
+  private cliEnv(): NodeJS.ProcessEnv {
+    // On macOS the executable doubles as the GUI, especially when run outside a terminal.
+    return this.platform === "darwin" ? { ...process.env, TAILSCALE_BE_CLI: "1" } : process.env;
+  }
+
   private startForeground(file: string, port: number, args: string[]): Promise<CliOutput> {
     // The exact TCP command stays running in the foreground. Keep it alive after it reports readiness.
     return new Promise((resolve, reject) => {
-      const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(file, args, { env: this.cliEnv(), stdio: ["ignore", "pipe", "pipe"] });
       this.children.add(child);
       let stdout = "";
       let stderr = "";

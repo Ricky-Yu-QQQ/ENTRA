@@ -255,7 +255,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
           'heading' || 'title' => typography.titleMedium,
           'caption' ||
           'muted' => typography.bodySmall?.copyWith(color: colors.textMuted),
-          'code' || 'monospace' => colors.monospace,
+          'code' || 'monospace' => colors.code,
           'bold' => const TextStyle(fontWeight: FontWeight.bold),
           _ => typography.bodyMedium,
         };
@@ -433,7 +433,7 @@ class _A2uiSurfaceViewState extends State<A2uiSurfaceView> {
               command is List
                   ? '[${budget.items(command, 16).map((arg) => budget.display(arg, max: 256)).join(', ')}]'
                   : budget.display(command),
-              style: colors.monospace,
+              style: colors.code,
             ),
         ];
         final actions = Wrap(
@@ -808,7 +808,7 @@ class _Group extends StatelessWidget {
                         ),
                         child: Text(
                           'A2UI · $kind',
-                          style: colors.monospace.copyWith(fontSize: 10),
+                          style: colors.code.copyWith(fontSize: 10),
                         ),
                       ),
                     ?actions,
@@ -1042,7 +1042,7 @@ class _ChartPainter extends CustomPainter {
       text: TextSpan(
         text: text,
         style: TextStyle(
-          fontFamily: 'Inter',
+          fontFamily: EntraTheme.fontFamily,
           fontFamilyFallback: EntraTheme.fontFallback,
           fontSize: 12,
           fontFeatures: const [FontFeature.tabularFigures()],
@@ -1094,7 +1094,7 @@ Widget _fileList(BuildContext context, Object? files, _RenderBudget budget) {
                   if ((_filePath(budget.text(file['path'])) ??
                           _httpUrl(budget.text(file['url']))?.toString())
                       case final String path)
-                    Text(path, style: theme.monospace),
+                    Text(path, style: theme.code),
                   Wrap(
                     spacing: 8,
                     children: [

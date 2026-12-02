@@ -1,6 +1,7 @@
 export * from "./types.js";
 export { buildIsolatedEnv, ensureIsolatedHome, protectConfigPaths, type IsolatedEnvOptions } from "./env-isolation.js";
 export * from "./sandbox.js";
+export { hostRunnerHome, protectedHostPaths } from "./paths.js";
 export { DockerSandboxExecutor, type DockerRunOptions, type DockerSandboxOptions } from "./docker-sandbox.js";
 export * from "./worktree.js";
 export * from "./codex-app-server-driver.js";

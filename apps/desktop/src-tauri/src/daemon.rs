@@ -6,11 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
 use tauri::{ipc::Channel, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 use uuid::Uuid;
@@ -24,6 +26,7 @@ struct Workspace {
 
 struct Session {
     workspace: Workspace,
+    connected: bool,
     token: Option<String>,
 }
 
@@ -68,18 +71,33 @@ impl Daemon {
             config_path,
             session: Mutex::new(Session {
                 workspace,
+                connected: false,
                 token: None,
             }),
             stream: Mutex::new(None),
         })
     }
-    fn credentials(&self) -> Result<(u16, String), String> {
+    fn credentials(&self) -> Result<(u16, Option<String>), String> {
         let session = self.session.lock().unwrap();
-        let token = session
-            .token
-            .clone()
-            .ok_or("Connect to the local workspace first")?;
-        Ok((session.workspace.port, token))
+        if !session.connected {
+            return Err("Connect to the local workspace first".into());
+        }
+        Ok((session.workspace.port, session.token.clone()))
+    }
+
+    fn workspace_request(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        let (port, token) = self.credentials()?;
+        let request = self
+            .client
+            .request(method, format!("http://127.0.0.1:{port}{path}"));
+        Ok(match token {
+            Some(value) => request.bearer_auth(value),
+            None => request,
+        })
     }
 }
 
@@ -94,7 +112,7 @@ struct Proof {
     signature: String,
 }
 
-async fn workspace_token(client: &Client, port: u16, dir: &Path) -> Result<String, String> {
+async fn verify_workspace(client: &Client, port: u16, dir: &Path) -> Result<(), String> {
     let identity: Identity = serde_json::from_slice(
         &fs::read(dir.join("server-identity.json")).map_err(|_| "无法读取工作区身份")?,
     )
@@ -130,6 +148,10 @@ async fn workspace_token(client: &Client, port: u16, dir: &Path) -> Result<Strin
     {
         return Err("端口上的服务与所选工作区不匹配".into());
     }
+    Ok(())
+}
+
+fn workspace_token(dir: &Path) -> Result<String, String> {
     let token = env::var("ENTRA_LOCAL_TOKEN")
         .or_else(|_| fs::read_to_string(dir.join("local-token")))
         .map_err(|_| "请填写守护进程数据目录中的 local-token")?;
@@ -141,7 +163,7 @@ pub fn connection_info(daemon: State<'_, Daemon>) -> (u16, bool) {
     let session = daemon.session.lock().unwrap();
     (
         session.workspace.port,
-        session.workspace.data_dir.is_some() || session.token.is_some(),
+        session.workspace.data_dir.is_some() || session.connected,
     )
 }
 
@@ -165,22 +187,41 @@ pub async fn connect(
             data_dir: None,
         };
     }
-    let secret = match token {
-        Some(value) if !value.is_empty() && value.len() <= 4096 => value,
-        Some(_) => return Err("访问令牌无效".into()),
-        None => match workspace.data_dir.as_ref() {
-            Some(dir) => workspace_token(&daemon.client, port, dir).await?,
-            None if same_port => existing_token.ok_or("A local access token is required")?,
-            None => return Err("更改端口时需要重新提供令牌".into()),
-        },
+    let mut secret = token;
+    if secret
+        .as_ref()
+        .is_some_and(|value| value.is_empty() || value.len() > 4096)
+    {
+        return Err("访问令牌无效".into());
+    }
+    if secret.is_none() {
+        if let Some(dir) = workspace.data_dir.as_ref() {
+            verify_workspace(&daemon.client, port, dir).await?;
+        }
+    }
+    let url = format!("http://127.0.0.1:{port}/api/agents");
+    let probe = |credential: Option<&str>| {
+        let request = daemon.client.get(&url);
+        match credential {
+            Some(value) => request.bearer_auth(value),
+            None => request,
+        }
     };
-    let status = daemon
-        .client
-        .get(format!("http://127.0.0.1:{port}/api/agents"))
-        .bearer_auth(&secret)
+    let mut status = probe(secret.as_deref())
         .send()
         .await
         .map_err(|_| "无法连接 ENTRA 守护进程，请检查端口")?;
+    if status.status() == reqwest::StatusCode::UNAUTHORIZED && secret.is_none() {
+        secret = Some(match workspace.data_dir.as_ref() {
+            Some(dir) => workspace_token(dir)?,
+            None if same_port => existing_token.ok_or("该工作区需要访问令牌")?,
+            None => return Err("该工作区需要访问令牌".into()),
+        });
+        status = probe(secret.as_deref())
+            .send()
+            .await
+            .map_err(|_| "无法连接 ENTRA 守护进程，请检查端口")?;
+    }
     if !status.status().is_success() {
         return Err("守护进程拒绝连接，请检查端口和访问令牌".into());
     }
@@ -198,7 +239,8 @@ pub async fn connect(
     daemon.stream.lock().unwrap().take();
     *daemon.session.lock().unwrap() = Session {
         workspace,
-        token: Some(secret),
+        connected: true,
+        token: secret,
     };
     Ok(())
 }
@@ -226,11 +268,7 @@ pub async fn api_request(
         "DELETE" => Method::DELETE,
         _ => return Err("不支持的请求方法".into()),
     };
-    let (port, token) = daemon.credentials()?;
-    let mut request = daemon
-        .client
-        .request(verb, format!("http://127.0.0.1:{port}{path}"))
-        .bearer_auth(token);
+    let mut request = daemon.workspace_request(verb, &path)?;
     if let Some(value) = body {
         request = request.json(&value);
     }
@@ -239,6 +277,68 @@ pub async fn api_request(
         status: response.status().as_u16(),
         body: response.text().await.map_err(|_| "读取响应失败")?,
     })
+}
+
+#[tauri::command]
+pub async fn save_artifact(
+    daemon: State<'_, Daemon>,
+    window: tauri::Window,
+    id: String,
+    name: String,
+) -> Result<bool, String> {
+    const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
+    let id = Uuid::parse_str(&id).map_err(|_| "附件编号无效")?;
+    let mut response = daemon
+        .workspace_request(Method::GET, &format!("/api/artifacts/{id}"))?
+        .send()
+        .await
+        .map_err(|_| "守护进程连接中断")?
+        .error_for_status()
+        .map_err(|_| "无法读取附件")?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "无法读取附件")? {
+        if bytes.len() + chunk.len() > MAX_ARTIFACT_BYTES {
+            return Err("附件大小超过本机保存限制".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mut file_name: String = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    file_name.truncate(file_name.floor_char_boundary(240));
+    let (selected, choice) = oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(match file_name.trim() {
+            "" | "." | ".." => "entra-attachment",
+            value => value,
+        })
+        .save_file(move |path| {
+            let _ = selected.send(path);
+        });
+    let Some(path) = choice.await.map_err(|_| "无法打开保存对话框")? else {
+        return Ok(false);
+    };
+    let path = path.into_path().map_err(|_| "保存位置无效")?;
+    let temporary = path.with_file_name(format!(".entra-{}", Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|_| "保存附件失败")?;
+    let written = file.write_all(&bytes);
+    drop(file);
+    if written.and_then(|_| fs::rename(&temporary, &path)).is_err() {
+        let _ = fs::remove_file(temporary);
+        return Err("保存附件失败".into());
+    }
+    Ok(true)
 }
 
 #[derive(Deserialize)]
@@ -272,12 +372,14 @@ pub async fn stream_events(
         .as_str()
         .into_client_request()
         .map_err(|_| "无效的事件请求")?;
-    request.headers_mut().insert(
-        "Authorization",
-        format!("Bearer {token}")
-            .parse()
-            .map_err(|_| "令牌格式无效")?,
-    );
+    if let Some(value) = token {
+        request.headers_mut().insert(
+            "Authorization",
+            format!("Bearer {value}")
+                .parse()
+                .map_err(|_| "令牌格式无效")?,
+        );
+    }
     let (end, mut stop) = oneshot::channel();
     *daemon.stream.lock().unwrap() = Some((id, end));
     let pump = async {

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { ProviderCapabilities } from "@entra/contracts";
+import { RuntimeModelSchema, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
+import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device-login.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TerminalEvent, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
 import { RpcError, asArray, asString, errorMessage, record, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
-import type { AcpMcpServer, AgentInput, ApprovalDecision, AuthStatus, SessionConfig, StdioProviderOptions } from "./types.js";
+import type { AcpMcpServer, AgentInput, ApprovalDecision, AuthStatus, DeviceLogin, SessionConfig, StdioProviderOptions } from "./types.js";
 
 const CAPABILITIES: ProviderCapabilities = {
   nativeSystemPrompt: true,
@@ -31,68 +32,109 @@ class CodexRun extends ProviderRun {
 
 interface CodexState {
   total?: TokenUsage;
-  lastTurnId?: string;
 }
 type CodexSession = LiveSession<CodexRun, CodexState>;
 
 const TOOL_ITEMS = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
   "collabToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"]);
 
-export interface CodexDeviceLogin {
+export interface CodexDeviceLogin extends DeviceLogin {
   type: "chatgptDeviceCode";
   loginId: string;
-  verificationUrl: string;
-  userCode: string;
-}
-
-interface ActiveDeviceLogin {
-  rpc: StdioRpc;
-  challenge: CodexDeviceLogin;
 }
 
 export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
-  private deviceLogin?: Promise<ActiveDeviceLogin>;
+  private deviceLogin?: Promise<CodexDeviceLogin>;
+  private readonly versions = new WeakMap<StdioRpc, string>();
 
   constructor(options: StdioProviderOptions) {
     super(options, "codex", ["app-server"]);
   }
 
   protected override async handshake(rpc: StdioRpc): Promise<ProviderCapabilities> {
-    await rpc.request("initialize", { clientInfo: { name: "entra", title: "ENTRA", version: "1.0.0" } });
+    const info = record(await rpc.request("initialize", { clientInfo: { name: "entra", title: "ENTRA", version: "1.0.0" } }));
+    const version = asString(info.userAgent)?.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?/u)?.[0];
+    if (version) this.versions.set(rpc, version);
     rpc.notify("initialized");
     return { ...CAPABILITIES };
   }
 
-  protected override async probe(rpc: StdioRpc): Promise<{ authStatus: AuthStatus }> {
+  protected override async probe(rpc: StdioRpc): Promise<{ authStatus: AuthStatus; version?: string }> {
     const { account, requiresOpenaiAuth } = await this.requestAccount(rpc, false);
-    return { authStatus: requiresOpenaiAuth === true && account == null ? "auth_required" : "ready" };
+    return { authStatus: requiresOpenaiAuth === true && account == null ? "auth_required" : "ready", version: this.versions.get(rpc) };
   }
 
   async readAccount(refreshToken = false): Promise<RpcRecord> {
     return this.withClient((rpc) => this.requestAccount(rpc, refreshToken));
   }
 
+  listModels(): Promise<RuntimeModel[]> {
+    return this.withClient(async (rpc) => {
+      const models = new Map<string, RuntimeModel>();
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        let response: RpcRecord;
+        try {
+          response = record(await rpc.request("model/list", { cursor, includeHidden: false, limit: 100 }));
+        } catch (error) {
+          if (error instanceof RpcError && error.code === -32601 && !cursor) return [];
+          throw error;
+        }
+        for (const value of asArray(response.data)) {
+          const entry = record(value);
+          const id = asString(entry.model) || asString(entry.id);
+          const efforts = asArray(entry.supportedReasoningEfforts).map((value) => asString(record(value).reasoningEffort))
+            .filter((value): value is string => Boolean(value));
+          const defaultReasoningEffort = asString(entry.defaultReasoningEffort);
+          const parsed = RuntimeModelSchema.safeParse({
+            id, name: asString(entry.displayName) || id,
+            ...(efforts.length ? { reasoningEfforts: [...new Set(efforts)], defaultReasoningEffort } : {}),
+          });
+          if (parsed.success && entry.hidden !== true) models.set(parsed.data.id, parsed.data);
+        }
+        cursor = asString(response.nextCursor);
+        if (!cursor || cursors.has(cursor)) break;
+        cursors.add(cursor);
+      } while (cursors.size < 10);
+      return [...models.values()];
+    });
+  }
+
   startDeviceLogin(): Promise<CodexDeviceLogin> {
-    if (this.deviceLogin) return this.deviceLogin.then(({ challenge }) => challenge);
-    const attempt: Promise<ActiveDeviceLogin> = this.connect().then(async ({ rpc }) => {
+    if (this.deviceLogin) return this.deviceLogin;
+    const attempt = this.connect().then(async ({ rpc }): Promise<CodexDeviceLogin> => {
       let loginId: string | undefined;
-      rpc.onDisconnect = () => {
-        if (this.deviceLogin === attempt) this.deviceLogin = undefined;
+      let timer: NodeJS.Timeout | undefined;
+      let finish: Promise<void> | undefined;
+      let settle!: (verified: boolean) => void;
+      const completion = new Promise<boolean>((resolve) => { settle = resolve; });
+      const close = (verified: boolean) => {
+        clearTimeout(timer);
+        rpc.onDisconnect = undefined;
+        return finish ??= rpc.close().then(() => verified, () => false).then((success) => {
+          if (this.deviceLogin === attempt) this.deviceLogin = undefined;
+          settle(success);
+        });
       };
+      rpc.onDisconnect = () => { void close(false); };
       rpc.onNotification = (method, params) => {
-        if (method === "account/login/completed" && loginId && params.loginId === loginId) void rpc.close();
+        if (method === "account/login/completed" && loginId && params.loginId === loginId) {
+          void close(params.success === true);
+        }
       };
       try {
         const result = record(await rpc.request("account/login/start", { type: "chatgptDeviceCode" }));
         loginId = asString(result.loginId);
-        const verificationUrl = asString(result.verificationUrl);
+        const url = deviceLoginUrl(asString(result.verificationUrl), "auth.openai.com");
         const userCode = asString(result.userCode);
-        if (!rpc.connected || result.type !== "chatgptDeviceCode" || !loginId || !verificationUrl || !userCode) {
+        if (!rpc.connected || result.type !== "chatgptDeviceCode" || !loginId || !url || !isDeviceUserCode(userCode)) {
           throw new Error("Codex did not return a device login challenge");
         }
-        return { rpc, challenge: { type: "chatgptDeviceCode" as const, loginId, verificationUrl, userCode } };
+        timer = setTimeout(() => { void close(false); }, deviceLoginTimeoutMs);
+        return { type: "chatgptDeviceCode", loginId, verificationUrl: url.href, userCode, completion, cancel: () => close(false) };
       } catch (error) {
-        await rpc.close();
+        await close(false);
         throw error;
       }
     }).catch((error: unknown) => {
@@ -100,12 +142,12 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       throw error;
     });
     this.deviceLogin = attempt;
-    return attempt.then(({ challenge }) => challenge);
+    return attempt;
   }
 
   override async close(sessionId?: string): Promise<void> {
     const login = sessionId === undefined ? this.deviceLogin?.catch(() => undefined) : undefined;
-    await Promise.all([super.close(sessionId), login?.then((attempt) => attempt?.rpc.close())]);
+    await Promise.all([super.close(sessionId), login?.then((attempt) => attempt?.cancel())]);
   }
 
   private async requestAccount(rpc: StdioRpc, refreshToken: boolean): Promise<RpcRecord> {
@@ -125,7 +167,12 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       model: config.modelName ?? undefined,
       developerInstructions: instructions || undefined,
       approvalPolicy: config.approvalPolicy ?? "on-request",
-      config: config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : undefined,
+      config: {
+        project_doc_max_bytes: 0,
+        features: { skip_host_skill_discovery: true, skill_search: false },
+        skills: { include_instructions: false, bundled: { enabled: false } },
+        ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
+      },
       // The OS wrapper already confines commands and their descendants.
       sandbox: isolatedByOs ? "danger-full-access" : "workspace-write",
     };
@@ -147,10 +194,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     run.started = session.rpc.request("turn/start", {
       threadId: session.handle.externalSessionId,
       input: content,
+      effort: session.config.reasoningEffort ?? undefined,
     }).then((response) => {
       const id = asString(record(record(response).turn).id);
       if (!id) throw new Error("Codex did not return a turn ID");
-      run.turnId ??= id;
+      run.turnId = id;
       return id;
     });
     try {
@@ -198,11 +246,17 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   protected override onNotification(session: CodexSession, method: string, params: RpcRecord): void {
     if (params.threadId !== undefined && params.threadId !== session.handle.externalSessionId) return;
     const run = session.run;
+    if (!run) return;
+    // A resumed thread can replay the previous turn's usage before turn/start is acknowledged.
+    if (!run.turnId) {
+      void run.started?.then(() => {
+        if (session.run === run) this.onNotification(session, method, params);
+      }, () => undefined);
+      return;
+    }
     const turn = record(params.turn);
     const turnId = asString(params.turnId) ?? asString(turn.id);
-    if (!run || (run.turnId && turnId && run.turnId !== turnId) ||
-      (turnId && turnId === session.state.lastTurnId)) return;
-    run.turnId ??= turnId;
+    if (turnId && run.turnId !== turnId) return;
     switch (method) {
       case "item/agentMessage/delta": {
         const delta = asString(params.delta);
@@ -247,7 +301,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         return;
       }
       case "turn/completed":
-        session.state.lastTurnId = turnId;
         if (turn.status === "completed") this.finish(session, run, { type: "run_finished", artifacts: run.artifacts });
         else if (turn.status === "interrupted" || turn.status === "cancelled") {
           this.finish(session, run, { type: "run_cancelled" });

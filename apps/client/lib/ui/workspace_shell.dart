@@ -1244,7 +1244,7 @@ class _NavigationDrawer extends StatelessWidget {
                             ),
                             Text(
                               '${usage.tokens} tokens',
-                              style: theme.monospace,
+                              style: theme.code,
                             ),
                           ],
                         ),
@@ -1523,7 +1523,7 @@ class _ConversationListState extends State<_ConversationList> {
                       ),
                       child: Text(
                         '⌘K',
-                        style: theme.monospace.copyWith(fontSize: 10),
+                        style: theme.code.copyWith(fontSize: 10),
                       ),
                     ),
                   ),
@@ -2511,7 +2511,7 @@ class _A2FormTag extends StatelessWidget {
         border: Border.all(color: theme.border),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Text('A2UI · Form', style: theme.monospace.copyWith(fontSize: 10)),
+      child: Text('A2UI · Form', style: theme.code.copyWith(fontSize: 10)),
     );
   }
 }
@@ -4042,7 +4042,7 @@ class _ContextPanel extends StatelessWidget {
                               id,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.monospace.copyWith(
+                              style: theme.code.copyWith(
                                 color: theme.textMuted,
                               ),
                             ),
@@ -4113,7 +4113,7 @@ class _ContextPanel extends StatelessWidget {
                             context.l10n(UiText.moreEntries, [
                               memories.length - 3,
                             ]),
-                            style: theme.monospace.copyWith(
+                            style: theme.code.copyWith(
                               color: theme.textMuted,
                             ),
                           ),

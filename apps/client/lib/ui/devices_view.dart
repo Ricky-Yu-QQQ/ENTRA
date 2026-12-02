@@ -171,7 +171,7 @@ class _DevicesViewState extends State<DevicesView> {
                 SelectableText(
                   status?.commandHint ??
                       'tailscale serve --tcp=$port tcp://127.0.0.1:$port',
-                  style: theme.monospace,
+                  style: theme.code,
                 ),
               ],
             ),
@@ -290,7 +290,7 @@ class _DevicesViewState extends State<DevicesView> {
                   const SizedBox(height: 4),
                   SelectableText(
                     '${credentials.tailnetEndpoint}',
-                    style: theme.monospace,
+                    style: theme.code,
                   ),
                 ],
               ],
@@ -379,7 +379,7 @@ class _NetworkValue extends StatelessWidget {
         Text(label, style: TextStyle(color: EntraTheme.of(context).textMuted)),
         SelectableText(
           value?.isNotEmpty == true ? value! : context.l10n(UiText.unavailable),
-          style: EntraTheme.of(context).monospace,
+          style: EntraTheme.of(context).code,
         ),
       ],
     ),
@@ -449,7 +449,7 @@ class _PairingCodeState extends State<_PairingCode> {
           else ...[
             Text(
               context.l10n(UiText.pairingExpires, [minutes, seconds]),
-              style: EntraTheme.of(context).monospace,
+              style: EntraTheme.of(context).code,
             ),
             const SizedBox(height: 10),
             QrMatrix(data: _json),

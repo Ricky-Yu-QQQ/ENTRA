@@ -1,4 +1,5 @@
-import { batch, createMemo, createSignal, onCleanup } from "solid-js";
+import { batch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { createRuntimeCatalog } from "./runtime-catalog";
 import {
   A2uiSurfaceSchema,
   ApprovalSchema,
@@ -25,10 +26,48 @@ export type LiveRun = {
   surfaces: A2uiSurface[];
   metrics?: TraceMetrics;
 };
+
+const noChats: readonly Conversation[] = [];
+type ChatPreview = { content: string; attachmentCount: number };
+
+function readReplyMarks(key: string): Record<string, number> | undefined {
+  try {
+    const value: unknown = JSON.parse(read(key) ?? "null");
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.fromEntries(Object.entries(value).filter(([, seq]) => Number.isSafeInteger(seq) && seq > 0));
+    }
+  } catch {
+    // A malformed preference is replaced by the next journal snapshot.
+  }
+}
+
 export function createWorkspace(scope: string) {
   const [agents, setAgents] = createSignal<Agent[]>([]);
   const [providers, setProviders] = createSignal<ProviderProfile[]>([]);
+  const runtimeCatalog = createRuntimeCatalog(providers);
   const [chats, setChats] = createSignal<Conversation[]>([]);
+  const chatsByAgent = createMemo(() => {
+    const groups = new Map<string, Conversation[]>();
+    for (const chat of chats()) {
+      const group = groups.get(chat.agentId);
+      if (group) group.push(chat);
+      else groups.set(chat.agentId, [chat]);
+    }
+    return groups;
+  });
+  const chatsFor = (agentId: string) => chatsByAgent().get(agentId) ?? noChats;
+  const lastChatKey = (agentId: string) => `${scope}.lastChat.${agentId}`;
+  function lastChatFor(agentId: string) {
+    const selected = read(lastChatKey(agentId));
+    const available = chatsFor(agentId);
+    return selected === "" ? undefined : available.find(({ id }) => id === selected) ?? available[0];
+  }
+  const replyMarksKey = `${scope}.readReplies`;
+  const [readReplies, setReadReplies] = createSignal(readReplyMarks(replyMarksKey));
+  const [replySeqs, setReplySeqs] = createSignal<Record<string, number>>({});
+  const [previews, setPreviews] = createSignal<Record<string, ChatPreview>>({});
+  const previewFor = (conversationId: string) => previews()[conversationId];
+  const unread = (conversationId: string) => (replySeqs()[conversationId] ?? 0) > (readReplies()?.[conversationId] ?? 0);
   const [id, setId] = createSignal(read(`${scope}.conversation`) || "");
   const [historyState, setHistoryState] = createStore<{ messages: Message[] }>({ messages: [] });
   const messages = () => historyState.messages;
@@ -41,12 +80,13 @@ export function createWorkspace(scope: string) {
   const [revision, setRevision] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [draft, setDraft] = createSignal("");
-  const [draftAgent, setDraftAgent] = createSignal("");
+  const [draftAgent, setDraftAgent] = createSignal(read(`${scope}.draftAgent`) || "");
   const chat = createMemo(() => chats().find((row) => row.id === id()));
   const agent = createMemo(
     () => agents().find((row) => row.id === (chat()?.agentId || draftAgent())) || agents()[0],
   );
   const run = createMemo(() => live()[id()]);
+  const isRunning = (chat: Conversation) => Boolean(live()[chat.id] || chat.activeRunId);
   const running = createMemo(() => !!(run() || chat()?.activeRunId));
   let historyRequest = 0,
     indexRequest = 0,
@@ -57,6 +97,14 @@ export function createWorkspace(scope: string) {
     if (!disposed) setError(e instanceof Error ? e.message : String(e));
   };
   const draftKey = () => `${scope}.draft.${id() || `new.${agent()?.id || ""}`}`;
+  function markRead(conversationId: string, seq: number) {
+    const previous = readReplies();
+    if (!previous || seq <= (previous[conversationId] ?? 0)) return;
+    const stored = readReplyMarks(replyMarksKey);
+    const next = { ...previous, ...stored, [conversationId]: Math.max(seq, stored?.[conversationId] ?? 0) };
+    setReadReplies(next);
+    save(replyMarksKey, JSON.stringify(next));
+  }
   function writeDraft(value: string) {
     setDraft(value);
     save(draftKey(), value || null);
@@ -72,20 +120,34 @@ export function createWorkspace(scope: string) {
     if (!disposed && request === historyRequest && current === id()) setMessages(result.messages);
   }
   function select(value: string, forAgent?: string) {
+    const owner = value ? chats().find(({ id }) => id === value)?.agentId : forAgent ?? agent()?.id;
     batch(() => {
       setId(value);
-      if (forAgent) setDraftAgent(forAgent);
+      if (owner) {
+        setDraftAgent(owner);
+        save(`${scope}.draftAgent`, owner);
+        save(lastChatKey(owner), value);
+      }
       setMessages([]);
       setDraft(read(draftKey()) || "");
     });
-    save(`${scope}.conversation`, value || null);
+    save(`${scope}.conversation`, value);
     void history().catch(report);
+  }
+  function selectNewAgent(agent: Agent) {
+    batch(() => {
+      setAgents((rows) => [agent, ...rows.filter(({ id }) => id !== agent.id)]);
+      select("", agent.id);
+    });
   }
   async function refresh(withCursor = false) {
     const request = ++indexRequest;
     const [c, a, p] = await Promise.all([
-      api<{ conversations: Conversation[]; maxSeq?: number; journalGeneration?: string }>(
-        withCursor ? "conversations?cursor=1" : "conversations",
+      api<{
+        conversations: Conversation[]; replySeqs?: Record<string, number>; previews?: Record<string, ChatPreview>;
+        maxSeq?: number; journalGeneration?: string;
+      }>(
+        "conversations?replies=1&previews=1" + (withCursor ? "&cursor=1" : ""),
       ),
       api<{ agents: Agent[] }>("agents"),
       api<{ providers: ProviderProfile[] }>("providers"),
@@ -95,6 +157,15 @@ export function createWorkspace(scope: string) {
       setAgents(a.agents);
       setProviders(p.providers);
       setChats(c.conversations);
+      setPreviews(c.previews ?? {});
+      if (c.replySeqs) {
+        if (!readReplies()) {
+          // Upgrade existing workspaces without marking their entire conversation history unread.
+          setReadReplies(c.replySeqs);
+          save(replyMarksKey, JSON.stringify(c.replySeqs));
+        }
+        setReplySeqs(c.replySeqs);
+      }
     });
     return c;
   }
@@ -196,7 +267,9 @@ export function createWorkspace(scope: string) {
       );
     }
     if (disposed) return;
-    select(chats().some((c) => c.id === id()) ? id() : chats()[0]?.id || "");
+    const selection = read(`${scope}.conversation`);
+    select(selection !== null && (selection === "" || chats().some((c) => c.id === selection))
+      ? selection : chats()[0]?.id || "");
     setLoaded(true);
     stopJournal = followJournal(
       {
@@ -214,16 +287,15 @@ export function createWorkspace(scope: string) {
       cursor,
     );
   }
-  async function create(agentId: string, title: string, open = true) {
+  async function createConversation(agentId: string, title: string) {
     const { conversation } = await api<{ conversation: Conversation }>("conversations", "POST", {
       agentId,
       title,
     });
     setChats((rows) => [conversation, ...rows.filter((c) => c.id !== conversation.id)]);
-    if (open) select(conversation.id);
     return conversation.id;
   }
-  async function send() {
+  async function send(onChatStarted?: (id: string) => void) {
     const text = draft().trim(),
       author = agent();
     if (!text || !author || running() || sending()) return;
@@ -234,10 +306,13 @@ export function createWorkspace(scope: string) {
       originalDraft = draft();
     try {
       if (!target) {
-        target = await create(author.id, text.slice(0, 48), false);
+        target = await createConversation(author.id, text.slice(0, 48));
         const currentDraft = read(originalKey) ?? originalDraft;
         save(`${scope}.draft.${target}`, currentDraft);
-        if (!id() && draftKey() === originalKey) select(target);
+        if (!id() && draftKey() === originalKey) {
+          select(target);
+          onChatStarted?.(target);
+        }
         save(originalKey, null);
       }
       await api(`conversations/${encodeURIComponent(target)}/prompt`, "POST", { content: text });
@@ -255,15 +330,27 @@ export function createWorkspace(scope: string) {
     await api(`conversations/${encodeURIComponent(id())}/cancel`, "POST");
     await refresh();
   }
+  const syncReadReplies = (event: StorageEvent) => {
+    if (event.key === `entra.${replyMarksKey}`) setReadReplies(readReplyMarks(replyMarksKey));
+  };
+  onMount(() => window.addEventListener("storage", syncReadReplies));
   onCleanup(() => {
     disposed = true;
     stopJournal?.();
     clearTimeout(refreshTimer);
+    window.removeEventListener("storage", syncReadReplies);
   });
   return {
     agents,
     providers,
+    runtimeCatalog,
     chats,
+    chatsFor,
+    lastChatFor,
+    previewFor,
+    unread,
+    isRunning,
+    markRead,
     id,
     chat,
     agent,
@@ -280,7 +367,7 @@ export function createWorkspace(scope: string) {
     setError,
     report,
     select,
-    create,
+    selectNewAgent,
     send,
     cancel,
     refresh,

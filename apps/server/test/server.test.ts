@@ -54,6 +54,21 @@ async function setup(web = false, options: EntraServerOptions = {}) {
   });
 }
 
+async function createTestAgent(app: FastifyInstance, name = "Fixture assistant") {
+  const http = await cognitionHttp(app);
+  return AgentSchema.parse((await http(201, {
+    method: "POST", url: "/api/agents",
+    payload: { name, providerId: "simulated", memoryScopes: ["user.public", "agent.private"] },
+  })).agent);
+}
+
+async function setupWithAgents(web = false, options: EntraServerOptions = {}) {
+  const app = await setup(web, options);
+  await createTestAgent(app, "Fixture author");
+  await createTestAgent(app, "Fixture reviewer");
+  return app;
+}
+
 function createApp(options: EntraServerOptions) {
   const app = createEntraServer(options);
   app.server.prependListener("upgrade", (request) => {
@@ -176,7 +191,7 @@ async function promptForDream(http: Awaited<ReturnType<typeof cognitionHttp>>, c
 
 describe("Cognition API", () => {
   it("authenticates memory CRUD, searches the FTS index, and enforces scope and edit precedence", async () => {
-    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const app = await setupWithAgents(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
     const http = await cognitionHttp(app);
     const phone = await pairDevice(http);
     const { agents: [agent, otherAgent] } = await http(200, { url: "/api/agents" });
@@ -243,7 +258,7 @@ describe("Cognition API", () => {
 
   it("lets a paired device trigger the default Dream provider and records verified transcript citations", async () => {
     vi.stubEnv("ENTRA_DREAM_MODEL_URL", "");
-    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const app = await setupWithAgents(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
     const http = await cognitionHttp(app);
     const phone = await pairDevice(http);
     const { agents: [agent, otherAgent] } = await http(200, { url: "/api/agents" });
@@ -310,10 +325,82 @@ describe("Cognition API", () => {
     expect(await http(200, { url: `/api/memories?agentId=${c.id}` })).toEqual({ memories: [] });
   });
 
+  it("keeps each agent's private records, shared skill installations and historical bookmarks in scope", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-agent-skills-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const app = await setupWithAgents(false, { dataDir, worktrees: false });
+    const http = await cognitionHttp(app);
+    const { agents: [a, b] } = await http(200, { url: "/api/agents" });
+    const aSkills = "/api/agents/" + a.id + "/skills", bSkills = "/api/agents/" + b.id + "/skills";
+    const draft = { slug: "proofread", name: "Draft review", description: "Review a draft", scope: "agent.private",
+      ownerId: a.id, markdownContent: "# Review\n\n## Instructions\n1. Read the draft carefully." };
+    const { skill } = await http(201, { method: "POST", url: aSkills + "?expectedVersion=0", payload: draft });
+    const { skill: second } = await http(201, { method: "POST", url: bSkills, payload: { ...draft, ownerId: b.id } });
+    expect(second.id).not.toBe(skill.id);
+    await http(403, { method: "POST", url: bSkills, payload: draft });
+    const { skill: shared } = await http(201, { method: "POST", url: aSkills, payload: { ...draft, scope: "user.global", ownerId: "user" } });
+    const { task } = await http(201, { method: "POST", url: "/api/tasks", payload: { agentId: b.id, title: "Review", description: "Review a note" } });
+    await http(404, { method: "POST", url: aSkills, payload: { ...draft, scope: "user.global", ownerId: "user", sourceTaskId: task.id } });
+    await http(200, { method: "POST", url: aSkills + "/" + shared.id + "/installation" });
+    const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
+    try {
+      db.recordSkillUsage({ id: randomUUID(), skillId: shared.id, agentId: a.id, type: "retrieved", createdAt: new Date().toISOString() });
+    } finally { db.close(); }
+    const list = async (base: string) => SkillSchema.array().parse((await http(200, { url: base })).skills);
+    const forA = await list(aSkills), forB = await list(bSkills);
+    expect(forA.map((s) => s.id).sort()).toEqual([skill.id, shared.id].sort());
+    expect(forB.map((s) => s.id).sort()).toEqual([second.id, shared.id].sort());
+    expect(forA.find((s) => s.id === shared.id)).toMatchObject({ installedAgentIds: [a.id], metrics: { retrievedCount: 1 } });
+    expect(forB.find((s) => s.id === shared.id)).toMatchObject({ installedAgentIds: [], metrics: { retrievedCount: 0 } });
+    const otherPath = bSkills + "/" + skill.id;
+    await http(404, { url: otherPath + "/versions" });
+    await http(404, { method: "POST", url: otherPath + "/validate" });
+    await http(404, { method: "POST", url: otherPath + "/installation" });
+    await http(404, { method: "DELETE", url: otherPath + "/installation" });
+    await http(200, { method: "POST", url: bSkills + "/" + shared.id + "/installation" });
+    await http(200, { method: "DELETE", url: bSkills + "/" + shared.id + "/installation" });
+    expect((await list(aSkills)).find((s) => s.id === shared.id)?.installedAgentIds).toEqual([a.id]);
+    expect((await list(aSkills)).find((s) => s.id === skill.id)).toMatchObject({ currentVersion: 1, validationStatus: "candidate" });
+    expect(await http(200, { url: "/api/agent-links/skills/" + skill.id + "?agentId=" + b.id })).toEqual({ agentId: a.id });
+    expect(await http(200, { url: "/api/agent-links/skills/" + shared.id + "?agentId=" + b.id })).toEqual({ agentId: b.id });
+    const { memory } = await http(201, { method: "POST", url: "/api/memories",
+      payload: { agentId: a.id, ownerId: a.id, scope: "agent.private", type: "note", title: "Private", content: "Private note" } });
+    await http(404, { method: "DELETE", url: "/api/memories/" + memory.id + "?expectedVersion=1&agentId=" + b.id });
+    expect(await http(200, { url: "/api/agent-links/memory/" + memory.id + "?agentId=" + b.id })).toEqual({ agentId: a.id });
+    expect((await app.inject(aSkills)).statusCode).toBe(401);
+    expect((await app.inject("/api/agent-links/skills/" + skill.id)).statusCode).toBe(401);
+  });
+
+  it("consolidates only the selected agent's transcripts into private memory by default and keeps its audit separate", async () => {
+    vi.stubEnv("ENTRA_DREAM_MODEL_URL", "");
+    const app = await setupWithAgents(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const http = await cognitionHttp(app);
+    const { agents: [a, b] } = await http(200, { url: "/api/agents" });
+    const { conversation: chat } = await http(201, { method: "POST", url: "/api/conversations", payload: { agentId: a.id, title: "Drafts" } });
+    await http(404, { method: "POST", url: "/api/memories", payload: { agentId: b.id, ownerId: b.id, scope: "agent.private",
+      title: "Review", content: "Note", type: "note", sources: [{ transcriptId: chat.id, quote: "A's note" }] } });
+    await promptForDream(http, chat.id, "I prefer short summaries.");
+    const aRuns = "/api/agents/" + a.id + "/dream/runs", bRuns = "/api/agents/" + b.id + "/dream/runs";
+    await http(403, { method: "POST", url: bRuns, payload: { conversationId: chat.id } });
+    await http(400, { method: "POST", url: bRuns, payload: { agentId: a.id } });
+    const { run } = await http(200, { method: "POST", url: aRuns, payload: { conversationId: chat.id } });
+    expect(run).toMatchObject({ agentId: a.id, scope: "agent.private", appliedCount: 1, proposals: [{ scope: "agent.private", ownerId: a.id }] });
+    expect(await http(200, { url: "/api/memories?agentId=" + b.id })).toEqual({ memories: [] });
+    expect(await http(200, { url: aRuns })).toEqual({ runs: [run] });
+    expect(await http(200, { url: bRuns })).toEqual({ runs: [] });
+    expect(await http(200, { url: "/api/agent-links/dream/" + run.id + "?agentId=" + b.id })).toEqual({ agentId: a.id });
+    const { run: explicit } = await http(200, { method: "POST", url: aRuns, payload: { scope: "user.public", conversationId: chat.id } });
+    expect(explicit.proposals).toMatchObject([{ scope: "user.public", ownerId: "user" }]);
+    const { agent: limited } = await http(201, { method: "POST", url: "/api/agents",
+      payload: { name: "Private only", providerId: "simulated", memoryScopes: ["agent.private"] } });
+    await http(403, { method: "POST", url: "/api/agents/" + limited.id + "/dream/runs", payload: { scope: "user.public" } });
+    expect((await app.inject(aRuns)).statusCode).toBe(401);
+  });
+
   it("accepts one background Dream run per active request and audits provider failures", async () => {
     let failProvider: (reason: Error) => void = () => undefined;
     const model = vi.fn(() => new Promise<never>((_, reject) => { failProvider = reject; }));
-    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0, dreamProvider: { proposeChanges: model } });
+    const app = await setupWithAgents(false, { dreamOnRunFinished: false, dreamIntervalMs: 0, dreamProvider: { proposeChanges: model } });
     const http = await cognitionHttp(app);
     const { agents: [, agent] } = await http(200, { url: "/api/agents" });
     const { conversation } = await http(201, {
@@ -359,7 +446,7 @@ describe("Cognition API", () => {
       return Response.json({ choices: [{ message: { content: JSON.stringify({ proposals }) } }] });
     });
     vi.stubGlobal("fetch", modelFetch);
-    const app = await setup(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
+    const app = await setupWithAgents(false, { dreamOnRunFinished: false, dreamIntervalMs: 0 });
     const http = await cognitionHttp(app);
     const { agents: [agent] } = await http(200, { url: "/api/agents" });
     const { conversation } = await http(201, {
@@ -385,7 +472,7 @@ describe("Cognition API", () => {
 
   it("schedules Dream runs and clears its interval when the app closes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const app = await setup(false, { dreamIntervalMs: 100 });
+    const app = await setupWithAgents(false, { dreamIntervalMs: 100 });
     const http = await cognitionHttp(app);
     expect(await http(200, { url: "/api/dream/runs" })).toEqual({ runs: [] });
     await vi.advanceTimersByTimeAsync(100);
@@ -410,6 +497,8 @@ describe("M4 API", () => {
       { method: "POST", url: "/api/tasks/example/resume" },
       { method: "GET", url: "/api/tasks/example/events" },
       { method: "GET", url: "/api/skills" },
+      { method: "GET", url: "/api/usage?days=7" },
+      { method: "DELETE", url: "/api/skills/example/installations/example" },
       { method: "POST", url: "/api/skills" },
       { method: "POST", url: "/api/skills/example/validate" },
       { method: "POST", url: "/api/skills/example/install" },
@@ -429,7 +518,7 @@ describe("M4 API", () => {
   });
 
   it("creates, filters, retries, cancels, and resumes tasks with durable run events", async () => {
-    const app = await setup(false, { dreamOnRunFinished: false, worktrees: false });
+    const app = await setupWithAgents(false, { dreamOnRunFinished: false, worktrees: false });
     const http = await cognitionHttp(app);
     const { agents: [agent, other] } = await http(200, { url: "/api/agents" });
     const url = "/api/tasks";
@@ -498,7 +587,7 @@ describe("M4 API", () => {
   });
 
   it("validates skills, enforces install scope, and preserves validation status in version history", async () => {
-    const http = await cognitionHttp(await setup());
+    const http = await cognitionHttp(await setupWithAgents());
     const { agents: [agent, other] } = await http(200, { url: "/api/agents" });
     const url = "/api/skills";
     const fields = {
@@ -527,10 +616,16 @@ describe("M4 API", () => {
       .toMatchObject({ message: "The skill is outside this agent's scope" });
     expect((await http(200, { method: "POST", url: `${item}/install`, payload: { agentId: agent.id } })).skill)
       .toMatchObject({ id: skill.id, installedAgentIds: [agent.id] });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await http(200, { method: "DELETE", url: `${item}/installations/${agent.id}` })).skill)
+        .toMatchObject({ id: skill.id, currentVersion: 1, installedAgentIds: [] });
+    }
+    await http(409, { method: "POST", url: `${url}?expectedVersion=0`, payload: fields });
 
     const markdownContent = "# Report review";
-    expect((await http(201, { method: "POST", url, payload: { ...fields, markdownContent } })).skill)
+    expect((await http(201, { method: "POST", url: `${url}?expectedVersion=1`, payload: { ...fields, markdownContent } })).skill)
       .toMatchObject({ id: skill.id, currentVersion: 2, validationStatus: "candidate" });
+    await http(409, { method: "POST", url: `${url}?expectedVersion=1`, payload: fields });
     expect(await http(200, { method: "POST", url: `${item}/validate` })).toMatchObject({
       skill: { id: skill.id, validationStatus: "rejected" }, passed: false,
       details: "SKILL.md needs a heading and non-empty instructions; Add frontmatter, an instructions section, or a list of steps",
@@ -545,7 +640,7 @@ describe("M4 API", () => {
   it("patches outcomes with the authenticated actor and links routine tasks durably", async () => {
     const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-outcomes-"));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-    const app = await setup(false, { dataDir, worktrees: false });
+    const app = await setupWithAgents(false, { dataDir, worktrees: false });
     const http = await cognitionHttp(app);
     const phone = await pairDevice(http);
     const { devices: [device] } = await http(200, { url: "/api/devices" });
@@ -608,7 +703,7 @@ describe("M4 API", () => {
 
   it("rejects overlapping routine tasks and keeps disabled routines unscheduled", async () => {
     const prompt = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
-    const http = await cognitionHttp(await setup(false, { worktrees: false }));
+    const http = await cognitionHttp(await setupWithAgents(false, { worktrees: false }));
     const { agents: [agent] } = await http(200, { url: "/api/agents" });
     const { routine } = await http(201, {
       method: "POST", url: "/api/routines",
@@ -631,7 +726,7 @@ describe("M4 API", () => {
   });
 
   it("publishes committed skill, outcome and routine updates over WebSocket", async () => {
-    const app = await setup(false, { worktrees: false });
+    const app = await setupWithAgents(false, { worktrees: false });
     const http = await cognitionHttp(app);
     const stream = await connect(app, 0);
     const { agents: [agent] } = await http(200, { url: "/api/agents" });
@@ -663,7 +758,7 @@ describe("M4 API", () => {
   it("polls due routines from the environment interval and clears the timer at shutdown", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.stubEnv("ENTRA_ROUTINE_INTERVAL_MS", "100");
-    const app = await setup(false, { routinePollIntervalMs: undefined, dreamIntervalMs: 0, worktrees: false });
+    const app = await setupWithAgents(false, { routinePollIntervalMs: undefined, dreamIntervalMs: 0, worktrees: false });
     const http = await cognitionHttp(app);
     const { agents: [agent] } = await http(200, { url: "/api/agents" });
     const { routine } = await http(201, {
@@ -833,7 +928,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   });
 
   it("persists a completed surface submission, broadcasts it and starts exactly one follow-up run", async () => {
-    const app = await setup();
+    const app = await setupWithAgents();
     const http = await cognitionHttp(app);
     const stream = await connect(app, 0);
     const { agents } = await http(200, { url: "/api/agents" });
@@ -887,7 +982,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   });
 
   it("rejects unknown surfaces and delivers a queued live submission after its originating run finishes", async () => {
-    const app = await setup();
+    const app = await setupWithAgents();
     const http = await cognitionHttp(app);
     const stream = await connect(app, 0);
     const { agents } = await http(200, { url: "/api/agents" });
@@ -931,7 +1026,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const app = createApp({ dataDir: directory, simulatedProviders: true, tailscale: unavailableTailscale() });
     const http = await cognitionHttp(app);
     const stream = await connect(app, 0);
-    const { agents: [agent] } = await http(200, { url: "/api/agents" });
+    const agent = await createTestAgent(app);
     const { conversation } = await http(201, {
       method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Reused surface" },
     });
@@ -1038,7 +1133,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const appOptions = { dataDir: directory, simulatedProviders: true, tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
     const seed = createApp(appOptions);
     const seedHttp = await cognitionHttp(seed);
-    const { agents: [agent] } = await seedHttp(200, { url: "/api/agents" });
+    const agent = await createTestAgent(seed);
     const { task } = await seedHttp(201, { method: "POST", url: "/api/tasks",
       payload: { agentId: agent.id, title: "Relay task", description: "Review the task" } });
     const { routine } = await seedHttp(201, { method: "POST", url: "/api/routines",
@@ -1123,10 +1218,10 @@ describe("Entra server", () => {
     const { http, connect } = await startTransport(app);
     expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: "1.0.0" });
     const providers = ProviderProfileSchema.array().parse((await http("/api/providers", 200)).providers);
-    expect(providers.map((profile) => profile.kind)).toEqual(["codex-app-server", "grok-acp", "simulated"]);
+    expect(providers.map((profile) => profile.kind)).toEqual(["codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
     expect(providers.find((profile) => profile.id === "simulated")?.status).toBe("ready");
     const agents = AgentSchema.array().parse((await http("/api/agents", 200)).agents);
-    expect(agents.map((agent) => agent.providerId)).toEqual(["simulated", "simulated"]);
+    expect(agents).toEqual([]);
     const agent = AgentSchema.parse((await http("/api/agents", 201, {
       name: "Reviewer", providerId: "simulated", role: "Engineer", description: "Reviews changes",
     })).agent);
@@ -1168,6 +1263,18 @@ describe("Entra server", () => {
     expect(diff.body).toContain("diff --git a/notes.md b/notes.md");
     const stored = MessageSchema.array().parse((await http(`${path}/messages`, 200)).messages);
     expect(stored).toEqual([expect.objectContaining({ role: "user", content, runId: run.runId, seq: 1 }), assistant]);
+    const { previews } = await http("/api/conversations?previews=1", 200);
+    expect(previews).toEqual({ [conversation.id]: { content: [...assistant.content.trimStart()].slice(0, 240).join(""), attachmentCount: 1 } });
+    const asset = assistant.artifacts[0];
+    const listing = `/api/agents/${agent.id}/artifacts`;
+    expect(await http(listing, 200)).toEqual({
+      artifacts: [{ id: asset.id, name: asset.name, mimeType: asset.mimeType, sizeBytes: asset.sizeBytes, conversationTitle: conversation.title }],
+    });
+    const { agent: other } = await http("/api/agents", 201, { name: "Another reviewer", providerId: "simulated" });
+    expect(await http(`/api/agents/${other.id}/artifacts`, 200)).toEqual({ artifacts: [] });
+    expect((await app.inject({ url: listing })).statusCode).toBe(401);
+    const encoded = await http(`/api/artifacts/${asset.id}?encoding=base64`, 200);
+    expect(Buffer.from(encoded.content, "base64")).toEqual(diff.rawPayload);
     const trace = await http(`/api/runs/${run.runId}/trace`, 200);
     expect(TaskRunSchema.parse(trace.run)).toMatchObject({ status: "COMPLETED", taskId: run.taskId });
     expect(trace.traceMetrics).toEqual(assistant.traceMetrics);
@@ -1303,8 +1410,51 @@ describe("Entra server", () => {
     expect((await app.inject({ url: "/", headers: { cookie } })).headers["set-cookie"]).toBeUndefined();
   });
 
+  it("opens local debug over HTTP and WebSocket without minting a local token", async (test) => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-local-debug-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    let forwardedPort = 0;
+    const tailscale = new TailscaleService({ platform: "linux", exec: async (_file, args) => {
+      if (args[0] === "status") return { stdout: '{"BackendState":"Running"}' };
+      return { stdout: JSON.stringify(forwardedPort
+        ? { TCP: { 9443: { TCPForward: `127.0.0.1:${forwardedPort}` } } }
+        : {}) };
+    } });
+    const app = createApp({ dataDir, localDebug: true, simulatedProviders: true, tailscale });
+    const base = await app.listen({ port: 0, host: "127.0.0.1" }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "EPERM" || error.code === "EACCES") test.skip();
+      throw error;
+    });
+    const url = new URL(base);
+    const get = (path: string, headers?: Record<string, string>) => fetch(base + path, { headers });
+    expect(app.authToken).toBe("");
+    await expect(stat(join(dataDir, "local-token"))).rejects.toMatchObject({ code: "ENOENT" });
+    const agents = await get("/api/agents");
+    expect(agents.status).toBe(200);
+    expect(agents.headers.get("set-cookie")).toBeNull();
+    expect(await agents.json()).toEqual({ agents: [] });
+    expect((await get("/api/agents", { origin: "http://other.test" })).status).toBe(403);
+    expect((await get("/api/agents", { authorization: "Bearer invalid-device-token" })).status).toBe(401);
+    expect((await app.inject({ url: "/api/agents", remoteAddress: "192.0.2.7", headers: { host: url.host } })).statusCode)
+      .toBe(403);
+
+    const ws = new WebSocket(`ws://${url.host}/ws`);
+    try {
+      const frame = await new Promise<string>((resolve, reject) => {
+        ws.addEventListener("message", (event) => resolve(String(event.data)), { once: true });
+        ws.addEventListener("error", reject, { once: true });
+      });
+      expect(JSON.parse(frame)).toMatchObject({ type: "journal" });
+    } finally {
+      ws.close();
+    }
+    expect((await fetch(base + "/api/network/tailscale/serve", { method: "POST" })).status).toBe(409);
+    forwardedPort = Number(url.port);
+    expect((await get("/api/agents")).status).toBe(403);
+  });
+
   it("pairs without local credentials and revokes HTTP and WebSocket access immediately", async () => {
-    const app = await setup();
+    const app = await setupWithAgents();
     await app.ready();
     const headers = { authorization: `Bearer ${app.authToken}` };
     const endpoint = "100.64.0.1:3192";
@@ -1344,6 +1494,15 @@ describe("Entra server", () => {
     expect(deviceToken).toEqual(expect.any(String));
 
     const deviceHeaders = { authorization: `Bearer ${deviceToken}`, host: "localhost" };
+    for (const method of ["GET", "POST", "DELETE"] as const) {
+      expect((await app.inject({ method, url: "/api/providers/codex-app-server/login", headers: deviceHeaders })).statusCode)
+        .toBe(403);
+    }
+    expect((await app.inject({ method: "POST", url: "/api/providers/grok-acp/check", headers: deviceHeaders })).statusCode)
+      .toBe(403);
+    expect((await app.inject({ url: "/api/providers/local-auth", headers: deviceHeaders })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: "/api/providers/grok-acp/import", headers: deviceHeaders })).statusCode)
+      .toBe(403);
     expect((await app.inject({ url: "/api/providers", headers: deviceHeaders })).statusCode).toBe(200);
     expect((await app.inject(`/api/providers?token=${deviceToken}`)).statusCode).toBe(401);
     expect((await app.inject({ url: "/api/providers", headers: { cookie: `entra_session=${deviceToken}` } })).statusCode)
@@ -1519,7 +1678,7 @@ describe("Entra server", () => {
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
     const options = { dataDir, simulatedProviders: true };
     const first = createApp(options);
-    await first.ready();
+    await createTestAgent(first);
     const token = first.authToken;
     expect((await readFile(join(dataDir, "local-token"), "utf8")).trim()).toBe(token);
     expect((await stat(join(dataDir, "local-token"))).mode & 0o777).toBe(0o600);
@@ -1573,7 +1732,7 @@ describe("Entra server", () => {
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
     const options = { dataDir, simulatedProviders: true, worktrees: false, tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
     const first = createApp(options);
-    await first.ready();
+    await createTestAgent(first);
     await first.close();
 
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
@@ -1640,7 +1799,7 @@ describe("Entra server", () => {
     const app = createApp({ dataDir, simulatedProviders: true });
     const { http, connect } = await startTransport(app);
     const stream = await connect(500);
-    const agent = (await http("/api/agents", 200)).agents[0];
+    const agent = await createTestAgent(app);
     const conversation = (await http("/api/conversations", 201, { agentId: agent.id, title: "Replay" })).conversation;
     const run = await http(`/api/conversations/${conversation.id}/prompt`, 202, { content: "Review" });
     const finished = await stream.wait(run.runId, "run_finished");

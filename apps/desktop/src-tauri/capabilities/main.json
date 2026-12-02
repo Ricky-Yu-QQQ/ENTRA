@@ -10,6 +10,7 @@
     "allow-connection-info",
     "allow-connect",
     "allow-api-request",
+    "allow-save-artifact",
     "allow-stream-events",
     "allow-close-stream",
     {

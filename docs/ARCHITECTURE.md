@@ -134,28 +134,28 @@ flowchart TB
 
 ## 4. UI 与设计系统规范
 
-桌面使用 `apps/desktop/src/workspace.css`，Android 使用 `entra_theme`。桌面样式覆盖窗口顶栏、会话列表、消息气泡和输入框。开发和打包入口见 [桌面端说明](../apps/desktop/README.md)。
+桌面与浏览器共用 [主题](../apps/desktop/src/theme.css) 和 [工作台布局](../apps/desktop/src/workspace.css)。Flutter 的颜色与文字样式由 [EntraTheme](../apps/client/lib/theme/entra_theme.dart) 管理。启动与打包见 [桌面端说明](../apps/desktop/README.md)。
 
-### 4.1 色彩与视觉 Token
+### 4.1 桌面调色板与字体
 
-| Token 角色 | Dark 模式 | Light 模式 | 用途说明 |
+| 主题变量 | 深色 | 浅色 | 用途 |
 |---|---|---|---|
-| `bgCanvas` | `#1a1a1a` | `#f5f5f6` | 主对话与内容区背景 |
-| `bgNativeCanvas` / `bgSidebar` | `#141414` | `#f5f5f6` | 左侧导航与原生侧栏底色 |
-| `bgSurface` | `#212121` | `#ffffff` | 消息卡片、输入区、分组容器 |
-| `bgSurfaceRaised` | `#242424` | `#fcfcfc` | 浮层、Trace 展开面板、命令面板 |
-| `bgControlActive` | `#2a2a2a` | `#e8e8eb` | 选中态、按钮按压态 |
-| `border` / `borderStrong` | `rgba(255,255,255,0.035)` / `0.045` | `rgba(20,20,20,0.07)` / `0.10` | 低噪声超细分割线 |
-| `textPrimary` | `#ffffff` | `#141414` | 标题与主正文 |
-| `textSecondary` | `#dcdcdc` | `#3a3a3c` | 次级正文、工具摘要 |
-| `textMuted` | `#979797` | `#6b6b70` | 时间戳、元数据、弱提示 |
-| `accent` / `accentText` | `#007cf7` / `#0064c8` | `#007cf7` / `#0064c8` | 主交互强调色 |
-| `providerCodex` / `providerGrok` | `#8e4fc0` / `#16849b` | `#8e4fc0` / `#16849b` | Provider 区分标签与图表系列色 |
-| `success` / `warning` / `danger` | `#1fa85a` / `#f08a00` / `#e8222d` | `#1fa85a` / `#f08a00` / `#e8222d` | 完成、待审批、错误与危险操作 |
+| `--frame` | `#0d0d0d` | `#ececea` | 窗口外框、顶栏和导航轨 |
+| `--canvas` | `#1a1a1a` | `#fafaf9` | 工作区画布和侧栏 |
+| `--bubble` | `#212121` | `#ededeb` | 输入框、助手气泡和选中行 |
+| `--control` / `--hover` | `#252525` / `#2b2b2b` | `#e8e8e6` / `#dededc` | 控件底色与悬停 |
+| `--line` | `#292929` | `#dededc` | 边框和分隔线 |
+| `--text` / `--muted` | `#eaeaea` / `#929292` | `#20201f` / `#646462` | 标题、正文与辅助文字 |
+| `--accent` / `--link` | `#8b5cf6` / `#a68aff` | `#8b5cf6` / `#6740b2` | 焦点、强调和链接 |
+| `--green` / `--warning` / `--danger` | `#63ce94` / `#e6b76d` / `#f39894` | `#227e4e` / `#80500c` / `#a92f38` | 成功、提醒和错误 |
 
-- **排版与圆角**：正文使用 `Inter`，代码/日志/Trace 指标使用系统等宽字体；分组卡片圆角固定 `16px`，保持紧凑、高信息密度的专业工作台手感。
+桌面与 Flutter 均在本地打包 [开源 Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1)。界面、代码、日志和用量数字继承主题字体，数值列可启用等宽数字。Inter 缺少的中文字形由各端主题的中文字体回退补齐。
+
+新组件通过主题变量获得颜色。Tauri 启动底色在两个窗口配置中使用深色的 `--frame` 值，以覆盖 WebView 绘制前的窗口背景。
 
 ### 4.2 桌面工作台布局
+
+助手由用户创建，运行器独立发现和授权。多个助手可以使用同一个运行器，每个助手保留自己的会话、记忆和工作目录。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -240,6 +240,8 @@ export interface AgentProvider {
 | **L2：OS 沙箱 + Git Worktree 隔离** | 禁止 Agent 越权访问 `~/.ssh`、`~/.aws`、宿主真实 Home 及未授权目录；防止代码任务弄乱当前开发分支 | • **macOS** 使用 `sandbox-exec`（Seatbelt Profile），**Linux** 使用 `bubblewrap (bwrap)`：<br>  仅授予「当前任务 Workspace + 对应隔离 Home + `/tmp`」读写权限，显式拒绝个人敏感目录与宿主 `~/.codex` / `~/.grok`；<br>• 代码修改类 Task 默认创建独立 **`git worktree`** 执行，审批通过后再合并回目标分支。 | **M1/M2（P0/P1）** |
 | **L3：Docker 容器隔离** | 针对不可信仓库、高危命令或需要隔离网络的场景 | 作为可选 `ExecutionBackend: "docker"` 挂载独立 Home Volume 与 Workspace Volume，不强制作为日常默认模式。 | **M5（可选）** |
 
+Codex 和 Grok 可复用宿主机安装的 CLI。启动时使用 ENTRA 的独立 Home 和运行时授权档案。默认 L2 沙箱屏蔽宿主的全局规则、技能目录和隔离档案里的旧指令文件。Codex 关闭原生项目指令加载和技能上下文，Grok 在 ACP 会话档案里关闭规则和技能发现。ENTRA 从选定工作区读取权威规则，按当前助手的安装和授权范围选择本轮技能。
+
 ---
 
 ## 7. 认知层与 Prompt Cache 工程体系
@@ -250,7 +252,7 @@ export interface AgentProvider {
 1. 保留原生系统提示。ENTRA 的指令通过 Codex 的 `developerInstructions` 或 Grok 创建会话时的 `_meta.rules` 注入。Grok 恢复会话时沿用已保存的规则。通用 ACP 优先使用协商出的原生系统提示能力。
 2. 稳定指令包括回应方式、权限与审批、Agent 身份、项目规则和公开偏好。对可选段落按 12 KiB 的前缀预算择优保留，权限与项目规则始终保留。项目的 `AGENTS.md` 内联。超过 8 KiB 的 `docs/ARCHITECTURE.md` 在执行目录有同版本文件时改为版本化引用。
 3. 最新消息末尾的 `<instructions_update>` 携带已授权的记忆差量、例程来源和本轮命中的技能。Codex 与 Grok 获得本轮私有目录中的 `SKILL.md` 路径和版本，最多使用 4 KiB 的技能引用。运行结束后删除临时文件。通用 ACP 在本轮收到技能正文。技能匹配变化时，原生会话和稳定前缀可以继续复用。
-4. `compactionEpoch` 绑定稳定前缀。项目规则、Agent 身份或可见范围变化后按会话恢复逻辑更新前缀。任务继续、停止和重试沿用现有状态机。
+4. `compactionEpoch` 绑定稳定前缀。项目规则、Agent 身份、可见范围或指令来源策略变化时，保留 ENTRA 消息记录并开启新的原生会话。任务继续、停止和重试沿用现有状态机。
 
 运行时正文见 [ENTRA 提示词](../packages/core/src/run-prompt.ts)。
 

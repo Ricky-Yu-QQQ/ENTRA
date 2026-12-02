@@ -2,6 +2,54 @@
 // Source: packages/contracts/src/descriptors.ts
 // Run `npm run gen:contracts` from repo root to regenerate.
 
+class DailyTokenUsage {
+  final String day;
+  final String conversationId;
+  final String agentId;
+  final String? providerId;
+  final int replies;
+  final int inputTokens;
+  final int outputTokens;
+  final int cachedInputTokens;
+
+  const DailyTokenUsage({
+    required this.day,
+    required this.conversationId,
+    required this.agentId,
+    this.providerId,
+    required this.replies,
+    required this.inputTokens,
+    required this.outputTokens,
+    required this.cachedInputTokens,
+  });
+
+  factory DailyTokenUsage.fromJson(Map<String, dynamic> json) {
+    return DailyTokenUsage(
+      day: (json['day'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      providerId: json['providerId'] as String?,
+      replies: (json['replies'] as int?) ?? 0,
+      inputTokens: (json['inputTokens'] as int?) ?? 0,
+      outputTokens: (json['outputTokens'] as int?) ?? 0,
+      cachedInputTokens: (json['cachedInputTokens'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'day': day,
+      'conversationId': conversationId,
+      'agentId': agentId,
+      'providerId': providerId,
+      'replies': replies,
+      'inputTokens': inputTokens,
+      'outputTokens': outputTokens,
+      'cachedInputTokens': cachedInputTokens,
+    };
+  }
+}
+
 class ProviderCapabilities {
   final bool nativeSystemPrompt;
   final bool projectInstructions;
@@ -106,6 +154,110 @@ class ProviderProfile {
   }
 }
 
+class RunnerLogin {
+  final String status;
+  final String? verificationUrl;
+  final String? userCode;
+
+  const RunnerLogin({
+    required this.status,
+    this.verificationUrl,
+    this.userCode,
+  });
+
+  factory RunnerLogin.fromJson(Map<String, dynamic> json) {
+    return RunnerLogin(
+      status: (json['status'] as String?) ?? '',
+      verificationUrl: json['verificationUrl'] as String?,
+      userCode: json['userCode'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'status': status,
+      'verificationUrl': verificationUrl,
+      'userCode': userCode,
+    };
+  }
+}
+
+class RuntimeModel {
+  final String id;
+  final String name;
+  final List<String>? reasoningEfforts;
+  final String? defaultReasoningEffort;
+  final bool? free;
+
+  const RuntimeModel({
+    required this.id,
+    required this.name,
+    this.reasoningEfforts,
+    this.defaultReasoningEffort,
+    this.free,
+  });
+
+  factory RuntimeModel.fromJson(Map<String, dynamic> json) {
+    return RuntimeModel(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      reasoningEfforts: (json['reasoningEfforts'] as List<dynamic>?)?.map((e) => e.toString()).toList(),
+      defaultReasoningEffort: json['defaultReasoningEffort'] as String?,
+      free: json['free'] as bool?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'reasoningEfforts': reasoningEfforts,
+      'defaultReasoningEffort': defaultReasoningEffort,
+      'free': free,
+    };
+  }
+}
+
+class AgentAvatarDesign {
+  final String shape;
+  final String accessory;
+  final String brows;
+  final String eyes;
+  final String? glasses;
+  final String? material;
+
+  const AgentAvatarDesign({
+    required this.shape,
+    required this.accessory,
+    required this.brows,
+    required this.eyes,
+    this.glasses,
+    this.material,
+  });
+
+  factory AgentAvatarDesign.fromJson(Map<String, dynamic> json) {
+    return AgentAvatarDesign(
+      shape: (json['shape'] as String?) ?? '',
+      accessory: (json['accessory'] as String?) ?? '',
+      brows: (json['brows'] as String?) ?? '',
+      eyes: (json['eyes'] as String?) ?? '',
+      glasses: json['glasses'] as String?,
+      material: json['material'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'shape': shape,
+      'accessory': accessory,
+      'brows': brows,
+      'eyes': eyes,
+      'glasses': glasses,
+      'material': material,
+    };
+  }
+}
+
 class AgentModel {
   final String id;
   final String name;
@@ -113,6 +265,9 @@ class AgentModel {
   final String role;
   final String providerId;
   final String? modelName;
+  final String? avatarId;
+  final AgentAvatarDesign? avatarDesign;
+  final String? reasoningEffort;
   final String? projectId;
   final List<String> memoryScopes;
   final List<String> skillScopes;
@@ -129,6 +284,9 @@ class AgentModel {
     required this.role,
     required this.providerId,
     this.modelName,
+    this.avatarId,
+    this.avatarDesign,
+    this.reasoningEffort,
     this.projectId,
     required this.memoryScopes,
     required this.skillScopes,
@@ -147,6 +305,9 @@ class AgentModel {
       role: (json['role'] as String?) ?? '',
       providerId: (json['providerId'] as String?) ?? '',
       modelName: json['modelName'] as String?,
+      avatarId: json['avatarId'] as String?,
+      avatarDesign: json['avatarDesign'] is Map ? AgentAvatarDesign.fromJson(Map<String, dynamic>.from(json['avatarDesign'] as Map)) : null,
+      reasoningEffort: json['reasoningEffort'] as String?,
       projectId: json['projectId'] as String?,
       memoryScopes: (json['memoryScopes'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
       skillScopes: (json['skillScopes'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
@@ -166,6 +327,9 @@ class AgentModel {
       'role': role,
       'providerId': providerId,
       'modelName': modelName,
+      'avatarId': avatarId,
+      'avatarDesign': avatarDesign?.toJson(),
+      'reasoningEffort': reasoningEffort,
       'projectId': projectId,
       'memoryScopes': memoryScopes,
       'skillScopes': skillScopes,
@@ -1024,6 +1188,8 @@ class DreamProposal {
 
 class DreamRun {
   final String id;
+  final String? agentId;
+  final String? scope;
   final String trigger;
   final String status;
   final int transcriptCount;
@@ -1035,6 +1201,8 @@ class DreamRun {
 
   const DreamRun({
     required this.id,
+    this.agentId,
+    this.scope,
     required this.trigger,
     required this.status,
     required this.transcriptCount,
@@ -1048,6 +1216,8 @@ class DreamRun {
   factory DreamRun.fromJson(Map<String, dynamic> json) {
     return DreamRun(
       id: (json['id'] as String?) ?? '',
+      agentId: json['agentId'] as String?,
+      scope: json['scope'] as String?,
       trigger: (json['trigger'] as String?) ?? '',
       status: (json['status'] as String?) ?? '',
       transcriptCount: (json['transcriptCount'] as int?) ?? 0,
@@ -1062,6 +1232,8 @@ class DreamRun {
   Map<String, dynamic> toJson() {
     return {
       'id': id,
+      'agentId': agentId,
+      'scope': scope,
       'trigger': trigger,
       'status': status,
       'transcriptCount': transcriptCount,

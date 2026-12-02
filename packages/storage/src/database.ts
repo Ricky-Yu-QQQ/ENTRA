@@ -1,8 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ArtifactRefSchema } from "@entra/contracts";
 import type {
-  Agent, AgentSession, Approval, Conversation, Device, MemoryItem, Outcome,
+  Agent, AgentSession, Approval, Conversation, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { and, asc, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
@@ -206,6 +207,48 @@ export class EntraDatabase {
   );
   deleteConversation = (id: string): boolean => this.conversations.deleteById(id);
 
+  latestAssistantReplies(): Record<string, number> {
+    const rows = this.sqlite.prepare(`
+      SELECT id, (
+        SELECT seq FROM messages WHERE conversation_id = conversations.id AND role = 'assistant'
+        ORDER BY seq DESC LIMIT 1
+      ) AS reply FROM conversations
+    `).all();
+    return Object.fromEntries(rows.flatMap(({ id, reply }) =>
+      typeof id === "string" && typeof reply === "number" ? [[id, reply]] : []));
+  }
+
+  latestConversationPreviews(): Record<string, { content: string; attachmentCount: number }> {
+    const rows = this.sqlite.prepare(`
+      SELECT c.id, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
+        json_array_length(m.artifacts) AS attachmentCount
+      FROM conversations AS c JOIN messages AS m ON m.id = (
+        SELECT id FROM messages WHERE conversation_id = c.id AND role IN ('user', 'assistant')
+          AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
+        ORDER BY seq DESC LIMIT 1
+      )
+    `).all() as { id: string; content: string; attachmentCount: number }[];
+    return Object.fromEntries(rows.map(({ id, ...preview }) => [id, preview]));
+  }
+
+  listAgentArtifacts(agentId: string) {
+    const rows = this.sqlite.prepare(`
+      SELECT item.value AS artifact, c.title AS conversationTitle
+      FROM conversations AS c JOIN messages AS m ON m.conversation_id = c.id
+      JOIN json_each(m.artifacts) AS item
+      WHERE c.agent_id = ? AND item.type = 'object'
+      ORDER BY json_extract(item.value, '$.createdAt') DESC, m.created_at DESC, m.id, item.key
+    `).all(agentId) as { artifact: string; conversationTitle: string }[];
+    const seen = new Set<string>();
+    return rows.flatMap(({ artifact, conversationTitle }) => {
+      const parsed = ArtifactRefSchema.safeParse(JSON.parse(artifact));
+      if (!parsed.success || seen.has(parsed.data.id)) return [];
+      const { id, name, mimeType, sizeBytes } = parsed.data;
+      seen.add(id);
+      return [{ id, name, mimeType, sizeBytes, conversationTitle }];
+    });
+  }
+
   upsertMessage(value: NewMessage): MessageRecord {
     const { messages } = schema;
     // Allocate a sequence in the write statement and keep it when editing an existing message.
@@ -221,6 +264,23 @@ export class EntraDatabase {
     eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
   );
   deleteMessage = (id: string): boolean => this.messages.deleteById(id);
+
+  listDailyTokenUsage(from: string, until: string): DailyTokenUsage[] {
+    // A finished run can also carry a copy of its message metrics. Count the recorded reply once.
+    return this.sqlite.prepare(`
+      SELECT date(m.created_at) AS day, m.conversation_id AS conversationId,
+        c.agent_id AS agentId, r.provider_id AS providerId, count(*) AS replies,
+        sum(coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0)) AS inputTokens,
+        sum(coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0)) AS outputTokens,
+        sum(coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0)) AS cachedInputTokens
+      FROM messages AS m JOIN conversations AS c ON c.id = m.conversation_id
+      LEFT JOIN task_runs AS r ON r.id = m.run_id
+      WHERE m.created_at >= ? AND m.created_at < ? AND m.role = 'assistant'
+        AND m.trace_metrics IS NOT NULL AND json_type(m.trace_metrics) = 'object'
+      GROUP BY day, m.conversation_id, c.agent_id, r.provider_id
+      ORDER BY day, m.conversation_id, r.provider_id
+    `).all(from, until) as DailyTokenUsage[];
+  }
 
   upsertTask = (value: typeof schema.tasks.$inferInsert): Task => this.tasks.upsert(value);
   getTask = (id: string): Task | undefined => this.tasks.get(id);
@@ -441,6 +501,14 @@ export class EntraDatabase {
     eq(schema.skillUsageEvents.skillId, skillId),
     [asc(schema.skillUsageEvents.createdAt), asc(schema.skillUsageEvents.id)],
   );
+
+  getAgentSkillMetrics(skillId: string, agentId: string): Skill["metrics"] {
+    const metrics = { retrievedCount: 0, loadedCount: 0, usedCount: 0, succeededCount: 0, failedCount: 0, userModifiedCount: 0 };
+    const rows = this.sqlite.prepare(`SELECT type, COUNT(*) AS total FROM skill_usage_events
+      WHERE skill_id = ? AND agent_id = ? GROUP BY type`).all(skillId, agentId);
+    for (const row of rows) metrics[usageCounters[row.type as SkillUsageEvent["type"]]] = Number(row.total);
+    return metrics;
+  }
 
   createExternalAction(value: typeof schema.externalActions.$inferInsert): ExternalAction {
     return this.transaction(() =>

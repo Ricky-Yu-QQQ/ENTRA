@@ -1,8 +1,8 @@
-import type { ProviderCapabilities } from "@entra/contracts";
+import { RuntimeModelSchema, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
 import { A2uiTransport } from "./a2ui-transport.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
-import { asArray, asString, errorMessage, record, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
+import { asArray, asString, errorMessage, record, RpcError, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
 import type { AcpAuthMethod, AgentInput, ContextUsage, InitializeResult, SessionConfig, StdioProviderOptions,
   ToolStatus } from "./types.js";
 
@@ -17,6 +17,7 @@ type AcpSession = LiveSession<AcpRun, { supportsImages: boolean; promptInstructi
 interface AcpNegotiation {
   capabilities: RpcRecord;
   authMethods: AcpAuthMethod[];
+  version?: string;
 }
 
 export interface AcpDriverOptions extends StdioProviderOptions {
@@ -25,15 +26,17 @@ export interface AcpDriverOptions extends StdioProviderOptions {
   /** Build the complete argv using the provider-visible home. Takes precedence over args. */
   buildArgs?: (isolatedHome: string) => readonly string[];
   authMethodId?: string;
+  offersUnauthenticatedModels?: boolean;
 }
 
 export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
   readonly name: string;
   private readonly negotiated = new WeakMap<StdioRpc, AcpNegotiation>();
+  private readonly offersUnauthenticatedModels: boolean;
   private authMethodId?: string;
 
   constructor(options: AcpDriverOptions, private readonly grokCompatibility = false) {
-    const { buildArgs, args, authMethodId, ...stdioOptions } = options;
+    const { buildArgs, args, authMethodId, offersUnauthenticatedModels = false, ...stdioOptions } = options;
     super({
       ...stdioOptions,
       args: buildArgs ? undefined : args,
@@ -41,6 +44,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     }, grokCompatibility ? "grok" : "acp", buildArgs ?? []);
     this.name = options.name ?? "ACP";
     this.authMethodId = authMethodId;
+    this.offersUnauthenticatedModels = offersUnauthenticatedModels;
   }
 
   private get agentName(): string {
@@ -58,7 +62,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const authMethods = asArray(response.authMethods).map(record).filter(
       (method): method is RpcRecord & AcpAuthMethod => typeof method.id === "string" && method.id.length > 0,
     );
-    this.negotiated.set(rpc, { capabilities: agent, authMethods });
+    this.negotiated.set(rpc, { capabilities: agent, authMethods, version: asString(record(response.agentInfo).version) });
     const supportsInstructions = this.grokCompatibility || !!record(agent.sessionCapabilities).systemPrompt;
     return {
       nativeSystemPrompt: supportsInstructions,
@@ -71,11 +75,20 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     };
   }
 
-  protected override async probe(rpc: StdioRpc): Promise<Pick<InitializeResult, "authStatus" | "authMethods">> {
-    const authMethods = this.negotiated.get(rpc)?.authMethods ?? [];
-    const noAuthentication = authMethods.length === 0 && (!this.authMethodId || this.grokCompatibility);
-    const ready = noAuthentication || await this.authenticateConnection(rpc, this.authMethodId);
-    return { authStatus: ready ? "ready" : "auth_required", authMethods };
+  protected override async probe(rpc: StdioRpc): Promise<Pick<InitializeResult, "authStatus" | "authMethods" | "version">> {
+    const negotiated = this.negotiated.get(rpc);
+    const authMethods = negotiated?.authMethods ?? [];
+    const noAuthentication = this.offersUnauthenticatedModels || (authMethods.length === 0 && (!this.authMethodId || this.grokCompatibility));
+    const method = this.connectionAuthMethod(rpc);
+    let ready = noAuthentication;
+    if (!ready && method) {
+      try {
+        ready = await this.authenticateConnection(rpc, method);
+      } catch (error) {
+        if (!(this.grokCompatibility && method === "cached_token" && error instanceof RpcError && error.code === -32000)) throw error;
+      }
+    }
+    return { authStatus: ready ? "ready" : "auth_required", authMethods, version: negotiated?.version };
   }
 
   async authenticate(methodId: string): Promise<void> {
@@ -87,6 +100,12 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     this.authMethodId = methodId;
   }
 
+  private connectionAuthMethod(rpc: StdioRpc): string | undefined {
+    return this.authMethodId ?? (this.grokCompatibility
+      ? this.negotiated.get(rpc)?.authMethods.find((method) => method.id === "cached_token")?.id
+      : undefined);
+  }
+
   private async authenticateConnection(rpc: StdioRpc, methodId?: string): Promise<boolean> {
     const method = this.negotiated.get(rpc)?.authMethods.find((method) => method.id === methodId);
     if (!method || (method.type !== undefined && method.type !== "agent")) return false;
@@ -94,10 +113,17 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     return true;
   }
 
+  listModels(): Promise<RuntimeModel[]> {
+    // ACP advertises the catalog during session setup. This connection sends no prompt.
+    return this.withClient(async (rpc, _capabilities, cwd) =>
+      (await this.openNativeSession(rpc, { workspacePath: cwd }, cwd)).models);
+  }
+
   protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string) {
     const caps = this.negotiated.get(rpc)?.capabilities ?? {};
-    if (this.authMethodId && !await this.authenticateConnection(rpc, this.authMethodId) && !this.grokCompatibility) {
-      throw new Error(`${this.agentName} did not advertise an ACP authentication method with ID: ${this.authMethodId}`);
+    const method = this.connectionAuthMethod(rpc);
+    if (method && !await this.authenticateConnection(rpc, method) && !this.grokCompatibility) {
+      throw new Error(`${this.agentName} did not advertise an ACP authentication method with ID: ${method}`);
     }
     const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
     const mcpServers = config.mcpServers ?? [];
@@ -113,7 +139,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       if (externalId === undefined) {
         params._meta = {
           ...(instructions ? { rules: instructions } : {}),
-          agentProfile: { name: "entra", description: "ENTRA workspace assistant", discoverSkills: false },
+          agentProfile: { name: "entra", description: "ENTRA workspace assistant", agentsMd: false, discoverSkills: false },
         };
       }
     } else if (instructions && systemPrompt) {
@@ -124,26 +150,37 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       : rpc.request("session/load", { ...params, sessionId: externalId })));
     const id = asString(response.sessionId) ?? externalId;
     if (!id) throw new Error(`${this.agentName} did not return a session ID`);
-    if (config.modelName) await this.setModel(rpc, id, response, config.modelName);
-    return { externalId: id, state: {
+    const updated = config.modelName && (externalId === undefined || configOption(response, "model") || response.models)
+      ? await this.setModel(rpc, id, response, config.modelName) : response;
+    if (config.reasoningEffort) {
+      const effort = reasoningOption(updated) ?? reasoningOption(response);
+      const configId = asString(effort?.id ?? effort?.configId);
+      if (configId && effort?.currentValue !== config.reasoningEffort) {
+        await rpc.request("session/set_config_option", { sessionId: id, configId, value: config.reasoningEffort });
+      } else if (!configId && externalId === undefined) {
+        throw new Error(`${this.agentName} did not advertise a reasoning setting for the model`);
+      }
+    }
+    return { externalId: id, models: acpModels(response), state: {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,
     } };
   }
 
-  private async setModel(rpc: StdioRpc, sessionId: string, response: RpcRecord, model: string): Promise<void> {
-    const modelOption = asArray(response.configOptions).map(record).find((option) => option.category === "model");
-    if (modelOption && typeof modelOption.id === "string") {
+  private async setModel(rpc: StdioRpc, sessionId: string, response: RpcRecord, model: string): Promise<RpcRecord> {
+    const modelOption = configOption(response, "model");
+    const configId = asString(modelOption?.id ?? modelOption?.configId);
+    if (modelOption && configId) {
       if (modelOption.currentValue !== model) {
-        await rpc.request("session/set_config_option", { sessionId, configId: modelOption.id, value: model });
+        return record(await rpc.request("session/set_config_option", { sessionId, configId, value: model }));
       }
-      return;
+      return response;
     }
     if (response.models) {
       if (record(response.models).currentModelId !== model) {
-        await rpc.request("session/set_model", { sessionId, modelId: model });
+        return record(await rpc.request("session/set_model", { sessionId, modelId: model }));
       }
-      return;
+      return response;
     }
     throw new Error(`${this.agentName} did not advertise a selectable model`);
   }
@@ -270,6 +307,47 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
   }
 }
 
+function configOption(response: RpcRecord, ...keys: string[]): RpcRecord | undefined {
+  return asArray(response.configOptions).map(record).find((option) =>
+    (option.type === undefined || option.type === "select") &&
+    (keys.some((key) => option.category === key || option.id === key || option.configId === key)));
+}
+
+function reasoningOption(response: RpcRecord): RpcRecord | undefined {
+  return configOption(response, "thought_level", "reasoning_effort", "reasoning-effort", "reasoningEffort", "variant");
+}
+
+function optionRows(option?: RpcRecord): RpcRecord[] {
+  return asArray(option?.options).map(record).flatMap((entry) =>
+    Array.isArray(entry.options) ? entry.options.map(record) : [entry]);
+}
+
+function acpModels(response: RpcRecord): RuntimeModel[] {
+  const models = new Map<string, RuntimeModel>();
+  const options = optionRows(configOption(response, "model"));
+  const effort = reasoningOption(response);
+  const legacy = asArray(record(response.models).availableModels).map(record);
+  for (const option of options.length ? options : legacy) {
+    const id = asString(option.value) ?? asString(option.modelId);
+    const legacyModel = legacy.find((model) => model.modelId === id);
+    const metadata = { ...record(legacyModel?._meta), ...record(option._meta) };
+    const advertised = asArray(option.supportedReasoningEfforts ?? metadata.supportedReasoningEfforts ?? metadata.reasoningEfforts);
+    const levels = metadata.supportsReasoningEffort === false ? []
+      : advertised.length ? advertised.map((level) => asString(record(level).reasoningEffort) ?? asString(record(level).value) ?? asString(level))
+        : optionRows(effort).map((entry) => asString(entry.value));
+    const reasoningEfforts = [...new Set(levels.filter((level): level is string => Boolean(level)))];
+    const preferred = asString(option.defaultReasoningEffort ?? metadata.defaultReasoningEffort ?? metadata.reasoningEffort ?? effort?.currentValue);
+    const defaultReasoningEffort = preferred && reasoningEfforts.includes(preferred) ? preferred : undefined;
+    const parsed = RuntimeModelSchema.safeParse({
+      id, name: asString(legacyModel?.name) || asString(option.name) || id,
+      ...(reasoningEfforts.length ? { reasoningEfforts, defaultReasoningEffort } : {}),
+      ...(id && /^opencode\/(?:big-pickle|[^/]+-free)$/u.test(id) ? { free: true } : {}),
+    });
+    if (parsed.success) models.set(parsed.data.id, parsed.data);
+  }
+  return [...models.values()];
+}
+
 function acpInput({ text, attachments }: AgentInput, supportsImages: boolean, agentName: string): RpcRecord[] {
   const result: RpcRecord[] = text ? [{ type: "text", text }] : [];
   for (const image of attachments ?? []) {
@@ -290,7 +368,7 @@ function getUsage(value: RpcRecord): Partial<TokenUsage> | undefined {
   const usage = { ...record(record(value._meta).usage), ...record(value.usage),
     ...(value.sessionUpdate === "usage_update" ? value : {}) };
   const input = usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? usage.promptTokens;
-  const cached = usage.cachedInputTokens ?? usage.cached_input_tokens ?? usage.cached_tokens ??
+  const cached = usage.cachedInputTokens ?? usage.cachedReadTokens ?? usage.cached_input_tokens ?? usage.cached_tokens ??
     record(usage.prompt_tokens_details).cached_tokens ?? record(usage.input_tokens_details).cached_tokens;
   const output = usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? usage.completionTokens;
   const result: Partial<TokenUsage> = {};

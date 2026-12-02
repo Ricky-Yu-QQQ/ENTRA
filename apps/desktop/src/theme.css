@@ -1,0 +1,81 @@
+@font-face {
+  font-family: Inter;
+  src: url("./assets/InterVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: Inter;
+  src: url("./assets/InterVariable-Italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --font-ui: Inter, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --dark-frame: #0d0d0d;
+  --dark-canvas: #1a1a1a;
+  --light-frame: #ececea;
+  --light-canvas: #fafaf9;
+  --on-accent: #fff;
+  --brand-blue: #4b8dff;
+  --brand-orange: #f69a5b;
+  --brand-edge: linear-gradient(151deg, var(--brand-blue), var(--line) 51%, var(--brand-orange));
+  --account-fill: linear-gradient(145deg, #2460c2, #78576b 60%, #b95826);
+  --action: #245dd1;
+  --action-hover: #1f50bc;
+  --task-symbol-fill: #176cd4;
+  --panel-shadow: #0004;
+  --popup-shadow: #0007;
+  --context-shadow: #0003;
+  --modal-scrim: #0008;
+
+  color-scheme: dark;
+  --frame: var(--dark-frame);
+  --canvas: var(--dark-canvas);
+  --bubble: #212121;
+  --control: #252525;
+  --hover: #2b2b2b;
+  --line: #292929;
+  --text: #eaeaea;
+  --muted: #929292;
+  --subtle: #767676;
+  --accent: var(--brand-blue);
+  --accent-text: #98bcff;
+  --link: var(--accent-text);
+  --warning: #e6b76d;
+  --reconnecting: #aa824a;
+  --inverse: #f2f2f2;
+  --on-inverse: #171717;
+  --green: #63ce94;
+  --danger: #f39894;
+
+  font: 14px/1.45 var(--font-ui);
+  background: var(--frame);
+  color: var(--text);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --frame: var(--light-frame);
+  --canvas: var(--light-canvas);
+  --bubble: #ededeb;
+  --control: #e8e8e6;
+  --hover: #dededc;
+  --line: #dededc;
+  --text: #20201f;
+  --muted: #646462;
+  --subtle: #6d6d69;
+  --inverse: #2d2d2b;
+  --on-inverse: var(--on-accent);
+  --green: #227e4e;
+  --danger: #a92f38;
+  --brand-blue: #245dd1;
+  --brand-orange: #a34e24;
+  --accent-text: #2252b6;
+  --link: var(--accent-text);
+  --warning: #80500c;
+  --reconnecting: var(--warning);
+}

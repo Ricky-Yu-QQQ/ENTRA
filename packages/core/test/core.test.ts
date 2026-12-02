@@ -48,6 +48,12 @@ async function setup(options?: ExecutionCoordinatorOptions) {
   return { files, db, driver, agents, journal, conversations };
 }
 
+async function setupWithAgents(options?: ExecutionCoordinatorOptions) {
+  const fixture = await setup(options);
+  for (const name of ["Fixture author", "Fixture reviewer"]) fixture.agents.createAgent({ name, providerId: "simulated" });
+  return fixture;
+}
+
 function waitForEvent(journal: EventJournal, runId: string, type: TaskEvent["type"]): Promise<TaskEvent> {
   return vi.waitFor(() => {
     const event = journal.listEventsSince(0, { runId }).find((item) => item.type === type);
@@ -99,22 +105,20 @@ describe("EventJournal", () => {
 });
 
 describe("AgentService", () => {
-  it("provisions isolated homes and persists a reusable simulated workspace", async () => {
+  it("provisions runtime profiles independently of explicitly created agents", async () => {
     const { agents, db, files } = await setup();
     const profiles = agents.listProviders();
     expect(profiles.map(({ id, status }) => [id, status])).toEqual([
-      ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"], ["simulated", "ready"],
+      ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"],
+      ["opencode-acp", "unavailable"], ["simulated", "ready"],
     ]);
-    expect(new Set(profiles.map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(3);
+    expect(new Set(profiles.map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(4);
     for (const profile of profiles) {
       expect(profile.isolatedHomeDir).toBe(files.resolvePath("homes", `${profile.id}/.profile`));
       expect(statSync(join(profile.isolatedHomeDir, ".codex")).isDirectory()).toBe(true);
       expect(statSync(join(profile.isolatedHomeDir, ".grok")).isDirectory()).toBe(true);
     }
-    expect(agents.listAgents()).toMatchObject([
-      { name: "Codex Engineer", providerId: "simulated" },
-      { name: "Grok Builder", providerId: "simulated" },
-    ]);
+    expect(agents.listAgents()).toEqual([]);
     const custom = agents.createAgent({
       name: "  Custom agent  ", role: "Reviewer", description: "Review code", providerId: "simulated",
     });
@@ -157,41 +161,48 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     },
   );
 
-  it("falls back to the simulated provider after native initialization fails", async () => {
+  it("only advertises real runtimes when native runtimes fail initialization", async () => {
     const directory = await mkdtemp(join(import.meta.dirname, ".entra-core-"));
     const db = new EntraDatabase();
     cleanups.push(async () => {
       db.close();
       await rm(directory, { recursive: true, force: true });
     });
-    const nativeDrivers = ["codex-app-server", "grok-acp"].map((id) => new SimulatedProviderDriver({ id }));
+    vi.stubEnv("PATH", directory);
+    const nativeDrivers = ["codex-app-server", "grok-acp", "opencode-acp"].map((id) => new SimulatedProviderDriver({ id }));
     for (const driver of nativeDrivers) vi.spyOn(driver, "initialize").mockRejectedValue(new Error("Binary unavailable"));
     const agents = new AgentService(db, new LocalFileStore(directory), {
       simulatedProviders: false, registry: new ProviderRegistry(nativeDrivers),
     });
     await agents.initialize();
     expect(nativeDrivers.every((driver) => vi.mocked(driver.initialize).mock.calls.length === 1)).toBe(true);
-    expect(agents.listAgents().map((agent) => agent.providerId)).toEqual(["simulated", "simulated"]);
+    expect(agents.listProviders().map(({ id, status }) => [id, status])).toEqual([
+      ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"], ["opencode-acp", "unavailable"],
+    ]);
+    expect(agents.listAgents()).toEqual([]);
   });
 
-  it("keeps starter conversations usable when simulated mode is enabled on an existing database", async () => {
-    const { db, files } = await setup();
-    const native = new AgentService(db, files, {
-      simulatedProviders: false, registry: new ProviderRegistry([
-        new SimulatedProviderDriver({ id: "codex-app-server" }),
-        new SimulatedProviderDriver({ id: "grok-acp" }),
-      ]),
-    });
-    await native.initialize();
-    const [engineer] = native.listAgents();
-    expect(engineer.providerId).toBe("codex-app-server");
-    const custom = native.createAgent({ name: "Native reviewer", providerId: engineer.providerId });
-    const demo = new AgentService(db, files, { simulatedProviders: true });
-    await demo.initialize();
-    expect(demo.getAgent(engineer.id)).toMatchObject({
-      providerId: "simulated", workspacePath: engineer.workspacePath, createdAt: engineer.createdAt,
-    });
-    expect(demo.getAgent(custom.id)).toEqual(custom);
+  it("clears only unused seeded assistants and preserves the runtime on an existing conversation", async () => {
+    const { agents, db, files, conversations } = await setup();
+    const now = new Date().toISOString();
+    const [engineer, builder] = [
+      { id: "codex-engineer", name: "Codex Engineer", role: "Engineer", providerId: "codex-app-server" },
+      { id: "grok-builder", name: "Grok Builder", role: "Builder", providerId: "simulated" },
+    ].map((agent) => db.upsertAgent({
+      ...agent, description: "", status: "idle", createdAt: now, updatedAt: now,
+      workspacePath: files.ensureDirectory("worktrees", agent.id),
+      memoryScopes: ["user.public", "project.shared", "agent.private"],
+      skillScopes: ["user.global", "project.shared", "agent.private"], toolPermissions: [],
+    }));
+    const chat = conversations.createConversation(engineer.id, "Existing conversation");
+    const custom = agents.createAgent({ name: "Grok Builder", providerId: "simulated" });
+    const reopened = new AgentService(db, files, { simulatedProviders: true });
+    await reopened.initialize();
+    expect(reopened.getAgent(engineer.id)).toEqual(engineer);
+    expect(db.getConversation(chat.id)).toEqual(chat);
+    expect(reopened.getAgent(custom.id)).toEqual(custom);
+    expect(db.getAgent(builder.id)).toBeUndefined();
+    expect(statSync(builder.workspacePath).isDirectory()).toBe(true);
   });
 
   it("validates canonical workspaces and preserves provider authentication status", async () => {
@@ -398,7 +409,7 @@ describe("ConversationService", () => {
       writeFile(rulesPath, "Use SQLite for durable state.\n"),
       writeFile(join(workspacePath, "docs", "ARCHITECTURE.md"), "Start with small transactions.\n"),
     ]);
-    const { db, files, agents, driver, journal, conversations } = await setup({ worktrees: false });
+    const { db, files, agents, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
     const agent = db.upsertAgent({
       ...agents.createAgent({ name: "Project assistant", providerId: "simulated", workspacePath }), projectId: "project-a",
     });
@@ -478,7 +489,7 @@ describe("ConversationService", () => {
     let rejectDream: ((error: Error) => void) | undefined;
     const onDreamError = vi.fn();
     const run = vi.fn(() => new Promise<DreamRun>((_, reject) => { rejectDream = reject; }));
-    const { db, agents, journal, conversations } = await setup({ dreamAgent: { run }, onDreamError });
+    const { db, agents, journal, conversations } = await setupWithAgents({ dreamAgent: { run }, onDreamError });
     const agent = agents.listAgents()[0];
     const conversation = conversations.createConversation(agent.id, "Dream after review");
     const { runId } = conversations.startPromptRun(conversation.id, "I prefer short paragraphs.");
@@ -496,7 +507,7 @@ describe("ConversationService", () => {
   });
 
   it("persists the run, session, streaming trace, and final assistant message", async () => {
-    const { db, agents, journal, conversations } = await setup();
+    const { db, agents, journal, conversations } = await setupWithAgents();
     const agent = agents.listAgents()[0];
     const conversation = conversations.createConversation(agent.id, "Workspace check");
     const run = conversations.startPromptRun(conversation.id, "Review with a diff, form and chart");
@@ -529,7 +540,7 @@ describe("ConversationService", () => {
   });
 
   it("resumes only the same conversation and supplies context after a resume failure", async () => {
-    const { agents, db, driver, journal, conversations } = await setup();
+    const { agents, db, driver, journal, conversations } = await setupWithAgents();
     const create = vi.spyOn(driver, "createSession");
     const resume = vi.spyOn(driver, "resume");
     const prompt = vi.spyOn(driver, "prompt");
@@ -570,7 +581,7 @@ describe("ConversationService", () => {
     const uncommittedRule = "Apply the source architecture rule.\n".repeat(350);
     await mkdir(join(repository, "docs"));
     await writeFile(join(repository, "docs", "ARCHITECTURE.md"), uncommittedRule);
-    const { agents, files, driver, journal, conversations } = await setup();
+    const { agents, files, driver, journal, conversations } = await setupWithAgents();
     const agent = agents.createAgent({ name: "Git agent", providerId: "simulated", workspacePath: repository });
     const conversation = conversations.createConversation(agent.id, "Git");
     const create = vi.spyOn(driver, "createSession");
@@ -605,7 +616,7 @@ describe("ConversationService", () => {
   });
 
   it("collects raw workspace changes with provider-writable Git config and attributes present", async () => {
-    const { agents, files, driver, journal, conversations } = await setup();
+    const { agents, files, driver, journal, conversations } = await setupWithAgents();
     const repository = await mkdtemp(join(import.meta.dirname, ".entra-repo-"));
     cleanups.push(() => rm(repository, { recursive: true, force: true }));
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repository });
@@ -648,7 +659,7 @@ describe("ConversationService", () => {
   });
 
   it("carries conversation context for sessions without native resume", async () => {
-    const { agents, driver, journal, conversations } = await setup();
+    const { agents, driver, journal, conversations } = await setupWithAgents();
     const create = driver.createSession.bind(driver);
     vi.spyOn(driver, "createSession").mockImplementation(async (config) => ({
       ...await create(config), supportsResume: false,
@@ -666,7 +677,7 @@ describe("ConversationService", () => {
   });
 
   it("settles provider-originated approval resolutions and normalizes omitted cache metrics", async () => {
-    const { db, agents, driver, journal, conversations } = await setup();
+    const { db, agents, driver, journal, conversations } = await setupWithAgents();
     const subscribe = driver.subscribe.bind(driver);
     vi.spyOn(driver, "subscribe").mockImplementation((sessionId, handler) => subscribe(sessionId, (event) => {
       if (event.type === "trace_metrics") {
@@ -693,7 +704,7 @@ describe("ConversationService", () => {
   });
 
   it("forwards an approval once and retains the first decision across retries", async () => {
-    const { db, agents, driver, journal, conversations } = await setup();
+    const { db, agents, driver, journal, conversations } = await setupWithAgents();
     const forward = vi.spyOn(driver, "resolveApproval");
     const conversation = conversations.createConversation(agents.listAgents()[0].id, "Approval");
     const { runId } = conversations.startPromptRun(conversation.id, "Request approval for the review");
@@ -717,7 +728,7 @@ describe("ConversationService", () => {
   });
 
   it("cancels a provider turn, resolves outstanding approvals, and permits the next run", async () => {
-    const { db, agents, driver, journal, conversations } = await setup();
+    const { db, agents, driver, journal, conversations } = await setupWithAgents();
     const cancel = vi.spyOn(driver, "cancel");
     const conversation = conversations.createConversation(agents.listAgents()[0].id, "Cancellation");
     const run = conversations.startPromptRun(conversation.id, "Wait for approval");
@@ -735,7 +746,7 @@ describe("ConversationService", () => {
   });
 
   it("closes a session opened after cancellation without submitting the prompt", async () => {
-    const { agents, driver, journal, conversations } = await setup();
+    const { agents, driver, journal, conversations } = await setupWithAgents();
     const create = driver.createSession.bind(driver);
     const close = vi.spyOn(driver, "close");
     const prompt = vi.spyOn(driver, "prompt");
@@ -760,7 +771,7 @@ describe("ConversationService", () => {
   });
 
   it("records provider startup failures and clears the active run", async () => {
-    const { db, agents, driver, journal, conversations } = await setup();
+    const { db, agents, driver, journal, conversations } = await setupWithAgents();
     vi.spyOn(driver, "createSession").mockRejectedValueOnce(new Error("Provider disconnected"));
     const conversation = conversations.createConversation(agents.listAgents()[0].id, "Failure");
     const { runId, taskId } = conversations.startPromptRun(conversation.id, "Review");

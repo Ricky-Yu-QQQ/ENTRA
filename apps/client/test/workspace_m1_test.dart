@@ -71,7 +71,7 @@ void main() {
       expect(dark.textSecondary, const Color(0xffd4d4d4));
       expect(dark.textMuted, const Color(0xff9b9b9b));
       expect(dark.groupedRadius, BorderRadius.circular(16));
-      expect(dark.monospace.fontFamily, 'monospace');
+      expect(dark.code.fontFamily, 'Inter');
       expect(
         Theme.of(tester.element(find.byKey(_conversation)))
             .textTheme
@@ -410,7 +410,7 @@ void main() {
           .firstWhere((span) => span.toPlainText() == 'inline code')
           .style!
           .fontFamily,
-      'monospace',
+      'Inter',
     );
     expect(find.text('print("**literal**");'), findsOneWidget);
     expect(find.text('Summary\nAll done.'), findsOneWidget);

@@ -203,7 +203,7 @@ class _UsageViewState extends State<UsageView> {
                             ])
                               Text(
                                 '${context.l10n(label)}  $value',
-                                style: theme.monospace,
+                                style: theme.code,
                               ),
                           ],
                         ),
@@ -370,7 +370,7 @@ class _UsageViewState extends State<UsageView> {
         if (byRunner)
           Text(
             '${usage.cached}',
-            style: theme.monospace,
+            style: theme.code,
             overflow: TextOverflow.ellipsis,
           )
         else
@@ -390,7 +390,7 @@ class _UsageViewState extends State<UsageView> {
           ),
         Text(
           '${usage.tokens}',
-          style: theme.monospace,
+          style: theme.code,
           overflow: TextOverflow.ellipsis,
         ),
         Row(
@@ -407,7 +407,7 @@ class _UsageViewState extends State<UsageView> {
             ),
             Text(
               '${(share * 100).round()}%',
-              style: theme.monospace.copyWith(fontSize: 10),
+              style: theme.code.copyWith(fontSize: 10),
             ),
           ],
         ),
@@ -492,7 +492,7 @@ class _UsageChart extends StatelessWidget {
               for (final index in [0, 4, 8, 13])
                 Text(
                   '${days[index].month}/${days[index].day}',
-                  style: theme.monospace.copyWith(fontSize: 10),
+                  style: theme.code.copyWith(fontSize: 10),
                 ),
             ],
           ),

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { SkillSchema, SkillScopeSchema, type Agent, type Skill, type TaskRun } from "@entra/contracts";
+import { canAccessSkill, SkillSchema, SkillScopeSchema, type Agent, type Skill, type TaskRun } from "@entra/contracts";
+export { canAccessSkill } from "@entra/contracts";
 import type { EntraDatabase, LocalFileStore, SkillUsageEvent, SkillVersion } from "@entra/storage";
 import { CognitionServiceError } from "./cognition-error.js";
 
@@ -82,6 +83,14 @@ export class SkillEngine {
     return this.database.listSkills(filter).map((skill) => this.withMirrorStatus(skill));
   }
 
+  listAgentSkills(agent: Agent): SkillWithMirrorStatus[] {
+    const owners = { "agent.private": agent.id, "project.shared": agent.projectId, "user.global": "user" };
+    return [...new Set(agent.skillScopes)].flatMap((scope) => {
+      const ownerId = owners[scope];
+      return ownerId ? this.listSkills({ scope, ownerId }) : [];
+    });
+  }
+
   getSkill(id: string): SkillWithMirrorStatus {
     return this.withMirrorStatus(this.requireSkill(id));
   }
@@ -92,7 +101,7 @@ export class SkillEngine {
     return skill;
   }
 
-  createOrUpdateSkill({ userModified = true, ...input }: WriteSkillInput): SkillWithMirrorStatus {
+  createOrUpdateSkill({ userModified = true, ...input }: WriteSkillInput, expectedVersion?: number): SkillWithMirrorStatus {
     this.checkLocation(input);
     const path = this.mirrorPath(input);
     this.files.resolvePath("skills", path);
@@ -103,6 +112,9 @@ export class SkillEngine {
         throw new CognitionServiceError(409, "The skill path conflicts with another owner's skill");
       }
       const previous = related.find(({ ownerId }) => ownerId === input.ownerId);
+      if (expectedVersion !== undefined && (previous?.currentVersion ?? 0) !== expectedVersion) {
+        throw new CognitionServiceError(409, "The skill version has changed. Reload the skill before saving.");
+      }
       const sourceTaskId = input.sourceTaskId === undefined ? previous?.sourceTaskId : input.sourceTaskId;
       if (sourceTaskId != null) {
         const source = this.database.getTask(sourceTaskId);
@@ -152,13 +164,22 @@ export class SkillEngine {
   }
 
   installSkill(id: string, agentId: string): SkillWithMirrorStatus {
+    return this.setInstalled(id, agentId, true);
+  }
+
+  uninstallSkill(id: string, agentId: string): SkillWithMirrorStatus {
+    return this.setInstalled(id, agentId, false);
+  }
+
+  private setInstalled(id: string, agentId: string, enabled: boolean): SkillWithMirrorStatus {
     return this.database.transaction(() => {
       const skill = this.requireSkill(id);
       const agent = this.requireAgent(agentId);
-      if (!canAccessSkill(skill, agent)) throw new SkillAccessError("The skill is outside this agent's scope");
-      if (skill.installedAgentIds.includes(agent.id)) return this.withMirrorStatus(skill);
+      if (enabled && !canAccessSkill(skill, agent)) throw new SkillAccessError("The skill is outside this agent's scope");
+      if (skill.installedAgentIds.includes(agent.id) === enabled) return this.withMirrorStatus(skill);
       const installed = this.withMirrorStatus(this.database.upsertSkill({
-        ...skill, installedAgentIds: [...skill.installedAgentIds, agent.id], updatedAt: new Date().toISOString(),
+        ...skill, installedAgentIds: enabled ? [...skill.installedAgentIds, agent.id] : skill.installedAgentIds.filter((id) => id !== agent.id),
+        updatedAt: new Date().toISOString(),
       }));
       this.onUpdated?.(installed);
       return installed;
@@ -416,15 +437,6 @@ export class SkillEngine {
       id: randomUUID(), skillId: skill.id, version: skill.currentVersion, markdownContent: skill.markdownContent,
       validationStatus: skill.validationStatus, createdAt: skill.updatedAt,
     });
-  }
-}
-
-export function canAccessSkill(skill: Pick<Skill, "scope" | "ownerId">, agent: Agent): boolean {
-  if (!agent.skillScopes.includes(skill.scope)) return false;
-  switch (skill.scope) {
-    case "user.global": return skill.ownerId === "user";
-    case "project.shared": return skill.ownerId === agent.projectId;
-    case "agent.private": return skill.ownerId === agent.id;
   }
 }
 

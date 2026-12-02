@@ -192,7 +192,7 @@ class _ProviderCard extends StatelessWidget {
                           if (title != kind) kind,
                           provider.id,
                         ].where((value) => value.isNotEmpty).join(' · '),
-                        style: theme.monospace,
+                        style: theme.code,
                       ),
                     ],
                   ),
@@ -284,7 +284,7 @@ class _EdgeRelayCard extends StatelessWidget {
           ),
         ),
         if (status.relayUrl case final String url)
-          Text(url, style: theme.monospace),
+          Text(url, style: theme.code),
         if (status.lastSyncAt case final String time)
           Text(
             context.l10n(UiText.lastSync, [time]),

@@ -385,7 +385,7 @@ class ProviderGlyph extends StatelessWidget {
       ),
       child: Text(
         letter,
-        style: theme.monospace.copyWith(
+        style: theme.code.copyWith(
           color: color,
           fontSize: size * .62,
           fontWeight: FontWeight.w700,

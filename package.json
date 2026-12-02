@@ -14,9 +14,11 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "dev:server": "tsx apps/server/src/index.ts",
+    "dev:local": "tsx apps/server/src/index.ts --local",
     "dev:desktop": "npm run dev -w @entra/desktop",
     "build:desktop": "npm run build -w @entra/desktop",
-    "build:web": "npm run build:web -w @entra/desktop"
+    "build:web": "npm run build:web -w @entra/desktop",
+    "test:desktop-ui": "npm run test:ui -w @entra/desktop"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

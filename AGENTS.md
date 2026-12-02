@@ -8,6 +8,7 @@
 
 ## 数据与模块边界
 
+- 修改桌面工作台或它调用的接口时，先读[桌面开发约定](apps/desktop/AGENTS.md)。Tauri 与浏览器共用 SolidJS 页面，守护进程请求统一走 `apps/desktop/src/api.ts`。新增原生命令要一起更新 Rust 注册、窗口权限和前端调用方，只授权给需要它的窗口。
 - `packages/contracts` 定义跨端模型。修改契约时同步检查 TypeScript 校验、Dart 描述和已有数据的默认值，运行 `npm run gen:contracts` 并检查生成的差异。
 - `packages/storage` 管理 SQLite 和本地文件。迁移须覆盖已有数据和空库初始化，保留用户的身份、历史消息、记忆、文件与授权关系。
 - `packages/core` 管理 Agent、任务和事件，`packages/cognition` 管理记忆与技能，`packages/providers` 封装运行器。切换模型或重连后仍使用原有 Agent 身份。任务状态以服务端记录为准。

@@ -35,10 +35,10 @@ export function applyMaterial(dom, config, uid) {
   dom.celShadow.setAttribute('opacity', toon ? (dark ? '0.35' : '0.13') : '0');
   dom.halftoneShadow.setAttribute('opacity', toon ? '0.85' : '0');
   dom.bodyStroke.setAttribute('stroke', dark ? '#f3efe6' : '#1c1917');
-  dom.bodyStroke.setAttribute('stroke-width', toon ? '3.6' : '0');
+  dom.bodyStroke.setAttribute('stroke-width', toon ? '4.4' : '0');
   if (toon) {
-    dom.rigRoot.setAttribute('filter', `url(#${uid}-toon-ink)`);
+    dom.bodyShading.setAttribute('filter', `url(#${uid}-toon-ink)`);
   } else {
-    dom.rigRoot.removeAttribute('filter');
+    dom.bodyShading.removeAttribute('filter');
   }
 }

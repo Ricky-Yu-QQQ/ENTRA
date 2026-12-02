@@ -707,7 +707,7 @@ void main() {
           find.byKey(const ValueKey('conversation-demo-chat')),
         );
         await _tap(tester, find.byTooltip('对话操作'));
-        await _tap(tester, find.text('切换运行器'));
+        await _tap(tester, find.text('切换运行时'));
       } else {
         await _tap(
           tester,
@@ -718,7 +718,7 @@ void main() {
         );
       }
       final runnerPopover = find.byType(Dialog);
-      expect(_within(runnerPopover, '切换运行器'), findsOneWidget);
+      expect(_within(runnerPopover, '切换运行时'), findsOneWidget);
       expect(_within(runnerPopover, '当前'), findsOneWidget);
       await _tap(tester, _within(runnerPopover, '取消'));
 

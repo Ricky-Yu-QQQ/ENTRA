@@ -16,6 +16,19 @@ export interface DartModelSpec {
 
 export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
+    name: "DailyTokenUsage",
+    fields: [
+      { name: "day", type: "String" },
+      { name: "conversationId", type: "String" },
+      { name: "agentId", type: "String" },
+      { name: "providerId", type: "String", nullable: true },
+      { name: "replies", type: "int" },
+      { name: "inputTokens", type: "int" },
+      { name: "outputTokens", type: "int" },
+      { name: "cachedInputTokens", type: "int" },
+    ],
+  },
+  {
     name: "ProviderCapabilities",
     fields: [
       { name: "nativeSystemPrompt", type: "bool" },
@@ -44,6 +57,35 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "RunnerLogin",
+    fields: [
+      { name: "status", type: "String" },
+      { name: "verificationUrl", type: "String", nullable: true },
+      { name: "userCode", type: "String", nullable: true },
+    ],
+  },
+  {
+    name: "RuntimeModel",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "name", type: "String" },
+      { name: "reasoningEfforts", type: "List<String>", nullable: true },
+      { name: "defaultReasoningEffort", type: "String", nullable: true },
+      { name: "free", type: "bool", nullable: true },
+    ],
+  },
+  {
+    name: "AgentAvatarDesign",
+    fields: [
+      { name: "shape", type: "String" },
+      { name: "accessory", type: "String" },
+      { name: "brows", type: "String" },
+      { name: "eyes", type: "String" },
+      { name: "glasses", type: "String", nullable: true },
+      { name: "material", type: "String", nullable: true },
+    ],
+  },
+  {
     name: "AgentModel",
     fields: [
       { name: "id", type: "String" },
@@ -52,6 +94,9 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "role", type: "String" },
       { name: "providerId", type: "String" },
       { name: "modelName", type: "String", nullable: true },
+      { name: "avatarId", type: "String", nullable: true },
+      { name: "avatarDesign", type: "AgentAvatarDesign", nullable: true },
+      { name: "reasoningEffort", type: "String", nullable: true },
       { name: "projectId", type: "String", nullable: true },
       { name: "memoryScopes", type: "List<String>" },
       { name: "skillScopes", type: "List<String>" },
@@ -293,6 +338,8 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     name: "DreamRun",
     fields: [
       { name: "id", type: "String" },
+      { name: "agentId", type: "String", nullable: true },
+      { name: "scope", type: "String", nullable: true },
       { name: "trigger", type: "String" },
       { name: "status", type: "String" },
       { name: "transcriptCount", type: "int" },

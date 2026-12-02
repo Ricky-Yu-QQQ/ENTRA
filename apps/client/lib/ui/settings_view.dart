@@ -229,7 +229,7 @@ class _SettingsViewState extends State<SettingsView> {
               ),
               ListTile(
                 title: Text(context.l10n(UiText.versionConnection)),
-                subtitle: Text(_server(), style: theme.monospace),
+                subtitle: Text(_server(), style: theme.code),
                 trailing: EntraStatusBadge(
                   controller.connection == EntraConnection.connected
                       ? AgentPresence.online

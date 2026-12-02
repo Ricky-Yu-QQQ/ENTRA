@@ -284,15 +284,22 @@ export class ExecutionCoordinator {
     return { agent, workspacePath };
   }
 
-  switchAgentProvider(agentId: string, providerId: string): Agent {
+  switchAgentProvider(agentId: string, providerId: string, model?: Pick<Agent, "modelName" | "reasoningEffort">): Agent {
     return this.database.transaction(() => {
       const previous = this.agents.getAgent(agentId);
-      if (previous.providerId === providerId) return previous;
+      if (previous.providerId === providerId && (!model || (
+        (previous.modelName ?? null) === (model.modelName ?? null) &&
+        (previous.reasoningEffort ?? null) === (model.reasoningEffort ?? null)
+      ))) return previous;
       const conversations = this.database.listConversations(agentId);
       if (conversations.some(({ activeRunId }) => activeRunId)) {
         throw new ServiceError(409, "Finish the agent's active run before switching providers");
       }
-      const updated = this.agents.selectProvider(previous, providerId);
+      const updated = this.agents.selectProvider(previous, providerId, model);
+      if (previous.providerId === providerId) {
+        this.database.sqlite.prepare(`UPDATE agent_sessions SET status = 'invalid' WHERE agent_id = ? AND provider_id = ?`)
+          .run(agentId, providerId);
+      }
       const transfer = this.database.sqlite.prepare(`
         UPDATE cognition_prompt_baselines SET access_key = ?, session_id = NULL, recall = '[]'
         WHERE conversation_id = ? AND access_key = ?
@@ -439,7 +446,7 @@ export class ExecutionCoordinator {
         }
       });
       const config: SessionConfig = {
-        agentId: agent.id, modelName: agent.modelName, workspacePath, compactionEpoch: epoch,
+        agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
       };
       let handle: AgentSessionHandle | undefined;

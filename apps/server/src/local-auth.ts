@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { FastifyRequest } from "fastify";
 import { ServiceError } from "@entra/core";
@@ -23,6 +24,20 @@ function parseAuthority(value: string): { hostname: string; authority: string } 
   if (!match[1].startsWith("[") && hostname !== match[1].toLowerCase()) return;
   const authority = match[2] === undefined ? hostname : `${hostname}:${Number(match[2])}`;
   return { hostname, authority };
+}
+
+export function isLoopbackAddress(address: string | undefined): boolean {
+  return address === "127.0.0.1" || address === "::1";
+}
+
+export function isLocalDebugRequest(request: FastifyRequest, listener: AddressInfo | string | null): boolean {
+  if (!listener || typeof listener === "string" || !isLoopbackAddress(listener.address)) return false;
+  const { localAddress, remoteAddress } = request.raw.socket;
+  const host = parseAuthority(request.host);
+  return isLoopbackAddress(localAddress) && isLoopbackAddress(remoteAddress)
+    && !!host && loopback.has(host.hostname)
+    && (host.authority === formatAuthority(host.hostname, listener.port)
+      || (listener.port === 80 && host.authority === host.hostname));
 }
 
 export function loadLocalToken(dataDir: string): string {
@@ -53,17 +68,19 @@ export function loadLocalToken(dataDir: string): string {
 }
 
 export class LocalAuth {
-  private readonly digest: Buffer;
+  private readonly digest?: Buffer;
   private readonly allowedHosts: ReadonlySet<string>;
   private tailnetHosts = new Set<string>();
 
   constructor(
-    readonly token: string,
+    readonly token: string | undefined,
     allowedHosts: readonly string[],
     private readonly verifyDeviceToken: (token: string) => string | undefined,
   ) {
-    if (!/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new Error("Invalid local access token");
-    this.digest = createHash("sha256").update(token).digest();
+    if (token !== undefined) {
+      if (!/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new Error("Invalid local access token");
+      this.digest = createHash("sha256").update(token).digest();
+    }
     this.allowedHosts = new Set(allowedHosts.map((host) => {
       const parsed = parseAuthority(host);
       if (!parsed) throw new Error(`Invalid allowed Host authority: ${host}`);
@@ -111,11 +128,7 @@ export class LocalAuth {
 
   establishSession(request: FastifyRequest, token: string): string {
     if (!this.matches(token)) throw new ServiceError(401, "Local access token required");
-    return this.serializeCookie(request);
-  }
-
-  private serializeCookie(request: FastifyRequest): string {
-    return `${sessionCookie}=${encodeURIComponent(this.token)}; Path=/; HttpOnly; SameSite=Strict`
+    return `${sessionCookie}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`
       + (request.protocol === "https" ? "; Secure" : "");
   }
 
@@ -132,6 +145,6 @@ export class LocalAuth {
   }
 
   private matches(value: unknown): boolean {
-    return typeof value === "string" && timingSafeEqual(this.digest, createHash("sha256").update(value).digest());
+    return !!this.digest && typeof value === "string" && timingSafeEqual(this.digest, createHash("sha256").update(value).digest());
   }
 }

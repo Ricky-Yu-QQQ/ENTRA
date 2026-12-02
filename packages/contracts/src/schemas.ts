@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const ProviderKindSchema = z.enum([
   "grok-acp",
+  "opencode-acp",
   "codex-app-server",
   "acp-generic",
   "simulated",
@@ -43,6 +44,39 @@ export const ProviderProfileSchema = z.object({
 });
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
 
+export const ModelNameSchema = z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/u);
+export const ReasoningEffortSchema = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u);
+export const RuntimeModelSchema = z.object({
+  id: ModelNameSchema,
+  name: z.string().trim().min(1).max(200),
+  reasoningEfforts: z.array(ReasoningEffortSchema).optional(),
+  defaultReasoningEffort: ReasoningEffortSchema.optional(),
+  free: z.boolean().optional(),
+});
+export type RuntimeModel = z.infer<typeof RuntimeModelSchema>;
+
+export const RunnerLoginSchema = z.union([
+  z.object({
+    status: z.literal("pending"),
+    verificationUrl: z.string().url().startsWith("https://"),
+    userCode: z.string().regex(/^[A-Z0-9-]{4,40}$/u),
+  }),
+  z.object({ status: z.enum(["idle", "starting", "ready", "failed"]) }),
+]);
+export type RunnerLogin = z.infer<typeof RunnerLoginSchema>;
+
+export const AgentAvatarSchema = z.enum(["iris", "lilac", "ocean", "jade", "ochre", "lagoon"]);
+export type AgentAvatar = z.infer<typeof AgentAvatarSchema>;
+export const AgentAvatarDesignSchema = z.object({
+  shape: z.enum(["orb", "squircle", "cloud", "ears", "cat", "heart", "triangle", "drop", "star", "round", "square", "capsule"]),
+  accessory: z.enum(["none", "glasses", "shades", "headphones", "beret", "sprout", "bowtie", "antenna"]),
+  brows: z.enum(["none", "raised", "focused"]),
+  eyes: z.enum(["classic", "lashes", "sparkle", "toonDot", "cyber", "arc", "bright", "calm", "focused", "wink"]),
+  glasses: z.enum(["none", "round", "shades"]).nullish(),
+  material: z.enum(["plush", "flat", "toon"]).nullish(),
+});
+export type AgentAvatarDesign = z.infer<typeof AgentAvatarDesignSchema>;
+
 export const AgentSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -50,6 +84,9 @@ export const AgentSchema = z.object({
   role: z.string(),
   providerId: z.string(),
   modelName: z.string().nullable().optional(),
+  avatarId: AgentAvatarSchema.nullable().optional(),
+  avatarDesign: AgentAvatarDesignSchema.nullable().optional(),
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   projectId: z.string().nullable().optional(),
   memoryScopes: z.array(MemoryScopeSchema),
   skillScopes: z.array(SkillScopeSchema),
@@ -83,6 +120,18 @@ export const TraceMetricsSchema = z.object({
   durationMs: z.number().nonnegative(),
 });
 export type TraceMetrics = z.infer<typeof TraceMetricsSchema>;
+
+export const DailyTokenUsageSchema = z.object({
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  conversationId: z.string(),
+  agentId: z.string(),
+  providerId: z.string().nullable(),
+  replies: z.number().int().nonnegative(),
+  inputTokens: TraceMetricsSchema.shape.inputTokens,
+  outputTokens: TraceMetricsSchema.shape.outputTokens,
+  cachedInputTokens: TraceMetricsSchema.shape.cachedInputTokens,
+});
+export type DailyTokenUsage = z.infer<typeof DailyTokenUsageSchema>;
 
 export const TraceStepSchema = z.object({
   id: z.string(),
@@ -360,6 +409,8 @@ export type DreamProposal = z.infer<typeof DreamProposalSchema>;
 
 export const DreamRunSchema = z.object({
   id: z.string(),
+  agentId: z.string().optional(),
+  scope: MemoryScopeSchema.optional(),
   trigger: z.enum(["event", "schedule", "manual"]),
   status: z.enum(["running", "completed", "failed"]),
   transcriptCount: z.number().int().nonnegative(),
@@ -431,3 +482,12 @@ export const SkillSchema = z.object({
   updatedAt: z.string(),
 });
 export type Skill = z.infer<typeof SkillSchema>;
+
+export function canAccessSkill(skill: Pick<Skill, "scope" | "ownerId">, agent: Agent): boolean {
+  if (!agent.skillScopes.includes(skill.scope)) return false;
+  switch (skill.scope) {
+    case "user.global": return skill.ownerId === "user";
+    case "project.shared": return skill.ownerId === agent.projectId;
+    case "agent.private": return skill.ownerId === agent.id;
+  }
+}

@@ -1,14 +1,17 @@
-import { For, Show, createSignal, onMount, type Component, type JSX } from "solid-js";
+import { For, Show, createSignal, onMount, type JSX } from "solid-js";
+import { Select } from "./select";
 import { Dynamic } from "solid-js/web";
-import { X, type LucideProps } from "lucide-solid";
+import { X, type Glyph } from "./icons";
 import { t } from "./preferences";
 
-export type Glyph = Component<LucideProps>;
+export type { Glyph } from "./icons";
+
 export function IconButton(p: {
   label: string;
   icon: Glyph;
   onClick?: () => void;
   active?: boolean;
+  current?: boolean;
   disabled?: boolean;
   class?: string;
 }) {
@@ -16,33 +19,26 @@ export function IconButton(p: {
     <button
       type="button"
       class={`icon-button ${p.class || ""}`}
-      classList={{ active: p.active }}
+      classList={{ active: p.active || p.current }}
       title={p.label}
       aria-label={p.label}
+      aria-current={p.current ? "page" : undefined}
       disabled={p.disabled}
       onClick={p.onClick}
     >
-      <Dynamic component={p.icon} size={17} strokeWidth={1.65} />
+      <Dynamic component={p.icon} size={17} strokeWidth={1.65} aria-hidden={true} />
     </button>
   );
 }
-export function Avatar(p: { small?: boolean }) {
-  return (
-    <img
-      class="avatar"
-      classList={{ tiny: p.small }}
-      src={new URL("../../client/assets/avatars/felt-iris.webp", import.meta.url).href}
-      alt=""
-      draggable={false}
-    />
-  );
-}
-export function Modal(p: { title: string; close(): void; children: JSX.Element }) {
+export { Avatar } from "./avatar";
+
+export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string }) {
   let dialog!: HTMLDialogElement;
   onMount(() => dialog.showModal());
   return (
     <dialog
       ref={dialog}
+      class={p.class}
       aria-label={p.title}
       onCancel={(e) => {
         e.preventDefault();
@@ -51,7 +47,8 @@ export function Modal(p: { title: string; close(): void; children: JSX.Element }
       onClick={(e) => {
         if (e.target === dialog) {
           const b = dialog.getBoundingClientRect();
-          if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) p.close();
+          if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)
+            p.close();
         }
       }}
     >
@@ -77,13 +74,49 @@ export type ActionForm = {
   submit: (values: Record<string, string>) => Promise<void>;
   confirm?: string;
 };
+export function EditField(p: { field: Field }) {
+  const field = () => p.field;
+  return (
+    <Show when={field().type === "select"} fallback={
+      <label class="field">
+        {field().label}
+        {field().type === "area" ? (
+          <textarea name={field().key} required={!field().optional} rows={4} value={field().initial || ""} />
+        ) : (
+          <input
+            name={field().key}
+            type={field().type || "text"}
+            required={!field().optional}
+            min={field().type === "number" ? 1 : undefined}
+            value={field().initial || ""}
+          />
+        )}
+      </label>
+    }>
+      <div class="field">
+        <span>{field().label}</span>
+        <Select label={field().label} name={field().key} initial={field().initial}
+          options={field().choices ?? []} required={!field().optional} />
+      </div>
+    </Show>
+  );
+}
+
 export function EditDialog(p: { form: ActionForm; close(): void }) {
   const [busy, setBusy] = createSignal(false),
     [error, setError] = createSignal("");
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (busy()) return;
-    const data = Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string, string>;
+    const data = Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<
+      string,
+      string
+    >;
+    const missing = p.form.fields.find((field) => field.type === "select" && !field.optional && !data[field.key]);
+    if (missing) {
+      setError(t(`请选择${missing.label}`, `Select ${missing.label}`));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -104,32 +137,7 @@ export function EditDialog(p: { form: ActionForm; close(): void }) {
     >
       <form onSubmit={submit}>
         <For each={p.form.fields}>
-          {(f) => (
-            <label class="field">
-              {f.label}
-              {f.type === "select" ? (
-                <select name={f.key} required={!f.optional}>
-                  <For each={f.choices}>
-                    {(c) => (
-                      <option value={c.value} selected={c.value === f.initial}>
-                        {c.label}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              ) : f.type === "area" ? (
-                <textarea name={f.key} required={!f.optional} rows={4} value={f.initial || ""} />
-              ) : (
-                <input
-                  name={f.key}
-                  type={f.type || "text"}
-                  required={!f.optional}
-                  min={f.type === "number" ? 1 : undefined}
-                  value={f.initial || ""}
-                />
-              )}
-            </label>
-          )}
+          {(f) => <EditField field={f} />}
         </For>
         <Show when={error()}>
           <p class="error" role="alert">
@@ -148,3 +156,23 @@ export function EditDialog(p: { form: ActionForm; close(): void }) {
     </Modal>
   );
 }
+
+export const textField = (key: string, label: string, initial = "", area = false): Field => ({
+  key,
+  label,
+  initial,
+  type: area ? "area" : "text",
+});
+export const options = <T extends string>(
+  key: string,
+  label: string,
+  choices: T[],
+  title: (value: T) => string,
+  initial?: T,
+): Field => ({
+  key,
+  label,
+  type: "select",
+  choices: choices.map((value) => ({ value, label: title(value) })),
+  initial,
+});

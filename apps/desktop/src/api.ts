@@ -4,6 +4,7 @@ import { TaskEventSchema, type TaskEvent } from "@entra/contracts";
 export const native = isTauri();
 export const connectionInfo = () =>
   native ? invoke<[number, boolean]>("connection_info") : Promise.resolve([Number(location.port), true] as const);
+export const saveArtifact = (id: string, name: string) => invoke<boolean>("save_artifact", { id, name });
 export async function connect(port: number, token?: string) {
   if (native) return invoke<void>("connect", { port, token: token ?? null });
   if (token) await api("auth/session", "POST", { token });

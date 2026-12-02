@@ -164,6 +164,27 @@ describe("EntraDatabase", () => {
     }
   });
 
+  it("aggregates dated metered replies once and preserves the original runner or unknown attribution", () => {
+    const { provider, agent, conversation, run } = seedRun(db);
+    db.upsertAgent({ ...agent, providerId: db.upsertProvider({ ...provider, id: "later-runner" }).id });
+    const traceMetrics = { inputTokens: 100, cachedInputTokens: 25, outputTokens: 30,
+      ttftMs: 12, durationMs: 50, outputTokensPerSec: 3, cacheHitRate: 0.25 };
+    db.upsertTaskRun({ ...run, traceMetrics });
+    const message = { conversationId: conversation.id, runId: run.id, role: "assistant" as const,
+      content: "Private message text", createdAt: now, traceMetrics };
+    db.upsertMessage({ ...message, id: "first" });
+    db.upsertMessage({ ...message, id: "second" });
+    db.upsertMessage({ ...message, id: "legacy", runId: null });
+    db.upsertMessage({ ...message, id: "no-metrics", traceMetrics: null });
+    db.upsertMessage({ ...message, id: "user", role: "user" });
+    db.upsertMessage({ ...message, id: "outside", createdAt: "2026-12-02T00:00:00.000Z" });
+    const ids = { day: "2026-12-01", conversationId: conversation.id, agentId: agent.id };
+    expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")).toEqual([
+      { ...ids, providerId: null, replies: 1, inputTokens: 100, cachedInputTokens: 25, outputTokens: 30 },
+      { ...ids, providerId: provider.id, replies: 2, inputTokens: 200, cachedInputTokens: 50, outputTokens: 60 },
+    ]);
+  });
+
   it("upgrades a version 1 database and indexes memories already on disk", () => {
     const legacyPath = join(directory, "legacy.db");
     const legacy = new DatabaseSync(legacyPath);
