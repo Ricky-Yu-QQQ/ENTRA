@@ -17,6 +17,7 @@ fn main() {
             daemon::connect,
             daemon::api_request,
             daemon::save_artifact,
+            daemon::pick_runner_executable,
             daemon::stream_events,
             daemon::close_stream,
         ])

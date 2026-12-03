@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { configPaths } from "./env-isolation.js";
 import { canonicalPath, hostRunnerHome, isWithin, protectedHostPaths, runtimeInstructionPaths } from "./paths.js";
+import { RunnerStartupError } from "./runner-startup.js";
 
 export interface SandboxPaths {
   workspacePath: string;
@@ -112,10 +113,11 @@ export function buildSeatbeltProfile(paths: SandboxPaths, executable?: string): 
   ].join("\n");
 }
 
-export function buildBwrapArgs(paths: SandboxPaths, target: SpawnCommand): string[] {
+export function buildBwrapArgs(paths: SandboxPaths, target: SpawnCommand, packageFiles: readonly string[] = []): string[] {
   const resolved = sandboxPaths(paths);
   const { workspace, home, tmpDir, sensitive, protectedConfig, instructionPaths, grokHomes } = resolved;
   const { files, installDirs, allowedGrokBins } = executablePaths(resolved, target.command);
+  const nativeFiles = packageFiles.flatMap((file) => executablePaths(resolved, file).files);
   const args = ["--die-with-parent", "--new-session", "--unshare-all", "--share-net", "--cap-drop", "ALL",
     "--proc", "/proc", "--dev", "/dev"];
   for (const path of [...LINUX_RUNTIME_DIRS, ...LINUX_RUNTIME_FILES]) {
@@ -125,7 +127,7 @@ export function buildBwrapArgs(paths: SandboxPaths, target: SpawnCommand): strin
     args.push("--bind", path, path);
   }
   for (const path of installDirs) args.push("--ro-bind", path, path);
-  for (const path of files) {
+  for (const path of new Set([...files, ...nativeFiles])) {
     if (![workspace, home, ...LINUX_RUNTIME_DIRS, ...installDirs].some((root) => isWithin(path, root))) {
       args.push("--ro-bind", path, path);
     }
@@ -150,11 +152,12 @@ export function buildSandboxCommand(
   paths: SandboxPaths,
   target: SpawnCommand,
   platform: NodeJS.Platform = process.platform,
+  packageFiles?: readonly string[],
 ): SpawnCommand {
   if (platform === "darwin") {
     return { command: "/usr/bin/sandbox-exec", args: ["-p", buildSeatbeltProfile(paths, target.command),
       target.command, ...target.args] };
   }
-  if (platform === "linux") return { command: "bwrap", args: buildBwrapArgs(paths, target) };
-  throw new Error(`L2 isolation is unavailable on ${platform}`);
+  if (platform === "linux") return { command: "bwrap", args: buildBwrapArgs(paths, target, packageFiles) };
+  throw new RunnerStartupError("sandbox_setup_failed", `L2 isolation is unavailable on ${platform}`);
 }

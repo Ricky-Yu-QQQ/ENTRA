@@ -667,7 +667,7 @@ export class ExecutionCoordinator {
       if (!handle) return;
       execution.handle = handle;
       if (this.database.getProvider(provider.id)?.kind !== "simulated" && handle.isolatedHomeDir !== home) {
-        throw new Error("The provider opened a session outside the agent's isolated home");
+        throw new Error("The provider opened a session outside the agent's runtime directory");
       }
       this.openedSessions.add(handle.id);
       if (!this.isActive(execution) || execution.cancellation) return;

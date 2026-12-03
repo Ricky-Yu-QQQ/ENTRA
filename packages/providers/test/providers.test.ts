@@ -12,6 +12,8 @@ import {
   GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
   type AgentProvider, type ProviderEvent, type StdioProviderOptions,
 } from "../src/index.js";
+import { resolveRunnerExecutable } from "../src/runner-executable.js";
+import { buildHostRunnerEnv } from "../src/env-isolation.js";
 
 const exec = promisify(execFile);
 let root: string;
@@ -392,6 +394,17 @@ async function fakeOptions(provider: "codex" | "acp", overrides: Partial<StdioPr
   };
 }
 
+it("passes through host CLI settings and keeps daemon credentials out of the runner environment", () => {
+  const host = {
+    HOME: "/host", CODEX_HOME: "/custom/codex", GROK_HOME: "/custom/grok", XDG_DATA_HOME: "/custom/data",
+    PATH: "/usr/bin", XAI_API_KEY: "fixture-xai", OPENAI_API_KEY: "fixture-openai",
+  };
+  expect(buildHostRunnerEnv({
+    hostEnv: { ...host, ENTRA_LOCAL_TOKEN: "fixture-admin", ENTRA_EDGE_RELAY_SECRET: "fixture-relay" },
+    providerEnv: { HOME: "/wrong", GROK_CURSOR_RULES_ENABLED: "0", ENTRA_DREAM_API_KEY: "fixture-dream" },
+  })).toEqual({ ...host, GROK_CURSOR_RULES_ENABLED: "0" });
+});
+
 describe("L1 isolation", () => {
   it("uses isolated paths and an explicit allowlist", async () => {
     const home = await ensureIsolatedHome(join(root, "isolated"));
@@ -518,6 +531,22 @@ describe("L2 isolation", () => {
     expect(() => buildBwrapArgs({ ...paths, workspacePath: host }, target)).toThrow("overlaps");
     expect(() => buildSeatbeltProfile({ ...paths, workspacePath: join(host, ".aws", "subdir") })).toThrow("overlaps");
     expect(() => buildSandboxCommand(paths, target, "win32")).toThrow("unavailable");
+  });
+
+  it("discovers the bundled macOS Codex only when the default command is missing from PATH", async () => {
+    const applications = join(root, "Applications");
+    const bundled = join(applications, "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex");
+    const path = join(root, "bin");
+    await mkdir(join(bundled, ".."), { recursive: true });
+    await mkdir(path);
+    await writeFile(bundled, "", { mode: 0o700 });
+    const resolveCodex = (command = "codex") =>
+      resolveRunnerExecutable(command, workspace, path, "codex", true, "darwin", "arm64", [applications]);
+    expect(resolveCodex()).toEqual({ command: bundled, source: "codex_desktop" });
+    const standalone = join(path, "codex");
+    await writeFile(standalone, "", { mode: 0o700 });
+    expect(resolveCodex()).toEqual({ command: standalone, source: "path" });
+    expect(resolveCodex(bundled)).toEqual({ command: bundled, source: "configured" });
   });
 
   it("hides host and stale runtime instructions while preserving the workspace and ENTRA-staged skills", async () => {

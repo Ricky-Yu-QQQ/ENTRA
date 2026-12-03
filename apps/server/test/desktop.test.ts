@@ -185,29 +185,34 @@ it("edits the bot profile and its workspace instructions while preserving conver
   }
 });
 
-async function nativeRunnerFixture(root: string, fixtureSupportsForks = false) {
+async function nativeRunnerFixture(root: string, { supportsForks = false, isolated = true } = {}) {
   const dataDir = join(root, "data");
   const bin = join(root, "bin");
   const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
   const install = (command: string) =>
-    writeFile(join(bin, command), `#!${process.execPath}\nconst fixtureSupportsForks = ${fixtureSupportsForks};\n${fixture}`, { mode: 0o700 });
+    writeFile(join(bin, command), `#!${process.execPath}\nconst fixtureSupportsForks = ${supportsForks};\n${fixture}`, { mode: 0o700 });
   const drivers = [
     { id: "codex-app-server", command: "codex", args: ["app-server"] },
     { id: "grok-acp", command: "grok", args: ["agent", "stdio"] },
   ] as const;
   await mkdir(bin);
-  const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
-  for (const driver of drivers) {
-    db.upsertProvider({
-      ...driver, kind: driver.id, name: driver.command, args: [...driver.args],
-      isolatedHomeDir: join(dataDir, "homes", driver.id), isolationMode: "l1-home", status: "unavailable",
-      updatedAt: new Date().toISOString(), capabilities: {
-        nativeSystemPrompt: false, projectInstructions: false, supportsResume: false, supportsSteer: false,
-        supportsMcp: false, supportsMediaInput: false, reportsCacheMetrics: false,
-      },
-    });
+  if (isolated) {
+    const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
+    try {
+      for (const driver of drivers) {
+        db.upsertProvider({
+          ...driver, command: join(bin, driver.command), kind: driver.id, name: driver.command, args: [...driver.args],
+          isolatedHomeDir: join(dataDir, "homes", driver.id, ".profile"), isolationMode: "l1-home", status: "unavailable",
+          updatedAt: new Date().toISOString(), capabilities: {
+            nativeSystemPrompt: false, projectInstructions: false, supportsResume: false, supportsSteer: false,
+            supportsMcp: false, supportsMediaInput: false, reportsCacheMetrics: false,
+          },
+        });
+      }
+    } finally {
+      db.close();
+    }
   }
-  db.close();
   vi.stubEnv("PATH", bin);
   const options = {
     dataDir, simulatedProviders: false, worktrees: false, dreamOnRunFinished: false,
@@ -220,7 +225,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
   "forks %s at a verified completed turn and restores snapshots when the boundary differs",
   async (providerId) => {
     const root = await mkdtemp(join(tmpdir(), "entra-native-fork-"));
-    const fixture = await nativeRunnerFixture(root, true);
+    const fixture = await nativeRunnerFixture(root, { supportsForks: true });
     let app = createEntraServer(fixture.options);
     const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
     const fork = vi.spyOn(driver, "forkSession");
@@ -245,8 +250,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     try {
       await fixture.install(fixture.drivers.find(({ id }) => id === providerId)!.command);
       const profile = join(fixture.dataDir, "homes", providerId, ".profile");
+      const auth = join(profile, "auth.json");
       await mkdir(profile, { recursive: true });
-      await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+      await writeFile(auth, '{"fixture":true}', { mode: 0o600 });
       await app.ready();
       const { agent } = await api("POST", "/api/agents", { name: "Fork tester", providerId }, 201);
       const { conversation } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
@@ -268,6 +274,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await app.close();
       app = createEntraServer(fixture.options);
       await app.ready();
+      expect(db.getProvider(providerId)).toMatchObject({ status: "ready", isolationMode: "l1-home" });
+      expect(await readFile(auth, "utf8")).toBe('{"fixture":true}');
       const first = await submit(exact.id, "Use the completed branch.");
       expect(first.sessionId).not.toBe(source.id);
       expect(db.getAgentSession(first.sessionId)?.externalSessionId).not.toBe(source.externalSessionId);
@@ -296,6 +304,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(prompts.mock.lastCall?.[1].text).toContain("<conversation_recovery>");
       expect(prompts.mock.lastCall?.[1].text).not.toContain("Later details");
       expect((await api("GET", `${path}/messages`)).messages).toHaveLength(6);
+      expect((await submit(conversation.id, "Continue the main conversation.")).sessionId).toBe(source.id);
+      if (providerId === "codex-app-server") {
+        for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
+          expect(requests.mock.calls).toContainEqual([method, expect.objectContaining({
+            sandbox: "danger-full-access", approvalPolicy: "on-request",
+          })]);
+        }
+      }
     } finally {
       await app.close();
       db.close();
@@ -903,3 +919,85 @@ it("detects local CLI authorizations and installs only an explicitly imported, v
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
+
+it.each(["codex-app-server", "grok-acp"] as const)(
+  "initializes %s with the host sign-in and resumes its native session after restart", async (id) => {
+    const root = await mkdtemp(join(tmpdir(), "entra-host-auth-"));
+    const { dataDir, drivers, install, options } = await nativeRunnerFixture(root, { supportsForks: true, isolated: false });
+    const command = drivers.find((runner) => runner.id === id)!.command;
+    const host = join(root, "host");
+    const localCodex = join(host, "codex-config");
+    const localGrok = join(host, ".grok");
+    const hostHome = command === "codex" ? localCodex : localGrok;
+    const hostAuth = join(hostHome, "auth.json");
+    const hostCredentials = '{"fixture":true,"source":"host"}';
+    const loginUrl = `/api/providers/${id}/login`;
+    const checkUrl = `/api/providers/${id}/check`;
+    const driver = command === "codex" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
+    const prompts = vi.spyOn(driver, "prompt");
+    const login = vi.spyOn(driver, "startDeviceLogin");
+    vi.stubEnv("HOME", host);
+    vi.stubEnv("CODEX_HOME", localCodex);
+    vi.stubEnv("GROK_HOME", undefined);
+    vi.stubEnv("XDG_DATA_HOME", join(host, "data"));
+    let app = createEntraServer(options);
+    async function api(method: "GET" | "POST", url: string, status = 200, payload?: object) {
+      const reply = await app.inject({ method, url, headers: { authorization: `Bearer ${app.authToken}` }, payload });
+      expect(reply.statusCode, reply.body).toBe(status);
+      return reply.json();
+    }
+    async function turn(chat: string, content: string) {
+      const { runId } = await api("POST", `/api/conversations/${chat}/prompt`, 202, { content });
+      return vi.waitFor(async () => {
+        const { run } = await api("GET", `/api/runs/${runId}/trace`);
+        expect(run.status).toBe("COMPLETED");
+        return run;
+      }, { timeout: 4000 });
+    }
+    try {
+      await install(command);
+      await mkdir(hostHome, { recursive: true, mode: 0o700 });
+      await writeFile(hostAuth, hostCredentials, { mode: 0o600 });
+      await app.ready();
+      const { providers } = await api("GET", "/api/providers");
+      expect(providers).toContainEqual(expect.objectContaining({ id, status: "ready", isolationMode: "host" }));
+      expect(await readdir(join(dataDir, "homes", ".host", id, ".profile"))).toEqual([]);
+      expect(await api("POST", loginUrl)).toEqual({ status: "ready" });
+      expect(await api("GET", "/api/providers/local-auth")).toEqual({ providerIds: [] });
+      await api("POST", `/api/providers/${id}/import`, 409);
+      const { agent } = await api("POST", "/api/agents", 201, { name: "Review assistant", providerId: id });
+      const { conversation } = await api("POST", "/api/conversations", 201, { agentId: agent.id, title: "Review the ledger" });
+      const first = await turn(conversation.id, "Label the ledger green.");
+      expect((await turn(conversation.id, "Continue in the native session.")).sessionId).toBe(first.sessionId);
+      expect(prompts.mock.lastCall?.[1].text).not.toContain("<conversation_recovery>");
+      expect(await readFile(hostAuth, "utf8")).toBe(hostCredentials);
+
+      await app.close();
+      app = createEntraServer(options);
+      await app.ready();
+      expect((await turn(conversation.id, "Continue after restarting ENTRA.")).sessionId).toBe(first.sessionId);
+      expect(prompts.mock.lastCall?.[1].text).not.toContain("<conversation_recovery>");
+
+      await rm(hostAuth);
+      expect((await api("POST", checkUrl)).provider.status).toBe("auth_required");
+      await writeFile(hostAuth, hostCredentials, { mode: 0o600 });
+      expect(await api("POST", loginUrl)).toEqual({ status: "ready" });
+      expect(login).not.toHaveBeenCalled();
+
+      await rm(hostAuth);
+      expect((await api("POST", checkUrl)).provider.status).toBe("auth_required");
+      expect(await api("POST", loginUrl)).toMatchObject({ status: "pending" });
+      await writeFile(join(hostHome, "finish-login"), "");
+      await vi.waitFor(async () => expect(await api("GET", loginUrl)).toEqual({ status: "ready" }));
+      expect(await readFile(hostAuth, "utf8")).toBe('{"fixture":true}');
+      await expect(stat(join(dataDir, "homes", id))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await app.close();
+      prompts.mockRestore();
+      login.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);

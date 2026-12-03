@@ -105,6 +105,8 @@ class ProviderProfile {
   final ProviderCapabilities capabilities;
   final String status;
   final String? version;
+  final String? diagnostic;
+  final String? executableSource;
   final String updatedAt;
 
   const ProviderProfile({
@@ -118,6 +120,8 @@ class ProviderProfile {
     required this.capabilities,
     required this.status,
     this.version,
+    this.diagnostic,
+    this.executableSource,
     required this.updatedAt,
   });
 
@@ -133,6 +137,8 @@ class ProviderProfile {
       capabilities: ProviderCapabilities.fromJson(json['capabilities'] is Map ? Map<String, dynamic>.from(json['capabilities'] as Map) : const <String, dynamic>{}),
       status: (json['status'] as String?) ?? '',
       version: json['version'] as String?,
+      diagnostic: json['diagnostic'] as String?,
+      executableSource: json['executableSource'] as String?,
       updatedAt: (json['updatedAt'] as String?) ?? '',
     );
   }
@@ -149,6 +155,8 @@ class ProviderProfile {
       'capabilities': capabilities.toJson(),
       'status': status,
       'version': version,
+      'diagnostic': diagnostic,
+      'executableSource': executableSource,
       'updatedAt': updatedAt,
     };
   }

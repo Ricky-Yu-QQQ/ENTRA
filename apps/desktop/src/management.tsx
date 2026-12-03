@@ -14,8 +14,8 @@ import type { ProviderCapabilities, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
 import { language, reduceMotion, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
 import { IconButton } from "./ui";
-import { checkRunner, connectLabel } from "./runners";
-import { RuntimeIcon, runnerName, runnerStatus, supportsDeviceLogin } from "./runtime-display";
+import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
+import { RuntimeIcon, runnerDiagnostic, runnerName, runnerSource, runnerStatus, supportsDeviceLogin } from "./runtime-display";
 import {
   Collection,
   Facts,
@@ -24,10 +24,11 @@ import {
   path,
   type ManagementProps,
 } from "./workbench";
-const isolation = (s: ProviderProfile["isolationMode"]) =>
+const executionMode = (s: ProviderProfile["isolationMode"]) =>
   ({
+    host: t("宿主机环境", "Host environment"),
     "l1-home": t("独立主目录", "Isolated home"),
-    "l2-sandbox": t("沙箱", "Sandbox"),
+    "l2-sandbox": t("系统沙箱", "OS sandbox"),
     "l3-docker": t("容器", "Container"),
   })[s];
 const capabilities: Record<keyof ProviderCapabilities, readonly [string, string]> = {
@@ -42,6 +43,7 @@ const capabilities: Record<keyof ProviderCapabilities, readonly [string, string]
 export function ProvidersPage(p: ManagementProps & { connectRunner(runner: ProviderProfile): void; backToCreate?: () => void }) {
   const [checked, setChecked] = createSignal("");
   const [imported, setImported] = createSignal("");
+  const [setup, setSetup] = createSignal<ProviderProfile>();
   const [localAuth, { refetch }] = createResource(async () => {
     try {
       return (await api<{ providerIds: string[] }>("providers/local-auth")).providerIds;
@@ -53,10 +55,10 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
   async function check(runner: ProviderProfile) {
     await p.act(async () => {
       setChecked("");
-      const { status } = await checkRunner(runner);
+      await checkRunner(runner);
       await p.w.refresh();
       void refetch();
-      if (status === "unavailable") setChecked(runner.id);
+      setChecked(runner.id);
     });
   }
   async function importAuth(runner: ProviderProfile) {
@@ -68,10 +70,20 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
       setImported(runner.id);
     });
   }
-  function RunnerAction(props: { runner: ProviderProfile }) {
-    const found = () => localAuth()?.includes(props.runner.id) && props.runner.status !== "unavailable";
+  function RunnerAction(props: { runner: ProviderProfile; detail?: boolean }) {
+    const found = () => props.runner.isolationMode !== "host" &&
+      localAuth()?.includes(props.runner.id) && props.runner.status !== "unavailable";
+    const needsExecutable = () => props.runner.status === "unavailable" &&
+      (props.runner.diagnostic == null || ["executable_missing", "executable_unusable", "launcher_dependency_missing"]
+        .includes(props.runner.diagnostic));
     return (
       <div class="provider-actions">
+        <Show when={supportsCheck(props.runner) && props.runner.status !== "disabled" && (props.detail || needsExecutable())}>
+          <button class="compact" classList={{ primary: needsExecutable() }} disabled={p.busy}
+            onClick={() => setSetup(props.runner)}>
+            {needsExecutable() ? t("安装并配置", "Install or configure") : t("配置 CLI", "Configure CLI")}
+          </button>
+        </Show>
         <Show when={found()}>
           <button class="compact" classList={{ primary: props.runner.status === "auth_required" }}
             disabled={p.busy} onClick={() => void importAuth(props.runner)}>
@@ -85,7 +97,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
             onClick={() => p.connectRunner(props.runner)}>{connectLabel(props.runner)}</button>
         </Show>
         <Show when={supportsCheck(props.runner) && props.runner.status !== "disabled" &&
-          (props.runner.status !== "auth_required" || !supportsDeviceLogin(props.runner))}>
+          (props.runner.isolationMode === "host" || props.runner.status !== "auth_required" || !supportsDeviceLogin(props.runner))}>
           <button class="compact" disabled={p.busy} onClick={() => void check(props.runner)}>
             {t(`检查 ${runnerName(props.runner)}`, `Check ${runnerName(props.runner)}`)}
           </button>
@@ -118,7 +130,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
           { id: "ready", label: runnerStatus("ready"), include: (r) => r.status === "ready" },
           { id: "other", label: t("待配置", "Needs setup"), include: (r) => r.status !== "ready" },
         ]}
-        text={(r) => [r.name, r.kind, r.id, isolation(r.isolationMode)].join(" ")}
+        text={(r) => [r.name, r.kind, r.id, executionMode(r.isolationMode)].join(" ")}
         icon={Cpu}
         empty={t("还没有运行时", "No runtimes yet")}
         searchLabel={t("搜索运行时", "Search runtimes")}
@@ -133,7 +145,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
                     <span class="library-copy">
                       <strong>{runnerName(r)}</strong>
                       <span classList={{ "runner-ready": r.status === "ready", "runner-auth": r.status === "auth_required" }}>
-                        {runnerStatus(r.status)} <span class="runner-isolation">· {isolation(r.isolationMode)}</span>
+                        {runnerStatus(r.status)} <span class="runner-isolation">· {executionMode(r.isolationMode)}</span>
                       </span>
                     </span>
                     <ChevronRight class="row-chevron" size={15} />
@@ -142,11 +154,8 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
                   <Show when={imported() === r.id}>
                     <p class="muted provider-check-result" role="status">{t("已导入本机授权。", "Local authorization imported.")}</p>
                   </Show>
-                  <Show when={checked() === r.id}>
-                    <p class="error provider-check-result" role="status">{t(
-                      "启动失败。请安装或更新 CLI，并确认 ENTRA 守护进程能通过 PATH 找到它。",
-                      "Could not start the CLI. Install or update it and make sure it is on the ENTRA daemon's PATH.",
-                    )}</p>
+                  <Show when={supportsCheck(r) && r.status === "unavailable" && (r.diagnostic || checked() === r.id)}>
+                    <p class="error provider-check-result" role={checked() === r.id ? "status" : undefined}>{runnerDiagnostic(r)}</p>
                   </Show>
                 </div>
               )}
@@ -161,16 +170,14 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
               entries={[
                 [t("状态", "Status"), runnerStatus(r().status)],
                 [t("版本", "Version"), r().version || t("未报告", "Not reported")],
-                [t("隔离方式", "Isolation"), isolation(r().isolationMode)],
+                [t("CLI 来源", "CLI source"), runnerSource(r().executableSource)],
+                [t("执行方式", "Execution"), executionMode(r().isolationMode)],
                 [t("协议", "Protocol"), r().kind],
               ]}
             />
-            <div class="actions"><RunnerAction runner={r()} /></div>
+            <div class="actions"><RunnerAction runner={r()} detail /></div>
             <Show when={supportsCheck(r()) && r().status === "unavailable"}>
-              <p class="muted runner-dialog-note" role={checked() === r().id ? "status" : undefined}>{t(
-                "请安装或更新 CLI，并确认 ENTRA 守护进程能通过 PATH 找到它，再检查运行时。",
-                "Install or update the CLI, put it on the ENTRA daemon's PATH, then check the runtime.",
-              )}</p>
+              <p class="error runner-dialog-note" role={checked() === r().id ? "status" : undefined}>{runnerDiagnostic(r())}</p>
             </Show>
             <Show when={r().kind === "opencode-acp"}>
               <p class="muted runner-dialog-note">{t(
@@ -217,6 +224,13 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
           </>
         )}
       </RecordDetail>
+      <Show when={setup()} keyed>
+        {(runner) => <RunnerExecutableDialog runner={runner} close={() => setSetup(undefined)} configured={async () => {
+          await p.w.refresh();
+          void refetch();
+          setChecked(runner.id);
+        }} />}
+      </Show>
     </>
   );
 }

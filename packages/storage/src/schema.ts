@@ -30,6 +30,8 @@ export const providers = sqliteTable("providers", {
   status: text("status").$type<ProviderProfile["status"]>().notNull(),
   version: text("version"),
   updatedAt: text("updated_at").notNull(),
+  diagnostic: text("diagnostic").$type<NonNullable<ProviderProfile["diagnostic"]>>(),
+  executableSource: text("executable_source").$type<NonNullable<ProviderProfile["executableSource"]>>(),
 });
 
 export const agents = sqliteTable("agents", {

@@ -15,7 +15,7 @@ ENTRA 1.0 是一个**全新、自主可控、面向个人长期使用的多 Agen
 1. **认知与执行分离**：Agent 的逻辑身份、记忆、Skills 和长期目标由平台统一持有；切换底层 CLI / 模型运行器（如从 Grok Build 切到 Codex CLI）不丢失 Agent 身份与历史经验。
 2. **记忆与运行器分离**：三层记忆与知识资产独立于原生 CLI 会话持久化，原生 Session 仅作为单次运行上下文。
 3. **任务状态与聊天记录分离**：严格区分 `Conversation`（连续对话）、`Task`（业务目标）、`Run`（一次执行）、`Attempt`（失败重试）与 `AgentSession`（CLI 原生会话），任务状态绝不依赖聊天记录推测。
-4. **本地环境强隔离**：Agent 运行器默认无法读取或污染宿主机个人配置（`~/.codex`、`~/.grok`）与未授权文件（`~/.ssh`、个人文档等）。
+4. **宿主机执行与独立助手状态**：内置运行器使用守护进程账号的 CLI 配置和登录态。ENTRA 保存助手身份、消息和记忆。
 
 ---
 
@@ -29,7 +29,7 @@ ENTRA 1.0 是一个**全新、自主可控、面向个人长期使用的多 Agen
 | **Android** | **Flutter + Dart** | `apps/client` 提供移动工作台、扫码配对与内置 Tailnet。 |
 | **设计系统** | **桌面 CSS 变量与 Flutter `entra_theme`** | 两端共用配色、布局密度与排版约定。 |
 | **移动端内网穿透** | **Go `tsnet` AAR + Kotlin `MethodChannel`** | 复用已验证的无 `VpnService` 内置 Tailnet 传输方案，不占 Android 系统 VPN 槽位，可与 Clash 等代理工具共存 |
-| **后端服务** | **TypeScript + Node.js（或 Bun）+ Fastify + WebSocket** | 模块化单体常驻 Daemon；统一承担编排、协议适配、隔离沙箱、认知记忆、事件推送与设备配对 |
+| **后端服务** | **TypeScript + Node.js（或 Bun）+ Fastify + WebSocket** | 常驻守护进程负责编排、协议适配、运行器启动、认知记忆、事件推送与设备配对 |
 | **TS ↔ Dart 契约同步** | **`packages/contracts`（JSON Schema / OpenAPI）** | 作为唯一事实源，自动生成 TS 运行时校验器与 Dart Model，避免双语言模型手写漂移 |
 | **数据与文件存储** | **SQLite（WAL + FTS5）+ Drizzle ORM + 本地文件系统** | 零外部运维依赖、一键备份；Markdown 记忆、`SKILL.md`、Transcript JSONL 与 Artifacts 直接落盘；Drizzle 保留后续平滑迁移 PostgreSQL 的能力 |
 | **执行驱动（首版）** | **`GrokAcpDriver`（ACP） + `CodexAppServerDriver`（JSON-RPC）** | 对外统一为内部 `AgentProvider` 接口，不强迫 Codex 退化为 ACP；预留通用 `AcpDriver` 扩展更多 CLI |
@@ -116,11 +116,11 @@ flowchart TB
         MEM --> DREAM
     end
 
-    subgraph EXEC["Execution Layer (统一 AgentProvider + 本地强隔离)"]
+    subgraph EXEC["Execution Layer (统一 AgentProvider)"]
         GROK["GrokAcpDriver (ACP)"]
         CODEX["CodexAppServerDriver (JSON-RPC)"]
         ACP_GEN["AcpDriver (预留扩展)"]
-        ISO["L1 Home/Env 隔离 + L2 Seatbelt/bwrap + git worktree<br/>(L3 Docker 可选)"]
+        ISO["默认使用宿主机环境<br/>可选独立 Home、Seatbelt、bubblewrap 或 Docker"]
         CORE --> GROK
         CORE --> CODEX
         CORE -.-> ACP_GEN
@@ -238,17 +238,20 @@ export interface AgentProvider {
 
 ---
 
-## 6. 本地环境隔离设计（L1 + L2 首版落盘，L3 可选）
+## 6. 运行器执行权限与授权
 
-针对「不污染本机个人 CLI 配置」与「防止 Agent 越权改动宿主文件」的目标，采用三层渐进隔离，首版默认开启 **L1 + L2**：
+内置 Codex、Grok 和 OpenCode 默认按守护进程账号的权限运行，配置为 `host`。代码任务可使用独立 Git worktree，任务工作副本与运行器权限分别管理。
 
 | 隔离层级 | 目标 | 具体实现（针对 Grok Build & Codex CLI） | 阶段 |
 |---|---|---|---|
-| **L1：Home 与环境变量彻底隔离** | 绝不读取或污染宿主机个人 `~/.codex`、`~/.grok` 的登录态、历史会话、MCP、Hooks 与全局配置 | • 为每个 Provider Profile 分配独立目录：<br>  `CODEX_HOME=<dataDir>/homes/codex/<profile>`<br>  `GROK_HOME=<dataDir>/homes/grok/<profile>`<br>  并覆盖 `XDG_CONFIG_HOME`、`XDG_CACHE_HOME`；<br>• 子进程 spawn 使用**环境变量白名单**，剔除宿主 `OPENAI_*`、`GROK_*` 等全局变量；<br>• `config.toml`、`managed_config.toml`、`hooks`、`skills` 等关键路径在隔离 Home 内设为只读受保护路径。 | **M1（P0）** |
-| **L2：OS 沙箱 + Git Worktree 隔离** | 禁止 Agent 越权访问 `~/.ssh`、`~/.aws`、宿主真实 Home 及未授权目录；防止代码任务弄乱当前开发分支 | • **macOS** 使用 `sandbox-exec`（Seatbelt Profile），**Linux** 使用 `bubblewrap (bwrap)`：<br>  仅授予「当前任务 Workspace + 对应隔离 Home + `/tmp`」读写权限，显式拒绝个人敏感目录与宿主 `~/.codex` / `~/.grok`；<br>• 代码修改类 Task 默认创建独立 **`git worktree`** 执行，审批通过后再合并回目标分支。 | **M1/M2（P0/P1）** |
+| **宿主机环境** | 复用宿主机 CLI 的配置、授权与原生会话目录。 | 传递宿主机的 Home、PATH 和 CLI 环境。CLI 自行检查和管理登录态。 | **内置运行器默认** |
+| **L1：宿主机权限与独立 Home** | 为运行器单独管理登录态和原生会话。 | 设置独立的 `HOME`、`CODEX_HOME`、`GROK_HOME` 和 XDG 目录，再通过环境变量白名单启动。 | **显式配置** |
+| **L2：OS 沙箱** | 由操作系统限制运行器和子进程的文件访问。 | macOS 使用 `sandbox-exec`，Linux 使用 `bubblewrap`。运行器可写工作区和独立 Home。 | **显式配置** |
 | **L3：Docker 容器隔离** | 针对不可信仓库、高危命令或需要隔离网络的场景 | 作为可选 `ExecutionBackend: "docker"` 挂载独立 Home Volume 与 Workspace Volume，不强制作为日常默认模式。 | **M5（可选）** |
 
-Codex 和 Grok 可复用宿主机安装的 CLI。启动时使用 ENTRA 的独立 Home 和运行时授权档案。默认 L2 沙箱屏蔽宿主的全局规则、技能目录和隔离档案里的旧指令文件。Codex 关闭原生项目指令加载和技能上下文，Grok 在 ACP 会话档案里关闭规则和技能发现。ENTRA 从选定工作区读取权威规则，按当前助手的安装和授权范围选择本轮技能。
+宿主机模式由 CLI 持有凭证。ENTRA 通过 CLI 检查状态，缺少登录时调用 CLI 的设备码流程。ENTRA 在数据目录的 `homes/.host/` 下按运行器、助手和项目存放运行时文件，会话检查点保存在数据库里。
+
+Codex 关闭原生项目指令加载和技能上下文，Grok 在 ACP 会话档案里关闭规则和技能发现。ENTRA 从选定工作区读取权威规则，按当前助手的安装和授权范围选择本轮技能。
 
 ---
 
@@ -354,7 +357,7 @@ ENTRA/
 
 | 里程碑 | 实施内容 | 核心验收标准 |
 |---|---|---|
-| **M1：骨架 + 双 CLI 隔离执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` TS/Dart 代码生成<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 与 **L1+L2 隔离**（独立 Home、白名单 env、Seatbelt/bwrap、`git worktree`）<br>• Tauri 桌面端（macOS/Linux）实现工作台、三栏对话与内联 `TraceWaterfall` | 1. 启动服务后，宿主 `~/.codex` 与 `~/.grok` 全程零读写修改；<br>2. Mac/Linux 桌面端可分别创建绑定 Grok Build 与 Codex CLI 的 Agent 并发起流式对话；<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率；<br>4. 一键复制与 Diff/Artifact 预览可用。 |
+| **M1：骨架 + 双 CLI 执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` TS/Dart 代码生成<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 和 `git worktree`<br>• Tauri 桌面端（macOS/Linux）实现工作台、三栏对话与内联 `TraceWaterfall` | 1. 内置运行器可以复用宿主机 CLI 登录态<br>2. Mac/Linux 桌面端可绑定 Grok Build 与 Codex CLI 并发起流式对话<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率<br>4. 一键复制与 Diff/Artifact 预览可用 |
 | **M2：免邮箱扫码组网 + Android 端打通** | • 实现 `tailscale serve --tcp` 网关与一次性二维码配对协议<br>• Android Flutter 端集成 Kotlin `MethodChannel` + Go `tsnet` AAR 与扫码页<br>• 完善移动端单栏响应式 UI 与断线 `seq` 补拉 | 1. 零邮箱/域名/VPS，Android 扫码后自动入网并取得 `deviceToken`；<br>2. 不占 Android `VpnService` 槽位，与系统代理应用同时运行不互斥；<br>3. 手机端可实时操控本机 Grok/Codex 执行任务并完成审批。 |
 | **M3：认知层闭环（Cache 冻结 + 记忆 + Dream）** | • 实现 `PromptComposer`（保留原厂 base + `compactionEpoch` 冻结 + `SKILL.md` 指针）<br>• 实现三层记忆读写与项目隔离检索<br>• 上线后台 `DreamAgent`（证据复核 + 版本并发保护）及 Memory/Dream 管理页 | 1. 多轮对话保持稳定高 Cache 命中率，不破坏原厂工具调用；<br>2. 非项目成员 Agent 无法检索项目私有记忆；<br>3. Dream 能提取长期事实并纠正旧记忆，不把临时要求写入长期偏好，复核失败不落盘，不覆盖人工编辑。 |
 | **M4：任务状态机 + Skill Engine + Outcomes** | • 补全 `Task` / `Run` / `Attempt` 持久化与恢复（含取消透传 CLI、失败摘要重建）<br>• 实现候选 Skill 提取、版本化、样例验证与观测统计<br>• 实现 `Outcomes` 与周期 `Routines` | 1. 客户端关闭不影响后台任务推进，重连后状态精确恢复；<br>2. 能从成功/纠偏任务生成候选 `SKILL.md` 并记录检索/加载/实际使用/成败指标；<br>3. 可追踪长期 Outcome 进展与定时 Routine 执行。 |

@@ -40,7 +40,6 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     super({
       ...stdioOptions,
       args: buildArgs ? undefined : args,
-      isolationMode: options.isolationMode ?? (grokCompatibility ? "l2-sandbox" : "l1-home"),
     }, grokCompatibility ? "grok" : "acp", buildArgs ?? []);
     this.name = options.name ?? "ACP";
     this.authMethodId = authMethodId;

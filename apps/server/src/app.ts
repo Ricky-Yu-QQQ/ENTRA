@@ -28,6 +28,7 @@ import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeR
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 import { LocalRunMcp } from "./local-mcp.js";
+import { installOpenCode } from "./opencode-install.js";
 
 export interface EntraServerOptions {
   dataDir?: string;
@@ -140,6 +141,10 @@ const agentDreamBody = triggerDreamBody.omit({ agentId: true }).extend({
 const requiredText = z.string().refine((value) => value.trim().length > 0, "Required");
 const idParams = z.object({ id: requiredText }).strict();
 const emptyBody = z.object({}).strict().optional();
+const runnerExecutableBody = z.union([
+  z.object({ command: z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/u).nullable() }).strict(),
+  z.object({ install: z.literal(true) }).strict(),
+]);
 const taskQuery = TaskSchema.pick({ status: true }).partial().extend({ agentId: requiredText.optional() }).strict();
 const createTaskBody = z.object({
   agentId: requiredText,
@@ -542,6 +547,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
       return { provider: await agents.checkRunner(id) };
+    });
+    routes.patch("/api/providers/:id/executable", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      const { id } = parseBody(idParams, request.params);
+      const body = parseBody(runnerExecutableBody, request.body);
+      if ("install" in body && id !== "opencode-acp") throw new ServiceError(422, "Automatic installation is available for OpenCode");
+      const command = "command" in body ? body.command : () => installOpenCode(files.ensureDirectory("homes", ".opencode-install"));
+      return { provider: await agents.configureRunnerExecutable(id, command) };
     });
     routes.route({
       method: ["GET", "POST", "DELETE"],

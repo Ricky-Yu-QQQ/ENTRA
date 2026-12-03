@@ -62,7 +62,7 @@ class ProvidersView extends StatelessWidget {
                   ),
                 ),
                 icon: const Icon(Icons.refresh, size: 15),
-                label: Text(context.l10n(UiText.checkRunners)),
+                label: Text(context.l10n(UiText.refreshRunners)),
               ),
               const SizedBox(height: 12),
               _EdgeRelayCard(controller: controller),
@@ -70,10 +70,13 @@ class ProvidersView extends StatelessWidget {
                 icon: Icons.shield_outlined,
                 children: [
                   Text(
-                    context.l10n(UiText.sandboxPosture),
+                    context.l10n(UiText.runnerExecution),
                     style: theme.heading,
                   ),
-                  Text(context.l10n(UiText.sandboxDetail), style: theme.meta),
+                  Text(
+                    context.l10n(UiText.runnerExecutionDetail),
+                    style: theme.meta,
+                  ),
                 ],
               ),
             ],
@@ -111,13 +114,25 @@ class _ProviderCard extends StatelessWidget {
         ? kind
         : provider.name;
     final status = provider.status.isEmpty ? 'unknown' : provider.status;
+    final diagnostic = switch (provider.diagnostic) {
+      'executable_missing' => UiText.runnerExecutableMissing,
+      'executable_unusable' => UiText.runnerExecutableUnusable,
+      'sandbox_missing' => UiText.runnerSandboxMissing,
+      'sandbox_userns_denied' => UiText.runnerUserNamespaceDenied,
+      'sandbox_setup_failed' => UiText.runnerSandboxSetupFailed,
+      'launcher_dependency_missing' => UiText.runnerDependencyMissing,
+      'startup_timeout' => UiText.runnerStartupTimeout,
+      'startup_failed' => UiText.runnerStartupFailed,
+      _ => null,
+    };
     final color = switch (status) {
       'ready' => theme.success,
       'auth_required' => theme.warning,
       'error' || 'unavailable' => theme.danger,
       _ => theme.textMuted,
     };
-    final sandbox = switch (provider.isolationMode) {
+    final execution = switch (provider.isolationMode) {
+      'host' => context.l10n(UiText.hostEnvironment),
       'l1-home' => context.l10n(UiText.isolatedHome),
       'l2-sandbox' => context.l10n(UiText.osSandbox),
       'l3-docker' => 'L3 · Docker',
@@ -210,7 +225,7 @@ class _ProviderCard extends StatelessWidget {
                         ),
                       ),
                       ManagerBadge(context.l10n.code(status), color: color),
-                      if (sandbox != null) ManagerBadge(sandbox),
+                      if (execution != null) ManagerBadge(execution),
                     ],
                   ),
                 ],
@@ -218,12 +233,17 @@ class _ProviderCard extends StatelessWidget {
             ),
             if (desktop) ?avatars,
             IconButton(
-              tooltip: context.l10n(UiText.checkRunners),
+              tooltip: context.l10n(UiText.refreshRunners),
               icon: const Icon(Icons.refresh, size: 16),
               onPressed: controller.refreshing ? null : controller.refresh,
             ),
           ],
         ),
+        if (status == 'unavailable' && diagnostic != null)
+          Text(
+            context.l10n(diagnostic),
+            style: theme.meta.copyWith(color: theme.danger),
+          ),
         const Divider(height: 12),
         Wrap(
           spacing: 9,
@@ -283,8 +303,7 @@ class _EdgeRelayCard extends StatelessWidget {
             label: Text(context.l10n(UiText.refresh)),
           ),
         ),
-        if (status.relayUrl case final String url)
-          Text(url, style: theme.code),
+        if (status.relayUrl case final String url) Text(url, style: theme.code),
         if (status.lastSyncAt case final String time)
           Text(
             context.l10n(UiText.lastSync, [time]),

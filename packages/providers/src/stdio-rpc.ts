@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import type { RunnerDiagnostic } from "@entra/contracts";
+import { RunnerStartupError, startupDiagnostic } from "./runner-startup.js";
 import type { SpawnCommand } from "./sandbox.js";
 
 export type RpcRecord = Record<string, unknown>;
@@ -38,6 +40,7 @@ export class StdioRpc {
   private readonly exited: Promise<void>;
   private readonly pending = new Map<RequestId, Pending>();
   private nextId = 1;
+  private hasResponse = false;
   private failure?: Error;
   private stopping?: Promise<void>;
   onNotification?: (method: string, params: RpcRecord) => void;
@@ -45,20 +48,36 @@ export class StdioRpc {
   onDisconnect?: (error: Error) => void;
 
   constructor(target: SpawnCommand, cwd: string, env: NodeJS.ProcessEnv,
-    private readonly versioned: boolean, private readonly requestTimeoutMs: number,
+    private readonly versioned: boolean, private readonly requestTimeoutMs: number, sandboxed: boolean,
     private readonly cleanup?: () => Promise<void>) {
     this.child = spawn(target.command, target.args, { cwd, env, stdio: "pipe" });
-    this.child.stderr.resume();
+    let stderrTail = "";
+    let diagnostic: RunnerDiagnostic | undefined;
+    this.child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      if (this.hasResponse) return;
+      const stderr = stderrTail + chunk;
+      const matched = startupDiagnostic(stderr, sandboxed);
+      if (matched && (!diagnostic || diagnostic === "sandbox_setup_failed")) diagnostic = matched;
+      stderrTail = stderr.slice(-512);
+    });
     const lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     lines.on("line", (line) => this.receive(line));
     this.exited = new Promise((resolve) => {
       this.child.once("close", (code, signal) => {
-        this.disconnect(new Error(`Provider process exited (${signal ?? code ?? "unknown status"})`));
+        this.disconnect(diagnostic && !this.hasResponse ? new RunnerStartupError(diagnostic)
+          : new Error(`Provider process exited (${signal ?? code ?? "unknown status"})`));
         resolve();
       });
     });
-    this.child.on("error", (error) => this.disconnect(error));
-    this.child.stdin.on("error", (error) => this.disconnect(error));
+    this.child.on("error", (error: NodeJS.ErrnoException) => {
+      this.disconnect(new RunnerStartupError(sandboxed
+        ? (error.code === "ENOENT" ? "sandbox_missing" : "sandbox_setup_failed")
+        : (error.code === "ENOENT" || error.code === "EACCES" ? "executable_unusable" : "startup_failed")));
+    });
+    this.child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      // An early exit can close stdin before its diagnostic reaches stderr.
+      if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") this.disconnect(error);
+    });
     this.child.stdout.on("error", (error) => this.disconnect(error));
   }
 
@@ -71,7 +90,7 @@ export class StdioRpc {
     return new Promise((resolve, reject) => {
       const timer = timeoutMs > 0 ? setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Provider request timed out: ${method}`));
+        reject(new RunnerStartupError("startup_timeout", `Provider request timed out: ${method}`));
       }, timeoutMs) : undefined;
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -149,6 +168,7 @@ export class StdioRpc {
       pending.reject(new RpcError(asString(error.message) ?? "Provider request failed",
         typeof error.code === "number" ? error.code : -32603, error.data));
     } else {
+      this.hasResponse = true;
       pending.resolve(message.result);
     }
   }

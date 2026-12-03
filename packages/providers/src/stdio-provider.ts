@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { delimiter, isAbsolute, resolve, sep } from "node:path";
-import type { ProviderCapabilities } from "@entra/contracts";
+import type { ProviderCapabilities, RunnerExecutableSource } from "@entra/contracts";
 import { DockerSandboxExecutor, dockerIsolatedHome, dockerWorkspace } from "./docker-sandbox.js";
-import { buildIsolatedEnv, ensureIsolatedHome, protectConfigPaths } from "./env-isolation.js";
+import {
+  buildHostRunnerEnv, buildIsolatedEnv, ensureIsolatedHome, ensureRunnerStateDirectory, protectConfigPaths,
+} from "./env-isolation.js";
 import { ProviderRun, dispatch, type RunEvent, type TerminalEvent } from "./provider-run.js";
+import { resolveRunnerExecutable } from "./runner-executable.js";
+import { RunnerStartupError } from "./runner-startup.js";
 import { buildSandboxCommand, type SpawnCommand } from "./sandbox.js";
 import { StdioRpc, type RequestId, type RpcRecord } from "./stdio-rpc.js";
 import type { AgentInput, AgentProvider, AgentSessionHandle, ApprovalDecision, ProviderEventHandler,
@@ -35,9 +37,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   }
 
   initialize(): Promise<InitializeResult> {
-    return this.initializing ??= this.withClient(async (rpc, capabilities) => ({
+    return this.initializing ??= this.withClient(async (rpc, capabilities, _cwd, executableSource) => ({
       ...capabilities,
       ...await this.probe(rpc),
+      executableSource,
     })).finally(() => {
       this.initializing = undefined;
     });
@@ -158,10 +161,11 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     this.emit(session, run, event);
   }
 
-  protected async withClient<T>(fn: (rpc: StdioRpc, capabilities: ProviderCapabilities, cwd: string) => Promise<T>): Promise<T> {
-    const { rpc, capabilities, cwd } = await this.connect();
+  protected async withClient<T>(fn: (rpc: StdioRpc, capabilities: ProviderCapabilities, cwd: string,
+    executableSource?: RunnerExecutableSource) => Promise<T>): Promise<T> {
+    const { rpc, capabilities, cwd, executableSource } = await this.connect();
     try {
-      return await fn(rpc, capabilities, cwd);
+      return await fn(rpc, capabilities, cwd, executableSource);
     } finally {
       await rpc.close();
     }
@@ -208,11 +212,12 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   }
 
   protected async connect(workspace?: string) {
-    const { target, hostCwd, env, cleanup, cwd, home } = await this.prepareProcess(workspace);
-    const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000, cleanup);
+    const { target, hostCwd, env, cleanup, cwd, home, sandboxed, executableSource } = await this.prepareProcess(workspace);
+    const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000,
+      sandboxed, cleanup);
     try {
       const capabilities = await this.handshake(rpc);
-      return { rpc, capabilities, cwd, home };
+      return { rpc, capabilities, cwd, home, executableSource };
     } catch (error) {
       await rpc.close();
       throw error;
@@ -220,16 +225,19 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   }
 
   protected async prepareProcess(workspace?: string, buildArgs?: (home: string) => readonly string[]) {
-    const home = await ensureIsolatedHome(this.options.isolatedHomeDir);
-    await protectConfigPaths(home);
+    const mode = this.options.isolationMode ?? "l1-home";
+    const hostMode = mode === "host";
+    const home = hostMode ? await ensureRunnerStateDirectory(this.options.isolatedHomeDir)
+      : await ensureIsolatedHome(this.options.isolatedHomeDir);
+    if (!hostMode) await protectConfigPaths(home);
     const hostCwd = workspace === undefined ? home : await realpath(workspace);
     const provider = this.provider === "acp" ? undefined : this.provider;
-    const mode = this.options.isolationMode ?? "l2-sandbox";
     const providerHome = mode === "l3-docker" ? dockerIsolatedHome : home;
     const envOptions = { provider, providerEnv: this.options.providerEnv };
-    let env = buildIsolatedEnv(home, envOptions);
+    let env = hostMode ? buildHostRunnerEnv(envOptions) : buildIsolatedEnv(home, envOptions);
     let cwd = hostCwd;
     let cleanup: (() => Promise<void>) | undefined;
+    let executableSource: RunnerExecutableSource | undefined;
     const command = this.options.command ?? this.provider;
     const args = buildArgs ? buildArgs(providerHome)
       : this.options.args ?? (typeof this.defaultArgs === "function" ? this.defaultArgs(providerHome) : this.defaultArgs);
@@ -245,25 +253,19 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
       env = attached.env;
       cleanup = attached.cleanup;
       cwd = dockerWorkspace;
-    } else if (mode === "l2-sandbox") {
-      target = buildSandboxCommand({ workspacePath: cwd, isolatedHomeDir: home, provider },
-        { ...target, command: findExecutable(command, cwd, env.PATH) });
+    } else if (mode === "l2-sandbox" || process.platform === "linux" || process.platform === "darwin") {
+      const executable = resolveRunnerExecutable(command, cwd, env.PATH, this.provider, mode === "l2-sandbox");
+      executableSource = executable.source;
+      target = { command: executable.command, args };
+      if (mode === "l2-sandbox") {
+        try {
+          target = buildSandboxCommand({ workspacePath: cwd, isolatedHomeDir: home, provider }, target,
+            process.platform, executable.packageFiles);
+        } catch {
+          throw new RunnerStartupError("sandbox_setup_failed");
+        }
+      }
     }
-    return { target, hostCwd, env, cleanup, cwd, home };
+    return { target, hostCwd, env, cleanup, cwd, home, executableSource, sandboxed: mode === "l2-sandbox" };
   }
-}
-
-function findExecutable(command: string, cwd: string, path = "/usr/bin:/bin"): string {
-  if (isAbsolute(command)) return command;
-  if (command.includes(sep)) return resolve(cwd, command);
-  for (const directory of path.split(delimiter)) {
-    const candidate = resolve(cwd, directory, command);
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      continue;
-    }
-  }
-  throw new Error(`Provider executable was not found: ${command}`);
 }

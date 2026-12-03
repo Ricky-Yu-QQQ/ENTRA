@@ -450,6 +450,13 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 9,
+    sql: `
+      ALTER TABLE providers ADD COLUMN diagnostic TEXT;
+      ALTER TABLE providers ADD COLUMN executable_source TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

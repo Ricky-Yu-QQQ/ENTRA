@@ -165,7 +165,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
 
   protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint) {
     const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
-    const isolatedByOs = (this.options.isolationMode ?? "l2-sandbox") === "l2-sandbox";
     const params = {
       cwd,
       model: config.modelName ?? undefined,
@@ -177,8 +176,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
       },
-      // The OS wrapper already confines commands and their descendants.
-      sandbox: isolatedByOs ? "danger-full-access" : "workspace-write",
+      // Direct launches use the daemon account's permissions. L2 confines the entire process.
+      sandbox: this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access",
     };
     const result = record(await (fork
       ? rpc.request("thread/fork", { ...params, threadId: fork.externalSessionId, lastTurnId: fork.turnId, excludeTurns: true })

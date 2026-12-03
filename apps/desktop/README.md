@@ -30,11 +30,33 @@ ENTRA_DESKTOP_PORT=3299 ENTRA_DATA_DIR=/path/to/entra-data npm run dev:desktop
 
 在「对话」列表搜索框旁点击「＋」。填写名称和职责，在右侧预览助手形象并选择实际模型。运行时可由多个助手共用，可用模型和推理档位由 CLI 提供。聊天顶栏也可以切换模型，继续当前会话。
 
-在守护进程所在的机器安装 CLI，确认其 `PATH` 能找到 `codex`、`grok` 或 `opencode`。在「运行时」点「检查」确认可用。OpenCode 装好后即可选用其目录中标为「免费」的模型。[OpenCode CLI](https://opencode.ai/docs/cli/)、[OpenCode 模型](https://opencode.ai/docs/models/)
+在「运行时」点「检查」确认 CLI 是否能连接。守护进程优先按自己的 `PATH` 查找 `codex`、`grok` 或 `opencode`。macOS 找不到 `codex` 时会尝试 Codex 或 ChatGPT 桌面应用内置的 CLI。运行时详情会显示检查到的 CLI 来源和版本。
 
-「运行时」检测到本机支持的授权文件时会显示「导入本机授权」。导入的 OAuth 副本使用当前访问令牌。过期后可重新导入，或用 ENTRA 中的「连接 Codex」和「连接 Grok」完成独立的设备码登录。独立登录的续期由 ENTRA 运行时档案负责，各助手使用访问凭证副本。
+找不到 CLI 时，点「安装并配置」。可填写守护进程主机上的可执行文件绝对路径，桌面应用也可浏览该文件。macOS 和使用 glibc 的 Linux 支持下载 OpenCode v1 官方发行版，适用于 x64 和 arm64。ENTRA 校验发行包后将 CLI 安装到守护进程的数据目录，再自动检查。运行时详情的「配置 CLI」可恢复自动查找。 [OpenCode v1 CLI](https://opencode.ai/v1/docs/cli/)
+
+内置运行器默认使用「宿主机环境」。CLI 从守护进程所属系统账号的 Home、`CODEX_HOME`、`GROK_HOME` 和 XDG 目录加载配置和登录态。宿主机 CLI 已登录时，ENTRA 检查后直接显示「可用」。需要登录时，在「运行时」点「连接 Codex」或「连接 Grok」，也可在同一台主机的终端登录后点「检查」。两处使用同一份 CLI 登录态。
+
+宿主机模式在数据目录的 `homes/.host/` 下保存 ENTRA 的运行时文件。
 
 从新建助手中的模型选择器打开「运行时」后，可以用「返回新建助手」继续填写原先的草稿。
+
+## Ubuntu 24.04 的 L2 沙箱自检
+
+本节适用于显式配置了 L2 沙箱的运行器。
+
+在运行守护进程的 Ubuntu 主机安装或更新发行版的 `bubblewrap` 与 `apparmor` 软件包。确认守护进程的 `PATH` 找到 `/usr/bin/bwrap`，并用 `sudo aa-status` 检查发行版的 `bwrap-userns-restrict` 配置已加载。Ubuntu 24.04 的更新已启用该配置。部署使用其他受信的 bwrap 路径时，由管理员按 Ubuntu 文档为该路径配置 AppArmor 权限。
+
+用启动守护进程的同一系统账户和服务环境运行以下自检。退出码为 0 表示 bwrap 能建立该沙箱。
+
+```bash
+bwrap --unshare-all --share-net --cap-drop ALL --proc /proc --dev /dev \
+  --ro-bind /usr /usr --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+  -- /usr/bin/true
+```
+
+若提示 `setting up uid map: Permission denied`，用 `sudo journalctl -k` 查对应时刻的 AppArmor 拒绝记录，再检查 bwrap 路径与配置是否匹配。自检通过后，在「运行时」重新点「检查」。npm/nvm 安装的 Codex 会在宿主侧找到平台原生包，并在原有 L2 沙箱中运行。
+
+[Ubuntu 24.04 的用户命名空间限制](https://documentation.ubuntu.com/release-notes/24.04/) · [Ubuntu 24.04.2 中的 bwrap 配置更新](https://documentation.ubuntu.com/release-notes/24.04/2/)
 
 ## 界面回归
 

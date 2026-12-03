@@ -10,7 +10,7 @@ import { installedSkillIds } from "@entra/cognition";
 import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RuntimeModel } from "@entra/contracts";
 import {
   AcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver, ensureIsolatedHome, hostRunnerHome,
-  protectedHostPaths,
+  isExecutable, protectedHostPaths, RunnerStartupError,
   type AgentProvider, type DeviceLogin,
 } from "@entra/providers";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -90,6 +90,11 @@ function homeSegment(id: string): string {
   return /^[a-z0-9][a-z0-9-]{0,79}$/u.test(id) ? id : `~${digest(id)}`;
 }
 
+function runnerDirectory({ id, isolationMode }: Pick<ProviderProfile, "id" | "isolationMode">): string {
+  const segment = homeSegment(id);
+  return isolationMode === "host" ? `.host/${segment}` : segment;
+}
+
 function withSkillIds(agent: Agent, skillIds: string[]): AgentWithSkills {
   // Agent callers can spread the stored fields into EntraDatabase.upsertAgent.
   return Object.defineProperty(agent, "skillIds", { value: skillIds }) as AgentWithSkills;
@@ -103,6 +108,7 @@ export class AgentService {
   private readonly scopedProviders = new Map<string, AgentProvider>();
   private readonly runnerLogins = new Map<string, RunnerLoginAttempt>();
   private readonly runnerChecks = new Map<string, Promise<ProviderProfile>>();
+  private readonly configuringRunners = new Set<string>();
   private readonly modelCatalogs = new Map<string, { version: string; expires: number; result: Promise<RuntimeModel[]> }>();
   private initialization?: Promise<void>;
 
@@ -137,13 +143,17 @@ export class AgentService {
   listRunnerAuthImports(): string[] {
     if (this.simulatedProviders) return [];
     return this.listProviders().filter((profile) =>
-      (profile.status === "auth_required" || profile.status === "ready") && this.localAuthFile(profile.kind),
+      profile.isolationMode !== "host" &&
+        (profile.status === "auth_required" || profile.status === "ready") && this.localAuthFile(profile.kind),
     ).map(({ id }) => id);
   }
 
   async importRunnerAuth(id: string): Promise<ProviderProfile> {
-    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id);
+    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id)?.catch(() => undefined);
     const profile = this.nativeRunner(id);
+    if (profile.isolationMode === "host") {
+      throw new ServiceError(409, "This runner uses the host CLI sign-in. Check the runtime to refresh its status.");
+    }
     const login = this.runnerLogins.get(id);
     const running = this.database.sqlite.prepare(`
       SELECT 1 FROM task_runs JOIN conversations ON conversations.active_run_id = task_runs.id
@@ -170,8 +180,14 @@ export class AgentService {
   }
 
   async startRunnerLogin(id: string): Promise<RunnerLogin> {
-    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id);
-    const profile = this.nativeRunner(id);
+    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id)?.catch(() => undefined);
+    let profile = this.nativeRunner(id);
+    const pending = this.runnerLogins.get(id);
+    if (profile.isolationMode === "host" && profile.status === "auth_required"
+      && !(pending && loginInProgress(pending.state))) {
+      // Another app or terminal may have signed the host CLI in since the last check.
+      profile = await this.checkRunner(id);
+    }
     const current = this.runnerLogins.get(id);
     if (current && loginInProgress(current.state)) {
       await current.start.catch(() => undefined);
@@ -228,6 +244,49 @@ export class AgentService {
     return probe;
   }
 
+  async configureRunnerExecutable(id: string, command: string | null | (() => Promise<string>)): Promise<ProviderProfile> {
+    const preset = DEFAULT_PROVIDERS.find((runner) => runner.id === id && runner.kind !== "simulated");
+    if (!preset) throw new ServiceError(404, "Native runner not found");
+    while (this.runnerChecks.has(id)) await this.runnerChecks.get(id)?.catch(() => undefined);
+    const profile = this.nativeRunner(id);
+    const login = this.runnerLogins.get(id);
+    const running = this.database.sqlite.prepare(`
+      SELECT 1 FROM task_runs JOIN conversations ON conversations.active_run_id = task_runs.id
+      WHERE task_runs.provider_id = ? LIMIT 1
+    `).get(id);
+    if (this.simulatedProviders || profile.status === "disabled" || running || (login && loginInProgress(login.state))) {
+      throw new ServiceError(409, "The runner cannot be configured while disabled, running, or signing in");
+    }
+    this.configuringRunners.add(id);
+    const operation = this.changeRunnerExecutable(profile, preset.command, command).finally(() => {
+      this.configuringRunners.delete(id);
+      this.runnerChecks.delete(id);
+    });
+    this.runnerChecks.set(id, operation);
+    return operation;
+  }
+
+  private async changeRunnerExecutable(profile: ProviderProfile, defaultCommand: string,
+    selection: string | null | (() => Promise<string>)): Promise<ProviderProfile> {
+    const command = typeof selection === "function" ? await selection() : selection;
+    if (command !== null && (!isAbsolute(command) || !isExecutable(command))) {
+      throw new ServiceError(422, "Choose an executable file by its absolute path on the ENTRA daemon host");
+    }
+    const candidate = { ...profile, command: command ?? defaultCommand, version: null };
+    const driver = this.createDriver(candidate)!;
+    const updated = await this.initializeProfile(candidate, driver);
+    const scoped = [...this.scopedProviders].filter(([, provider]) => provider.id === profile.id);
+    const previous = this.registry.get(profile.id);
+    await Promise.all([previous?.close(), ...scoped.map(([, provider]) => provider.close())]);
+    const saved = this.database.upsertProvider(updated);
+    for (const [home] of scoped) this.scopedProviders.delete(home);
+    this.registry.unregister(profile.id);
+    if (saved.status === "ready" || saved.status === "auth_required") this.registry.register(driver);
+    this.runnerLogins.delete(profile.id);
+    this.modelCatalogs.delete(profile.id);
+    return saved;
+  }
+
   private nativeRunner(id: string): ProviderProfile {
     const profile = this.database.getProvider(id);
     if (!profile || !credentialPath(profile.kind)) {
@@ -248,6 +307,7 @@ export class AgentService {
   }
 
   getProvider(id: string): AgentProvider {
+    if (this.configuringRunners.has(id)) throw new ServiceError(409, "The runner is being configured");
     const profile = this.database.getProvider(id);
     const provider = this.registry.get(id);
     if (!profile || !provider || profile.status !== "ready") {
@@ -315,9 +375,9 @@ export class AgentService {
   getAgentProvider(agent: Agent, projectId: string | null | undefined, accessKey: string) {
     const registered = this.getProvider(agent.providerId);
     const profile = this.database.getProvider(agent.providerId)!;
-    const providerDirectory = homeSegment(profile.id);
     const projectScope = projectId ? (projectId === "default" ? `~${digest(projectId)}` : homeSegment(projectId)) : "default";
-    const directory = `${providerDirectory}/${homeSegment(agent.id)}-${projectScope}`;
+    // Resume and fork compare this directory. The host CLI has a separate native session store.
+    const directory = `${runnerDirectory(profile)}/${homeSegment(agent.id)}-${projectScope}`;
     const home = this.files.resolvePath("homes", directory);
     const binding = this.database.sqlite.prepare("SELECT access_key FROM cognition_native_homes WHERE path = ?").get(home);
     if (binding?.access_key !== accessKey && lstatSync(home, { throwIfNoEntry: false })) {
@@ -337,14 +397,14 @@ export class AgentService {
       `).run(home, accessKey);
     }
 
-    this.copyAuth(profile.isolatedHomeDir, directory, profile.kind);
-    // The in-process simulated driver may be injected for testing. Native drivers always use the scoped home.
+    if (profile.isolationMode !== "host") this.copySessionAuth(profile.isolatedHomeDir, directory, profile.kind);
+    // The in-process simulated driver may be injected for testing. Native drivers always get a scoped directory.
     let provider = this.scopedProviders.get(home);
     if (!provider) {
       provider = profile.kind === "simulated" && registered instanceof SimulatedProviderDriver
         && this.injectedSimulatedProvider === registered
         ? registered : this.createDriver({ ...profile, isolatedHomeDir: home });
-      if (!provider) throw new ServiceError(503, `Provider ${profile.id} cannot open an isolated session`);
+      if (!provider) throw new ServiceError(503, `Provider ${profile.id} cannot open a session`);
       this.scopedProviders.set(home, provider);
     }
     return { provider, home };
@@ -391,17 +451,12 @@ export class AgentService {
   private async initializeProfiles(): Promise<void> {
     const profiles = new Map(this.database.listProviders().map((profile) => [profile.id, profile]));
     for (const preset of DEFAULT_PROVIDERS) {
-      const existing = profiles.get(preset.id);
-      if (existing) {
-        if (existing.kind === "grok-acp" && existing.args.length === 1 && existing.args[0] === "acp") {
-          profiles.set(existing.id, { ...existing, args: preset.args });
-        }
-        continue;
-      }
+      if (profiles.has(preset.id)) continue;
+      const isolationMode = preset.kind === "simulated" ? "l1-home" : "host";
       profiles.set(preset.id, {
         ...preset,
-        isolatedHomeDir: this.files.ensureDirectory("homes", preset.id),
-        isolationMode: preset.kind === "simulated" ? "l1-home" : "l2-sandbox",
+        isolatedHomeDir: this.files.resolvePath("homes", runnerDirectory({ id: preset.id, isolationMode })),
+        isolationMode,
         capabilities: UNKNOWN_CAPABILITIES, status: "unavailable", updatedAt: new Date().toISOString(),
       });
     }
@@ -469,68 +524,42 @@ export class AgentService {
     return !!dreamTable && !!db.prepare("SELECT 1 FROM cognition_dream_runs WHERE agent_id = ? LIMIT 1").get(id);
   }
 
-  private async initializeProfile(profile: ProviderProfile): Promise<ProviderProfile> {
-    if (profile.kind === "acp-generic" && !this.registry.get(profile.id)) return { ...profile, status: "unavailable" };
-    const directory = `${homeSegment(profile.id)}/.profile`;
-    const isolatedHomeDir = await ensureIsolatedHome(this.files.ensureDirectory("homes", directory));
+  private async initializeProfile(profile: ProviderProfile, candidate?: AgentProvider): Promise<ProviderProfile> {
+    if (profile.kind === "acp-generic" && !this.registry.get(profile.id)) {
+      return { ...profile, status: "unavailable", diagnostic: null, executableSource: null };
+    }
+    const hostMode = profile.isolationMode === "host";
+    const directory = `${runnerDirectory(profile)}/.profile`;
+    const localDirectory = this.files.ensureDirectory("homes", directory);
+    const isolatedHomeDir = hostMode ? localDirectory : await ensureIsolatedHome(localDirectory);
     const updatedAt = new Date().toISOString();
     if (profile.status === "disabled") return { ...profile, isolatedHomeDir };
     if (this.simulatedProviders && profile.kind !== "simulated") {
-      return { ...profile, isolatedHomeDir, status: "unavailable", updatedAt };
+      return { ...profile, isolatedHomeDir, status: "unavailable", diagnostic: null, executableSource: null, updatedAt };
     }
-    const provider = this.registry.get(profile.id) ?? this.createDriver({ ...profile, isolatedHomeDir });
+    const provider = candidate ?? this.registry.get(profile.id) ?? this.createDriver({ ...profile, isolatedHomeDir });
     try {
       if (!provider) return { ...profile, isolatedHomeDir, status: "unavailable", updatedAt };
-      if (isolatedHomeDir !== profile.isolatedHomeDir) {
-        this.copyAuth(profile.isolatedHomeDir, directory, profile.kind, true);
-      }
-      this.separateImportedRefresh(profile.kind, directory);
-      const { authStatus, authMethods: _authMethods, version, ...capabilities } = await provider.initialize();
-      if (!this.registry.get(provider.id)) this.registry.register(provider);
-      return { ...profile, isolatedHomeDir, capabilities, version: version ?? profile.version, status: authStatus ?? "ready", updatedAt };
-    } catch {
-      return { ...profile, isolatedHomeDir, status: "unavailable", updatedAt };
+      const { authStatus, authMethods: _authMethods, version, executableSource, ...capabilities } = await provider.initialize();
+      if (!candidate && !this.registry.get(provider.id)) this.registry.register(provider);
+      return { ...profile, isolatedHomeDir, capabilities, version: version ?? profile.version, status: authStatus ?? "ready",
+        diagnostic: null, executableSource: executableSource ?? null, updatedAt };
+    } catch (error) {
+      const diagnostic = error instanceof RunnerStartupError ? error.diagnostic : "startup_failed";
+      return { ...profile, isolatedHomeDir, status: "unavailable", diagnostic, executableSource: null, updatedAt };
     }
   }
 
-  private copyAuth(sourceHome: string, destination: string, kind: ProviderProfile["kind"], authority = false): void {
+  private copySessionAuth(profileHome: string, destination: string, kind: ProviderProfile["kind"]): void {
     const authPath = credentialPath(kind);
     if (!authPath) return;
+    const source = join(profileHome, authPath);
+    if (!lstatSync(source, { throwIfNoEntry: false })) return;
+    const snapshot = authorizationSnapshot(readRunnerAuth(source), kind);
     const target = `${destination}/${authPath}`;
     const existing = lstatSync(this.files.resolvePath("homes", target), { throwIfNoEntry: false })
       ? this.files.read("homes", target) : undefined;
-    if (authority && existing) return;
-    const legacy = kind === "codex-app-server" ? ".codex/auth.json" : ".grok/auth.json";
-    const candidates = kind === "opencode-acp" ? [authPath] : [authPath, legacy];
-    for (const candidate of candidates) {
-      const source = join(sourceHome, candidate);
-      if (!lstatSync(source, { throwIfNoEntry: false })) continue;
-      const contents = readRunnerAuth(source);
-      const next = authority ? contents : authorizationSnapshot(contents, kind);
-      if (!existing?.equals(next)) this.files.write("homes", target, next);
-      return;
-    }
-    if (existing && !authority) {
-      const next = authorizationSnapshot(existing, kind);
-      if (!existing.equals(next)) this.files.write("homes", target, next);
-    }
-  }
-
-  private separateImportedRefresh(kind: ProviderProfile["kind"], directory: string): void {
-    const authPath = credentialPath(kind);
-    const personal = this.localAuthFile(kind);
-    if (!authPath || !personal) return;
-    const target = `${directory}/${authPath}`;
-    if (!lstatSync(this.files.resolvePath("homes", target), { throwIfNoEntry: false })) return;
-    try {
-      const current = this.files.read("homes", target);
-      const hostRefresh = new Set(refreshTokens(readRunnerAuth(personal)));
-      if (refreshTokens(current).some((token) => hostRefresh.has(token))) {
-        this.files.write("homes", target, authorizationSnapshot(current, kind));
-      }
-    } catch {
-      // Legacy provenance is best-effort. A transient host-file failure must not block an independent sign-in.
-    }
+    if (!existing?.equals(snapshot)) this.files.write("homes", target, snapshot);
   }
 
   private localAuthFile(kind: ProviderProfile["kind"]): string | undefined {
@@ -562,10 +591,12 @@ export class AgentService {
       if (result?.authStatus !== "ready") {
         throw new ServiceError(422, "The runner did not accept the local authorization");
       }
-      const { authStatus: _authStatus, authMethods: _authMethods, version, ...capabilities } = result;
+      const { authStatus: _authStatus, authMethods: _authMethods, version, executableSource, ...capabilities } = result;
       this.files.write("homes", `${directory}/.profile/${authPath}`, contents);
       this.runnerLogins.delete(profile.id);
-      return this.database.upsertProvider({ ...profile, capabilities, version: version ?? profile.version, status: "ready", updatedAt: new Date().toISOString() });
+      return this.database.upsertProvider({ ...profile, capabilities, version: version ?? profile.version,
+        status: "ready", diagnostic: null, executableSource: executableSource ?? profile.executableSource,
+        updatedAt: new Date().toISOString() });
     } finally {
       rmSync(staging, { recursive: true, force: true });
     }
@@ -585,7 +616,8 @@ export class AgentService {
         ...options, name: "OpenCode", offersUnauthenticatedModels: true,
         providerEnv: {
           OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_SHARE: "1",
-          OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_CONFIG_CONTENT: '{"permission":"ask"}',
+          OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+          ...(isolationMode === "host" ? {} : { OPENCODE_CONFIG_CONTENT: '{"permission":"ask"}' }),
         },
       });
       case "simulated": return new SimulatedProviderDriver({ id, isolatedHomeDir });
@@ -620,15 +652,6 @@ function readRunnerAuth(source: string): Buffer {
 function credentialPath(kind: ProviderProfile["kind"]): string | undefined {
   if (kind === "opencode-acp") return ".data/opencode/auth.json";
   if (kind === "codex-app-server" || kind === "grok-acp") return "auth.json";
-}
-
-function refreshTokens(contents: Buffer): string[] {
-  const tokens: string[] = [];
-  JSON.parse(contents.toString("utf8"), (key, value: unknown) => {
-    if ((key === "refresh_token" || key === "refresh") && typeof value === "string" && value) tokens.push(value);
-    return value;
-  });
-  return tokens;
 }
 
 function authorizationSnapshot(contents: Buffer, kind: ProviderProfile["kind"]): Buffer {

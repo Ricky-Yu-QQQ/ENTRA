@@ -4,6 +4,7 @@ fn main() {
         "connect",
         "api_request",
         "save_artifact",
+        "pick_runner_executable",
         "stream_events",
         "close_stream",
     ];

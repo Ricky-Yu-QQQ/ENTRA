@@ -280,6 +280,31 @@ pub async fn api_request(
 }
 
 #[tauri::command]
+pub async fn pick_runner_executable(
+    window: tauri::Window,
+    title: String,
+) -> Result<Option<String>, String> {
+    let (selected, choice) = oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title(title)
+        .pick_file(move |path| {
+            let _ = selected.send(path);
+        });
+    let Some(path) = choice.await.map_err(|_| "Unable to open the file picker")? else {
+        return Ok(None);
+    };
+    let file = path.into_path().map_err(|_| "Select a local executable file")?;
+    let path = file
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "The path must be valid Unicode")?;
+    Ok(Some(path))
+}
+
+#[tauri::command]
 pub async fn save_artifact(
     daemon: State<'_, Daemon>,
     window: tauri::Window,

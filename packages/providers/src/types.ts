@@ -1,4 +1,4 @@
-import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, RuntimeModel, TraceMetrics } from "@entra/contracts";
+import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RuntimeModel, TraceMetrics } from "@entra/contracts";
 import type { DockerRunOptions, DockerSandboxOptions } from "./docker-sandbox.js";
 
 export interface SessionConfig {
@@ -80,6 +80,7 @@ export interface InitializeResult extends ProviderCapabilities {
   version?: string;
   authStatus?: AuthStatus;
   authMethods?: readonly AcpAuthMethod[];
+  executableSource?: RunnerExecutableSource;
 }
 
 export type ProviderTraceMetrics = Omit<TraceMetrics, "cachedInputTokens" | "cacheHitRate"> &

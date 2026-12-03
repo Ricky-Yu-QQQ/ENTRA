@@ -118,11 +118,17 @@ describe("AgentService", () => {
       ["opencode-acp", "unavailable"], ["simulated", "ready"],
     ]);
     expect(new Set(profiles.map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(4);
-    for (const profile of profiles) {
-      expect(profile.isolatedHomeDir).toBe(files.resolvePath("homes", `${profile.id}/.profile`));
-      expect(statSync(join(profile.isolatedHomeDir, ".codex")).isDirectory()).toBe(true);
-      expect(statSync(join(profile.isolatedHomeDir, ".grok")).isDirectory()).toBe(true);
+    for (const profile of profiles.filter(({ kind }) => kind !== "simulated")) {
+      expect(profile).toMatchObject({
+        isolationMode: "host",
+        isolatedHomeDir: files.resolvePath("homes", `.host/${profile.id}/.profile`),
+      });
+      expect(await readdir(profile.isolatedHomeDir)).toEqual([]);
     }
+    const simulated = db.getProvider("simulated")!;
+    expect(simulated.isolatedHomeDir).toBe(files.resolvePath("homes", "simulated/.profile"));
+    expect(statSync(join(simulated.isolatedHomeDir, ".codex")).isDirectory()).toBe(true);
+    expect(statSync(join(simulated.isolatedHomeDir, ".grok")).isDirectory()).toBe(true);
     expect(agents.listAgents()).toEqual([]);
     const custom = agents.createAgent({
       name: "  Custom agent  ", role: "Reviewer", description: "Review code", providerId: "simulated",
@@ -227,9 +233,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       registry: new ProviderRegistry([grok]), simulatedProviders: false, trustedWorkspaces: [trusted],
     });
     db.upsertProvider({ ...db.getProvider("codex-app-server")!, status: "disabled" });
-    db.upsertProvider({ ...db.getProvider("grok-acp")!, args: ["acp"] });
     await agents.initialize();
-    expect(db.getProvider("grok-acp")).toMatchObject({ status: "auth_required", args: ["agent", "stdio"] });
+    expect(db.getProvider("grok-acp")).toMatchObject({ status: "auth_required" });
     const input = { name: "Workspace", providerId: "simulated" };
     expect(agents.createAgent({ ...input, workspacePath: trusted }).workspacePath).toBe(trusted);
     for (const workspacePath of [files.dataDir, join(trusted, "storage-link"), "/", "/etc", "/usr", homedir()]) {
@@ -306,13 +311,14 @@ describe("ConversationService", () => {
       });
     `);
     const providerId = "codex-app-server";
-    const legacyHome = files.ensureDirectory("homes", providerId);
-    files.write("homes", `${providerId}/auth.json`, "{}");
-    files.write("homes", `${providerId}/sessions/legacy`, "legacy session");
+    const runnerHome = files.resolvePath("homes", providerId);
+    const profileHome = files.ensureDirectory("homes", `${providerId}/.profile`);
+    files.write("homes", `${providerId}/.profile/auth.json`, "{}");
+    files.write("homes", `${providerId}/.profile/sessions/profile-session`, "profile session");
     const seed = new EntraDatabase(filename);
     seed.upsertProvider({
       id: providerId, kind: providerId, name: "Codex fixture", command: process.execPath, args: [script],
-      isolatedHomeDir: legacyHome, isolationMode: "l1-home", status: "ready", updatedAt: new Date().toISOString(),
+      isolatedHomeDir: profileHome, isolationMode: "l1-home", status: "ready", updatedAt: new Date().toISOString(),
       capabilities: await new SimulatedProviderDriver().initialize(),
     });
     seed.close();
@@ -364,10 +370,10 @@ describe("ConversationService", () => {
     const [thread, peer, external] = [a, b, outsider].map((agent) => first.conversations.createConversation(agent.id, "Review"));
     const [session, peerSession, externalSession] = await Promise.all([thread, peer, external].map(({ id }) => first.submit(id, "Read the ledger")));
     const history = (saved: typeof session) => readFile(join(saved.isolatedHomeDir, "sessions", saved.externalSessionId), "utf8");
-    expect(session.isolatedHomeDir).toBe(join(legacyHome, `${a.id}-${a.projectId}`));
+    expect(session.isolatedHomeDir).toBe(join(runnerHome, `${a.id}-${a.projectId}`));
     expect(new Set([session, peerSession, externalSession].map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(3);
     expect(await readFile(join(session.isolatedHomeDir, "auth.json"), "utf8")).toBe("{}");
-    await expect(readFile(join(session.isolatedHomeDir, "sessions", "legacy"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(join(session.isolatedHomeDir, "sessions", "profile-session"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await history(session)).toContain(secret.content);
     expect(await history(peerSession)).toContain(shared.content);
     expect(await history(peerSession)).not.toContain(secret.content);

@@ -1,11 +1,13 @@
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { randomUUID } = require("node:crypto");
+const { homedir } = require("node:os");
 const { basename, join } = require("node:path");
 const { createInterface } = require("node:readline");
 
 const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
-const home = grok ? process.env.GROK_HOME : process.env.CODEX_HOME;
+const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
+  : process.env.CODEX_HOME || join(homedir(), ".codex");
 const auth = join(home, "auth.json");
 const nativeForks = typeof fixtureSupportsForks !== "undefined" && fixtureSupportsForks;
 

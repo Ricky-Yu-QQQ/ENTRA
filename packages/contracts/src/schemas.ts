@@ -9,7 +9,7 @@ export const ProviderKindSchema = z.enum([
 ]);
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
 
-export const IsolationModeSchema = z.enum(["l1-home", "l2-sandbox", "l3-docker"]);
+export const IsolationModeSchema = z.enum(["host", "l1-home", "l2-sandbox", "l3-docker"]);
 export type IsolationMode = z.infer<typeof IsolationModeSchema>;
 
 export const MemoryScopeSchema = z.enum(["user.public", "project.shared", "agent.private"]);
@@ -29,6 +29,15 @@ export const ProviderCapabilitiesSchema = z.object({
 });
 export type ProviderCapabilities = z.infer<typeof ProviderCapabilitiesSchema>;
 
+export const RunnerDiagnosticSchema = z.enum([
+  "executable_missing", "executable_unusable", "sandbox_missing", "sandbox_userns_denied",
+  "sandbox_setup_failed", "launcher_dependency_missing", "startup_timeout", "startup_failed",
+]);
+export type RunnerDiagnostic = z.infer<typeof RunnerDiagnosticSchema>;
+
+export const RunnerExecutableSourceSchema = z.enum(["path", "configured", "codex_npm", "codex_desktop"]);
+export type RunnerExecutableSource = z.infer<typeof RunnerExecutableSourceSchema>;
+
 export const ProviderProfileSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -40,6 +49,8 @@ export const ProviderProfileSchema = z.object({
   capabilities: ProviderCapabilitiesSchema,
   status: z.enum(["ready", "unavailable", "auth_required", "disabled"]),
   version: z.string().nullable().optional(),
+  diagnostic: RunnerDiagnosticSchema.nullish(),
+  executableSource: RunnerExecutableSourceSchema.nullish(),
   updatedAt: z.string(),
 });
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;

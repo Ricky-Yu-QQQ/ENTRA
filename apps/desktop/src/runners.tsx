@@ -2,7 +2,7 @@ import { Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js"
 import { Check, Copy, ExternalLink } from "./icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { RunnerLoginSchema, type Agent, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
-import { ApiError, api, native } from "./api";
+import { ApiError, api, native, pickRunnerExecutable } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
@@ -19,6 +19,90 @@ export async function checkRunner(runner: ProviderProfile) {
   } catch (error) {
     throw connectionError(error);
   }
+}
+
+export function RunnerExecutableDialog(p: {
+  runner: ProviderProfile;
+  close(): void;
+  configured(): Promise<unknown>;
+}) {
+  const [path, setPath] = createSignal(p.runner.command.startsWith("/") ? p.runner.command : "");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const openCode = p.runner.kind === "opencode-acp";
+  const installUrl = openCode ? "https://opencode.ai/v1/docs/" : p.runner.kind === "codex-app-server"
+    ? "https://developers.openai.com/codex/cli" : "https://x.ai/news/grok-build-cli";
+  const title = t(`配置 ${runnerName(p.runner)} CLI`, `Configure ${runnerName(p.runner)} CLI`);
+
+  async function save(selection: { command: string | null } | { install: true }) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`providers/${encodeURIComponent(p.runner.id)}/executable`, "PATCH", selection);
+      await p.configured();
+      p.close();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        setError("install" in selection
+          ? t("此平台暂不支持自动安装。", "Automatic installation is unavailable on this platform.")
+          : t("请选择守护进程主机上的有效可执行文件。", "Choose a valid executable on the daemon host."));
+      } else if (err instanceof ApiError && err.status === 502 && "install" in selection) {
+        setError(t("OpenCode 下载或校验失败。可选择已安装的可执行文件。", "OpenCode could not be downloaded and verified. Choose an installed executable."));
+      } else {
+        setError(connectionError(err).message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal class="runner-executable-dialog" title={title} close={() => !busy() && p.close()}>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        if (path().trim()) void save({ command: path() });
+      }}>
+        <label class="field">
+          {t("守护进程主机上的可执行文件路径", "Executable path on the daemon host")}
+          <input value={path()} onInput={(event) => {
+            setPath(event.currentTarget.value);
+            setError("");
+          }} spellcheck={false}
+            disabled={busy()} />
+        </label>
+        <div class="actions">
+          <Show when={native}>
+            <button type="button" class="compact" disabled={busy()} onClick={() => {
+              void pickRunnerExecutable(t("选择 CLI 可执行文件", "Select a CLI executable")).then((picked) => {
+                if (picked) setPath(picked);
+              }).catch((err) => setError(connectionError(err).message));
+            }}>{t("浏览文件", "Browse files")}</button>
+          </Show>
+          <Show when={p.runner.command.startsWith("/")}>
+            <button type="button" class="compact" disabled={busy()} onClick={() => void save({ command: null })}>
+              {t("恢复自动查找", "Restore automatic lookup")}
+            </button>
+          </Show>
+          <a href={installUrl} target="_blank" rel="noreferrer" onClick={(event) => {
+            if (!native) return;
+            event.preventDefault();
+            void openUrl(installUrl).catch((err) => setError(connectionError(err).message));
+          }}>{t("官方安装说明", "Official installation instructions")}</a>
+        </div>
+        <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+        <Show when={busy()}><p class="runner-dialog-note" role="status">{t("正在配置并检查运行时…", "Configuring and checking the runtime…")}</p></Show>
+        <footer class="form-footer">
+          <Show when={openCode && p.runner.status === "unavailable"}>
+            <button type="button" disabled={busy()} onClick={() => void save({ install: true })}>
+              {t("下载并安装 OpenCode", "Download and install OpenCode")}
+            </button>
+          </Show>
+          <button type="submit" class="primary" disabled={busy() || !path().trim()}>{t("保存并检查", "Save and check")}</button>
+        </footer>
+      </form>
+    </Modal>
+  );
 }
 
 function connectionError(error: unknown) {
@@ -180,7 +264,9 @@ export function RunnerLoginDialog(p: {
       </Show>
       <Switch>
         <Match when={state().status === "starting"}>
-          <p class="runner-dialog-note" role="status">{t("正在获取设备码…", "Requesting a device code…")}</p>
+          <p class="runner-dialog-note" role="status">{p.runner.isolationMode === "host"
+            ? t("正在检查宿主机登录状态…", "Checking host sign-in…")
+            : t("正在获取设备码…", "Requesting a device code…")}</p>
         </Match>
         <Match when={state().status === "ready"}>
           <p class="runner-dialog-note" role="status">{t(`${runnerName(p.runner)} 已连接。`, `${runnerName(p.runner)} connected.`)}</p>

@@ -17,7 +17,7 @@ export interface IsolatedEnvOptions {
   hostEnv?: NodeJS.ProcessEnv;
 }
 
-export async function ensureIsolatedHome(homeDir: string): Promise<string> {
+export async function ensureRunnerStateDirectory(homeDir: string): Promise<string> {
   if (!homeDir.trim()) throw new Error("An isolated home directory is required");
   const path = resolve(homeDir);
   checkHome(path, resolve(homedir()));
@@ -28,6 +28,11 @@ export async function ensureIsolatedHome(homeDir: string): Promise<string> {
   if (home !== path && (await lstat(path)).isSymbolicLink()) {
     throw new Error(`Isolated home cannot be a symbolic link: ${path}`);
   }
+  return home;
+}
+
+export async function ensureIsolatedHome(homeDir: string): Promise<string> {
+  const home = await ensureRunnerStateDirectory(homeDir);
   await Promise.all(HOME_DIRS.map(async (name) => {
     const directory = join(home, name);
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -56,16 +61,9 @@ export function buildIsolatedEnv(homeDir: string, options: IsolatedEnvOptions = 
   for (const key of HOST_ENV) {
     if (host[key] !== undefined) env[key] = host[key];
   }
-  for (const [key, value] of Object.entries(options.providerEnv ?? {})) {
-    // Loader and shell startup overrides would also affect the sandbox launcher.
-    if (value === undefined || RESERVED_ENV.has(key) || /^(?:LD_|DYLD_|BASH_ENV$|ENV$|NODE_OPTIONS$)/u.test(key)) continue;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || value.includes("\0") || key === "__proto__") {
-      throw new Error(`Invalid provider environment variable: ${key}`);
-    }
-    env[key] = value;
-  }
   return {
     ...env,
+    ...providerOverrides(options.providerEnv),
     HOME: home,
     CODEX_HOME: options.provider === "codex" ? home : join(home, ".codex"),
     GROK_HOME: options.provider === "grok" ? home : join(home, ".grok"),
@@ -75,6 +73,27 @@ export function buildIsolatedEnv(homeDir: string, options: IsolatedEnvOptions = 
     XDG_STATE_HOME: join(home, ".state"),
     TMPDIR: join(home, "tmp"),
   };
+}
+
+export function buildHostRunnerEnv(options: IsolatedEnvOptions = {}): NodeJS.ProcessEnv {
+  const host = options.hostEnv ?? process.env;
+  // Keep daemon-specific credentials out of CLI processes.
+  const env = Object.fromEntries(Object.entries(host).filter(([key]) => !/^ENTRA_/iu.test(key)));
+  return { ...env, ...providerOverrides(options.providerEnv) };
+}
+
+function providerOverrides(providerEnv: IsolatedEnvOptions["providerEnv"]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(providerEnv ?? {})) {
+    // Loader and shell startup overrides would also affect a sandbox launcher.
+    if (value === undefined || RESERVED_ENV.has(key) || /^ENTRA_/iu.test(key)
+      || /^(?:LD_|DYLD_|BASH_ENV$|ENV$|NODE_OPTIONS$)/u.test(key)) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || value.includes("\0") || key === "__proto__") {
+      throw new Error(`Invalid provider environment variable: ${key}`);
+    }
+    env[key] = value;
+  }
+  return env;
 }
 
 export function configPaths(homeDir: string): string[] {

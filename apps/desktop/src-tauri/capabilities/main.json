@@ -11,6 +11,7 @@
     "allow-connect",
     "allow-api-request",
     "allow-save-artifact",
+    "allow-pick-runner-executable",
     "allow-stream-events",
     "allow-close-stream",
     {

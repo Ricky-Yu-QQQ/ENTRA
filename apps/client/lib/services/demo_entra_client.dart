@@ -46,7 +46,7 @@ class DemoEntraClient implements EntraClient, ConfigurableAgentClient {
       'name': 'Codex CLI',
       'kind': 'codex-app-server',
       'status': 'ready',
-      'isolationMode': 'l2-sandbox',
+      'isolationMode': 'host',
       'capabilities': {
         'supportsResume': true,
         'supportsSteer': true,
@@ -60,7 +60,7 @@ class DemoEntraClient implements EntraClient, ConfigurableAgentClient {
       'name': 'Grok Build',
       'kind': 'grok-acp',
       'status': 'ready',
-      'isolationMode': 'l2-sandbox',
+      'isolationMode': 'host',
       'capabilities': {'supportsResume': true, 'reportsCacheMetrics': true},
     }),
     ProviderProfile.fromJson({

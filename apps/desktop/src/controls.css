@@ -366,6 +366,8 @@
 .runtime-catalog-error button { padding: 3px 8px; }
 .runtime-configure { align-self: flex-start; margin: 2px 11px 10px; }
 .runner-picker-dialog { width: min(585px, calc(100vw - 28px)); }
+.runner-executable-dialog { width: min(495px, calc(100vw - 28px)); }
+.runner-executable-dialog .actions { align-items: center; }
 .avatar-editor-dialog { width: min(650px, calc(100vw - 28px)); }
 .avatar-editor-dialog .agent-look { padding: 0; border: 0; margin: 0; }
 .avatar-editor-dialog .form-footer { justify-content: flex-end; margin-top: 16px; }
