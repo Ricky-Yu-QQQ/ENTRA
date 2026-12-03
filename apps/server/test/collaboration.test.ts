@@ -20,11 +20,16 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
   try {
     await app.ready();
     const { agent } = await api("POST", "/api/agents", { name: "Release", providerId: "simulated" }, 201);
-    const first = await api("POST", "/api/conversations", { agentId: agent.id, title: "Planning" }, 201);
-    const other = await api("POST", "/api/conversations", { agentId: agent.id, title: "Separate chat" }, 201);
+    const created = await Promise.all(["Planning", "Separate chat"].map((title) =>
+      api("POST", "/api/conversations", { agentId: agent.id, title }, 201)));
+    const first = created.find(({ thread }) => thread.kind === "main");
+    const other = created.find((result) => result !== first);
     expect(first.thread).toMatchObject({ id: first.conversation.id, kind: "main" });
     expect(first.thread.spaceId).not.toBe(first.thread.id);
-    expect(other.thread.spaceId).not.toBe(first.thread.spaceId);
+    expect(other.thread).toMatchObject({
+      id: other.conversation.id, kind: "side", spaceId: first.thread.spaceId,
+      parentThreadId: first.thread.id, branchMessageId: null,
+    });
     const root = `/api/conversations/${first.conversation.id}`;
     const finish = async (id: string, count: number) => {
       await vi.waitFor(async () => expect((await api("GET", `/api/conversations/${id}/messages`)).messages)
@@ -35,6 +40,9 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
     const original = (await api("GET", `${root}/messages`)).messages;
     await api("POST", `${root}/prompt`, { content: "Later plan for the main thread only." }, 202);
     await finish(first.conversation.id, 4);
+    const blank = await api("POST", `${root}/side-threads`, { title: "Start another topic" }, 201);
+    expect(blank.thread).toMatchObject({ kind: "side", parentThreadId: first.thread.id, branchMessageId: null });
+    expect((await api("GET", `/api/conversations/${blank.thread.id}/messages`)).messages).toEqual([]);
 
     const branch = await api("POST", `${root}/side-threads`, { title: "Alternative", branchMessageId: original[1].id }, 201);
     expect(branch.thread).toMatchObject({
@@ -47,11 +55,17 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
       expect(snapshot[i]).toMatchObject({ content: original[i].content, runId: null, traceMetrics: null });
       expect(snapshot[i].id).not.toBe(original[i].id);
     }
-    await api("POST", `${path}/prompt`, { content: "Explore the alternative." }, 202);
+    await api("POST", `${path}/prompt`, { content: "Cannot quote another thread.", replyToMessageId: original[1].id }, 404);
+    await api("POST", `${path}/prompt`, { content: "Explore the alternative.", replyToMessageId: snapshot[1].id }, 202);
     await finish(branch.conversation.id, 4);
+    expect((await api("GET", `${path}/messages`)).messages[2]).toMatchObject({
+      content: "Explore the alternative.", replyToMessageId: snapshot[1].id,
+    });
+    expect(prompts.mock.lastCall?.[1].text).toContain(`"messageId":"${snapshot[1].id}"`);
     expect(prompts.mock.lastCall?.[1].text).toContain("Agreement before branch.");
     expect(prompts.mock.lastCall?.[1].text).not.toContain("Later plan for the main thread only.");
     expect((await api("GET", `${root}/messages`)).messages).toHaveLength(4);
+    await api("PATCH", `${root}/archive`, { archived: true }, 409);
     expect(await api("PATCH", `${path}/archive`, { archived: true })).toMatchObject({ thread: { archivedAt: expect.any(String) } });
     await api("POST", `${path}/prompt`, { content: "Try while archived" }, 409);
     await app.close();
@@ -98,10 +112,15 @@ it("routes a channel mention and broadcast through separate reusable member thre
     const mention = await api("POST", `${path}/messages`, { content: "@验收 查签名。" }, 202);
     expect(mention.taskIds).toHaveLength(1);
     await vi.waitFor(async () => {
-      expect((await api("GET", path)).messages).toEqual([
+      const room = await api("GET", path);
+      expect(room.messages).toEqual([
         expect.objectContaining({ id: mention.message.id, authorAgentId: null }),
-        expect.objectContaining({ replyToMessageId: mention.message.id, authorAgentId: checker.id }),
+        expect.objectContaining({ replyToMessageId: mention.message.id, authorAgentId: checker.id, runId: expect.any(String) }),
       ]);
+      expect(room.runs[room.messages[1].runId]).toMatchObject({
+        conversationId: memberIds[initial.members.findIndex(({ agentId }: { agentId: string }) => agentId === checker.id)],
+        requestId: mention.message.id, durationMs: expect.any(Number),
+      });
     }, { timeout: 5000 });
     expect(prompts.mock.lastCall?.[1].text).toContain("@验收 查签名。");
     expect(prompts.mock.lastCall?.[1].text).not.toContain("Private workspace detail");

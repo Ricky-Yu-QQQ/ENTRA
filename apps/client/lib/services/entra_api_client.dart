@@ -37,6 +37,10 @@ abstract interface class CollaborationClient {
   Future<({ConversationModel conversation, ConversationThreadModel thread})>
   createSideThread(String parent, String title, {String? branchMessageId});
   Future<ConversationThreadModel> archiveThread(String id, bool archived);
+  Future<AssistantChat> readAssistantChat(
+    String conversationId,
+    String messageId,
+  );
   Future<List<ChannelModel>> listChannels();
   Future<ChannelSnapshot> readChannel(String id, {int? before});
   Future<ChannelModel> writeChannel(String? id, Map<String, Object?> fields);
@@ -717,6 +721,30 @@ class HttpEntraApiClient
     conversationId,
     'messages',
   ], MessageModel.fromJson);
+
+  @override
+  Future<AssistantChat> readAssistantChat(
+    String conversationId,
+    String messageId,
+  ) async {
+    final result = await _request([
+      'api',
+      'conversations',
+      conversationId,
+      'messages',
+      messageId,
+      'assistant-chat',
+    ]);
+    if (result is! Map<String, dynamic> ||
+        result['participants'] is! List ||
+        result['messages'] is! List ||
+        result['focusMessageId'] is! String) {
+      throw const EntraApiException(
+        'Expected an assistant chat from the server.',
+      );
+    }
+    return AssistantChat.fromJson(result);
+  }
 
   @override
   Future<List<MemoryItem>> listMemories({

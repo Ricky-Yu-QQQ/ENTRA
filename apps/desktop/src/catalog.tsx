@@ -8,7 +8,7 @@ import {
 } from "@entra/contracts";
 import { RotateCcw } from "./icons";
 import { t } from "./preferences";
-import { Surface } from "./surface";
+import { StructuredMessage } from "./structured-message";
 
 type Group = "content" | "actions" | "data";
 const examples = {
@@ -188,7 +188,7 @@ function Example(p: { type: A2uiComponentType }) {
       </header>
       <Show when={revision()} keyed>
         {(_generation) => (
-          <Surface
+          <StructuredMessage
             value={example()}
             onAction={(action) => {
               const values = Object.values(action.payload).map(String).filter(Boolean);

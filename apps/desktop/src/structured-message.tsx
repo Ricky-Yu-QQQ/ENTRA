@@ -1,14 +1,14 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import { Select } from "./select";
 import type { A2uiAction, A2uiComponent, A2uiSurface } from "@entra/contracts";
-import { Check, FileText, ShieldCheck, X } from "./icons";
+import { FileText } from "./icons";
 import { api } from "./api";
 import { t } from "./preferences";
 import { Markdown } from "./markdown";
 
-type SurfaceAction = Pick<A2uiAction, "componentId" | "actionName" | "payload">;
+type MessageAction = Pick<A2uiAction, "componentId" | "actionName" | "payload">;
 
-export function ConversationSurface(p: {
+export function ConversationCard(p: {
   value: A2uiSurface;
   conversationId: string;
   runId?: string | null;
@@ -16,7 +16,7 @@ export function ConversationSurface(p: {
   updated(): void;
 }) {
   return (
-    <Surface
+    <StructuredMessage
       value={p.value}
       onAction={async (action) => {
         await api(`conversations/${encodeURIComponent(p.conversationId)}/a2ui-action`, "POST", {
@@ -33,7 +33,7 @@ export function ConversationSurface(p: {
 }
 
 type ChartPoint = { label?: string; value: number };
-function SurfaceChart(p: { points: ChartPoint[]; line: boolean }) {
+function MessageChart(p: { points: ChartPoint[]; line: boolean }) {
   const low = () => Math.min(0, ...p.points.map((point) => point.value));
   const high = () => Math.max(0, ...p.points.map((point) => point.value));
   const fraction = (value: number) => (value - low()) / (high() - low() || 1);
@@ -44,7 +44,7 @@ function SurfaceChart(p: { points: ChartPoint[]; line: boolean }) {
       <Show
         when={p.line}
         fallback={
-          <div class="surface-bars">
+          <div class="message-bars">
             <For each={p.points}>
               {(point) => (
                 <div>
@@ -64,7 +64,7 @@ function SurfaceChart(p: { points: ChartPoint[]; line: boolean }) {
           </div>
         }
       >
-        <div class="surface-line-chart">
+        <div class="message-line-chart">
           <svg viewBox="0 0 320 94" aria-hidden="true" preserveAspectRatio="none">
             <line x1="6" x2="314" y1={y(0)} y2={y(0)} class="chart-axis" />
             <polyline points={p.points.map((point, i) => x(i) + "," + y(point.value)).join(" ")} />
@@ -85,7 +85,7 @@ function SurfaceChart(p: { points: ChartPoint[]; line: boolean }) {
   );
 }
 
-export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction): void | Promise<void> }) {
+export function StructuredMessage(p: { value: A2uiSurface; onAction(action: MessageAction): void | Promise<void> }) {
   const [sent, setSent] = createSignal(false),
     [busy, setBusy] = createSignal(false),
     [error, setError] = createSignal("");
@@ -137,9 +137,9 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
         return <Markdown text={s("text", s("content"))} report={(e) => setError(String(e))} />;
       case "Card":
         return (
-          <section class="surface-card">
-            <Show when={s("title")}>
-              <strong>{s("title")}</strong>
+          <section class="structured-group">
+            <Show when={s("title") && s("title") !== p.value.title}>
+              <strong class="structured-title">{s("title")}</strong>
             </Show>
             <Show when={s("subtitle")}>
               <p class="muted">{s("subtitle")}</p>
@@ -150,7 +150,7 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
       case "Form":
         return (
           <form
-            class="surface-form"
+            class="structured-form"
             onSubmit={(e) => {
               e.preventDefault();
               const sourceId =
@@ -162,18 +162,19 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
           >
             {kids()}
             <Show when={s("actionName") && !hasButton(node)}>
-              <button class="primary" disabled={locked()}>
-                {s("submitLabel", t("提交", "Submit"))}
-              </button>
+              <div class="structured-actions">
+                <button class="primary" disabled={locked()}>{s("submitLabel", t("提交", "Submit"))}</button>
+              </div>
             </Show>
           </form>
         );
       case "Input":
         return (
-          <label class="field">
-            {s("label")}
+          <label class="structured-field">
+            <Show when={s("label")}><span>{s("label")}</span></Show>
             <input
               name={s("name", c.id)}
+              aria-label={s("label", s("name", c.id))}
               value={s("initialValue")}
               placeholder={s("placeholder")}
               disabled={locked()}
@@ -182,8 +183,8 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
         );
       case "Select":
         return (
-          <div class="field">
-            {s("label")}
+          <div class="structured-field">
+            <Show when={s("label")}><span>{s("label")}</span></Show>
             <Select label={s("label") || s("name", c.id)} name={s("name", c.id)} disabled={locked()}
               initial={s("initialValue") || undefined}
               options={(Array.isArray(v.options) ? v.options : []).map((option) => {
@@ -195,7 +196,7 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
       case "Button":
         return (
           <button
-            class="surface-button"
+            class="primary structured-button"
             type={formAction === undefined ? "button" : "submit"}
             data-component-id={c.id}
             disabled={locked() || !s("actionName", formAction || "")}
@@ -206,29 +207,25 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
         );
       case "Approval":
         return (
-          <section class="surface-approval">
-            <div>
-              <ShieldCheck size={17} />
-              <strong>{t("审批请求", "Approval request")}</strong>
+          <section class="structured-choice">
+            <header>
+              <strong>{s("title", t("审批请求", "Approval request"))}</strong>
               <Show when={s("riskLevel")}>
                 {(risk) => (
-                  <small>
-                    {t("风险", "Risk")} · {risk()}
-                  </small>
+                  <span class="muted">{t("风险", "Risk")} {risk()}</span>
                 )}
               </Show>
-            </div>
-            <p>{s("summary")}</p>
-            <div class="surface-actions">
+            </header>
+            <Show when={s("summary")}><p>{s("summary")}</p></Show>
+            <div class="structured-actions">
               <For each={s("actionName") ? [s("actionName")] : ["approve", "reject"]}>
                 {(a) => (
                   <button
                     type="button"
-                    classList={{ "surface-button": a !== "reject" }}
+                    classList={{ primary: a !== "reject" }}
                     disabled={locked()}
                     onClick={() => void submit(c, a)}
                   >
-                    {a === "reject" ? <X size={13} /> : <Check size={13} />}
                     {a === "approve"
                       ? t("批准", "Approve")
                       : a === "reject"
@@ -242,7 +239,7 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
         );
       case "Progress":
         return (
-          <label class="surface-progress">
+          <label class="structured-progress">
             <span>
               {s("label", t("进度", "Progress"))}
               <b>
@@ -260,7 +257,7 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
       case "Table": {
         const cols = Array.isArray(v.columns) ? v.columns.map(String) : [];
         return (
-          <div class="table-scroll">
+          <div class="structured-table table-scroll">
             <table>
               <thead>
                 <tr>
@@ -286,11 +283,11 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
       }
       case "Chart": {
         const points = Array.isArray(v.data) ? v.data.filter((item) => item && Number.isFinite(item.value)) : [];
-        return <SurfaceChart points={points} line={s("chartType") === "line"} />;
+        return <MessageChart points={points} line={s("chartType") === "line"} />;
       }
       case "FileList":
         return (
-          <ul class="surface-files">
+          <ul class="structured-files">
             <For each={Array.isArray(v.files) ? v.files.filter((file) => file && typeof file === "object") : []}>
               {(file) => (
                 <li>
@@ -332,20 +329,19 @@ export function Surface(p: { value: A2uiSurface; onAction(action: SurfaceAction)
     );
   }
   return (
-    <div class="surface">
+    <section class="structured-message" aria-label={p.value.title ?? t("对话卡片", "Chat card")} aria-busy={busy()}>
       <Show when={p.value.title}>
-        <strong>{p.value.title}</strong>
+        <strong class="structured-title">{p.value.title}</strong>
       </Show>
       {tree().map((n) => render(n))}
       <Show when={sent() || p.value.submitted}>
-        <small class="surface-sent" role="status">
-          <Check size={13} />
+        <span class="structured-sent" role="status">
           {t("已提交", "Submitted")}
-        </small>
+        </span>
       </Show>
       <Show when={error()}>
-        <p class="error">{error()}</p>
+        <p class="error" role="alert">{error()}</p>
       </Show>
-    </div>
+    </section>
   );
 }

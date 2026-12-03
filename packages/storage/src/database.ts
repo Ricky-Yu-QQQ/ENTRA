@@ -20,6 +20,7 @@ export type SkillUsageEvent = typeof schema.skillUsageEvents.$inferSelect;
 export type MessageRecord = typeof schema.messages.$inferSelect;
 export type NewMessage = Omit<typeof schema.messages.$inferInsert, "seq">;
 export type AssistantMessageRecord = typeof schema.assistantMessages.$inferSelect;
+type AssistantChatScope = Pick<Conversation, "agentId" | "projectId" | "workspacePath">;
 export type ChannelDelivery = typeof schema.channelDeliveries.$inferSelect;
 
 export const threadHistoryRoles = `(role IN ('user', 'assistant') OR (role = 'system' AND (
@@ -237,12 +238,22 @@ export class EntraDatabase {
     return this.transaction(() => {
       const conversation = this.conversations.upsert(value);
       if (!this.conversationThreads.get(value.id)) {
+        const main = !thread || thread.kind === "main" ? this.mainThreadForAgent(value.agentId) : undefined;
+        const scope = main ? { kind: "side" as const, spaceId: main.spaceId, parentThreadId: main.id } : thread;
         this.conversationThreads.insert({
-          ...thread, id: value.id, kind: thread?.kind ?? "main", spaceId: thread?.spaceId ?? this.createConversationSpace(),
+          ...scope, id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
         });
       }
       return conversation;
     });
+  }
+
+  private mainThreadForAgent(agentId: string): ConversationThread | undefined {
+    const row = this.sqlite.prepare(`
+      SELECT t.id FROM conversation_threads t JOIN conversations c ON c.id = t.id
+      WHERE c.agent_id = ? AND t.kind = 'main'
+    `).get(agentId);
+    return typeof row?.id === "string" ? this.getThread(row.id) : undefined;
   }
 
   getThread = (id: string): ConversationThread | undefined => this.conversationThreads.get(id);
@@ -263,10 +274,17 @@ export class EntraDatabase {
   getNativeTurn = (messageId: string) => this.nativeTurnCheckpoints.get(messageId);
 
   defaultConversation(agentId: string): Conversation | undefined {
+    // If the Bot moved workspaces, keep deliveries in its current scope without creating another main thread.
     const row = this.sqlite.prepare(`
       SELECT c.id FROM conversations c JOIN conversation_threads t ON t.id = c.id JOIN agents a ON a.id = c.agent_id
-      WHERE c.agent_id = ? AND t.kind = 'main' AND t.archived_at IS NULL
+      WHERE c.agent_id = ? AND t.archived_at IS NULL
         AND c.project_id IS a.project_id AND c.workspace_path = a.workspace_path
+        AND (t.kind = 'main' OR (t.kind = 'side' AND t.branch_message_id IS NULL AND EXISTS (
+          SELECT 1 FROM conversation_threads root JOIN conversations origin ON origin.id = root.id
+          WHERE root.id = t.parent_thread_id AND root.kind = 'main' AND (
+            root.archived_at IS NOT NULL OR origin.project_id IS NOT a.project_id OR origin.workspace_path <> a.workspace_path
+          )
+        )))
       ORDER BY c.created_at, c.id LIMIT 1
     `).get(agentId);
     return typeof row?.id === "string" ? this.getConversation(row.id) : undefined;
@@ -283,7 +301,8 @@ export class EntraDatabase {
     const rows = this.sqlite.prepare(`
       SELECT id, (
         SELECT seq FROM messages WHERE conversation_id = conversations.id AND (
-          role = 'assistant' OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+          role = 'assistant' OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
+          OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
         ORDER BY seq DESC LIMIT 1
       ) AS reply FROM conversations
@@ -298,7 +317,8 @@ export class EntraDatabase {
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
         SELECT id FROM messages WHERE conversation_id = c.id AND (
-          role IN ('user', 'assistant') OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+          role IN ('user', 'assistant') OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
+          OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
           AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
         ORDER BY seq DESC LIMIT 1
@@ -343,6 +363,30 @@ export class EntraDatabase {
 
   createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord =>
     this.assistantMessages.insert(value);
+
+  getAssistantMessage = (id: string): AssistantMessageRecord | undefined => this.assistantMessages.get(id);
+
+  listAssistantChat(first: AssistantChatScope, second: AssistantChatScope): MessageRecord[] {
+    const { assistantMessages: mail, taskRuns: runs, conversations: chats, messages } = schema;
+    const direction = (sender: AssistantChatScope, recipient: AssistantChatScope) => sql`(
+      ${runs.agentId} = ${sender.agentId} AND ${chats.workspacePath} = ${sender.workspacePath}
+      AND ${chats.projectId} IS ${sender.projectId ?? null}
+      AND ${mail.recipientAgentId} = ${recipient.agentId}
+      AND ${mail.recipientWorkspacePath} = ${recipient.workspacePath}
+      AND ${mail.recipientProjectId} IS ${recipient.projectId ?? null}
+    )`;
+    return this.messages.query(sql`
+      SELECT ${messages}.* FROM ${mail}
+      JOIN ${runs} ON ${runs.id} = ${mail.senderRunId}
+      JOIN ${chats} ON ${chats.id} = ${runs.conversationId} AND ${chats.agentId} = ${runs.agentId}
+      JOIN ${messages} ON ${messages.conversationId} = ${chats.id}
+        AND json_extract(${messages.assistantInteraction}, '$.requestId') = ${mail.id}
+        AND json_extract(${messages.assistantInteraction}, '$.peerAgentId') = ${mail.recipientAgentId}
+      WHERE json_extract(${messages.assistantInteraction}, '$.kind') IN ('sent', 'reply')
+        AND (${direction(first, second)} OR ${direction(second, first)})
+      ORDER BY ${messages.createdAt}, ${messages.conversationId}, ${messages.seq}
+    `);
+  }
 
   findAssistantMessage = (key: { dedupeKey: string } | { taskId: string }): AssistantMessageRecord | undefined =>
     this.assistantMessages.find("dedupeKey" in key
@@ -407,6 +451,16 @@ export class EntraDatabase {
     return this.channels.list(undefined, [desc(schema.channels.updatedAt), asc(schema.channels.id)]).map((channel) => ({
       ...channel, memberIds: this.channelMemberThreads(channel.id).map(({ agentId }) => agentId),
     }));
+  }
+
+  latestChannelPreviews(): Record<string, string> {
+    const rows = this.sqlite.prepare(`
+      SELECT c.id, (
+        SELECT substr(m.content, 1, 240) FROM channel_messages AS m
+        WHERE m.channel_id = c.id ORDER BY m.seq DESC LIMIT 1
+      ) AS content FROM channels AS c
+    `).all() as { id: string; content: string | null }[];
+    return Object.fromEntries(rows.flatMap(({ id, content }) => content === null ? [] : [[id, content]]));
   }
 
   channelMemberThreads(channelId: string): { agentId: string; threadId: string }[] {

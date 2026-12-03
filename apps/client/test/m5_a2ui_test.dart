@@ -17,6 +17,49 @@ import 'package:http/testing.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 void main() {
+  test('loads assistant chat history from a conversation message', () async {
+    final client = HttpEntraApiClient(
+      baseUrl: Uri.parse('http://127.0.0.1:3192'),
+      httpClient: MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(
+          request.url.path,
+          '/api/conversations/release/messages/receipt/assistant-chat',
+        );
+        return http.Response(
+          jsonEncode({
+            'participants': [
+              {'id': 'sender', 'name': 'Release'},
+              {'id': 'recipient', 'name': 'Review'},
+            ],
+            'messages': [
+              {
+                'id': 'receipt',
+                'authorAgentId': 'sender',
+                'content': 'Check the signature.',
+              },
+              {
+                'id': 'reply',
+                'authorAgentId': 'recipient',
+                'content': 'Signature verified.',
+              },
+            ],
+            'focusMessageId': 'receipt',
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(client.dispose);
+    final chat = await client.readAssistantChat('release', 'receipt');
+    expect(chat.participants.map((participant) => participant.id), [
+      'sender',
+      'recipient',
+    ]);
+    expect(chat.messages.last.content, 'Signature verified.');
+    expect(chat.focusMessageId, 'receipt');
+  });
+
   testWidgets('Chat submits a streamed form and retains the draft on failure', (
     tester,
   ) async {

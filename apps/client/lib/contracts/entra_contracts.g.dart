@@ -707,6 +707,7 @@ class ChannelMessageModel {
   final String channelId;
   final int seq;
   final String? authorAgentId;
+  final String? runId;
   final String content;
   final String? replyToMessageId;
   final String createdAt;
@@ -716,6 +717,7 @@ class ChannelMessageModel {
     required this.channelId,
     required this.seq,
     this.authorAgentId,
+    this.runId,
     required this.content,
     this.replyToMessageId,
     required this.createdAt,
@@ -727,6 +729,7 @@ class ChannelMessageModel {
       channelId: (json['channelId'] as String?) ?? '',
       seq: (json['seq'] as int?) ?? 0,
       authorAgentId: json['authorAgentId'] as String?,
+      runId: json['runId'] as String?,
       content: (json['content'] as String?) ?? '',
       replyToMessageId: json['replyToMessageId'] as String?,
       createdAt: (json['createdAt'] as String?) ?? '',
@@ -739,9 +742,150 @@ class ChannelMessageModel {
       'channelId': channelId,
       'seq': seq,
       'authorAgentId': authorAgentId,
+      'runId': runId,
       'content': content,
       'replyToMessageId': replyToMessageId,
       'createdAt': createdAt,
+    };
+  }
+}
+
+class AssistantInteractionModel {
+  final String requestId;
+  final String kind;
+  final String peerAgentId;
+  final String peerName;
+  final String? peerConversationId;
+  final String? traceRunId;
+  final double? durationMs;
+
+  const AssistantInteractionModel({
+    required this.requestId,
+    required this.kind,
+    required this.peerAgentId,
+    required this.peerName,
+    this.peerConversationId,
+    this.traceRunId,
+    this.durationMs,
+  });
+
+  factory AssistantInteractionModel.fromJson(Map<String, dynamic> json) {
+    return AssistantInteractionModel(
+      requestId: (json['requestId'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? '',
+      peerAgentId: (json['peerAgentId'] as String?) ?? '',
+      peerName: (json['peerName'] as String?) ?? '',
+      peerConversationId: json['peerConversationId'] as String?,
+      traceRunId: json['traceRunId'] as String?,
+      durationMs: (json['durationMs'] as num?)?.toDouble(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'requestId': requestId,
+      'kind': kind,
+      'peerAgentId': peerAgentId,
+      'peerName': peerName,
+      'peerConversationId': peerConversationId,
+      'traceRunId': traceRunId,
+      'durationMs': durationMs,
+    };
+  }
+}
+
+class AssistantChatParticipant {
+  final String id;
+  final String name;
+
+  const AssistantChatParticipant({
+    required this.id,
+    required this.name,
+  });
+
+  factory AssistantChatParticipant.fromJson(Map<String, dynamic> json) {
+    return AssistantChatParticipant(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+    };
+  }
+}
+
+class AssistantChatMessage {
+  final String id;
+  final String requestId;
+  final String authorAgentId;
+  final String kind;
+  final String content;
+  final String createdAt;
+  final List<ArtifactRef> artifacts;
+
+  const AssistantChatMessage({
+    required this.id,
+    required this.requestId,
+    required this.authorAgentId,
+    required this.kind,
+    required this.content,
+    required this.createdAt,
+    required this.artifacts,
+  });
+
+  factory AssistantChatMessage.fromJson(Map<String, dynamic> json) {
+    return AssistantChatMessage(
+      id: (json['id'] as String?) ?? '',
+      requestId: (json['requestId'] as String?) ?? '',
+      authorAgentId: (json['authorAgentId'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? '',
+      content: (json['content'] as String?) ?? '',
+      createdAt: (json['createdAt'] as String?) ?? '',
+      artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'requestId': requestId,
+      'authorAgentId': authorAgentId,
+      'kind': kind,
+      'content': content,
+      'createdAt': createdAt,
+      'artifacts': artifacts.map((e) => e.toJson()).toList(),
+    };
+  }
+}
+
+class AssistantChat {
+  final List<AssistantChatParticipant> participants;
+  final List<AssistantChatMessage> messages;
+  final String focusMessageId;
+
+  const AssistantChat({
+    required this.participants,
+    required this.messages,
+    required this.focusMessageId,
+  });
+
+  factory AssistantChat.fromJson(Map<String, dynamic> json) {
+    return AssistantChat(
+      participants: (json['participants'] as List<dynamic>? ?? const []).map((e) => AssistantChatParticipant.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      messages: (json['messages'] as List<dynamic>? ?? const []).map((e) => AssistantChatMessage.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      focusMessageId: (json['focusMessageId'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'participants': participants.map((e) => e.toJson()).toList(),
+      'messages': messages.map((e) => e.toJson()).toList(),
+      'focusMessageId': focusMessageId,
     };
   }
 }
@@ -753,6 +897,8 @@ class MessageModel {
   final int? seq;
   final String role;
   final String content;
+  final String? replyToMessageId;
+  final AssistantInteractionModel? assistantInteraction;
   final TraceMetrics? traceMetrics;
   final List<TraceStep> traceSteps;
   final List<ArtifactRef> artifacts;
@@ -766,6 +912,8 @@ class MessageModel {
     this.seq,
     required this.role,
     required this.content,
+    this.replyToMessageId,
+    this.assistantInteraction,
     this.traceMetrics,
     required this.traceSteps,
     required this.artifacts,
@@ -781,6 +929,8 @@ class MessageModel {
       seq: (json['seq'] as int?),
       role: (json['role'] as String?) ?? '',
       content: (json['content'] as String?) ?? '',
+      replyToMessageId: json['replyToMessageId'] as String?,
+      assistantInteraction: json['assistantInteraction'] is Map ? AssistantInteractionModel.fromJson(Map<String, dynamic>.from(json['assistantInteraction'] as Map)) : null,
       traceMetrics: json['traceMetrics'] is Map ? TraceMetrics.fromJson(Map<String, dynamic>.from(json['traceMetrics'] as Map)) : null,
       traceSteps: (json['traceSteps'] as List<dynamic>? ?? const []).map((e) => TraceStep.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
       artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
@@ -797,6 +947,8 @@ class MessageModel {
       'seq': seq,
       'role': role,
       'content': content,
+      'replyToMessageId': replyToMessageId,
+      'assistantInteraction': assistantInteraction?.toJson(),
       'traceMetrics': traceMetrics?.toJson(),
       'traceSteps': traceSteps.map((e) => e.toJson()).toList(),
       'artifacts': artifacts.map((e) => e.toJson()).toList(),

@@ -208,7 +208,15 @@ void main() {
         size: const Size(390, 844),
         client: _HistoryClient(),
       );
-      await _tap(tester, find.byKey(const ValueKey('conversation-demo-chat')));
+      final row = find.byKey(const ValueKey('conversation-demo-chat'));
+      expect(tester.getSize(row).height, 73);
+      expect(
+        tester.getSize(
+          find.descendant(of: row, matching: find.byType(AgentAvatar)),
+        ),
+        const Size.square(48),
+      );
+      await _tap(tester, row);
       final history = find.descendant(
         of: find.byKey(const ValueKey('workspace-conversation')),
         matching: find.byType(ListView),
@@ -217,6 +225,12 @@ void main() {
         tester.widget<ListView>(history).controller!.position.extentAfter,
         lessThan(1),
       );
+      final box = find.byKey(const ValueKey('workspace-composer-box'));
+      expect(tester.getSize(box).height, closeTo(44, .5));
+      await tester.enterText(find.byKey(_composer), '第一行\n第二行');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(box).height, greaterThan(44));
+      expect(find.byTooltip('归档线程'), findsNothing);
     },
   );
 
@@ -696,9 +710,16 @@ void main() {
           mobile ? _openMobileTab(tester, tab) : _openDesktopTab(tester, tab);
       const chatHeader = ValueKey('workspace-chat-header');
 
-      await _tap(tester, find.byTooltip('个人空间'));
-      expect(find.text('新建智能体'), findsOneWidget);
-      expect(find.textContaining('个 Agent ·'), findsWidgets);
+      if (mobile) {
+        await _tap(tester, find.byTooltip('打开导航'));
+        expect(find.byKey(const ValueKey('drawer-outcomes')), findsOneWidget);
+        expect(find.byKey(const ValueKey('drawer-routines')), findsOneWidget);
+        expect(find.byKey(const ValueKey('drawer-chat')), findsNothing);
+      } else {
+        await _tap(tester, find.byTooltip('个人空间'));
+        expect(find.text('新建智能体'), findsOneWidget);
+        expect(find.textContaining('个 Agent ·'), findsWidgets);
+      }
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
 
@@ -905,10 +926,11 @@ void main() {
 
         for (final locale in AppLocale.values) {
           if (locale != controller.locale) {
-            if (mobile) await _tap(tester, find.byTooltip('打开导航'));
-            await _tap(tester, find.byKey(_localeToggle));
             if (mobile) {
-              await _tap(tester, find.byTooltip('Close navigation'));
+              controller.setLocale(locale);
+              await tester.pumpAndSettle();
+            } else {
+              await _tap(tester, find.byKey(_localeToggle));
             }
           }
           for (final tab in WorkspaceTab.values.where(
@@ -919,7 +941,14 @@ void main() {
             } else {
               await _openDesktopTab(tester, tab);
             }
-            expect(controller.activeTab, tab);
+            expect(
+              controller.activeTab,
+              mobile &&
+                      (tab == WorkspaceTab.devices ||
+                          tab == WorkspaceTab.providers)
+                  ? WorkspaceTab.settings
+                  : tab,
+            );
             expect(
               tester.takeException(),
               isNull,
@@ -1054,15 +1083,36 @@ Future<void> _openMobileTab(
   WorkspaceTab tab, {
   AppLocale locale = AppLocale.zh,
 }) async {
+  while (find.byKey(_mobileList).evaluate().isEmpty) {
+    final pageBack = find.byKey(const ValueKey('workspace-mobile-page-back'));
+    await _tap(
+      tester,
+      pageBack.evaluate().isNotEmpty
+          ? pageBack
+          : find.byTooltip(AppStrings.of(locale)(UiText.backToConversations)),
+    );
+  }
+  if (tab == WorkspaceTab.chat) return;
   await _tap(
     tester,
     find.byTooltip(AppStrings.of(locale)(UiText.openNavigation)),
   );
   expect(
     tester.getSize(find.byKey(const ValueKey('workspace-drawer'))).width,
-    316,
+    closeTo(
+      (tester.view.physicalSize.width / tester.view.devicePixelRatio * .85)
+          .clamp(0, 360),
+      .1,
+    ),
   );
-  await _tap(tester, find.byKey(ValueKey('drawer-${tab.name}')));
+  if (tab == WorkspaceTab.outcomes) {
+    await _tap(tester, find.byKey(const ValueKey('drawer-outcomes')));
+    return;
+  }
+  await _tap(tester, find.byKey(const ValueKey('drawer-settings')));
+  if (tab == WorkspaceTab.settings) return;
+  final section = tab == WorkspaceTab.providers ? 'runners' : tab.name;
+  await _tap(tester, find.byKey(ValueKey('settings-link-$section')));
 }
 
 Future<WorkspaceController> _mount(

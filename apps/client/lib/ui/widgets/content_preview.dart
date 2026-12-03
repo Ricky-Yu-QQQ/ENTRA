@@ -86,10 +86,7 @@ Future<void> showContentPreview(
                 child: SelectionArea(
                   child:
                       body ??
-                      Text(
-                        content,
-                        style: EntraTheme.of(dialogContext).code,
-                      ),
+                      Text(content, style: EntraTheme.of(dialogContext).code),
                 ),
               ),
             ),
@@ -101,10 +98,16 @@ Future<void> showContentPreview(
 );
 
 class MarkdownProse extends StatelessWidget {
-  const MarkdownProse({super.key, required this.content, this.maxLines});
+  const MarkdownProse({
+    super.key,
+    required this.content,
+    this.maxLines,
+    this.style,
+  });
 
   final String content;
   final int? maxLines;
+  final TextStyle? style;
 
   @override
   Widget build(BuildContext context) {
@@ -113,7 +116,7 @@ class MarkdownProse extends StatelessWidget {
       _proseSpan(content, theme),
       maxLines: maxLines,
       overflow: maxLines == null ? null : TextOverflow.ellipsis,
-      style: theme.body.copyWith(fontSize: 15, height: 1.45),
+      style: style ?? theme.body.copyWith(fontSize: 15, height: 1.45),
     );
   }
 }

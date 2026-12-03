@@ -173,7 +173,16 @@ class WorkspaceController extends ChangeNotifier {
   bool get hasCollaboration => _hasCollaboration;
   int get channelRevision => _channelRevision;
   ConversationThreadModel? threadFor(String? id) => _threads[id];
+  ConversationModel? get activeMainConversation => _conversations
+      .where(
+        (chat) =>
+            chat.agentId == _activeAgentId && _threads[chat.id]?.kind == 'main',
+      )
+      .firstOrNull;
   CollaborationClient get _collaboration => client as CollaborationClient;
+
+  Future<AssistantChat> readAssistantChat(MessageModel message) =>
+      _collaboration.readAssistantChat(message.conversationId, message.id);
 
   Future<List<ChannelModel>> listChannels() => _collaboration.listChannels();
   Future<ChannelSnapshot> readChannel(String id, {int? before}) =>

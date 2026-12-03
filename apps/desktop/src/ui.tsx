@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { Select } from "./select";
 import { Dynamic } from "solid-js/web";
 import { X, type Glyph } from "./icons";
@@ -32,7 +32,30 @@ export function IconButton(p: {
 }
 export { Avatar } from "./avatar";
 
-export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string }) {
+export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) {
+  function fit() {
+    if (!editor.offsetWidth) return;
+    editor.style.height = "auto";
+    const singleLineHeight = editor.offsetHeight;
+    const height = editor.scrollHeight;
+    editor.style.height = `${height}px`;
+    editor.form?.classList.toggle("composer-expanded", height > singleLineHeight);
+  }
+
+  createEffect(on(draft, fit));
+  let width = 0;
+  const observer = new ResizeObserver(() => {
+    // A narrower chat column can wrap the draft without any input event.
+    const nextWidth = editor.offsetWidth;
+    if (width === nextWidth) return;
+    width = nextWidth;
+    fit();
+  });
+  observer.observe(editor);
+  onCleanup(() => observer.disconnect());
+}
+
+export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean }) {
   let dialog!: HTMLDialogElement;
   onMount(() => dialog.showModal());
   return (
@@ -52,10 +75,12 @@ export function Modal(p: { title: string; close(): void; children: JSX.Element; 
         }
       }}
     >
-      <div class="modal-head">
-        <h2>{p.title}</h2>
-        <IconButton icon={X} label={t("关闭", "Close")} onClick={p.close} />
-      </div>
+      <Show when={p.showHeader !== false}>
+        <div class="modal-head">
+          <h2>{p.title}</h2>
+          <IconButton icon={X} label={t("关闭", "Close")} onClick={p.close} />
+        </div>
+      </Show>
       {p.children}
     </dialog>
   );

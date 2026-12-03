@@ -196,6 +196,7 @@ export const ChannelMessageSchema = z.object({
   channelId: z.string(),
   seq: z.number().int().positive(),
   authorAgentId: z.string().nullable(),
+  runId: z.string().nullable().optional(),
   content: z.string(),
   replyToMessageId: z.string().nullable(),
   createdAt: z.string(),
@@ -248,6 +249,36 @@ export const A2uiActionSchema = z.object({
 });
 export type A2uiAction = z.infer<typeof A2uiActionSchema>;
 
+export const AssistantInteractionSchema = z.object({
+  requestId: z.string(),
+  kind: z.enum(["sent", "received", "reply"]),
+  peerAgentId: z.string(),
+  peerName: z.string(),
+  peerConversationId: z.string().optional(),
+  traceRunId: z.string().optional(),
+  durationMs: z.number().nonnegative().optional(),
+});
+export type AssistantInteraction = z.infer<typeof AssistantInteractionSchema>;
+
+export const AssistantChatParticipantSchema = z.object({ id: z.string(), name: z.string() });
+export const AssistantChatMessageSchema = z.object({
+  id: z.string(),
+  requestId: z.string(),
+  authorAgentId: z.string(),
+  kind: z.enum(["sent", "reply"]),
+  content: z.string(),
+  createdAt: z.string(),
+  artifacts: z.array(ArtifactRefSchema).default([]),
+});
+export type AssistantChatMessage = z.infer<typeof AssistantChatMessageSchema>;
+
+export const AssistantChatSchema = z.object({
+  participants: z.array(AssistantChatParticipantSchema).length(2),
+  messages: z.array(AssistantChatMessageSchema),
+  focusMessageId: z.string(),
+});
+export type AssistantChat = z.infer<typeof AssistantChatSchema>;
+
 export const MessageSchema = z.object({
   id: z.string(),
   conversationId: z.string(),
@@ -255,6 +286,8 @@ export const MessageSchema = z.object({
   seq: z.number().int().nonnegative().optional(),
   role: z.enum(["user", "assistant", "system", "tool"]),
   content: z.string(),
+  replyToMessageId: z.string().nullable().optional(),
+  assistantInteraction: AssistantInteractionSchema.nullable().optional(),
   traceMetrics: TraceMetricsSchema.nullable().optional(),
   traceSteps: z.array(TraceStepSchema).default([]),
   artifacts: z.array(ArtifactRefSchema).default([]),

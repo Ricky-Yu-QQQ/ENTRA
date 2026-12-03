@@ -212,9 +212,49 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "channelId", type: "String" },
       { name: "seq", type: "int" },
       { name: "authorAgentId", type: "String", nullable: true },
+      { name: "runId", type: "String", nullable: true },
       { name: "content", type: "String" },
       { name: "replyToMessageId", type: "String", nullable: true },
       { name: "createdAt", type: "String" },
+    ],
+  },
+  {
+    name: "AssistantInteractionModel",
+    fields: [
+      { name: "requestId", type: "String" },
+      { name: "kind", type: "String" },
+      { name: "peerAgentId", type: "String" },
+      { name: "peerName", type: "String" },
+      { name: "peerConversationId", type: "String", nullable: true },
+      { name: "traceRunId", type: "String", nullable: true },
+      { name: "durationMs", type: "double", nullable: true },
+    ],
+  },
+  {
+    name: "AssistantChatParticipant",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "name", type: "String" },
+    ],
+  },
+  {
+    name: "AssistantChatMessage",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "requestId", type: "String" },
+      { name: "authorAgentId", type: "String" },
+      { name: "kind", type: "String" },
+      { name: "content", type: "String" },
+      { name: "createdAt", type: "String" },
+      { name: "artifacts", type: "List<ArtifactRef>" },
+    ],
+  },
+  {
+    name: "AssistantChat",
+    fields: [
+      { name: "participants", type: "List<AssistantChatParticipant>" },
+      { name: "messages", type: "List<AssistantChatMessage>" },
+      { name: "focusMessageId", type: "String" },
     ],
   },
   {
@@ -226,6 +266,8 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "seq", type: "int", nullable: true },
       { name: "role", type: "String" },
       { name: "content", type: "String" },
+      { name: "replyToMessageId", type: "String", nullable: true },
+      { name: "assistantInteraction", type: "AssistantInteractionModel", nullable: true },
       { name: "traceMetrics", type: "TraceMetrics", nullable: true },
       { name: "traceSteps", type: "List<TraceStep>" },
       { name: "artifacts", type: "List<ArtifactRef>" },

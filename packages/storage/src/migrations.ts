@@ -457,6 +457,38 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE providers ADD COLUMN executable_source TEXT;
     `,
   },
+  {
+    version: 10,
+    sql: `
+      ALTER TABLE messages ADD COLUMN reply_to_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL;
+      ALTER TABLE messages ADD COLUMN assistant_interaction TEXT;
+      ALTER TABLE channel_messages ADD COLUMN run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL;
+    `,
+  },
+  {
+    version: 11,
+    sql: `
+      WITH roots AS MATERIALIZED (
+        SELECT t.id, t.space_id,
+          first_value(t.id) OVER bot_threads AS main_id,
+          first_value(t.space_id) OVER bot_threads AS main_space
+        FROM conversation_threads t
+        JOIN conversations c ON c.id = t.id
+        JOIN agents a ON a.id = c.agent_id
+        WHERE t.kind = 'main'
+        WINDOW bot_threads AS (PARTITION BY c.agent_id ORDER BY
+          (t.archived_at IS NOT NULL),
+          (c.project_id IS NOT a.project_id OR c.workspace_path <> a.workspace_path),
+          c.created_at, c.id)
+      )
+      UPDATE conversation_threads AS thread
+      SET space_id = roots.main_space,
+        kind = CASE WHEN thread.id = roots.id THEN 'side' ELSE thread.kind END,
+        parent_thread_id = CASE WHEN thread.id = roots.id THEN roots.main_id ELSE thread.parent_thread_id END
+      FROM roots
+      WHERE roots.id <> roots.main_id AND thread.space_id = roots.space_id;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

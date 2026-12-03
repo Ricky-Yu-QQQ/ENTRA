@@ -6,6 +6,8 @@
 
 [架构说明](docs/ARCHITECTURE.md) 描述产品边界。桌面端使用 `apps/desktop` 的 Tauri、SolidJS 和 CSS，启动与打包见 [桌面端说明](apps/desktop/README.md)。Flutter 改动还应阅读 [客户端约定](apps/client/AGENTS.md)。项目内可复用的 AI 技能统一放在 `.agents/skills/`，Claude 通过 `.claude/skills` 读取同一份内容。
 
+界面的布局、配色和交互约定见 [DESIGN.md](DESIGN.md)。
+
 ## 数据与模块边界
 
 - 修改桌面工作台或它调用的接口时，先读[桌面开发约定](apps/desktop/AGENTS.md)。Tauri 与浏览器共用 SolidJS 页面，守护进程请求统一走 `apps/desktop/src/api.ts`。新增原生命令要一起更新 Rust 注册、窗口权限和前端调用方，只授权给需要它的窗口。

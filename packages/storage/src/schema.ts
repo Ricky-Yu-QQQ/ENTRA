@@ -169,6 +169,8 @@ export const messages = sqliteTable("messages", {
   artifacts: text("artifacts", { mode: "json" }).$type<Message["artifacts"]>().notNull().default(sql`'[]'`),
   a2uiSurfaces: text("a2ui_surfaces", { mode: "json" }).$type<Message["a2uiSurfaces"]>().notNull().default(sql`'[]'`),
   createdAt: text("created_at").notNull(),
+  replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => messages.id, { onDelete: "set null" }),
+  assistantInteraction: text("assistant_interaction", { mode: "json" }).$type<NonNullable<Message["assistantInteraction"]>>(),
 }, (t) => [uniqueIndex("messages_conversation_seq_idx").on(t.conversationId, t.seq)]);
 
 export const nativeTurnCheckpoints = sqliteTable("native_turn_checkpoints", {
@@ -236,6 +238,7 @@ export const channelMessages = sqliteTable("channel_messages", {
   content: text("content").notNull(),
   replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => channelMessages.id, { onDelete: "set null" }),
   createdAt: text("created_at").notNull(),
+  runId: text("run_id").references(() => taskRuns.id, { onDelete: "set null" }),
 }, (t) => [uniqueIndex("channel_messages_seq_idx").on(t.channelId, t.seq)]);
 
 export const channelDeliveries = sqliteTable("channel_deliveries", {

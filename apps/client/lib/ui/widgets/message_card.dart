@@ -7,6 +7,7 @@ import '../../a2ui/a2ui_renderer.dart';
 import '../../l10n/app_strings.dart';
 import '../../contracts/entra_contracts.g.dart';
 import '../../theme/entra_theme.dart';
+import 'chat_layout.dart';
 import 'content_preview.dart';
 import 'entra_brand.dart';
 import 'trace_waterfall.dart';
@@ -20,6 +21,7 @@ class MessageCard extends StatelessWidget {
     this.streaming = false,
     this.animateTyping = false,
     this.animateTools = false,
+    this.animateMenus = true,
     this.activeMemories = const [],
     this.savedMemories = const [],
     this.onOpenMemory,
@@ -34,6 +36,7 @@ class MessageCard extends StatelessWidget {
   final bool streaming;
   final bool animateTyping;
   final bool animateTools;
+  final bool animateMenus;
   final List<MemoryItem> activeMemories;
   final List<MemoryItem> savedMemories;
   final VoidCallback? onOpenMemory;
@@ -45,6 +48,7 @@ class MessageCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     final user = message.role == 'user';
+    final mobile = MediaQuery.sizeOf(context).width < 840;
     final name =
         author ??
         context.l10n(switch (message.role) {
@@ -98,7 +102,7 @@ class MessageCard extends StatelessWidget {
           ),
       ],
     );
-    if (user) {
+    if (user && !mobile) {
       return Align(
         alignment: Alignment.centerRight,
         child: LayoutBuilder(
@@ -136,7 +140,6 @@ class MessageCard extends StatelessWidget {
         ),
       );
     }
-    final mobile = MediaQuery.sizeOf(context).width < 840;
     final directReply = message.role == 'assistant' && !mobile;
     final clock = time == null
         ? null
@@ -148,6 +151,75 @@ class MessageCard extends StatelessWidget {
       if (streaming) context.l10n(UiText.streaming),
     ].join(' · ');
     final hasBubble = content.isNotEmpty || streaming && surfaces.isEmpty;
+    Widget mobileBubble() => LayoutBuilder(
+      builder: (context, bounds) {
+        final menu = <(UiText, VoidCallback)>[
+          (UiText.copyMessage, () => copyContent(context, content)),
+          if (onSaveSkill != null) (UiText.saveAsSkill, onSaveSkill!),
+          if (onBranch != null) (UiText.branchFromMessage, onBranch!),
+          if (canExpand)
+            (
+              UiText.expandPreview,
+              () => showContentPreview(
+                context,
+                title: context.l10n(UiText.responseTitle, [name]),
+                content: content,
+                body: WorkspaceMarkdown(
+                  content: content,
+                  tool: message.role == 'tool',
+                ),
+              ),
+            ),
+        ];
+        final bubble = ChatBubble(
+          key: ValueKey(
+            user ? 'workspace-user-bubble' : 'workspace-agent-bubble',
+          ),
+          maxWidth: chatBubbleWidth(bounds.maxWidth),
+          color: user ? theme.bgUserBubble : theme.bgSurface,
+          child: SelectionArea(
+            child: WorkspaceMarkdown(
+              content: content,
+              tool: message.role == 'tool',
+              compact: canExpand,
+              textStyle: chatTextStyle(theme),
+            ),
+          ),
+        );
+        final more = !streaming && content.isNotEmpty
+            ? SizedBox.square(
+                dimension: 36,
+                child: PopupMenuButton<VoidCallback>(
+                  tooltip: context.l10n(UiText.messageActions),
+                  icon: const Icon(Icons.more_horiz, size: 17),
+                  padding: EdgeInsets.zero,
+                  popUpAnimationStyle: animations && animateMenus
+                      ? const AnimationStyle(
+                          curve: Curves.easeOut,
+                          duration: chatMenuDuration,
+                        )
+                      : AnimationStyle.noAnimation,
+                  onSelected: (action) => action(),
+                  itemBuilder: (context) => [
+                    for (final (label, run) in menu)
+                      PopupMenuItem(
+                        value: run,
+                        child: Text(context.l10n(label)),
+                      ),
+                  ],
+                ),
+              )
+            : null;
+        return Row(
+          mainAxisAlignment: user
+              ? MainAxisAlignment.end
+              : MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 6,
+          children: user ? [?more, bubble] : [bubble, ?more],
+        );
+      },
+    );
     final reply = Container(
       constraints: const BoxConstraints(maxWidth: 720),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -168,7 +240,15 @@ class MessageCard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (!directReply)
+        if (mobile && streaming)
+          Align(
+            alignment: Alignment.center,
+            child: Semantics(
+              liveRegion: true,
+              child: Text(context.l10n(UiText.streaming), style: theme.meta),
+            ),
+          ),
+        if (!directReply && !mobile)
           Padding(
             padding: const EdgeInsets.only(top: 3, bottom: 6),
             child: Wrap(
@@ -187,16 +267,22 @@ class MessageCard extends StatelessWidget {
         if (streaming ||
             message.traceSteps.isNotEmpty ||
             message.traceMetrics != null)
-          TraceWaterfall(
-            steps: message.traceSteps,
-            metrics: message.traceMetrics,
-            streaming: streaming,
-            animateTools: animateTools && animations,
+          Align(
+            key: const ValueKey('message-trace'),
+            alignment: mobile ? Alignment.center : Alignment.centerLeft,
+            child: TraceWaterfall(
+              steps: message.traceSteps,
+              metrics: message.traceMetrics,
+              streaming: streaming,
+              animateTools: animateTools && animations,
+            ),
           ),
         if (hasBubble)
           Padding(
             padding: const EdgeInsets.only(top: 3),
-            child: directReply
+            child: mobile
+                ? mobileBubble()
+                : directReply
                 ? _DesktopReply(
                     metadata: metadata,
                     actions: content.isNotEmpty && !streaming
@@ -246,7 +332,8 @@ class MessageCard extends StatelessWidget {
               ),
             ),
           ),
-        if (!directReply && content.isNotEmpty && !streaming) actions(),
+        if (!directReply && !mobile && content.isNotEmpty && !streaming)
+          actions(),
       ],
     );
   }
@@ -690,11 +777,13 @@ class WorkspaceMarkdown extends StatelessWidget {
     required this.content,
     this.tool = false,
     this.compact = false,
+    this.textStyle,
   });
 
   final String content;
   final bool tool;
   final bool compact;
+  final TextStyle? textStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -723,6 +812,7 @@ class WorkspaceMarkdown extends StatelessWidget {
             MarkdownProse(
               content: lines.sublist(proseStart, index).join('\n').trimRight(),
               maxLines: compact ? 12 : null,
+              style: textStyle,
             ),
           );
         }
@@ -742,6 +832,7 @@ class WorkspaceMarkdown extends StatelessWidget {
           MarkdownProse(
             content: lines.skip(proseStart).join('\n').trimLeft(),
             maxLines: compact ? 12 : null,
+            style: textStyle,
           ),
         );
       }

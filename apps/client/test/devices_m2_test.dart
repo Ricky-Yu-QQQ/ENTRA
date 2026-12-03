@@ -428,11 +428,25 @@ void main() {
     (tester) async {
       final fixture = _Fixture(serveActive: true);
       await fixture.mount(tester, size: const Size(390, 844), devices: false);
-      Future<void> openFromDrawer(String tab) async {
-        await tester.tap(find.byTooltip('Open navigation'));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('drawer-chat')), findsOneWidget);
-        await tester.tap(find.byKey(ValueKey('drawer-$tab')));
+      Future<void> openFromSettings(String section) async {
+        if (find.byTooltip('Open navigation').evaluate().isNotEmpty) {
+          await tester.tap(find.byTooltip('Open navigation'));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const ValueKey('drawer-chat')), findsNothing);
+          await tester.tap(find.byKey(const ValueKey('drawer-settings')));
+          await tester.pumpAndSettle();
+        } else {
+          final backToSettings = find.byTooltip('Back to settings');
+          await tester.tap(
+            backToSettings.evaluate().isNotEmpty
+                ? backToSettings
+                : find.byTooltip('Back'),
+          );
+          await tester.pumpAndSettle();
+        }
+        final link = find.byKey(ValueKey('settings-link-$section'));
+        await tester.ensureVisible(link);
+        await tester.tap(link);
         await tester.pumpAndSettle();
       }
 
@@ -440,9 +454,9 @@ void main() {
         find.byKey(const ValueKey('workspace-mobile-list')),
         findsOneWidget,
       );
-      await openFromDrawer('tasks');
+      await openFromSettings('tasks');
       expect(find.text('No tasks yet.'), findsOneWidget);
-      await openFromDrawer('devices');
+      await openFromSettings('devices');
       expect(find.byType(DevicesView), findsOneWidget);
       expect(tester.getSize(find.byType(DevicesView)).width, 390);
       expect(
@@ -483,7 +497,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Connected · Seq 2'), findsOneWidget);
 
-      await openFromDrawer('memory');
+      await openFromSettings('memory');
       expect(find.text('No memory entries yet.'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

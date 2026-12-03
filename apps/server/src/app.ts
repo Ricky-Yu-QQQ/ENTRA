@@ -81,7 +81,10 @@ const updateAgentInstructionsBody = z.object({
   expectedVersion: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
 }).strict();
 const createConversationBody = z.object({ agentId: z.string().min(1), title: z.string() });
-const promptBody = z.object({ content: z.string().refine((content) => content.trim().length > 0, "Content is required") });
+const promptBody = z.object({
+  content: z.string().refine((content) => content.trim().length > 0, "Content is required"),
+  replyToMessageId: z.string().min(1).max(128).optional(),
+});
 const conversationName = z.string().trim().min(1).max(160);
 const channelMemberIds = z.array(z.string().trim().min(1).max(128)).min(1).max(32);
 const channelBody = z.object({
@@ -231,6 +234,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let journal: A2uiActionJournal;
   let agents: AgentService;
   let conversations: ConversationService;
+  let assistantMessaging: AssistantMessaging;
   let channels: ChannelService;
   let tasks: TaskEngine;
   let skills: SkillEngine;
@@ -318,7 +322,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       skills = new SkillEngine(database, files, (skill) => publishResource("skill_updated", { skill }));
       const mcp = localMcp = new LocalRunMcp(database, memories, skills);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
-      const assistantMessaging = new AssistantMessaging(database, journal, files);
+      assistantMessaging = new AssistantMessaging(database, journal, files);
       channels = new ChannelService(database, journal, () => tasks);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
@@ -873,7 +877,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { thread: conversations.setThreadArchived(request.params.id, archived) };
     });
 
-    routes.get("/api/channels", () => ({ channels: channels.list() }));
+    routes.get<{ Querystring: { previews?: string } }>("/api/channels", ({ query }) => ({
+      channels: channels.list(),
+      ...(query.previews === "1" ? { previews: database!.latestChannelPreviews() } : {}),
+    }));
     routes.post("/api/channels", (request, reply) =>
       reply.code(201).send({ channel: channels.create(parseBody(channelBody, request.body), conversations) }));
     routes.get<{ Params: { id: string }; Querystring: { before?: string } }>("/api/channels/:id", ({ params, query }) => {
@@ -886,9 +893,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
     routes.get<{ Params: { id: string } }>("/api/conversations/:id/messages", ({ params }) =>
       ({ messages: conversations.listMessages(params.id), ...journal.snapshot() }));
+    routes.get("/api/conversations/:id/messages/:messageId/assistant-chat", (request) => {
+      const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
+      return assistantMessaging.readChat(id, messageId);
+    });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", (request, reply) => {
-      const { content } = parseBody(promptBody, request.body);
-      return reply.code(202).send(conversations.startPromptRun(request.params.id, content));
+      const { content, replyToMessageId } = parseBody(promptBody, request.body);
+      return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId));
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/a2ui-action", (request, reply) => {
       const action = parseBody(A2uiActionSchema, request.body);

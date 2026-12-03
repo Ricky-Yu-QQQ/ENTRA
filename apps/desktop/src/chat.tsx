@@ -1,58 +1,35 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
 import {
   ArrowUp,
-  Check,
-  ChevronDown,
-  CircleDot,
-  Copy,
+  BookOpen,
+  Bot,
   CalendarClock,
   ChevronRight,
   FileText,
-  LoaderCircle,
   Plus,
   Square,
-  Waypoints,
 } from "./icons";
 import { Markdown } from "./markdown";
 import { ArtifactPreview } from "./artifact-preview";
-import type { ArtifactRef, MemoryItem, Task, Message, TraceMetrics, TraceStep } from "@entra/contracts";
+import { AssistantChatPane } from "./assistant-chat";
+import { avatarColors, resolveAvatarColor } from "./avatar";
+import type { ArtifactRef, MemoryItem, Task, Message } from "@entra/contracts";
 import { api } from "./api";
 import { t, stamp } from "./preferences";
-import { Avatar, IconButton } from "./ui";
-import { ConversationSurface } from "./surface";
+import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
+import { jumpToMessage, messageExcerpt } from "./message-marks";
+import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
+import { Avatar, IconButton, fitChatEditor } from "./ui";
+import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
 
-export function Traces(p: { steps?: TraceStep[]; metrics?: TraceMetrics | null }) {
-  return (
-    <Show when={p.steps?.length || p.metrics}>
-      <details class="trace">
-        <summary>
-          <Waypoints size={13} />
-          {t("运行轨迹", "Run trace")}
-          <Show when={p.steps?.length}> · {p.steps?.length}</Show>
-          <ChevronDown size={12} />
-        </summary>
-        <For each={p.steps}>
-          {(s) => (
-            <div class="trace-line">
-              <CircleDot size={12} />
-              <span>{s.label}</span>
-              <small>{s.durationMs} ms</small>
-            </div>
-          )}
-        </For>
-        <Show when={p.metrics}>
-          {(m) => (
-            <small>
-              TTFT {m().ttftMs} ms · {m().outputTokensPerSec.toFixed(1)} tok/s · {t("缓存", "Cache")}{" "}
-              {(m().cacheHitRate * 100).toFixed(0)}%
-            </small>
-          )}
-        </Show>
-      </details>
-    </Show>
-  );
+function messageText(message: Message): string {
+  const peer = message.assistantInteraction;
+  if (!peer) return message.content;
+  const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
+  return message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
 }
+
 export function Chat(p: {
   w: Workspace;
   active: boolean;
@@ -113,18 +90,44 @@ export function Chat(p: {
   let follow = true,
     lastId = "",
     lastOffset = 0,
+    unreadOnOpen: string | undefined,
     composing = false;
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
-  createEffect(on(() => [w.id(), p.active], () => setArtifact(undefined), { defer: true }));
-  const [copied, setCopied] = createSignal("");
-  async function copy(message: Message) {
-    try {
-      await navigator.clipboard.writeText(message.content);
-      setCopied(message.id);
-    } catch (e) {
-      w.report(e);
-    }
+  const [trace, setTrace] = createSignal<string>();
+  const [assistantChat, setAssistantChat] = createSignal<{ conversationId: string; messageId: string; trigger: HTMLButtonElement }>();
+  const pins = () => w.messageMarks.pins(w.id());
+  const unread = () => w.messageMarks.unread(w.id());
+  const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
+  const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
+  const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
+  const runStarts = createMemo(() => new Map(w.messages().flatMap((message) => message.runId && message.role !== "assistant"
+    ? [[message.runId, message.createdAt] as const] : [])));
+  const duration = (message: Message) => message.role === "assistant" && message.runId
+    ? elapsedBetween(runStarts().get(message.runId), message.createdAt) ?? message.traceMetrics?.durationMs : undefined;
+  function author(message: Message) {
+    if (message.assistantInteraction) return message.assistantInteraction.kind === "sent"
+      ? w.agent()?.name || t("助手", "Assistant") : message.assistantInteraction.peerName;
+    if (message.role === "user") return t("你", "You");
+    return message.role === "assistant" ? w.agent()?.name || t("助手", "Assistant") : t("系统", "System");
   }
+  function jump(messageId: string) {
+    if (jumpToMessage(scroll, messageId)) follow = false;
+  }
+  function taskLink(task: Task) {
+    return (
+      <button type="button" class="timeline-link" onClick={() => p.go("tasks", task.id)}>
+        <CalendarClock size={14} aria-hidden="true" />
+        <span>{t("关联任务", "Linked task")}</span>
+        <span class="timeline-name" title={task.title}>{task.title}</span>
+        <ChevronRight size={13} aria-hidden="true" />
+      </button>
+    );
+  }
+  createEffect(on(() => [w.id(), p.active], () => {
+    setArtifact(undefined);
+    setTrace(undefined);
+    setAssistantChat(undefined);
+  }, { defer: true }));
   async function attach(file?: File) {
     if (!file) return;
     try {
@@ -148,22 +151,20 @@ export function Chat(p: {
           lastId = w.id();
           follow = true;
           lastOffset = 0;
+          unreadOnOpen = unread();
         }
         if (!active || (!follow && previous?.[0])) return;
         const frame = requestAnimationFrame(() => {
-          if (p.active) scroll.scrollTop = follow ? scroll.scrollHeight : lastOffset;
+          if (!p.active) return;
+          if (unreadOnOpen && jumpToMessage(scroll, unreadOnOpen)) {
+            unreadOnOpen = undefined;
+            follow = false;
+          } else scroll.scrollTop = follow ? scroll.scrollHeight : lastOffset;
         });
         onCleanup(() => cancelAnimationFrame(frame));
       },
     ),
   );
-  createEffect(() => {
-    w.draft();
-    if (editor && p.active) {
-      editor.style.height = "auto";
-      editor.style.height = `${Math.min(editor.scrollHeight, 144)}px`;
-    }
-  });
   createEffect(() => {
     const observer = new ResizeObserver(() => {
       if (p.active && follow) scroll.scrollTop = scroll.scrollHeight;
@@ -172,8 +173,12 @@ export function Chat(p: {
     onCleanup(() => observer.disconnect());
   });
   return (
-    <main class="chat-main">
+    <div class="chat-panel">
+    <main class="chat-main" aria-hidden={assistantChat() ? "true" : undefined}
+      style={{ "--chat-agent-color": avatarColors[resolveAvatarColor(w.agent()?.avatarId, w.agent()?.id)] }}>
       <div class="chat-identity-bar">{p.identity}</div>
+      <PinnedMessages pins={pins().filter(({ id }) => messagesById().has(id))}
+        jump={(pin) => jump(pin.id)} unpin={(pin) => w.messageMarks.togglePin(w.id(), pin)} />
       <div
         ref={scroll}
         class="transcript"
@@ -195,8 +200,64 @@ export function Chat(p: {
             }
           >
             <For each={w.messages()}>
-              {(m, i) => (
-                <div class={`turn ${m.role}`}>
+              {(m, i) => {
+                const peer = () => m.assistantInteraction;
+                const body = () => messageText(m);
+                const runId = () => m.runId ?? peer()?.traceRunId;
+                const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
+                const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
+                const hasTrace = () => m.traceSteps?.length > 0 || !!m.traceMetrics;
+                const elapsed = () => duration(m);
+                const pinned = () => pins().some(({ id }) => id === m.id);
+                const togglePin = () => w.messageMarks.togglePin(w.id(), {
+                  id: m.id, preview: messageExcerpt(body()),
+                });
+                const actions = () => (
+                  <Show when={p.active}>
+                    <MessageActions content={body()} requestId={peer()?.requestId} runId={runId()}
+                      createdAt={m.createdAt} durationMs={!peer() && !hasTrace() ? elapsed() : undefined}
+                      pinned={pinned()} unread={unread() === m.id} togglePin={togglePin} report={w.report}
+                      toggleUnread={() => w.messageMarks.markUnread(w.id(), unread() === m.id ? undefined : m.id)}
+                      trace={runId() ? () => setTrace(runId()) : undefined}
+                      openThread={linkedThread() ? () => { location.hash = `chat/${encodeURIComponent(linkedThread()!)}`; } : undefined}
+                      reply={writable() ? () => { w.writeReply(m.id); editor.focus(); } : undefined}
+                      branch={writable() ? () => p.branch(m.id) : undefined} />
+                  </Show>
+                );
+                const content = () => (
+                  <div class="message-content">
+                    <Show when={m.replyToMessageId}>
+                      <ReplyPreview author={original() ? author(original()!) : undefined} content={original() ? messageText(original()!) : ""}
+                        jump={original() ? () => jump(m.replyToMessageId!) : undefined} />
+                    </Show>
+                    <Show when={body()}>
+                      <div class="bubble">
+                        {m.role === "assistant" || peer() ? <Markdown text={body()} report={w.report} /> : body()}
+                      </div>
+                    </Show>
+                    <Show when={m.artifacts?.length}>
+                      <div class="message-artifacts">
+                        <For each={m.artifacts}>{(a) => (
+                          <button class="artifact" onClick={() => setArtifact(a)}>
+                            <FileText size={15} />{a.name}
+                          </button>
+                        )}</For>
+                      </div>
+                    </Show>
+                    <For each={m.a2uiSurfaces}>
+                      {(s) => (
+                        <ConversationCard
+                          value={s}
+                          conversationId={m.conversationId}
+                          messageId={m.id}
+                          runId={m.runId}
+                          updated={() => void w.history().catch(w.report)}
+                        />
+                      )}
+                    </For>
+                  </div>
+                );
+                return <>
                   <Show
                     when={
                       i() > 0 &&
@@ -209,89 +270,72 @@ export function Chat(p: {
                       {stamp(m.createdAt)}
                     </div>
                   </Show>
-                  <Show when={m.content}>
-                    <div class="bubble" title={stamp(m.createdAt)}>
-                      {m.role === "assistant" ? <Markdown text={m.content} report={w.report} /> : m.content}
-                    </div>
-                    <button
-                      class="copy"
-                      title={t("复制消息", "Copy message")}
-                      aria-label={t("复制消息", "Copy message")}
-                      onClick={() => void copy(m)}
-                    >
-                      {copied() === m.id ? <Check size={12} /> : <Copy size={12} />}
-                    </button>
-                    <Show when={!w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel"}>
-                      <IconButton class="message-branch copy" icon={Waypoints} label={t("从这条消息分支", "Branch from message")}
-                        onClick={() => p.branch(m.id)} />
-                    </Show>
+                  <Show when={unread() === m.id}>
+                    <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
                   </Show>
+                  <Show when={peer()} fallback={
+                    <article class={`turn message-turn ${m.role}`} tabIndex={-1} data-message-id={m.id}>
+                      <Show when={hasTrace()}>
+                        <RunProcess steps={m.traceSteps ?? []} metrics={m.traceMetrics} durationMs={elapsed()} />
+                      </Show>
+                      <div class="message-line">
+                        {content()}
+                        {actions()}
+                      </div>
+                    </article>
+                  }>{(interaction) => (
+                      <article class="message-activity" tabIndex={-1} data-message-id={m.id} data-peer-kind={interaction().kind}>
+                        <div class="activity-line">
+                          <button type="button" class="timeline-summary peer-link"
+                            title={t("查看 Bot 私聊", "View bot chat")}
+                            onClick={(event) => setAssistantChat({ conversationId: m.conversationId, messageId: m.id, trigger: event.currentTarget })}>
+                            <span>{interaction().kind === "sent" ? t("已发消息给", "Message sent to") : t("消息来自", "Message from")}</span>
+                            <Show when={w.agents().find(({ id }) => id === interaction().peerAgentId)} fallback={<Bot size={14} aria-hidden="true" />}>
+                              {(agent) => <Avatar agent={agent()} size="tiny" />}
+                            </Show>
+                            <span class="timeline-name" title={interaction().peerName}>{interaction().peerName}</span>
+                            <ChevronRight size={14} aria-hidden="true" />
+                          </button>
+                          {actions()}
+                        </div>
+                      </article>
+                  )}</Show>
                   <Show when={annotations().memories.get(m.id)}>
                     {(ids) => (
-                      <button class="memory-note" onClick={() => p.go("memory", ids().size === 1 ? ids().values().next().value : undefined)}>
-                        {t("记忆", "Memory")} · {t("已保存", "Saved")} {ids().size} {t("条", "")}
-                        <ChevronRight size={12} />
+                      <button type="button" class="timeline-link" onClick={() => p.go("memory", ids().size === 1 ? ids().values().next().value : undefined)}>
+                        <BookOpen size={14} aria-hidden="true" />
+                        <span>{t(`记忆已保存 ${ids().size} 条`, `${ids().size} ${ids().size === 1 ? "memory" : "memories"} saved`)}</span>
+                        <ChevronRight size={13} aria-hidden="true" />
                       </button>
                     )}
                   </Show>
-                  <For each={annotations().tasks.get(m.id)}>
-                    {(task) => (
-                      <button class="task-note" onClick={() => p.go("tasks", task.id)}>
-                        <span class="task-symbol">
-                          <CalendarClock size={17} />
-                        </span>
-                        <span>
-                          <small>{t("关联任务", "Linked task")}</small>
-                          <strong>{task.title}</strong>
-                        </span>
-                        <ChevronRight size={14} />
-                        <span class="task-status">
-                          {task.status === "COMPLETED" ? t("已完成", "Completed") : task.status}
-                        </span>
-                      </button>
+                  <Show when={annotations().tasks.get(m.id)}>
+                    {(tasks) => (
+                      <Show when={tasks().length > 1} fallback={taskLink(tasks()[0])}>
+                        <details class="timeline-tasks">
+                          <summary class="timeline-summary">
+                            <CalendarClock size={14} aria-hidden="true" />
+                            <span>{t(`${tasks().length} 个关联任务`, `${tasks().length} linked tasks`)}</span>
+                            <ChevronRight class="trace-chevron" size={14} aria-hidden="true" />
+                          </summary>
+                          <For each={tasks()}>{taskLink}</For>
+                        </details>
+                      </Show>
                     )}
-                  </For>
-                  <Traces steps={m.traceSteps} metrics={m.traceMetrics} />
-                  <For each={m.artifacts}>
-                    {(a) => (
-                      <button class="artifact" onClick={() => setArtifact(a)}>
-                        <FileText size={15} />
-                        {a.name}
-                      </button>
-                    )}
-                  </For>
-                  <For each={m.a2uiSurfaces}>
-                    {(s) => (
-                      <ConversationSurface
-                        value={s}
-                        conversationId={m.conversationId}
-                        messageId={m.id}
-                        runId={m.runId}
-                        updated={() => void w.history().catch(w.report)}
-                      />
-                    )}
-                  </For>
-                </div>
-              )}
+                  </Show>
+                </>;
+              }}
             </For>
             <Show when={w.run()}>
               {(r) => (
-                <div class="turn assistant">
-                  <Show
-                    when={r().content}
-                    fallback={
-                      <span class="activity">
-                        <LoaderCircle size={14} />
-                        {t("运行中", "Running")}
-                      </span>
-                    }
-                  >
+                <div class="turn message-turn assistant">
+                  <RunProcess steps={r().steps} metrics={r().metrics} startedAt={r().startedAt} active waitingApproval={approvals().length > 0} />
+                  <Show when={r().content}>
                     <div class="bubble streaming">{r().content}</div>
                   </Show>
-                  <Traces steps={r().steps} metrics={r().metrics} />
                   <For each={r().surfaces}>
                     {(s) => (
-                      <ConversationSurface
+                      <ConversationCard
                         value={s}
                         runId={r().id}
                         conversationId={w.id()}
@@ -302,45 +346,56 @@ export function Chat(p: {
                 </div>
               )}
             </Show>
-            <For each={Object.values(w.approvals()).filter((a) => a.conversationId === w.id())}>
+            <For each={approvals()}>
               {(a) => (
-                <div class="surface">
-                  <strong>
-                    {t("需要批准", "Approval required")} · {a.toolName}
-                  </strong>
-                  <p>{a.summary}</p>
-                  <code>{a.commandOrArgs}</code>
-                  <div class="actions">
-                    {[true, false].map((approved) => (
-                      <button
-                        onClick={async (e) => {
-                          const button = e.currentTarget;
-                          button.disabled = true;
-                          try {
-                            await api(`approvals/${encodeURIComponent(a.id)}/resolve`, "POST", { approved });
-                          } catch (err) {
-                            w.report(err);
-                          } finally {
-                            button.disabled = false;
-                          }
-                        }}
-                      >
-                        {approved ? t("批准", "Approve") : t("拒绝", "Reject")}
-                      </button>
-                    ))}
-                  </div>
+                <div class="turn message-turn assistant">
+                  <section class="structured-message chat-approval">
+                    <header class="structured-choice-header">
+                      <strong>{t("需要批准", "Approval required")}</strong>
+                      <span class="muted">{a.toolName}</span>
+                    </header>
+                    <p>{a.summary}</p>
+                    <code>{a.commandOrArgs}</code>
+                    <div class="structured-actions">
+                      {[false, true].map((approved) => (
+                        <button
+                          type="button"
+                          classList={{ primary: approved }}
+                          onClick={async (e) => {
+                            const button = e.currentTarget;
+                            button.disabled = true;
+                            try {
+                              await api(`approvals/${encodeURIComponent(a.id)}/resolve`, "POST", { approved });
+                            } catch (err) {
+                              w.report(err);
+                            } finally {
+                              button.disabled = false;
+                            }
+                          }}
+                        >
+                          {approved ? t("批准", "Approve") : t("拒绝", "Reject")}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
                 </div>
               )}
             </For>
           </Show>
         </div>
       </div>
-      <Show when={!w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel"} fallback={
+      <Show when={writable()} fallback={
         <p class="thread-readonly muted">
           {w.threadFor(w.id())?.archivedAt ? t("恢复线程后可以继续发消息。", "Reopen the thread to continue.")
             : t("在群聊页面发送消息。", "Send messages from the channel.")}
         </p>
       }>
+      <Show when={w.replyTo()}>{(target) => (
+        <div class="composer-reply">
+          <ReplyPreview author={author(target())} content={messageText(target())} jump={() => jump(target().id)}
+            cancel={() => { w.writeReply(); editor.focus(); }} />
+        </div>
+      )}</Show>
       <form
         class="composer"
         onSubmit={(e) => {
@@ -363,7 +418,10 @@ export function Chat(p: {
           onClick={() => picker.click()}
         />
         <textarea
-          ref={editor}
+          ref={(element) => {
+            editor = element;
+            fitChatEditor(element, w.draft);
+          }}
           rows={1}
           aria-label={t("消息", "Message")}
           placeholder={`${t("发消息给", "Message")} ${w.agent()?.name || "ENTRA"}`}
@@ -408,6 +466,17 @@ export function Chat(p: {
       <Show when={artifact()} keyed>
         {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
       </Show>
+      <Show when={trace()} keyed>
+        {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}
+      </Show>
     </main>
+    <Show when={assistantChat()} keyed>{(entry) => (
+      <AssistantChatPane conversationId={entry.conversationId} messageId={entry.messageId} agents={w.agents()} report={w.report}
+        close={() => {
+          setAssistantChat(undefined);
+          queueMicrotask(() => entry.trigger.focus({ preventScroll: true }));
+        }} />
+    )}</Show>
+    </div>
   );
 }

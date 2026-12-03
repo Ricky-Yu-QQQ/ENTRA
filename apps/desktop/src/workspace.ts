@@ -18,10 +18,12 @@ import {
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
 import { api, followJournal, type Cursor } from "./api";
+import { createMessageMarks } from "./message-marks";
 import { read, save } from "./preferences";
 
 export type LiveRun = {
   id: string;
+  startedAt: string;
   content: string;
   steps: TraceStep[];
   surfaces: A2uiSurface[];
@@ -58,12 +60,14 @@ export function createWorkspace(scope: string) {
     }
     return groups;
   });
+  function mainChatFor(agentId: string) {
+    return chatsByAgent().get(agentId)?.find((chat) => threadFor(chat.id)?.kind === "main");
+  }
   function chatsFor(agentId: string) {
-    const current = threadFor(id());
     return (chatsByAgent().get(agentId) ?? noChats).filter((chat) => {
       const thread = threadFor(chat.id);
       if (chat.id === id() || !thread) return true;
-      return !thread.archivedAt && (thread.kind === "main" || (thread.kind === "side" && thread.spaceId === current?.spaceId));
+      return !thread.archivedAt && (thread.kind === "main" || thread.kind === "side");
     });
   }
   const lastChatKey = (agentId: string) => `${scope}.lastChat.${agentId}`;
@@ -73,14 +77,17 @@ export function createWorkspace(scope: string) {
       const entry = threadFor(id);
       return !entry?.archivedAt && entry?.kind !== "task" && entry?.kind !== "channel";
     });
-    return selected === "" ? undefined : available.find(({ id }) => id === selected) ?? available[0];
+    return selected === "" ? undefined : available.find(({ id }) => id === selected)
+      ?? available.find(({ id }) => threadFor(id)?.kind === "main") ?? available[0];
   }
   const replyMarksKey = `${scope}.readReplies`;
+  const messageMarks = createMessageMarks(scope);
   const [readReplies, setReadReplies] = createSignal(readReplyMarks(replyMarksKey));
   const [replySeqs, setReplySeqs] = createSignal<Record<string, number>>({});
   const [previews, setPreviews] = createSignal<Record<string, ChatPreview>>({});
   const previewFor = (conversationId: string) => previews()[conversationId];
-  const unread = (conversationId: string) => (replySeqs()[conversationId] ?? 0) > (readReplies()?.[conversationId] ?? 0);
+  const unread = (conversationId: string) => Boolean(messageMarks.unread(conversationId))
+    || (replySeqs()[conversationId] ?? 0) > (readReplies()?.[conversationId] ?? 0);
   const [id, setId] = createSignal(read(`${scope}.conversation`) || "");
   const [historyState, setHistoryState] = createStore<{ messages: Message[] }>({ messages: [] });
   const messages = () => historyState.messages;
@@ -93,6 +100,8 @@ export function createWorkspace(scope: string) {
   const [revision, setRevision] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [draft, setDraft] = createSignal("");
+  const [replyToId, setReplyToId] = createSignal<string>();
+  const replyTo = createMemo(() => messages().find((message) => message.id === replyToId()));
   const [draftAgent, setDraftAgent] = createSignal(read(`${scope}.draftAgent`) || "");
   const chat = createMemo(() => chats().find((row) => row.id === id()));
   const agent = createMemo(
@@ -126,6 +135,10 @@ export function createWorkspace(scope: string) {
     setDraft(value);
     save(draftKey(), value || null);
   }
+  function writeReply(messageId?: string) {
+    setReplyToId(messageId);
+    save(`${draftKey()}.reply`, messageId ?? null);
+  }
   async function history() {
     const current = id(),
       request = ++historyRequest;
@@ -147,6 +160,7 @@ export function createWorkspace(scope: string) {
       }
       setMessages([]);
       setDraft(read(draftKey()) || "");
+      setReplyToId(read(`${draftKey()}.reply`) ?? undefined);
     });
     save(`${scope}.conversation`, value);
     void history().catch(report);
@@ -227,7 +241,7 @@ export function createWorkspace(scope: string) {
     const current = live()[conversationId];
     if (type !== "run_started" && current?.id !== runId) return;
     const next: LiveRun =
-      current?.id === runId ? { ...current } : { id: runId, content: "", steps: [], surfaces: [] };
+      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, content: "", steps: [], surfaces: [] };
     switch (type) {
       case "run_started":
         break;
@@ -343,7 +357,8 @@ export function createWorkspace(scope: string) {
     setError("");
     let target = id();
     const originalKey = draftKey(),
-      originalDraft = draft();
+      originalDraft = draft(),
+      replyToMessageId = replyToId();
     try {
       if (!target) {
         target = await createConversation(author.id, text.slice(0, 48));
@@ -355,10 +370,14 @@ export function createWorkspace(scope: string) {
         }
         save(originalKey, null);
       }
-      await api(`conversations/${encodeURIComponent(target)}/prompt`, "POST", { content: text });
+      await api(`conversations/${encodeURIComponent(target)}/prompt`, "POST", { content: text, replyToMessageId });
       const key = `${scope}.draft.${target}`;
       if (id() === target && draft() === originalDraft) writeDraft("");
       else if (read(key) === originalDraft) save(key, null);
+      if (replyToMessageId) {
+        if (id() === target && replyToId() === replyToMessageId) writeReply();
+        else if (read(`${key}.reply`) === replyToMessageId) save(`${key}.reply`, null);
+      }
       await Promise.all([refresh(), history()]);
     } catch (e) {
       report(e);
@@ -386,6 +405,7 @@ export function createWorkspace(scope: string) {
     runtimeCatalog,
     chats,
     chatsFor,
+    mainChatFor,
     threadFor,
     archivedChats,
     createSideThread,
@@ -393,6 +413,7 @@ export function createWorkspace(scope: string) {
     lastChatFor,
     previewFor,
     unread,
+    messageMarks,
     isRunning,
     markRead,
     id,
@@ -404,6 +425,8 @@ export function createWorkspace(scope: string) {
     approvals,
     draft,
     writeDraft,
+    replyTo,
+    writeReply,
     sending,
     online,
     loaded,

@@ -1235,7 +1235,11 @@ describe("Entra server", () => {
     })).conversation);
     expect(await http("/api/conversations", 200)).toEqual({ conversations: [conversation] });
     const path = `/api/conversations/${conversation.id}`;
-    expect(await http(`${path}/messages`, 200)).toEqual({ messages: [], journalGeneration: expect.any(String), maxSeq: 0 });
+    expect(await http(`${path}/messages`, 200)).toEqual({ messages: [], journalGeneration: expect.any(String), maxSeq: 1 });
+    await vi.waitFor(() => expect(first.events[0]).toMatchObject({
+      seq: 1, type: "thread_updated", conversationId: conversation.id,
+      payload: { thread: { id: conversation.id, kind: "main" } },
+    }));
 
     const content = "Review the workspace and show a diff and form";
     const run = await http(`${path}/prompt`, 202, { content });

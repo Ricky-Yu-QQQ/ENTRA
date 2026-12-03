@@ -57,6 +57,7 @@ if (grok && process.argv[2] === "--version") {
   let selectedModel = "";
   let selectedEffort = "";
   let codexMcp;
+  let pendingApproval;
   const grokModels = [
     { value: "grok-fast", name: "Grok Fast" },
     { value: "grok-deep", name: "Grok Deep" },
@@ -68,7 +69,13 @@ if (grok && process.argv[2] === "--version") {
   };
   const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
   createInterface({ input: process.stdin }).on("line", (line) => {
-    const { id, method, params } = JSON.parse(line);
+    const { id, method, params, result } = JSON.parse(line);
+    if (!method && pendingApproval && id === pendingApproval.id) {
+      const approval = pendingApproval;
+      pendingApproval = undefined;
+      approval.complete(result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。");
+      return;
+    }
     const reply = (result) => send({ id, result });
     const fail = () => send({ id, error: { code: -32000, message: "Fixture credentials required" } });
     const notify = (method, params) => send({ method, params });
@@ -143,11 +150,24 @@ if (grok && process.argv[2] === "--version") {
       case "session/prompt": {
         const turn = { id: randomUUID(), text: params.prompt.find((item) => item.type === "text")?.text ?? "" };
         if (nativeForks) writeTurns(params.sessionId, [...readTurns(params.sessionId), turn]);
-        notify("session/update", { sessionId: params.sessionId, update: {
-          sessionUpdate: "agent_message_chunk", content: {
-            type: "text", text: [selectedModel, selectedEffort].filter(Boolean).join(":") || "Grok fixture reply.",
-          },
-        } });
+        const update = (value) => notify("session/update", { sessionId: params.sessionId, update: value });
+        const review = turn.text.split("\n").includes("打开发布确认表单。");
+        if (review) {
+          const a2ui = (operation) => update({ sessionUpdate: "_a2ui", message: { version: "v0.9.1", ...operation } });
+          const surfaceId = "release-review";
+          a2ui({ createSurface: { surfaceId, title: "确认发布信息" } });
+          a2ui({ updateComponents: { surfaceId, components: [
+            { id: "root", component: "Form", children: ["version", "decision"], submitLabel: "确认发布",
+              action: { event: { name: "confirm_release" } } },
+            { id: "version", component: "Input", name: "releaseVersion", label: "版本", initialValue: "1.2.3" },
+            { id: "decision", component: "Select", name: "scope", label: "发布范围", initialValue: "preview",
+              options: [{ value: "preview", label: "预览" }, { value: "stable", label: "正式" }] },
+          ] } });
+        }
+        const text = review ? "请确认这次发布的版本和范围。"
+          : turn.text.includes('"name":"confirm_release"') ? "已收到发布信息。"
+          : [selectedModel, selectedEffort].filter(Boolean).join(":") || "Grok fixture reply.";
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
         reply({ stopReason: "end_turn", ...(nativeForks && { _meta: { promptId: turn.id } }) });
         break;
       }
@@ -175,20 +195,46 @@ if (grok && process.argv[2] === "--version") {
           notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta });
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        const approval = lines.findLast((line) => line.startsWith("Fixture approval: "));
+        if (approval) {
+          pendingApproval = { id: randomUUID(), complete };
+          send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
+            threadId: params.threadId, turnId: turn.id, reason: approval.slice("Fixture approval: ".length),
+            command: "fixture approval",
+          } });
+          break;
+        }
+        const call = async (name, args) => {
+          const response = await fetch(codexMcp.url, {
+            method: "POST", headers: { ...codexMcp.http_headers,
+              "content-type": "application/json", accept: "application/json, text/event-stream" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+              name, arguments: args,
+            } }),
+          });
+          const { result } = await response.json();
+          if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
+          return JSON.parse(result.content[0].text);
+        };
+        const channelIndex = lines.lastIndexOf("<channel_context>");
+        if (channelIndex >= 0 && codexMcp) {
+          const channel = JSON.parse(lines[channelIndex + 1]);
+          const handoff = "复核已分给另一位群成员，我继续检查安装包签名。";
+          const readinessCheck = channel.request.content.endsWith("发布前还需要复核哪些项？");
+          if (channel.request.content === handoff || (channel.contributions && readinessCheck)) {
+            complete("");
+            break;
+          }
+          const reviewer = channel.members.find(({ id }) => id !== channel.agentId);
+          if (reviewer && readinessCheck) {
+            void call("channel_assign", { agentIds: [reviewer.id], message: handoff })
+              .then(() => complete("签名检查通过。验收结果已记入发布清单。"))
+              .catch(() => complete("群聊分工失败。"));
+            break;
+          }
+        }
         const peer = lines.map((line) => /^请让「(.+?)」(.+)$/u.exec(line)).find(Boolean);
         if (peer && codexMcp) {
-          const call = async (name, args) => {
-            const response = await fetch(codexMcp.url, {
-              method: "POST", headers: { ...codexMcp.http_headers,
-                "content-type": "application/json", accept: "application/json, text/event-stream" },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-                name, arguments: args,
-              } }),
-            });
-            const { result } = await response.json();
-            if (!result || result.isError) throw new Error("Fixture assistant tool call failed");
-            return JSON.parse(result.content[0].text);
-          };
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => call("send_to_agent", {
               targetAgentId: agents[0].id, message: peer[2], priority: true,
@@ -197,15 +243,30 @@ if (grok && process.argv[2] === "--version") {
           break;
         }
         if (lines.some((line) => line.includes('"body":"检查安装包签名。"'))) {
+          const item = { id: "verification", type: "mcpToolCall", tool: "verify_signature" };
+          notify("item/started", { threadId: params.threadId, turnId: turn.id, item: { ...item, status: "inProgress" } });
+          notify("item/completed", { threadId: params.threadId, turnId: turn.id,
+            item: { ...item, status: "completed", result: { verified: true } } });
           complete("签名检查通过。");
           break;
         }
         const fixturePrefix = "Fixture reply: ";
         const canned = lines.find((line) => line.startsWith(fixturePrefix));
+        if (canned?.includes("保留这条验收决定")) {
+          const item = { id: "review-decision", type: "mcpToolCall", tool: "review_decision" };
+          notify("item/started", { threadId: params.threadId, turnId: turn.id, item: { ...item, status: "inProgress" } });
+          notify("item/completed", { threadId: params.threadId, turnId: turn.id,
+            item: { ...item, status: "completed", result: { checked: true } } });
+        }
         complete(canned?.slice(fixturePrefix.length)
           || [selectedModel, params.effort].filter(Boolean).join(":") || "Codex fixture reply.");
         break;
       }
+      case "turn/interrupt":
+        pendingApproval = undefined;
+        reply({});
+        notify("turn/completed", { threadId: params.threadId, turn: { id: params.turnId, status: "interrupted" } });
+        break;
     }
   });
 }

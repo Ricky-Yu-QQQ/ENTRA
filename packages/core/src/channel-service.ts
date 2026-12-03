@@ -55,6 +55,14 @@ export class ChannelService {
       channel, messages, nextBefore: page.length > messages.length ? messages[0].seq : null,
       members: this.database.channelMemberThreads(id),
       pending: this.database.countOpenChannelTurns(id),
+      runs: Object.fromEntries([...new Set(messages.flatMap(({ runId }) => runId ? [runId] : []))].flatMap((runId) => {
+        const run = this.database.getTaskRun(runId);
+        const delivery = run && this.database.getChannelDelivery(run.taskId);
+        return run && delivery?.channelId === id ? [[runId, {
+          conversationId: run.conversationId, requestId: delivery.rootMessageId,
+          durationMs: run.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : null,
+        }]] : [];
+      })),
     };
   }
 
@@ -108,7 +116,7 @@ export class ChannelService {
         return { message: previous, taskIds: assigned.map(({ id }) => id) };
       }
       const receivers = this.route(channel, input, reply);
-      const message = this.publish(append, channel, null, input.content, input.replyToMessageId ?? null, input.requestId);
+      const message = this.publish(append, channel, null, input.content, input.replyToMessageId ?? null, { id: input.requestId });
       const taskIds = this.dispatch(channel, message, message.id, receivers, 0);
       return { message, taskIds };
     });
@@ -147,10 +155,10 @@ export class ChannelService {
 
   prompt(delivery: ChannelDelivery, run: TaskRun): string {
     const channel = this.activeChannel(delivery.channelId);
-    const message = this.database.getChannelMessage(delivery.promptMessageId)!;
-    const messages: ChannelMessage[] = [];
+    const { runId: _runId, ...message } = this.database.getChannelMessage(delivery.promptMessageId)!;
+    const messages: Omit<ChannelMessage, "runId">[] = [];
     let remaining = transcriptBudget;
-    for (const row of this.database.listChannelMessages(channel.id, turnLimit).reverse()) {
+    for (const { runId: _runId, ...row } of this.database.listChannelMessages(channel.id, turnLimit).reverse()) {
       if (row.id === message.id) continue;
       const excerpt = { ...row, content: row.content.slice(0, 2400) };
       const size = Buffer.byteLength(encodePromptData(excerpt));
@@ -191,7 +199,7 @@ export class ChannelService {
       history: (limit, before) => {
         const { channel } = this.authorize(run);
         const page = this.database.listChannelMessages(channel.id, limit + 1, before);
-        const messages = page.slice(-limit).map(({ content, ...row }) => ({ ...row, content: content.slice(0, 2400) }));
+        const messages = page.slice(-limit).map(({ content, runId: _runId, ...row }) => ({ ...row, content: content.slice(0, 2400) }));
         return { messages, nextBefore: page.length > limit ? messages[0].seq : null };
       },
       post: (content) => this.journal.commit((append) => {
@@ -201,7 +209,7 @@ export class ChannelService {
           if (last.content !== content) throw new ServiceError(409, "This turn has already posted its public reply.");
           return last;
         }
-        const message = this.publish(append, channel, run.agentId, content, delivery.promptMessageId);
+        const message = this.publish(append, channel, run.agentId, content, delivery.promptMessageId, { runId: run.id });
         this.database.markChannelPosted(run.taskId, message.id);
         return message;
       }),
@@ -220,7 +228,7 @@ export class ChannelService {
           if (same) return { messageId: same.promptMessageId, assignedAgentIds: receivers };
           throw new ServiceError(409, "These assistants already have a turn for this channel request.");
         }
-        const message = this.publish(append, channel, run.agentId, content, delivery.promptMessageId);
+        const message = this.publish(append, channel, run.agentId, content, delivery.promptMessageId, { runId: run.id });
         this.dispatch(channel, message, delivery.rootMessageId, fresh, delivery.depth + 1);
         return { messageId: message.id, assignedAgentIds: fresh };
       }),
@@ -240,7 +248,9 @@ export class ChannelService {
     const text = content?.trim();
     if (task.status === "COMPLETED" && text && !delivery.publicMessageId &&
         task.conversationId && this.channelMember(channel.id, task.agentId, task.conversationId)) {
-      const message = this.publish(append, channel, task.agentId, text, delivery.promptMessageId);
+      const message = this.publish(append, channel, task.agentId, text, delivery.promptMessageId, {
+        runId: this.database.listTaskRuns(task.id).at(-1)?.id,
+      });
       this.database.markChannelPosted(task.id, message.id);
     } else {
       this.changed(append, channel.id);
@@ -329,9 +339,12 @@ export class ChannelService {
     return this.database.channelMemberThreads(channelId).some((member) => member.agentId === agentId && member.threadId === threadId);
   }
 
-  private publish(append: AppendEvent, channel: Channel, authorAgentId: string | null, content: string, replyToMessageId: string | null, id: string = randomUUID()) {
+  private publish(
+    append: AppendEvent, channel: Channel, authorAgentId: string | null, content: string, replyToMessageId: string | null,
+    { id = randomUUID(), runId }: { id?: string; runId?: string } = {},
+  ) {
     const now = new Date().toISOString();
-    const message = this.database.appendChannelMessage({ id, channelId: channel.id, authorAgentId, content, replyToMessageId, createdAt: now });
+    const message = this.database.appendChannelMessage({ id, channelId: channel.id, authorAgentId, runId, content, replyToMessageId, createdAt: now });
     this.database.saveChannel({ ...channel, updatedAt: now });
     this.changed(append, channel.id, message);
     return message;

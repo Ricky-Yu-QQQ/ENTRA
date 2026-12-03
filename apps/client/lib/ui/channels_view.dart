@@ -7,6 +7,8 @@ import '../l10n/app_strings.dart';
 import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
+import 'widgets/chat_layout.dart';
+import 'widgets/entra_brand.dart';
 import 'widgets/message_card.dart';
 
 class ChannelsView extends StatefulWidget {
@@ -20,6 +22,7 @@ class ChannelsView extends StatefulWidget {
 
 class _ChannelsViewState extends State<ChannelsView> {
   final _editor = TextEditingController();
+  final _focus = FocusNode();
   final _drafts = <String, String>{};
   List<ChannelModel> _channels = [];
   ChannelSnapshot? _room;
@@ -52,6 +55,7 @@ class _ChannelsViewState extends State<ChannelsView> {
   void dispose() {
     controller.removeListener(_changed);
     _editor.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -143,6 +147,185 @@ class _ChannelsViewState extends State<ChannelsView> {
         context.l10n(UiText.assistantTab);
   }
 
+  bool _sameAuthor(ChannelMessageModel? before, ChannelMessageModel? after) =>
+      before?.authorAgentId != null &&
+      before!.authorAgentId == after?.authorAgentId &&
+      DateUtils.isSameDay(
+        DateTime.tryParse(before.createdAt)?.toLocal(),
+        DateTime.tryParse(after!.createdAt)?.toLocal(),
+      );
+
+  Widget _message(
+    BuildContext context,
+    ChannelMessageModel message, {
+    required bool continues,
+    required bool followed,
+    required bool canReply,
+  }) {
+    final theme = EntraTheme.of(context);
+    final user = message.authorAgentId == null;
+    final author = controller.agents
+        .where((agent) => agent.id == message.authorAgentId)
+        .firstOrNull;
+    final reply = canReply
+        ? SizedBox.square(
+            dimension: 36,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.reply, size: 16),
+              tooltip: context.l10n(UiText.channelReply),
+              onPressed: () {
+                setState(() => _reply = message);
+                _focus.requestFocus();
+              },
+            ),
+          )
+        : null;
+    return LayoutBuilder(
+      builder: (context, bounds) => Padding(
+        padding: EdgeInsets.only(top: continues ? 3 : 12),
+        child: Row(
+          mainAxisAlignment: user
+              ? MainAxisAlignment.end
+              : MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          spacing: chatAvatarGap,
+          children: [
+            if (user)
+              ?reply
+            else
+              SizedBox(
+                width: chatAvatarSize,
+                child: followed
+                    ? null
+                    : AgentAvatar(
+                        agentId: message.authorAgentId!,
+                        avatarId: author?.avatarId,
+                        size: chatAvatarSize,
+                        showBadge: false,
+                      ),
+              ),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: user
+                    ? CrossAxisAlignment.end
+                    : CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  if (!user && !continues)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Text(
+                        _author(context, message.authorAgentId),
+                        style: theme.meta,
+                      ),
+                    ),
+                  ChatBubble(
+                    maxWidth: chatBubbleWidth(bounds.maxWidth),
+                    continues: continues,
+                    followed: followed,
+                    color: user ? theme.bgControlActive : theme.bgSurface,
+                    child: SelectionArea(
+                      child: WorkspaceMarkdown(
+                        content: message.content,
+                        textStyle: chatTextStyle(theme),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!user) ?reply,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _compose(BuildContext context) {
+    final theme = EntraTheme.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([_editor, _focus]),
+      builder: (context, _) => ChatComposerSurface(
+        focused: _focus.hasFocus,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 4,
+            children: [
+              if (_reply case final message?)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        message.content,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.meta,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: context.l10n(UiText.cancel),
+                      onPressed: () => setState(() => _reply = null),
+                      icon: const Icon(Icons.close, size: 16),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+              Row(
+                spacing: 6,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: 28,
+                        maxHeight: 120,
+                      ),
+                      child: TextField(
+                        controller: _editor,
+                        focusNode: _focus,
+                        minLines: 1,
+                        maxLines: null,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _send(),
+                        style: chatTextStyle(theme),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 3,
+                            vertical: 3,
+                          ),
+                          hintText: context.l10n(UiText.channelMessage),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox.square(
+                    dimension: 28,
+                    child: IconButton.filled(
+                      padding: EdgeInsets.zero,
+                      tooltip: context.l10n(UiText.sendMessage),
+                      onPressed: _sending || _editor.text.trim().isEmpty
+                          ? null
+                          : _send,
+                      icon: const Icon(Icons.arrow_upward, size: 17),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
@@ -152,7 +335,7 @@ class _ChannelsViewState extends State<ChannelsView> {
         message.id: message,
     }.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
     return Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(chatGutter),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -221,34 +404,19 @@ class _ChannelsViewState extends State<ChannelsView> {
                 child: Text(context.l10n(UiText.earlierMessages)),
               ),
             Expanded(
-              child: ListView.separated(
+              child: ListView.builder(
                 itemCount: messages.length,
-                separatorBuilder: (_, _) => const Divider(height: 16),
-                itemBuilder: (context, index) {
-                  final message = messages[index];
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              _author(context, message.authorAgentId),
-                              style: theme.meta,
-                            ),
-                          ),
-                          if (room.channel.archivedAt == null)
-                            IconButton(
-                              icon: const Icon(Icons.reply, size: 18),
-                              tooltip: context.l10n(UiText.channelReply),
-                              onPressed: () => setState(() => _reply = message),
-                            ),
-                        ],
-                      ),
-                      WorkspaceMarkdown(content: message.content),
-                    ],
-                  );
-                },
+                itemBuilder: (context, index) => _message(
+                  context,
+                  messages[index],
+                  continues:
+                      index > 0 &&
+                      _sameAuthor(messages[index - 1], messages[index]),
+                  followed:
+                      index + 1 < messages.length &&
+                      _sameAuthor(messages[index], messages[index + 1]),
+                  canReply: room.channel.archivedAt == null,
+                ),
               ),
             ),
             if (room.pending > 0)
@@ -256,44 +424,12 @@ class _ChannelsViewState extends State<ChannelsView> {
                 context.l10n(UiText.channelTurns, [room.pending]),
                 style: theme.meta,
               ),
-            if (room.channel.archivedAt == null) ...[
-              if (_reply case final ChannelMessageModel message)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        message.content,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: context.l10n(UiText.cancel),
-                      onPressed: () => setState(() => _reply = null),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _editor,
-                      minLines: 1,
-                      maxLines: 4,
-                      decoration: InputDecoration(
-                        hintText: context.l10n(UiText.channelMessage),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: context.l10n(UiText.sendMessage),
-                    onPressed: _sending ? null : _send,
-                    icon: const Icon(Icons.arrow_upward),
-                  ),
-                ],
+            if (room.channel.archivedAt == null)
+              SafeArea(
+                top: false,
+                minimum: const EdgeInsets.only(top: 8),
+                child: _compose(context),
               ),
-            ],
           ],
         ],
       ),

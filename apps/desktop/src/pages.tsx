@@ -13,7 +13,6 @@ import { ProvidersPage, Settings } from "./management";
 import { DevicesPage } from "./devices";
 import type { Workspace } from "./workspace";
 import { createRecordActions } from "./workbench";
-import { ChannelsPage } from "./channels";
 
 export const pages = {
   chat: [Bot, "对话", "Chats"],
@@ -114,9 +113,6 @@ export function PageView(p: {
       <Switch>
         <Match when={p.page === "settings"}>
           <Settings />
-        </Match>
-        <Match when={p.page === "channels"}>
-          <ChannelsPage w={w} recordId={p.recordId} />
         </Match>
         <Match when={p.page === "a2ui"}>
           <A2uiCatalog />

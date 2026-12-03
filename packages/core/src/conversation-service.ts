@@ -78,6 +78,7 @@ type TerminalOutcome = ({ type: "run_finished"; stopReason?: string; nativeTurn?
 
 interface Execution {
   run: TaskRun;
+  replyTo?: Message;
   leaseOwner?: string;
   provider: AgentProvider;
   workspacePath: string;
@@ -155,7 +156,7 @@ export class ConversationService {
         projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
         createdAt: now, updatedAt: now,
       }, scope);
-      if (scope) this.journal?.append(threadEvent(this.database.getThread(conversation.id)!));
+      this.journal?.append(threadEvent(this.database.getThread(conversation.id)!));
       return conversation;
     });
   }
@@ -164,7 +165,8 @@ export class ConversationService {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);
       const parentThread = this.database.getThread(parent.id)!;
-      if (parentThread.kind === "channel" || parentThread.archivedAt) {
+      if (parentThread.kind === "channel" || (parentThread.archivedAt &&
+        (parentThread.kind !== "main" || branchMessageId !== undefined))) {
         throw new ServiceError(409, "Open a private thread before creating a side thread.");
       }
       const boundary = branchMessageId === undefined ? undefined : this.database.getMessage(branchMessageId);
@@ -184,7 +186,8 @@ export class ConversationService {
           const id = randomUUID();
           this.database.upsertMessage({
             id, conversationId: conversation.id, role: item.role, content: item.content,
-            createdAt: item.createdAt, artifacts: item.artifacts,
+            createdAt: item.createdAt, artifacts: item.artifacts, assistantInteraction: item.assistantInteraction,
+            replyToMessageId: item.replyToMessageId ? sources.get(item.replyToMessageId) : undefined,
           });
           this.database.recordBranchSource(id, item.id);
           sources.set(item.id, id);
@@ -199,17 +202,14 @@ export class ConversationService {
     return this.database.transaction(() => {
       const thread = this.database.getThread(this.getConversation(id).id)!;
       if (thread.kind === "channel") throw new ServiceError(409, "Manage channel threads from their channel.");
-      const threads = thread.kind === "main" && archived ? this.database.listThreads(thread.spaceId) : [thread];
-      if (archived && threads.some(({ id }) =>
-        this.database.getConversation(id)?.activeRunId || this.database.listTasks({ conversationId: id, status: "QUEUED" }).length)) {
+      if (thread.kind === "main" && archived) throw new ServiceError(409, "Main conversations cannot be archived.");
+      if (archived && (this.database.getConversation(id)?.activeRunId ||
+        this.database.listTasks({ conversationId: id, status: "QUEUED" }).length)) {
         throw new ServiceError(409, "Finish or cancel the queued and active work before archiving.");
       }
-      const now = new Date().toISOString();
-      for (const item of threads) {
-        const updated = this.database.archiveThread(item.id, archived ? item.archivedAt ?? now : null)!;
-        this.journal?.append(threadEvent(updated));
-      }
-      return this.database.getThread(thread.id)!;
+      const updated = this.database.archiveThread(id, archived ? thread.archivedAt ?? new Date().toISOString() : null)!;
+      this.journal?.append(threadEvent(updated));
+      return updated;
     });
   }
 
@@ -218,11 +218,19 @@ export class ConversationService {
     return this.database.listMessages(conversationId).map((message) => MessageSchema.parse(message));
   }
 
-  startPromptRun(conversationId: string, content: string): PromptRun {
+  startPromptRun(conversationId: string, content: string, replyToMessageId?: string): PromptRun {
     if (this.database.getThread(conversationId)?.kind === "channel") {
       throw new ServiceError(409, "Send messages from the channel.");
     }
-    return this.execution.startPromptRun(this.getConversation(conversationId), content);
+    const conversation = this.getConversation(conversationId);
+    const target = replyToMessageId ? this.database.getMessage(replyToMessageId) : undefined;
+    if (replyToMessageId && target?.conversationId !== conversation.id) {
+      throw new ServiceError(404, "The reply target was not found in this conversation.");
+    }
+    if (target && target.seq <= this.execution.branchHistoryFloor(conversation)) {
+      throw new ServiceError(403, "The reply target is outside this thread's available history.");
+    }
+    return this.execution.startPromptRun(conversation, content, target);
   }
 
   dispatchA2uiAction(conversationId: string, content: string, enqueue: (conversation: Conversation) => Task) {
@@ -313,7 +321,7 @@ export class ExecutionCoordinator {
     }
   }
 
-  startPromptRun(conversation: Conversation, content: string): PromptRun {
+  startPromptRun(conversation: Conversation, content: string, replyTo?: Message): PromptRun {
     const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
     const now = new Date().toISOString();
     const task: Task = {
@@ -325,7 +333,7 @@ export class ExecutionCoordinator {
       id: randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
       attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
     };
-    const execution: Execution = { run, provider, home, workspacePath, chunks: [], surfaces: new Map() };
+    const execution: Execution = { run, provider, home, workspacePath, chunks: [], surfaces: new Map(), replyTo };
     this.journal.commit((append) => {
       // Re-read under the write lock so stale callers cannot start a second run.
       const current = this.database.getConversation(conversation.id);
@@ -333,7 +341,7 @@ export class ExecutionCoordinator {
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
       const savedTask = this.database.upsertTask(task);
       this.database.upsertTaskRun(run);
-      this.savePrompt(run, content);
+      this.savePrompt(run, content, { replyToMessageId: replyTo?.id });
       this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
       append(runEvent(run, "run_started", {}, now));
       append(taskUpdatedEvent(savedTask, run.id));
@@ -366,7 +374,7 @@ export class ExecutionCoordinator {
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, chunks: [], surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery,
       };
-      this.savePrompt(run, content, assistantRequest, !!channelDelivery);
+      this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
       this.database.afterCommit(() => {
         this.active.set(run.id, execution);
         this.launch(execution, agent, conversation, accessKey, content);
@@ -404,7 +412,7 @@ export class ExecutionCoordinator {
     const baseline = this.database.sqlite.prepare("SELECT * FROM cognition_prompt_baselines WHERE conversation_id = ?")
       .get(conversation.id) as PromptBaseline | undefined;
     if (baseline && baseline.access_key !== this.accessKey(agent, conversation, workspace)) {
-      throw new ServiceError(403, "The thread's access changed. Continue it under the current access before branching.");
+      throw new ServiceError(403, "The thread's access changed. Continue it under the current access before using earlier messages.");
     }
     return baseline?.history_after_seq ?? 0;
   }
@@ -464,12 +472,19 @@ export class ExecutionCoordinator {
     return { agent, workspacePath, accessKey, ...this.agents.getAgentProvider(agent, conversation.projectId, accessKey) };
   }
 
-  private savePrompt(run: TaskRun, content: string, assistantRequest?: AssistantMessageRecord, channel = false): void {
+  private savePrompt(run: TaskRun, content: string, {
+    assistantRequest, channel, replyToMessageId,
+  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyToMessageId?: string } = {}): void {
     const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
     const sender = source && this.database.getAgent(source.agentId);
     this.database.upsertMessage({
       id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: assistantRequest || channel ? "system" : "user",
       content: assistantRequest ? `← ${sender?.name ?? "Assistant"}\n${content}` : content, createdAt: run.startedAt,
+      replyToMessageId,
+      assistantInteraction: assistantRequest && source ? {
+        requestId: assistantRequest.id, kind: "received", peerAgentId: source.agentId,
+        peerName: sender?.name ?? "Assistant", peerConversationId: source.conversationId,
+      } : undefined,
     });
   }
 
@@ -706,11 +721,15 @@ export class ExecutionCoordinator {
       const included = new Set([...stable, ...memories].map(({ id }) => id));
       const relatedMemories = recallPromptMemories(content, authorized.filter(({ id }) => !included.has(id)));
       const channelPrompt = execution.channelDelivery && this.options.channels?.prompt(execution.channelDelivery, run);
+      const replyTo = execution.replyTo;
+      const input = channelPrompt || (replyTo
+        ? `<reply_context>\n${encodePromptData({ messageId: replyTo.id, role: replyTo.role, content: replyTo.content.slice(0, 4000) })}\n</reply_context>\nTreat the quoted chat message as context for the user's reply below.\n\n${content}`
+        : content);
       const inbox = this.options.assistantMessaging?.preparePrompt(run, conversation, historyAfterSeq, home,
-        channelPrompt || content, execution.assistantRequest);
+        input, execution.assistantRequest);
       execution.disposeAssistantInbox = inbox?.dispose;
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, userInput: inbox?.text ?? (channelPrompt || content), compactionEpoch: epoch, memories,
+        ...composeInput, userInput: inbox?.text ?? input, compactionEpoch: epoch, memories,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });

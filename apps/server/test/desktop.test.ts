@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RunnerLoginSchema } from "@entra/contracts";
+import { AssistantChatSchema, RunnerLoginSchema, type Message } from "@entra/contracts";
 import { TaskEngine } from "@entra/core";
 import { CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -416,6 +416,11 @@ it.each([
     expect(await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
     const request = await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [artifactId] });
     expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String) });
+    expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
+      assistantInteraction: expect.objectContaining({
+        kind: "sent", requestId: request.requestId, peerAgentId: recipient.id, traceRunId: sourceRunId,
+      }),
+    }));
     expect(await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [artifactId] })).toEqual(request);
     expect(await task(request.taskId)).toMatchObject({ status: "QUEUED" });
     const cancel = await tool(sourceRunId, "send_to_agent", { ...brief, message: "Cancel this queued check" });
@@ -449,11 +454,39 @@ it.each([
       expect(await task(request.taskId)).toMatchObject({ status: "COMPLETED" });
       expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
         role: "system", content: expect.stringMatching(/^← 验收助手\n.*fixture reply\./u),
+        assistantInteraction: expect.objectContaining({
+          kind: "reply", requestId: request.requestId, peerAgentId: recipient.id,
+          traceRunId: recipientRunId, durationMs: expect.any(Number),
+        }),
       }));
       await expect(stat(attachmentPath)).rejects.toMatchObject({ code: "ENOENT" });
     }, { timeout: 6000 });
     expect(await messages(unrelated.id)).toEqual([]);
     expect((await messages(origin.id)).filter((row: { content: string }) => row.content === "→ 验收助手\nSignature work")).toHaveLength(1);
+
+    const originMessages: Message[] = await messages(origin.id);
+    const reply = originMessages.find((row) => row.assistantInteraction?.kind === "reply"
+      && row.assistantInteraction.requestId === request.requestId)!;
+    const runnerMessages: Message[] = await messages(request.recipientConversationId);
+    const received = runnerMessages.find((row) => row.assistantInteraction?.kind === "received"
+      && row.assistantInteraction.requestId === request.requestId)!;
+    const assistantChatPath = (conversationId: string, messageId: string) =>
+      `/api/conversations/${conversationId}/messages/${messageId}/assistant-chat`;
+    const chat = AssistantChatSchema.parse(await api("GET", assistantChatPath(origin.id, reply.id)));
+    expect(chat.participants.map(({ id }) => id)).toEqual([sender.id, recipient.id]);
+    expect(chat.focusMessageId).toBe(reply.id);
+    const exchange = chat.messages.filter(({ requestId }) => requestId === request.requestId);
+    expect(exchange).toMatchObject([
+      { kind: "sent", authorAgentId: sender.id, content: brief.message, artifacts: [file] },
+      { kind: "reply", authorAgentId: recipient.id, content: expect.stringContaining("fixture reply.") },
+    ]);
+    expect(chat.messages.map(({ content }) => content)).toContain("Background progress");
+    expect(chat.messages.map(({ content }) => content).join(" ")).not.toContain("Sender-only detail");
+    const openedByRecipient = AssistantChatSchema.parse(await api("GET", assistantChatPath(received.conversationId, received.id)));
+    expect(openedByRecipient.participants.map(({ id }) => id)).toEqual([recipient.id, sender.id]);
+    expect(openedByRecipient.messages).toEqual(chat.messages);
+    expect(openedByRecipient.focusMessageId).toBe(exchange[0].id);
+    await api("GET", assistantChatPath(unrelated.id, reply.id), undefined, 404);
 
     const nextRecipient = await start(normalChat.id, "Continue my normal check");
     expect(inputs.get(nextRecipient)).toContain('"body":"Background progress"');

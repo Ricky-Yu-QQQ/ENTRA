@@ -240,9 +240,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('drawer-chat')).hitTestable(),
-      findsOneWidget,
+      findsNothing,
     );
-    await tester.tap(find.byKey(const ValueKey('drawer-memory')).hitTestable());
+    await tester.tap(find.byKey(const ValueKey('drawer-settings')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-link-memory')));
     await tester.pumpAndSettle();
     expect(controller.activeTab, WorkspaceTab.memory);
     expect(find.text('No memory entries yet.'), findsOneWidget);
@@ -337,7 +339,9 @@ void main() {
       size: const Size(390, 844),
       client: _TestClient(content: content),
     );
-    await tester.tap(find.byTooltip('Copy message'));
+    await tester.tap(find.byTooltip('Message actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy message'));
     await tester.pump();
     expect(copied, [content]);
     expect(find.text('Copied to clipboard'), findsOneWidget);
@@ -347,7 +351,9 @@ void main() {
     expect(copied.last, endsWith('print(23);'));
     expect(copied.last, isNot(contains('```')));
 
-    await tester.tap(find.byKey(const ValueKey('workspace-expand-message')));
+    await tester.tap(find.byTooltip('Message actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Expand preview'));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
     expect(
@@ -487,7 +493,9 @@ void main() {
     (tester) async {
       final client = _RetryClient();
       final controller = await _pumpWorkspace(tester, client: client);
-      await tester.tap(find.byTooltip('New conversation'));
+      await tester.tap(find.byTooltip('Create conversation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New conversation'));
       await tester.pumpAndSettle();
       expect(controller.activeConversationId, isNull);
 

@@ -72,7 +72,7 @@ class AgentProfileView extends StatelessWidget {
     );
     final avatar = AgentAvatar(
       agentId: agent.id,
-      provider: provider?.kind,
+      avatarId: agent.avatarId,
       status: presence,
       size: desktop ? 76 : 84,
       animateAvatars: controller.animateAvatars,

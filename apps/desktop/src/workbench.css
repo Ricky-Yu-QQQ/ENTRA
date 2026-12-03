@@ -105,8 +105,7 @@
   font-weight: 550;
 }
 .plan-identity strong,
-.outcome-card strong,
-.surface-files strong {
+.outcome-card strong {
   overflow-wrap: anywhere;
 }
 .next-run,
@@ -190,8 +189,7 @@
   color: var(--text);
   font-weight: 550;
 }
-.outcome-card progress,
-.surface-progress progress {
+.outcome-card progress {
   appearance: none;
   display: block;
   width: 100%;
@@ -322,8 +320,7 @@ progress::-moz-progress-bar {
   font-size: 12px;
 }
 .task-timeline ol,
-.linked-records,
-.surface-files {
+.linked-records {
   margin: 9px 0 0;
   padding: 0;
   list-style: none;
@@ -450,11 +447,9 @@ progress::-moz-progress-bar {
 .catalog-example > header .select-trigger {
   padding: 3px 5px;
 }
-.catalog-example .surface {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  padding: 14px;
+.catalog-example > .structured-message {
+  width: auto;
+  margin: 14px;
 }
 .catalog-result {
   display: flex;
@@ -475,186 +470,6 @@ progress::-moz-progress-bar {
   align-items: center;
   gap: 4px;
   font-size: 12px;
-}
-.surface {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 15px;
-  max-width: 100%;
-  color: var(--text);
-  min-width: 0;
-  font-size: 14px;
-  background: var(--bubble);
-  overflow-wrap: anywhere;
-}
-.surface > strong {
-  display: block;
-  margin-bottom: 9px;
-}
-.surface-card {
-  display: grid;
-  gap: 8px;
-}
-.surface-card > strong {
-  font-weight: 600;
-}
-.surface p,
-.surface button {
-  margin: 0;
-}
-.surface .markdown p + p {
-  margin-top: 7px;
-}
-.surface .field {
-  margin: 0;
-  gap: 5px;
-}
-.surface input,
-.surface .select-trigger {
-  width: 100%;
-  background: var(--canvas);
-}
-.surface-form {
-  display: grid;
-  gap: 11px;
-}
-.surface-form > button {
-  justify-self: start;
-}
-.surface button.surface-button {
-  background: var(--inverse);
-  color: var(--on-inverse);
-  font-weight: 550;
-}
-.surface-approval > div:first-child,
-.surface-actions,
-.surface-actions button,
-.surface-sent {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-}
-.surface-approval > div:first-child > svg {
-  color: var(--warning);
-}
-.surface-approval > p {
-  margin: 7px 0 12px;
-}
-.surface-progress {
-  display: grid;
-  gap: 7px;
-}
-.surface-progress > span {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.surface-progress b {
-  color: var(--accent-text);
-  font-variant-numeric: tabular-nums;
-}
-.surface-progress small,
-.surface-files small {
-  margin: 0;
-}
-.surface table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.surface th,
-.surface td {
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  padding: 6px;
-  text-align: start;
-}
-.surface th {
-  color: var(--muted);
-  font-weight: 550;
-}
-.surface-bars {
-  display: grid;
-  gap: 9px;
-}
-.surface-bars > div {
-  display: grid;
-  grid-template-columns: minmax(38px, auto) minmax(35px, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-}
-.surface-bars b,
-.surface-line-chart b {
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-.bar-track {
-  display: block;
-  position: relative;
-  height: 6px;
-  border-radius: 5px;
-  background: var(--hover);
-}
-.bar-track i {
-  position: absolute;
-  height: 100%;
-  background: var(--accent);
-  border-radius: 5px;
-}
-.surface-line-chart svg {
-  width: 100%;
-  height: 83px;
-  overflow: visible;
-}
-.surface-line-chart .chart-axis {
-  stroke: var(--subtle);
-  stroke-width: 1;
-}
-.surface-line-chart polyline {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2.5;
-  vector-effect: non-scaling-stroke;
-}
-.surface-line-chart circle {
-  fill: var(--accent-text);
-}
-.surface-line-chart ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.surface-files {
-  margin: 0;
-}
-.surface-files li {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 6px 0;
-  color: var(--muted);
-}
-.surface-files strong {
-  color: var(--text);
-  font-weight: 500;
-}
-.surface-files small {
-  display: block;
-}
-.surface-files li > span:last-child {
-  margin-left: auto;
-  font-size: 12px;
-}
-.surface small.surface-sent {
-  display: flex;
-  margin-top: 9px;
-  color: var(--green);
 }
 @container (max-width: 570px) {
   .list-search {

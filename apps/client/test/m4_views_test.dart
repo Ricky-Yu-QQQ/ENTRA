@@ -923,18 +923,34 @@ Future<void> _openTab(
   final tab = WorkspaceTab.values.singleWhere((tab) => tab.label == name);
   final mobile = size.width < 840;
   if (mobile) {
+    const mobileList = ValueKey('workspace-mobile-list');
+    for (
+      var step = 0;
+      step < 2 && find.byKey(mobileList).evaluate().isEmpty;
+      step++
+    ) {
+      await _tap(
+        tester,
+        find.byKey(const ValueKey('workspace-mobile-page-back')),
+      );
+    }
+    if (tab == WorkspaceTab.chat) return;
     await _tap(tester, find.byTooltip('Open navigation'));
+    if (tab == WorkspaceTab.outcomes) {
+      await _tap(tester, find.byKey(const ValueKey('drawer-outcomes')));
+      return;
+    }
+    await _tap(tester, find.byKey(const ValueKey('drawer-settings')));
+    if (tab == WorkspaceTab.settings) return;
+    final section = tab == WorkspaceTab.providers ? 'runners' : tab.name;
+    await _tap(tester, find.byKey(ValueKey('settings-link-$section')));
+    return;
   } else if (tab == WorkspaceTab.skills || tab == WorkspaceTab.dream) {
     await _tap(tester, find.byKey(const ValueKey('rail-memory')));
   } else if (tab == WorkspaceTab.providers) {
     await _tap(tester, find.byKey(const ValueKey('rail-devices')));
   }
-  await _tap(
-    tester,
-    find
-        .byKey(ValueKey('${mobile ? 'drawer' : 'rail'}-${tab.name}'))
-        .hitTestable(),
-  );
+  await _tap(tester, find.byKey(ValueKey('rail-${tab.name}')).hitTestable());
 }
 
 TaskModel _task(WorkspaceController controller, String id) =>

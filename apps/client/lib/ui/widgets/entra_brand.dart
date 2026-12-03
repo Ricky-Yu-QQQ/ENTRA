@@ -193,6 +193,7 @@ class AgentAvatar extends StatelessWidget {
   const AgentAvatar({
     super.key,
     required this.agentId,
+    this.avatarId,
     this.provider,
     this.size = 36,
     this.status,
@@ -203,6 +204,7 @@ class AgentAvatar extends StatelessWidget {
   });
 
   final String agentId;
+  final String? avatarId;
   final String? provider;
   final double size;
   final AgentPresence? status;
@@ -220,7 +222,9 @@ class AgentAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     final offline = status == AgentPresence.offline;
-    final tone = _AvatarTone.resolve(agentId, provider);
+    final tone =
+        _AvatarTone.values.where((tone) => tone.name == avatarId).firstOrNull ??
+        _AvatarTone.resolve(agentId, provider);
     final face = Image.asset(
       'assets/avatars/felt-${offline ? 'offline' : tone.name}.webp',
       width: size,

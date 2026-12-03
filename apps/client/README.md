@@ -1,6 +1,6 @@
 # ENTRA client
 
-Run the Flutter workspace from this directory. Desktop and Android default to the daemon on `http://127.0.0.1:3192`. A web build defaults to its own origin, so the same server or proxy can serve the app, `/api`, and `/ws`.
+Run the Flutter client from this directory. Desktop and Android default to the daemon on `http://127.0.0.1:3192`. A Flutter browser preview uses its own origin, so one server can serve the preview, `/api`, and `/ws`. For desktop browser and macOS parity, use the shared [SolidJS workspace build](../desktop/README.md).
 
 ```sh
 flutter run -d macos

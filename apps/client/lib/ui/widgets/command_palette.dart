@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../theme/entra_theme.dart';
 import '../../l10n/app_strings.dart';
+import 'chat_layout.dart';
 
 class CommandPaletteEntry {
   const CommandPaletteEntry({
@@ -48,10 +49,36 @@ class CommandPalette extends StatefulWidget {
     BuildContext context,
     List<CommandPaletteEntry> entries, {
     String query = '',
+    bool animate = true,
   }) async {
-    final selected = await showDialog<CommandPaletteEntry>(
+    final duration = animate && !MediaQuery.disableAnimationsOf(context)
+        ? workspacePanelDuration
+        : Duration.zero;
+    final selected = await showGeneralDialog<CommandPaletteEntry>(
       context: context,
-      builder: (context) => CommandPalette(entries: entries, query: query),
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      transitionDuration: duration,
+      pageBuilder: (context, _, _) => SafeArea(
+        child: CommandPalette(entries: entries, query: query),
+      ),
+      transitionBuilder: (context, animation, _, child) {
+        if (duration == Duration.zero) return child;
+        final progress = animation.drive(
+          CurveTween(curve: workspacePanelCurve),
+        );
+        return FadeTransition(
+          opacity: progress,
+          child: AnimatedBuilder(
+            animation: progress,
+            builder: (context, child) => Transform.translate(
+              offset: Offset(0, 6 * (1 - progress.value)),
+              child: child,
+            ),
+            child: child,
+          ),
+        );
+      },
     );
     if (context.mounted) selected?.onSelected();
   }

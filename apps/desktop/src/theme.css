@@ -21,7 +21,6 @@
   --on-accent: #fff;
   --brand-blue: #4b8dff;
   --brand-orange: #f69a5b;
-  --brand-edge: linear-gradient(151deg, var(--brand-blue), var(--line) 51%, var(--brand-orange));
   --account-fill: linear-gradient(145deg, #2460c2, #78576b 60%, #b95826);
   --action: #245dd1;
   --action-hover: #1f50bc;

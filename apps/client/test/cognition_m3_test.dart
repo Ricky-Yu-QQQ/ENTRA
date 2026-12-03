@@ -467,14 +467,12 @@ void main() {
       final client = _CognitionClient()..pendingTrigger = Completer<DreamRun>();
       await _mount(tester, client, size: const Size(390, 844));
 
-      Future<void> openFromDrawer(String tab) async {
-        await _tap(tester, find.byTooltip('Open navigation'));
-        await _openTab(tester, tab);
-      }
-
-      await openFromDrawer('Memory');
+      await _tap(tester, find.byTooltip('Open navigation'));
+      await _tap(tester, find.byKey(const ValueKey('drawer-settings')));
+      await _tap(tester, find.byKey(const ValueKey('settings-link-memory')));
       expect(find.byType(MemoryView), findsOneWidget);
-      await openFromDrawer('Dream');
+      await _tap(tester, find.byTooltip('Back to settings'));
+      await _tap(tester, find.byKey(const ValueKey('settings-link-dream')));
       expect(find.text('No Dream runs yet.'), findsOneWidget);
       expect(find.text('Dream target · Code'), findsOneWidget);
       await tester.tap(find.text('Run Dream'));

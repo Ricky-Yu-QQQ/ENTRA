@@ -1,34 +1,39 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import type { Channel, ChannelMessage } from "@entra/contracts";
 import { api } from "./api";
-import { ArrowUp, Pencil, Plus, X } from "./icons";
+import { avatarColors, resolveAvatarColor } from "./avatar";
+import { ChannelDetails, channelDetailsId } from "./channel-details";
+import { ChannelAvatar } from "./channel-editor";
+import { ArrowUp, ChevronRight, LoaderCircle } from "./icons";
 import { Markdown } from "./markdown";
-import { stamp, t } from "./preferences";
-import { Select } from "./select";
-import { Avatar, IconButton, Modal } from "./ui";
+import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
+import { jumpToMessage, messageExcerpt } from "./message-marks";
+import { language, stamp, t } from "./preferences";
+import { TraceDialog } from "./run-trace";
+import { Avatar, fitChatEditor } from "./ui";
 import type { Workspace } from "./workspace";
 
+type ChannelRun = { conversationId: string; requestId: string; durationMs: number | null };
 type ChannelSnapshot = {
   channel: Channel;
   messages: ChannelMessage[];
   members: { agentId: string; threadId: string }[];
   pending: number;
   nextBefore: number | null;
+  runs?: Record<string, ChannelRun>;
 };
 
 const enc = encodeURIComponent;
 
-export function ChannelsPage(p: { w: Workspace; recordId?: string }) {
-  const [channels, { refetch }] = createResource(p.w.revision, async () => {
-    try {
-      return (await api<{ channels: Channel[] }>("channels")).channels;
-    } catch (error) {
-      p.w.report(error);
-      return [];
-    }
-  });
-  const [selection, select] = createSignal(p.recordId ?? "");
-  const id = () => selection() || channels()?.find((row) => !row.archivedAt)?.id || channels()?.[0]?.id || "";
+export function ChannelsPage(p: {
+  w: Workspace;
+  active: boolean;
+  recordId?: string;
+  create(): void;
+  changed(channel: Channel): void;
+}) {
+  const id = () => p.recordId ?? "";
   const [snapshot, { refetch: refetchDetail }] = createResource(
     () => id() ? { id: id(), revision: p.w.revision() } : undefined,
     async ({ id }) => {
@@ -40,56 +45,83 @@ export function ChannelsPage(p: { w: Workspace; recordId?: string }) {
     },
   );
   const detail = () => snapshot.latest?.channel.id === id() ? snapshot.latest : undefined;
-  const [editing, edit] = createSignal<Channel | "new">();
+  const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [reply, setReply] = createSignal<ChannelMessage>();
-  const [target, setTarget] = createSignal("");
   const [sendBusy, setSendBusy] = createSignal(false);
   const [older, setOlder] = createSignal<ChannelMessage[]>([]);
+  const [olderRuns, setOlderRuns] = createSignal<Record<string, ChannelRun>>({});
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
-  let transcript: HTMLDivElement | undefined;
+  const [loadingOlder, setLoadingOlder] = createSignal(false);
+  const [trace, setTrace] = createSignal<string>();
+  const pins = () => p.w.messageMarks.pins(id());
+  const unread = () => p.w.messageMarks.unread(id());
+  let transcript: HTMLDivElement | undefined, detailsTrigger: HTMLButtonElement | undefined, following = true;
   function agent(agentId: string | null) {
     return p.w.agents().find((one) => one.id === agentId);
   }
-  const messages = createMemo(() => [
-    ...new Map([...older(), ...(detail()?.messages ?? [])].map((message) => [message.id, message])).values(),
-  ].sort((left, right) => left.seq - right.seq));
+  const author = (message: ChannelMessage) => agent(message.authorAgentId)?.name
+    ?? (message.authorAgentId ? t("助手", "Assistant") : t("你", "You"));
+  const runFor = (runId?: string | null) => runId ? detail()?.runs?.[runId] ?? olderRuns()[runId] : undefined;
+  const [feed, updateFeed] = createStore<{ messages: ChannelMessage[] }>({ messages: [] });
+  const messages = () => feed.messages;
+  createEffect(() => {
+    const messages = new Map([...older(), ...(detail()?.messages ?? [])].map((message) => [message.id, message]));
+    updateFeed("messages", reconcile([...messages.values()].sort((left, right) => left.seq - right.seq)));
+  });
   createEffect(on(id, () => {
+    following = true;
+    setDetailsOpen(false);
     setReply(undefined);
-    setTarget("");
     setOlder([]);
+    setOlderRuns({});
     setOlderCursor(undefined);
+    setTrace(undefined);
   }));
-  createEffect(on(() => detail()?.messages.at(-1)?.id, () => {
-    if (transcript && (!older().length || transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 160)) {
-      transcript.scrollTop = transcript.scrollHeight;
-    }
+  createEffect(on([() => detail()?.messages.at(-1)?.id, detailsOpen], () => {
+    const frame = requestAnimationFrame(() => {
+      if (p.active && transcript && following) transcript.scrollTop = transcript.scrollHeight;
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
   }));
   const cursor = () => olderCursor() === undefined ? detail()?.nextBefore : olderCursor();
   async function loadOlder() {
     const channelId = id(), before = cursor();
-    if (!before) return;
+    if (!before || loadingOlder()) return false;
+    setLoadingOlder(true);
     try {
       const page = await api<ChannelSnapshot>(`channels/${enc(channelId)}?before=${before}`);
-      if (channelId !== id()) return;
+      if (channelId !== id()) return false;
       setOlder((rows) => [...page.messages, ...rows]);
+      setOlderRuns((rows) => ({ ...rows, ...page.runs }));
       setOlderCursor(page.nextBefore);
+      return page.messages.length > 0;
     } catch (error) {
       p.w.report(error);
+      return false;
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+  async function jump(messageId: string) {
+    const selected = id();
+    while (selected === id() && !jumpToMessage(transcript, messageId) && cursor()) {
+      if (!await loadOlder()) break;
     }
   }
   async function send() {
     const channelId = id(), content = drafts()[channelId]?.trim();
     if (!content || sendBusy() || detail()?.channel.archivedAt) return;
-    const address = target();
     setSendBusy(true);
     try {
       await api(`channels/${enc(channelId)}/messages`, "POST", {
         content, requestId: crypto.randomUUID(), replyToMessageId: reply()?.id,
-        ...(address === "everyone" ? { broadcast: true } : address ? { targetAgentIds: [address] } : {}),
       });
       setDrafts((rows) => ({ ...rows, [channelId]: rows[channelId]?.trim() === content ? "" : rows[channelId] }));
-      if (channelId === id()) setReply(undefined);
+      if (channelId === id()) {
+        following = true;
+        setReply(undefined);
+      }
       await refetchDetail();
     } catch (error) {
       p.w.report(error);
@@ -97,106 +129,131 @@ export function ChannelsPage(p: { w: Workspace; recordId?: string }) {
       setSendBusy(false);
     }
   }
-  async function toggleArchive(channel: Channel) {
-    try {
-      await api(`channels/${enc(channel.id)}`, "PATCH", { archived: !channel.archivedAt });
-      await Promise.all([refetch(), refetchDetail()]);
-    } catch (error) {
-      p.w.report(error);
-    }
+  function closeDetails() {
+    setDetailsOpen(false);
+    detailsTrigger?.focus({ preventScroll: true });
+  }
+  async function channelChanged(channel: Channel) {
+    p.changed(channel);
+    if (id() === channel.id) await refetchDetail();
+  }
+  const day = (message: ChannelMessage) => new Date(message.createdAt).toDateString();
+  function sameGroup(before: ChannelMessage | undefined, after: ChannelMessage | undefined) {
+    return !!before?.authorAgentId && !!after && before.authorAgentId === after.authorAgentId &&
+      after.id !== unread() && day(before) === day(after);
   }
 
   return (
-    <section class="channels-page">
-      <header class="page-heading">
-        <h1>{t("群聊", "Channels")}</h1>
-        <button type="button" class="primary compact" disabled={!p.w.agents().length} onClick={() => edit("new")}>
-          <Plus size={15} />{t("新建群聊", "New channel")}
-        </button>
-      </header>
-      <div class="channel-workspace">
-        <nav class="channel-list" aria-label={t("群聊列表", "Channel list")}>
-          <For each={channels()}>
-            {(channel) => (
-              <button type="button" class="nav-row" classList={{ chosen: id() === channel.id }}
-                aria-current={id() === channel.id ? "true" : undefined} onClick={() => select(channel.id)}>
-                <span>{channel.title}</span>
-                <Show when={channel.archivedAt}><small class="muted">{t("已归档", "Archived")}</small></Show>
-              </button>
-            )}
-          </For>
-        </nav>
-        <Show when={detail()} fallback={<p class="channel-empty muted">{t("选择或新建一个群聊。", "Choose or create a channel.")}</p>}>
-          {(room) => (
+    <section class="channels-page" classList={{ "with-context": detailsOpen() }} hidden={!p.active}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !detailsOpen() || document.querySelector("dialog[open]")) return;
+        event.preventDefault();
+        closeDetails();
+      }}>
+      <Show when={detail()} fallback={
+        <div class="channel-empty">
+          <p class="muted">{snapshot.loading ? t("正在读取群聊…", "Loading channel…") : t("选择或新建一个群聊。", "Choose or create a channel.")}</p>
+          <button type="button" disabled={!p.w.agents().length} onClick={p.create}>{t("创建群聊", "Create channel")}</button>
+        </div>
+      }>
+          {(room) => <>
             <div class="channel-room">
-              <div class="channel-header">
-                <div>
-                  <h2>{room().channel.title}</h2>
-                  <p class="muted">{room().channel.memberIds.map((id) => agent(id)?.name ?? id).join(" · ")}</p>
-                </div>
-                <IconButton icon={Pencil} label={t("管理群聊", "Manage channel")} onClick={() => edit(room().channel)} />
-              </div>
-              <div class="channel-controls">
-                <details>
-                  <summary>{t("成员执行线程", "Member threads")}</summary>
-                  <For each={room().members}>{(member) =>
-                    <a href={`#chat/${enc(member.threadId)}`}>{agent(member.agentId)?.name ?? member.agentId}</a>
-                  }</For>
-                </details>
-                <button type="button" class="compact" onClick={() => void toggleArchive(room().channel)}>
-                  {room().channel.archivedAt ? t("恢复群聊", "Restore channel") : t("归档群聊", "Archive channel")}
+              <header class="chat-identity-bar">
+                <button type="button" class="bot-details-toggle channel-details-toggle" ref={detailsTrigger}
+                  aria-label={t(`查看群聊资料：${room().channel.title}`, `View channel details: ${room().channel.title}`)}
+                  aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? channelDetailsId : undefined}
+                  onClick={() => detailsOpen() ? closeDetails() : setDetailsOpen(true)}>
+                  <ChannelAvatar channel={room().channel} agents={p.w.agents()} />
+                  <span title={room().channel.title}>{room().channel.title}</span>
+                  <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
-              </div>
-              <div ref={transcript} class="channel-feed" aria-label={t("群聊消息", "Channel messages")}>
+              </header>
+              <PinnedMessages pins={pins()} jump={(pin) => void jump(pin.id)}
+                unpin={(pin) => p.w.messageMarks.togglePin(id(), pin)} />
+              <div ref={transcript} class="channel-feed" role="log" aria-label={t("群聊消息", "Channel messages")}
+                onScroll={(event) => {
+                  const view = event.currentTarget;
+                  following = view.scrollHeight - view.scrollTop - view.clientHeight < 80;
+                }}>
+                <div class="channel-feed-content">
                 <Show when={cursor()}>
-                  <button type="button" class="compact" onClick={() => void loadOlder()}>{t("更早的消息", "Earlier messages")}</button>
+                  <button type="button" class="compact" disabled={loadingOlder()} onClick={() => void loadOlder()}>{t("更早的消息", "Earlier messages")}</button>
                 </Show>
                 <For each={messages()}>
-                  {(message) => (
-                    <article class="channel-message">
-                      <Show when={agent(message.authorAgentId)}><Avatar agent={agent(message.authorAgentId)} size="tiny" /></Show>
-                      <div class="channel-message-body">
-                        <div class="channel-author">
-                          <b>{agent(message.authorAgentId)?.name ?? (message.authorAgentId ? t("助手", "Assistant") : t("你", "You"))}</b>
-                          <time class="muted" dateTime={message.createdAt}>{stamp(message.createdAt)}</time>
+                  {(message, index) => {
+                    const original = () => messages().find(({ id }) => id === message.replyToMessageId);
+                    const run = () => runFor(message.runId);
+                    const previous = () => messages()[index() - 1];
+                    const continues = () => sameGroup(previous(), message);
+                    const followedBySameBot = () => sameGroup(message, messages()[index() + 1]);
+                    return <>
+                    <Show when={!previous() || day(previous()!) !== day(message)}>
+                      <div class="day">{new Date(message.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} · {stamp(message.createdAt)}</div>
+                    </Show>
+                    <Show when={unread() === message.id}><UnreadMarker clear={() => p.w.messageMarks.markUnread(id())} /></Show>
+                    <article class="channel-message" classList={{ "channel-user": !message.authorAgentId,
+                      "channel-continuation": continues(), "channel-followed": followedBySameBot() }}
+                      data-message-id={message.id} tabIndex={-1}>
+                      <Show when={message.authorAgentId}>
+                        <div class="channel-message-avatar">
+                          <Show when={!followedBySameBot()}>
+                            <Avatar agent={agent(message.authorAgentId) ?? { id: message.authorAgentId! }} size="tiny" />
+                          </Show>
                         </div>
-                        <Show when={message.replyToMessageId ? messages().find(({ id }) => id === message.replyToMessageId) : undefined}>
-                          {(original) => <blockquote>{original().content.slice(0, 96)}</blockquote>}
-                        </Show>
-                        <Markdown text={message.content} report={p.w.report} />
-                      </div>
-                      <Show when={!room().channel.archivedAt}>
-                        <button type="button" class="compact" onClick={() => { setReply(message); setTarget(""); }}>
-                          {t("回复", "Reply")}
-                        </button>
                       </Show>
+                      <div class="channel-message-body">
+                        <Show when={message.authorAgentId && !continues()}>
+                          <div class="channel-author" style={{ "--channel-author-color": avatarColors[resolveAvatarColor(agent(message.authorAgentId)?.avatarId, message.authorAgentId!)] }}>
+                            {author(message)}
+                          </div>
+                        </Show>
+                        <Show when={message.replyToMessageId && !message.authorAgentId}>
+                          <ReplyPreview author={original() ? author(original()!) : undefined} content={original()?.content ?? ""}
+                            jump={() => void jump(message.replyToMessageId!)} />
+                        </Show>
+                        <div class="channel-message-line">
+                          <div class="channel-bubble"><Markdown text={message.content} report={p.w.report} /></div>
+                          <MessageActions content={message.content} runId={message.runId}
+                            requestId={message.authorAgentId ? run()?.requestId : message.id}
+                            createdAt={message.createdAt} durationMs={run()?.durationMs ?? undefined}
+                            pinned={pins().some(({ id }) => id === message.id)} unread={unread() === message.id}
+                            togglePin={() => p.w.messageMarks.togglePin(id(), {
+                              id: message.id, preview: messageExcerpt(message.content),
+                            })}
+                            toggleUnread={() => p.w.messageMarks.markUnread(id(), unread() === message.id ? undefined : message.id)}
+                            trace={message.runId ? () => setTrace(message.runId!) : undefined}
+                            openThread={run()?.conversationId ? () => {
+                              location.hash = `chat/${enc(run()!.conversationId)}`;
+                            } : undefined}
+                            jumpToReply={message.authorAgentId && message.replyToMessageId ? () => void jump(message.replyToMessageId!) : undefined}
+                            reply={!room().channel.archivedAt ? () => {
+                              setReply(message);
+                              transcript?.parentElement?.querySelector<HTMLTextAreaElement>(".channel-compose textarea")?.focus();
+                            } : undefined}
+                            report={p.w.report} />
+                        </div>
+                      </div>
                     </article>
-                  )}
+                    </>;
+                  }}
                 </For>
+                <Show when={room().pending > 0}>
+                  <p class="channel-progress muted" role="status">
+                    <LoaderCircle size={15} class="run-spinner" aria-hidden={true} />
+                    {t(`${room().pending} 个回合待处理或运行中`, `${room().pending} turns queued or running`)}
+                  </p>
+                </Show>
+                </div>
               </div>
-              <Show when={room().pending > 0}>
-                <p class="channel-progress muted" role="status">
-                  {t(`${room().pending} 个回合待处理或运行中`, `${room().pending} turns queued or running`)}
-                </p>
-              </Show>
               <Show when={!room().channel.archivedAt} fallback={<p class="channel-progress muted">{t("已归档。", "Archived.")}</p>}>
                 <form class="channel-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
                   <Show when={reply()}>
-                    {(value) => <div class="channel-reply">
-                      <span>{value().content.slice(0, 80)}</span>
-                      <IconButton icon={X} label={t("取消引用", "Clear reply")} onClick={() => setReply(undefined)} />
-                    </div>}
+                    {(value) => <ReplyPreview author={author(value())} content={value().content}
+                      jump={() => void jump(value().id)} cancel={() => setReply(undefined)} />}
                   </Show>
-                  <div class="channel-actions">
-                    <Select label={t("群聊收件人", "Recipients")} value={target()} change={setTarget}
-                      options={[
-                        { value: "", label: t("按点名或回复派发", "Route by mention or reply") },
-                        { value: "everyone", label: t("所有成员", "Everyone") },
-                        ...room().channel.memberIds.map((id) => ({ value: id, label: agent(id)?.name ?? id })),
-                      ]} />
-                  </div>
                   <div class="channel-composer-row">
-                    <textarea rows={2} aria-label={t("群聊消息", "Channel message")} value={drafts()[id()] ?? ""}
+                    <textarea rows={1} aria-label={t("群聊消息", "Channel message")} value={drafts()[id()] ?? ""}
+                      ref={(element) => fitChatEditor(element, () => drafts()[id()] ?? "")}
                       placeholder={t("输入消息，可用 @ 点名", "Message or @mention a member")}
                       onInput={(event) => setDrafts({ ...drafts(), [id()]: event.currentTarget.value })}
                       onKeyDown={(event) => {
@@ -205,73 +262,25 @@ export function ChannelsPage(p: { w: Workspace; recordId?: string }) {
                           void send();
                         }
                       }} />
-                    <button type="submit" class="primary compact" aria-label={t("发送群聊消息", "Send channel message")}
+                    <button type="submit" class="send" aria-label={t("发送群聊消息", "Send channel message")}
                       disabled={!drafts()[id()]?.trim() || sendBusy()}><ArrowUp size={17} /></button>
                   </div>
                 </form>
               </Show>
             </div>
-          )}
+            <Show when={p.active && detailsOpen()}>
+              <ChannelDetails channel={room().channel} agents={p.w.agents()} memberThreads={room().members}
+                pins={pins()} changed={channelChanged} close={closeDetails}
+                jump={(pin) => {
+                  if (innerWidth <= 880) setDetailsOpen(false);
+                  void jump(pin.id);
+                }} unpin={(pin) => p.w.messageMarks.togglePin(id(), pin)} />
+            </Show>
+          </>}
         </Show>
-      </div>
-      <Show when={editing()} keyed>
-        {(value) => <ChannelEditor active={value === "new" ? undefined : value} w={p.w} close={() => edit(undefined)}
-          saved={async (channel) => { select(channel.id); edit(undefined); await Promise.all([refetch(), refetchDetail()]); }} />}
+      <Show when={trace()} keyed>
+        {(runId) => <TraceDialog runId={runId} revision={p.w.revision()} close={() => setTrace(undefined)} />}
       </Show>
     </section>
-  );
-}
-
-function ChannelEditor(p: { w: Workspace; active?: Channel; close(): void; saved(channel: Channel): Promise<void> }) {
-  const [members, setMembers] = createSignal(p.active?.memberIds ?? []);
-  const [lead, setLead] = createSignal(p.active?.leadAgentId ?? "");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  return (
-    <Modal title={p.active ? t("管理群聊", "Manage channel") : t("新建群聊", "New channel")} close={() => { if (!busy()) p.close(); }}>
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        if (busy() || !lead() || !members().includes(lead())) return;
-        const data = new FormData(event.currentTarget);
-        setBusy(true);
-        setError("");
-        try {
-          const { channel } = await api<{ channel: Channel }>(p.active ? `channels/${enc(p.active.id)}` : "channels",
-            p.active ? "PATCH" : "POST", {
-              title: data.get("title"), instructions: data.get("instructions"), leadAgentId: lead(), memberIds: members(),
-            });
-          await p.saved(channel);
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-        } finally {
-          setBusy(false);
-        }
-      }}>
-        <label class="field">{t("名称", "Name")}<input name="title" value={p.active?.title ?? ""} maxLength={160} required /></label>
-        <label class="field">{t("群聊说明", "Channel instructions")}
-          <textarea name="instructions" value={p.active?.instructions ?? ""} maxLength={4000} rows={2} />
-        </label>
-        <fieldset class="channel-member-options">
-          <legend>{t("群成员", "Members")}</legend>
-          <For each={p.w.agents()}>{(agent) => (
-            <label><input type="checkbox" checked={members().includes(agent.id)} onChange={(event) => {
-              const next = event.currentTarget.checked ? [...members(), agent.id] : members().filter((id) => id !== agent.id);
-              setMembers(next);
-              if (!next.includes(lead())) setLead(next[0] ?? "");
-            }} />{agent.name}</label>
-          )}</For>
-        </fieldset>
-        <div class="field">
-          <span>{t("负责人", "Lead")}</span>
-          <Select label={t("负责人", "Lead")} value={lead()} change={setLead}
-            options={p.w.agents().filter(({ id }) => members().includes(id)).map(({ id, name }) => ({ value: id, label: name }))} />
-        </div>
-        <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
-        <div class="form-footer">
-          <button type="button" onClick={p.close} disabled={busy()}>{t("取消", "Cancel")}</button>
-          <button class="primary" disabled={busy() || !lead()}>{p.active ? t("保存", "Save") : t("创建", "Create")}</button>
-        </div>
-      </form>
-    </Modal>
   );
 }

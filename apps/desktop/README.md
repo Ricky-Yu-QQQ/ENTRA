@@ -22,7 +22,7 @@ ENTRA_DESKTOP_PORT=3299 ENTRA_DATA_DIR=/path/to/entra-data npm run dev:desktop
 
 从仓库根目录运行 `npm run build:desktop`。macOS 应用位于 `apps/desktop/src-tauri/target/release/bundle/macos/ENTRA.app`。Linux 在安装原生依赖的 Linux 主机上打包。
 
-`npm run build:web` 会生成 `apps/desktop/dist`。启动守护进程时会自动发现该构建。也可以显式设置 `ENTRA_WEB_DIR`。浏览器从守护进程地址打开，通过同源 `/ws` 接收实时事件。认证模式下，浏览器使用 HttpOnly 会话 Cookie。
+macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` 会生成 `apps/desktop/dist`，守护进程启动时自动发现该构建。要和 App 对照界面，打开同一个守护进程地址，两个入口会读取同一组 Bot 和会话。`ENTRA_WEB_DIR` 可为独立调试指定其他构建，例如 Flutter 客户端预览。浏览器通过同源 `/ws` 接收实时事件。认证模式下，浏览器使用 HttpOnly 会话 Cookie。
 
 在桌面「设置 → A2UI 组件图鉴」可试用聊天里的交互组件。也可直接打开守护进程地址下的 `/a2ui.html`，示例表单和审批只在本页回显。
 
@@ -62,9 +62,11 @@ bwrap --unshare-all --share-net --cap-drop ALL --proc /proc --dev /dev \
 
 首次运行执行 `npx playwright install chromium`，然后在根目录运行 `npm run test:desktop-ui`。也可设置 `ENTRA_UI_CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试使用临时工作区和本地协议样本，覆盖表单恢复、模型档位、聊天草稿、浅色和深色下拉，以及渐变边框。截图保存在 `apps/desktop/build/ui-review/browser-regression`。
 
+桌面工作台的尺寸、配色和动效见 [DESIGN.md](../../DESIGN.md)。
+
 ## 开发边界
 
 - `src/workspace.ts` 管理会话、草稿和实时事件。页面读取 `@entra/contracts` 类型，任务状态取自守护进程。
-- `src/theme.css` 管理本地 Inter 4.1 和深浅配色。`src/workspace.css` 管理窗口布局。1200 × 820 的桌面对照使用 38 px 顶栏、52 px 导航、280 px 会话列表和 360 px 上下文面板。
+- `src/theme.css` 管理本地 Inter 4.1 和深浅配色。`src/workspace.css` 管理窗口布局，`src/messages.css` 管理聊天组件样式。
 - `src-tauri/capabilities/main.json` 声明主窗口可调用的命令。`src-tauri/src/daemon.rs` 将请求限定到指定的本机 ENTRA 服务。桌面窗口的系统权限与 Agent 的工具权限分别管理。
 - 在独立工作区验证发送、取消、重连、审批和切换运行时。桌面截图保存在忽略的 `apps/desktop/build/ui-review` 目录。

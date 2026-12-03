@@ -21,6 +21,9 @@ enum _SettingsSection {
   language(UiText.language, Icons.translate),
   memory(UiText.memoryLearning, Icons.hub_outlined),
   skills(UiText.skills, Icons.auto_awesome_outlined),
+  dream(UiText.dream, Icons.nightlight_outlined),
+  tasks(UiText.tasks, Icons.checklist),
+  channels(UiText.channels, Icons.forum_outlined),
   runners(UiText.runners, Icons.memory_outlined),
   devices(UiText.devicesNodes, Icons.devices_outlined),
   about(UiText.aboutEntra, Icons.info_outline);
@@ -40,6 +43,9 @@ const _settingsGroups = {
   UiText.agentSettingsSection: [
     _SettingsSection.memory,
     _SettingsSection.skills,
+    _SettingsSection.dream,
+    _SettingsSection.tasks,
+    _SettingsSection.channels,
     _SettingsSection.runners,
     _SettingsSection.devices,
   ],
@@ -67,6 +73,9 @@ class _SettingsViewState extends State<SettingsView> {
       _SettingsSection.usage => WorkspaceTab.usage,
       _SettingsSection.memory => WorkspaceTab.memory,
       _SettingsSection.skills => WorkspaceTab.skills,
+      _SettingsSection.dream => WorkspaceTab.dream,
+      _SettingsSection.tasks => WorkspaceTab.tasks,
+      _SettingsSection.channels => WorkspaceTab.channels,
       _ => null,
     };
     if (tab != null) {
@@ -82,6 +91,9 @@ class _SettingsViewState extends State<SettingsView> {
       unawaited(controller.refreshDevices());
     }
   }
+
+  bool _isAvailable(_SettingsSection section) =>
+      section != _SettingsSection.channels || controller.hasCollaboration;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -115,7 +127,7 @@ class _SettingsViewState extends State<SettingsView> {
                 V3SideNavGroup(
                   label: key == UiText.aboutEntra ? null : context.l10n(key),
                   items: [
-                    for (final section in value)
+                    for (final section in value.where(_isAvailable))
                       V3SideNavItem(
                         id: 'settings-${section.name}',
                         label: context.l10n(section.label),
@@ -331,7 +343,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         _SettingsGroup(
           children: [
-            for (final section in sections)
+            for (final section in sections.where(_isAvailable))
               InkWell(
                 key: ValueKey('settings-link-${section.name}'),
                 onTap: () => _open(section),

@@ -1,37 +1,40 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { Agent, Conversation, ProviderProfile, Task } from "@entra/contracts";
+import type { Agent, Channel, ProviderProfile, Task } from "@entra/contracts";
 import {
   ArrowLeft,
-  ArrowRight,
   ChevronDown,
   ChevronRight,
-  Command,
+  Messages,
   PanelLeft,
   Pin,
   Plus,
   Search,
   Settings as SettingsIcon,
-  X,
   Waypoints,
-  BookOpen,
+  X,
 } from "./icons";
 import { CreateAgentPane } from "./agent-create";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
 import { ApiError, api, connect, connectionInfo, native } from "./api";
 import { Chat } from "./chat";
+import { ChannelAvatar, ChannelEditor } from "./channel-editor";
+import { ChannelsPage } from "./channels";
 import { ConversationTabs, conversationTabId } from "./conversation-tabs";
 import { PageView, pages, pageLabel, type Page } from "./pages";
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel, type RuntimeSelection } from "./runtime-model-picker";
+import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
 import { createWorkspace } from "./workspace";
-import { ActivityTabs, find, isAgentSection, type ActivityFilter, type AgentSection } from "./workbench";
+import { WorkspacePopover } from "./workspace-popover";
+import { isAgentSection, type AgentSection } from "./workbench";
 
-const nav: Page[] = ["chat", "channels", "routines", "outcomes", "usage"];
-const settingsPages: Page[] = ["settings", "providers", "devices", "a2ui"];
+const workspacePages: Page[] = ["outcomes", "routines"];
+const settingsPages: Page[] = ["settings", "providers", "devices", "usage", "a2ui"];
+type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
@@ -57,55 +60,45 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     }
   };
   const [current, setCurrent] = createSignal(parse());
-  const page = () => current().page;
-  const railPage = () => page() === "a2ui" ? "settings" : page();
-  const hasSidebar = () => page() === "chat" || settingsPages.includes(page());
-  const [filter, setFilter] = createSignal("");
-  const [chatStatus, setChatStatus] = createSignal<ActivityFilter>("all");
+  const [underlay, setUnderlay] = createSignal<Route>(settingsPages.includes(current().page) ? { page: "chat" } : current());
+  let underlayHash = settingsPages.includes(current().page) ? "" : location.hash;
+  const narrow = matchMedia("(max-width: 620px)");
+  const [mobile, setMobile] = createSignal(narrow.matches);
+  const [mobileNavigation, setMobileNavigation] = createSignal(false);
+  const settingsOpen = () => settingsPages.includes(current().page);
+  const view = () => settingsOpen() ? underlay() : current();
+  const page = () => view().page;
+  function resizeWorkspace() {
+    setMobile(narrow.matches);
+    if (!narrow.matches) setMobileNavigation(false);
+  }
   const [foreground, setForeground] = createSignal(!document.hidden);
   const updateForeground = () => setForeground(!document.hidden);
-  const [side, setSide] = createSignal(
-      read("sidebar") === null ? innerWidth > 620 : read("sidebar") !== "closed",
-    ),
-    [context, setContext] = createSignal(read("context") === "open");
-  const sidebarVisible = () => hasSidebar() && side();
-  const [search, setSearch] = createSignal(false),
-    [term, setTerm] = createSignal("");
+  const [context, setContext] = createSignal(read("context") === "open");
+  const [search, setSearch] = createSignal(false);
   const [runnerAgentId, setRunnerAgentId] = createSignal<string>();
   const [runnerLogin, setRunnerLogin] = createSignal<ProviderProfile>();
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
-  const chatActive = () => page() === "chat" && !creatingAgent();
+  const [creatingChannel, setCreatingChannel] = createSignal(false);
+  const [channelIndex, { mutate: updateChannels }] = createResource(w.revision, async () => {
+    try {
+      return await api<ChannelIndex>("channels?previews=1");
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) w.report(error);
+      return { channels: [] } as ChannelIndex;
+    }
+  });
+  const channels = () => channelIndex.latest?.channels ?? [];
+  const channelId = () => page() === "channels" ? view().id ?? channels().find((channel) => !channel.archivedAt)?.id ?? channels()[0]?.id : undefined;
+  const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
+  const sidebarVisible = () => !mobile() || mobileList();
+  const chatActive = () => page() === "chat" && !creatingAgent() && !creatingChannel() && !mobileList();
   const detailsOpen = () => context() && chatActive() && !!w.agent();
   const [detail, setDetail] = createSignal<DetailSelection & { agentId: string }>();
   const [sideThreadForm, setSideThreadForm] = createSignal<ActionForm>();
   const [archives, setArchives] = createSignal(false);
   const activeDetail = createMemo(() => detail()?.agentId === w.agent()?.id ? detail() : undefined);
   const [pinned, setPinned] = createSignal(read(`${p.scope}.pin`) || "");
-  const [back, setBack] = createSignal(false),
-    [forward, setForward] = createSignal(false);
-  const historySession = crypto.randomUUID();
-  let pointer = -1,
-    lastEntry = -1;
-  function trackHistory() {
-    const saved = history.state?.entraNavigation;
-    if (saved?.session === historySession) pointer = saved.index;
-    else {
-      lastEntry = ++pointer;
-      history.replaceState(
-        { ...history.state, entraNavigation: { session: historySession, index: pointer } },
-        "",
-      );
-    }
-    setBack(pointer > 0);
-    setForward(pointer < lastEntry);
-  }
-  const agentMatches = (agent: Agent) => find(filter(), agent.name, agent.description);
-  const chatMatches = (agent: Agent, chat: Conversation) =>
-    (chatStatus() === "all" || (chatStatus() === "running" ? w.isRunning(chat) : w.unread(chat.id))) &&
-    (agentMatches(agent) || find(filter(), chat.title));
-  const shownAgents = createMemo(() => w.agents().filter((agent) =>
-    (chatStatus() === "all" && agentMatches(agent)) || w.chatsFor(agent.id).some((chat) => chatMatches(agent, chat)),
-  ));
   const provider = createMemo(() => w.providers().find((x) => x.id === w.agent()?.providerId));
   const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
@@ -114,7 +107,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     save(p.scope + ".creatingAgent", show ? "1" : null);
   };
   function newAgent() {
-    if (innerWidth <= 620) setSide(false);
+    setCreatingChannel(false);
     showCreateAgent(true);
     route("chat");
   }
@@ -132,9 +125,21 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     return id ? conversationPath(id) : agent ? newChatPath(agent.id) : "#chat";
   }
   function route(target: Page, id?: string) {
-    if (innerWidth <= 620 && settingsPages.includes(target)) setSide(false);
-    if (target === "chat" && !id && !creatingAgent()) return goHash(activeChatPath());
+    setCreatingChannel(false);
+    if (target === "chat" && !id && !creatingAgent() && !mobile()) return goHash(activeChatPath());
     goHash(`#${target}${id ? `/${encodeURIComponent(id)}` : ""}`);
+  }
+  function closeSettings() {
+    goHash(underlayHash || (mobile() ? "#chat" : activeChatPath()));
+  }
+  function newChannel() {
+    if (settingsOpen()) closeSettings();
+    showCreateAgent(false);
+    setCreatingChannel(true);
+  }
+  function updateChannel(channel: Channel) {
+    updateChannels((data) => ({ ...data, channels: [channel, ...(data?.channels ?? []).filter(({ id }) => id !== channel.id)] }));
+    w.changed();
   }
   let routeRequest = 0;
   async function applyRoute() {
@@ -176,7 +181,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
       history.replaceState(history.state, "", hash);
       r = parse();
     }
-    if (r.page === "chat" && !r.id && !r.draftAgentId && !creatingAgent() && w.loaded()) {
+    if (r.page === "chat" && !r.id && !r.draftAgentId && !creatingAgent() && w.loaded() && !mobile()) {
       const hash = activeChatPath();
       if (hash !== "#chat") {
         history.replaceState(history.state, "", hash);
@@ -184,6 +189,10 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
       }
     }
     setCurrent(r);
+    if (!settingsPages.includes(r.page)) {
+      underlayHash = location.hash;
+      setUnderlay(r);
+    }
     if (r.page === "chat" && r.id && w.chats().some((c) => c.id === r.id)) {
       showCreateAgent(false);
       if (w.id() !== r.id) w.select(r.id);
@@ -199,15 +208,9 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
         revealDetails();
       }
     }
-    trackHistory();
-  }
-  function travel(by: number) {
-    const next = pointer + by;
-    if (next < 0 || next > lastEntry) return;
-    history.go(by);
   }
   function openChat(id: string, forAgent?: string) {
-    if (innerWidth <= 620) setSide(false);
+    setCreatingChannel(false);
     showCreateAgent(false);
     if (id) {
       if (w.id() !== id) w.select(id);
@@ -218,9 +221,13 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     if (agentId && (w.id() || w.agent()?.id !== agentId)) w.select("", agentId);
     goHash(agentId ? newChatPath(agentId) : "#chat");
   }
+  const mainChat = () => w.mainChatFor(w.agent()?.id ?? "");
+  const sideChat = () => w.threadFor(w.id())?.kind === "side";
   function addSideThread(branchMessageId?: string) {
-    const parent = w.chat();
+    const parent = branchMessageId ? w.chat() : mainChat();
     if (!parent) return;
+    const thread = w.threadFor(parent.id);
+    if (thread?.kind === "channel" || branchMessageId && thread?.archivedAt) return;
     setSideThreadForm({
       title: branchMessageId ? t("从这条消息分支", "Branch from message") : t("新建侧线程", "New side thread"),
       fields: [textField("title", t("名称", "Name"))],
@@ -228,17 +235,27 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
       submit: async ({ title }) => openChat(await w.createSideThread(parent.id, title, branchMessageId)),
     });
   }
+  function archiveAction(id: string) {
+    const thread = w.threadFor(id);
+    if (!thread || thread.kind === "channel" || (thread.kind === "main" && !thread.archivedAt)) return;
+    return {
+      archived: !!thread.archivedAt,
+      disabled: w.chats().some((chat) => chat.id === id && w.isRunning(chat)),
+      run: () => void w.archiveConversation(id, !thread.archivedAt).catch(w.report),
+    };
+  }
   function sidebarChat(agent: Agent) {
-    const last = w.agent()?.id === agent.id ? w.chat() : w.lastChatFor(agent.id);
-    const filtered = chatStatus() !== "all" || !agentMatches(agent);
-    return filtered && (!last || !chatMatches(agent, last))
-      ? w.chatsFor(agent.id).find((c) => chatMatches(agent, c)) : last;
+    return w.agent()?.id === agent.id ? w.chat() : w.lastChatFor(agent.id);
   }
   let chatHost!: HTMLDivElement, detailsTrigger: HTMLButtonElement | undefined;
   let focusComposer: number | undefined;
   function newChat() {
     const agent = w.agent();
     if (!chatActive() || !agent) return;
+    if (mainChat()) {
+      addSideThread();
+      return;
+    }
     openChat("", agent.id);
     if (focusComposer !== undefined) cancelAnimationFrame(focusComposer);
     focusComposer = requestAnimationFrame(() => {
@@ -274,7 +291,6 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     if (e.metaKey || e.ctrlKey) {
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setTerm("");
         setSearch((v) => !v);
       }
       if (e.key.toLowerCase() === "n" && chatActive() && w.agent() && !document.querySelector("dialog[open]")) {
@@ -285,13 +301,14 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
   }
   createEffect(() => {
     const id = w.id();
-    if (!foreground() || !chatActive() || !id || (current().id && current().id !== id)) return;
-    const newest = w.messages().findLast((message) => message.role === "assistant");
+    if (!foreground() || settingsOpen() || !chatActive() || !id || (view().id && view().id !== id)) return;
+    const newest = w.messages().findLast((message) => message.role === "assistant"
+      || message.assistantInteraction?.kind === "reply" || message.assistantInteraction?.kind === "received");
     if (typeof newest?.seq === "number") w.markRead(id, newest.seq);
   });
 
   onMount(async () => {
-    trackHistory();
+    narrow.addEventListener("change", resizeWorkspace);
     document.addEventListener("visibilitychange", updateForeground);
     window.addEventListener("hashchange", applyRoute);
     window.addEventListener("keydown", keys);
@@ -304,17 +321,12 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
   });
   onCleanup(() => {
     routeRequest++;
+    narrow.removeEventListener("change", resizeWorkspace);
     if (focusComposer !== undefined) cancelAnimationFrame(focusComposer);
     document.removeEventListener("visibilitychange", updateForeground);
     window.removeEventListener("hashchange", applyRoute);
     window.removeEventListener("keydown", keys);
   });
-  function toggleSide() {
-    const next = !side();
-    if (next && innerWidth <= 620 && detailsOpen()) closeDetails(false);
-    setSide(next);
-    save("sidebar", next ? "open" : "closed");
-  }
   function closeDetails(restoreFocus = true) {
     setContext(false);
     setDetail(undefined);
@@ -322,10 +334,6 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     if (restoreFocus) detailsTrigger?.focus({ preventScroll: true });
   }
   function revealDetails() {
-    if (innerWidth <= 620) {
-      setSide(false);
-      save("sidebar", "closed");
-    }
     setContext(true);
     save("context", "open");
   }
@@ -351,58 +359,118 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
       document.querySelector<HTMLButtonElement>(`#${agentDetailsId} .context-head > button:last-child`)?.focus({ preventScroll: true });
     });
   }
+
+  const createMenu = () => <WorkspacePopover label={t("新建", "Create")} placement="bottom" trigger={<Plus size={18} aria-hidden="true" />}>
+    {(close) => <>
+      <button type="button" class="nav-row" onClick={() => { close(); newAgent(); }}>
+        <Plus size={16} aria-hidden="true" />{t("新建助手", "New agent")}
+      </button>
+      <button type="button" class="nav-row" disabled={!w.agents().length} onClick={() => { close(); newChannel(); }}>
+        <Messages size={16} aria-hidden="true" />{t("创建群聊", "Create channel")}
+      </button>
+    </>}
+  </WorkspacePopover>;
+  const conversationMenu = () => <WorkspacePopover label={t("新建会话", "Create conversation")} placement="bottom"
+    trigger={<Plus size={16} aria-hidden="true" />}>
+    {(close) => <>
+      <button type="button" class="nav-row" onClick={() => { close(); newChat(); }}>
+        {mainChat() ? t("新建侧线程", "New side thread") : t("新建对话", "New chat")}
+      </button>
+      <Show when={w.archivedChats().length}>
+        <button type="button" class="nav-row" onClick={() => { close(); setArchives(true); }}>{t("已归档线程", "Archived threads")}</button>
+      </Show>
+    </>}
+  </WorkspacePopover>;
+  const chatTabs = (agent: () => Agent) => <ConversationTabs agent={agent()}
+    mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
+    chats={w.chatsFor(agent().id)} selected={w.id()} pinned={pinned()} unread={w.unread}
+    side={(id) => w.threadFor(id)?.kind === "side"} running={w.isRunning} open={openChat} archiveAction={archiveAction} />;
+  const workspaceLinks = (close: () => void) => <nav aria-label={t("主导航", "Main navigation")}>
+    <For each={workspacePages}>{(item) => <button type="button" class="nav-row"
+      classList={{ chosen: current().page === item }} aria-current={current().page === item ? "page" : undefined}
+      onClick={() => { close(); route(item); }}>
+      <Dynamic component={pages[item][0]} size={19} aria-hidden="true" />{pageLabel(item)}
+    </button>}</For>
+  </nav>;
+  const searchSections = (): SearchSection[] => [
+    { label: "Bot", items: w.agents().map((agent) => ({
+      id: `agent/${agent.id}`, label: agent.name, keywords: agent.description,
+      icon: <Avatar agent={agent} size="tiny" />, open: () => openChat(sidebarChat(agent)?.id ?? "", agent.id),
+    })) },
+    { label: t("聊天", "Chats"), items: [
+      ...channels().map((channel) => ({ id: `channel/${channel.id}`, label: channel.title,
+        keywords: t("群聊", "channel"), icon: <ChannelAvatar channel={channel} agents={w.agents()} />,
+        open: () => route("channels", channel.id) })),
+      ...w.agents().flatMap((agent) => w.chatsFor(agent.id).map((chat) => ({
+        id: `chat/${chat.id}`, label: chat.title, keywords: agent.name,
+        icon: w.threadFor(chat.id)?.kind === "side" ? <Waypoints size={17} aria-hidden="true" /> : <Avatar agent={agent} size="tiny" />,
+        open: () => openChat(chat.id),
+      }))),
+    ] },
+    { label: t("设置", "Settings"), items: [...settingsPages, "routines" as const, "outcomes" as const].map((item) => ({
+      id: `page/${item}`, label: pageLabel(item), keywords: t("设置", "settings"),
+      icon: <Dynamic component={pages[item][0]} size={17} aria-hidden="true" />, open: () => route(item),
+    })) },
+    { label: t("操作", "Actions"), items: [
+      { id: "new/agent", label: t("新建助手", "New agent"), keywords: "Bot", icon: <Plus size={17} aria-hidden="true" />, open: newAgent },
+      ...(w.agents().length ? [{ id: "new/channel", label: t("创建群聊", "Create channel"),
+        icon: <Messages size={17} aria-hidden="true" />, open: newChannel }] : []),
+    ] },
+  ];
+
   return (
-    <div class="shell" classList={{ "with-side": sidebarVisible(), "with-context": detailsOpen() }}>
-      <header class="titlebar" data-tauri-drag-region>
-        <div class="title-leading" data-tauri-drag-region>
-          <div
-            class="history"
-            classList={{ "mac-native": native && /Mac/.test(navigator.platform) }}
-            data-tauri-drag-region
-          >
-            <IconButton
-              icon={ArrowLeft}
-              label={t("后退", "Back")}
-              disabled={!back()}
-              onClick={() => travel(-1)}
-            />
-            <IconButton
-              icon={ArrowRight}
-              label={t("前进", "Forward")}
-              disabled={!forward()}
-              onClick={() => travel(1)}
-            />
-          </div>
-          <div class="workspace-name" data-tauri-drag-region>
-            <i
-              class="status-dot"
-              classList={{ online: w.online() }}
-              title={w.online() ? t("已连接", "Connected") : t("重新连接中", "Reconnecting")}
-            />
-            <span>ENTRA</span>
-          </div>
-          <Show when={hasSidebar()}>
-            <IconButton icon={PanelLeft} label={t("切换侧栏", "Toggle sidebar")} onClick={toggleSide} />
+    <div class="shell" classList={{ "with-context": detailsOpen(), "with-mobile-list": mobileList() }}>
+      <Show when={mobile()}>
+        <header class="mobile-header">
+          <Show when={!mobileList()} fallback={
+            <IconButton icon={PanelLeft} label={t("打开工作区导航", "Open workspace navigation")} onClick={() => setMobileNavigation(true)} />
+          }>
+            <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")} onClick={() => {
+              showCreateAgent(false);
+              route("chat");
+            }} />
           </Show>
+          <Show when={chatActive() && w.agent()} fallback={
+            <strong>{creatingChannel() || mobileList() ? "" : page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</strong>
+          }>
+            {(agent) => <div class="mobile-conversation-tabs">{chatTabs(agent)}</div>}
+          </Show>
+          <Show when={mobileList() || page() === "channels" && !creatingChannel()}>{createMenu()}</Show>
+          <Show when={chatActive() && w.agent()}>{conversationMenu()}</Show>
+        </header>
+        <Show when={mobileNavigation()}>
+          <Modal class="mobile-workspace-drawer" title={t("工作区", "Workspace")} showHeader={false} close={() => setMobileNavigation(false)}>
+            <div class="mobile-drawer-identity">
+              <button type="button" class="mobile-drawer-brand" aria-label={t("关闭工作区导航", "Close workspace navigation")}
+                onClick={() => setMobileNavigation(false)}>
+                <span class="account" aria-hidden="true">E</span>
+                <span><strong>ENTRA</strong><span class="mobile-drawer-status"><i class="status-dot" classList={{ online: w.online() }} />
+                  {w.online() ? t("已连接", "Connected") : t("重新连接中", "Reconnecting")}</span></span>
+              </button>
+              <IconButton class="workspace-settings-button" icon={SettingsIcon} label={t("设置", "Settings")}
+                onClick={() => { setMobileNavigation(false); route("settings"); }} />
+            </div>
+            {workspaceLinks(() => setMobileNavigation(false))}
+          </Modal>
+        </Show>
+      </Show>
+      <Show when={!mobile()}>
+      <header class="titlebar" classList={{ "mac-native": native && /Mac/.test(navigator.platform) }} data-tauri-drag-region>
+        <div class="title-leading" data-tauri-drag-region>
+          <IconButton icon={Search} class="workspace-search-button" label={t("快速查找", "Quick search")} onClick={() => setSearch(true)} />
+          {createMenu()}
         </div>
         <div class="tab-strip" data-tauri-drag-region>
           <Show when={chatActive() && w.agent()} fallback={
-            <span class="tab">
+            <Show when={page() !== "channels" && !creatingChannel()}><span class="tab">
               <Dynamic component={pages[page()][0]} size={14} />
               <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
-            </span>
+            </span></Show>
           }>
             {(agent) => (
               <>
-                <ConversationTabs agentName={agent().name} chats={w.chatsFor(agent().id)} selected={w.id()}
-                  pinned={pinned()} unread={w.unread} running={w.isRunning} open={openChat} />
-                <IconButton class="new-conversation" icon={Plus} label={t("新建对话", "New chat")} onClick={newChat} />
-                <Show when={w.id() && !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel"}>
-                  <IconButton icon={Waypoints} label={t("新建侧线程", "New side thread")} onClick={() => addSideThread()} />
-                </Show>
-                <Show when={w.archivedChats().length}>
-                  <IconButton icon={BookOpen} label={t("已归档线程", "Archived threads")} onClick={() => setArchives(true)} />
-                </Show>
+                {chatTabs(agent)}
+                {conversationMenu()}
               </>
             )}
           </Show>
@@ -434,101 +502,27 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           />
         </Show>
       </header>
-      <nav class="rail" aria-label={t("主导航", "Main navigation")}>
-        <For each={nav}>
-          {(item) => (
-            <IconButton
-              icon={pages[item][0]}
-              label={pageLabel(item)}
-              current={railPage() === item}
-              onClick={() => route(item)}
-            />
-          )}
-        </For>
-        <div class="rail-spacer" />
-        <IconButton
-          icon={Command}
-          label={t("快速查找", "Quick search")}
-          onClick={() => {
-            setTerm("");
-            setSearch(true);
-          }}
-        />
-        <IconButton
-          icon={pages.providers[0]}
-          label={pageLabel("providers")}
-          current={railPage() === "providers"}
-          onClick={() => route("providers")}
-        />
-        <IconButton
-          icon={pages.devices[0]}
-          label={pageLabel("devices")}
-          current={railPage() === "devices"}
-          onClick={() => route("devices")}
-        />
-        <IconButton
-          icon={SettingsIcon}
-          label={t("设置", "Settings")}
-          current={railPage() === "settings"}
-          onClick={() => route("settings")}
-        />
-        <div class="rail-rule" />
-        <button
-          class="account"
-          title={t("本地工作区", "Local workspace")}
-          aria-label={t("本地工作区", "Local workspace")}
-          onClick={() => route("settings")}
-        >
-          E
-        </button>
-      </nav>
+      </Show>
       <div class="canvas">
         <Show when={sidebarVisible()}>
           <aside class="sidebar">
-            <Show
-              when={page() === "chat"}
-              fallback={
-                <>
-                  <h2>{t("个人设置", "Settings")}</h2>
-                  <For each={settingsPages}>
-                    {(item) => (
-                      <button
-                        class="nav-row"
-                        classList={{ chosen: page() === item }}
-                        aria-current={page() === item ? "page" : undefined}
-                        onClick={() => route(item)}
-                      >
-                        <Dynamic component={pages[item][0]} size={16} />
-                        {pageLabel(item)}
-                      </button>
-                    )}
-                  </For>
-                  <div class="side-footer">
-                    <i class="status-dot" classList={{ online: w.online() }} />
-                    {p.endpoint}
-                  </div>
-                </>
-              }
-            >
-              <div class="chat-search-row">
-                <label class="search-box">
-                  <Search size={15} />
-                  <input
-                    aria-label={t("搜索助手或对话", "Search agents or chats")}
-                    placeholder={t("搜索", "Search")}
-                    value={filter()}
-                    onInput={(e) => setFilter(e.currentTarget.value)}
-                  />
-                </label>
-                <IconButton class="add-chat" icon={Plus} label={t("新建助手", "New agent")} onClick={newAgent} />
-              </div>
-              <div class="list-tabs">
-                <ActivityTabs value={chatStatus()} change={setChatStatus} />
-              </div>
-              <div class="chat-list" role="group" aria-label={t("助手列表", "Agents")}>
-                <For each={shownAgents()} fallback={w.loaded() && <p class="empty-list">
-                  {w.agents().length ? t("没有匹配的助手", "No matching agents") : t("暂无助手", "No agents")}
-                </p>}>
+            <Show when={mobileList()}><div class="mobile-list-label">{t("助手", "Bots")}</div></Show>
+            <div class="chat-list" role="group" aria-label={t("会话列表", "Chat list")}>
+              <For each={channels()}>{(channel) => (
+                <button type="button" class="nav-row sidebar-agent sidebar-channel" data-channel-id={channel.id}
+                  classList={{ chosen: channelId() === channel.id && !creatingChannel() }} aria-label={channel.title}
+                  aria-current={channelId() === channel.id && !creatingChannel() ? "true" : undefined}
+                  onClick={() => route("channels", channel.id)}>
+                  <ChannelAvatar channel={channel} agents={w.agents()} />
+                  <span class="sidebar-agent-content">
+                    <span class="sidebar-agent-name">{channel.title}</span>
+                    <span class="sidebar-agent-preview">{channel.archivedAt ? t("已归档", "Archived")
+                      : channelIndex.latest?.previews?.[channel.id]?.replace(/\s+/gu, " ").trim() || t("暂无消息", "No messages yet")}</span>
+                  </span>
+                  <Show when={w.messageMarks.unread(channel.id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
+                </button>
+              )}</For>
+              <For each={w.agents()} fallback={w.loaded() && !channels().length && <p class="empty-list">{t("暂无助手", "No agents")}</p>}>
                   {(agent) => {
                     const chosen = () => chatActive() && w.agent()?.id === agent.id;
                     const running = () => agentRunning(agent.id);
@@ -555,6 +549,11 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                           <span class="sidebar-agent-name">{agent.name}</span>
                           <span class="sidebar-agent-preview">{preview()}</span>
                         </span>
+                        <Show when={mobileList() && target()}>{(chat) => (
+                          <time class="mobile-chat-date" dateTime={chat().updatedAt}>
+                            {new Date(chat().updatedAt).toLocaleDateString(language(), { month: "short", day: "numeric" })}
+                          </time>
+                        )}</Show>
                         <span class="sidebar-agent-status" aria-hidden="true">
                           <Show when={running()} fallback={<Show when={unread()}><i class="unread-dot" aria-hidden="true" /></Show>}>
                             <i class="status-dot online" aria-hidden="true" />
@@ -563,20 +562,41 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                       </button>
                     );
                   }}
-                </For>
-              </div>
+              </For>
+            </div>
+            <Show when={mobileList()} fallback={
+              <footer class="workspace-account">
+                <WorkspacePopover label={t("本地工作区", "Local workspace")} placement="top"
+                  trigger={<><span class="account" aria-hidden="true">E</span><span>{t("本地工作区", "Local workspace")}</span>
+                    <ChevronDown size={13} aria-hidden="true" /></>}>
+                  {workspaceLinks}
+                </WorkspacePopover>
+                <IconButton class="workspace-settings-button" icon={SettingsIcon} label={t("设置", "Settings")} onClick={() => route("settings")} />
+              </footer>
+            }>
+              <button type="button" class="mobile-search-button" onClick={() => setSearch(true)}>
+                <Search size={17} aria-hidden="true" />{t("搜索", "Search")}
+              </button>
             </Show>
           </aside>
         </Show>
-        <Show when={page() !== "chat"}>
+        <Show when={page() !== "chat" && page() !== "channels" && !creatingChannel()}>
           <section class="page-scroller">
             <Show when={page()} keyed>
               {(_route) => (
-                <PageView w={w} page={page()} recordId={current().id} connectRunner={connectRunner}
+                <PageView w={w} page={page()} recordId={view().id} connectRunner={connectRunner}
                   backToCreate={creatingAgent() ? () => route("chat") : undefined} />
               )}
             </Show>
           </section>
+        </Show>
+        <ChannelsPage w={w} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
+          create={newChannel} changed={updateChannel} />
+        <Show when={creatingChannel()}>
+          <ChannelEditor agents={w.agents()} close={() => setCreatingChannel(false)} saved={(channel) => {
+            updateChannel(channel);
+            route("channels", channel.id);
+          }} />
         </Show>
         <Show when={creatingAgent()}>
           <CreateAgentPane w={w} scope={p.scope} visible={page() === "chat"}
@@ -600,22 +620,16 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           }>
             {(agent) => (
               <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} branch={addSideThread} identity={
-                <>
                 <button type="button" ref={detailsTrigger} class="bot-details-toggle"
                   title={t("查看助手资料", "View agent details")}
                   aria-label={t(`查看助手资料：${agent().name}`, `View agent details: ${agent().name}`)}
                   aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined} onClick={toggleDetails}>
-                  <Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />
-                  <span>{agent().name}</span>
+                  <Show when={sideChat()} fallback={<Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />}>
+                    <span class="side-thread-mark"><Waypoints size={17} aria-hidden="true" /></span>
+                  </Show>
+                  <span>{sideChat() ? w.chat()?.title : agent().name}</span>
                   <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
-                <Show when={w.id() && w.threadFor(w.id()) && w.threadFor(w.id())?.kind !== "channel"}>
-                  <button class="thread-lifecycle" type="button" disabled={w.running()} onClick={() =>
-                    void w.archiveConversation(w.id(), !w.threadFor(w.id())?.archivedAt).catch(w.report)}>
-                    {w.threadFor(w.id())?.archivedAt ? t("恢复线程", "Reopen thread") : t("归档线程", "Archive thread")}
-                  </button>
-                </Show>
-                </>
               } />
             )}
           </Show>
@@ -642,7 +656,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           </div>
         </Modal>
       </Show>
-      <Show when={w.error()}>
+      <Show when={w.error() && !settingsOpen()}>
         <div class="toast" role="alert">
           {w.error()}
           <Show when={!w.loaded()}>
@@ -672,48 +686,37 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
             close={() => setRunnerLogin(undefined)} />
         )}
       </Show>
-      <Show when={search()}>
-        <Modal title={t("快速查找", "Quick search")} close={() => setSearch(false)}>
-          <input
-            class="palette-input"
-            autofocus
-            placeholder={t("搜索页面或对话…", "Search pages or chats…")}
-            value={term()}
-            onInput={(e) => setTerm(e.currentTarget.value)}
-          />
-          <div class="palette-items">
-            <For
-              each={(Object.keys(pages) as Page[]).filter((k) =>
-                pageLabel(k).toLowerCase().includes(term().toLowerCase()),
-              )}
-            >
-              {(item) => (
-                <button
-                  onClick={() => {
-                    route(item);
-                    setSearch(false);
-                  }}
-                >
-                  <Dynamic component={pages[item][0]} size={16} />
-                  {pageLabel(item)}
+      <Show when={settingsOpen()}>
+        <Modal class="workspace-settings-dialog" title={t("设置", "Settings")} close={closeSettings}>
+          <div class="workspace-settings-layout">
+            <nav aria-label={t("设置分类", "Settings sections")}>
+              <For each={settingsPages}>{(item) => (
+                <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
+                  aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
+                  <Dynamic component={pages[item][0]} size={18} aria-hidden="true" />{pageLabel(item)}
                 </button>
-              )}
-            </For>
-            <For each={w.chats().filter((c) => c.title.toLowerCase().includes(term().toLowerCase()))}>
-              {(c) => (
-                <button
-                  onClick={() => {
-                    openChat(c.id);
-                    setSearch(false);
-                  }}
-                >
-                  <Avatar agent={w.agents().find((agent) => agent.id === c.agentId)} size="tiny" />
-                  {c.title}
-                </button>
-              )}
-            </For>
+              )}</For>
+              <div class="settings-daemon" title={p.endpoint}>
+                <i class="status-dot" classList={{ online: w.online() }} aria-hidden="true" />
+                <span>{p.endpoint}</span>
+              </div>
+            </nav>
+            <div class="workspace-settings-content">
+              <Show when={current().page} keyed>{(active) => (
+                <PageView w={w} page={active} recordId={current().id} connectRunner={connectRunner}
+                  backToCreate={creatingAgent() ? closeSettings : undefined} />
+              )}</Show>
+              <Show when={w.error()}>
+                <div class="workspace-settings-error" role="alert">{w.error()}
+                  <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
+                </div>
+              </Show>
+            </div>
           </div>
         </Modal>
+      </Show>
+      <Show when={search()}>
+        <SearchPalette sections={searchSections()} close={() => setSearch(false)} />
       </Show>
     </div>
   );

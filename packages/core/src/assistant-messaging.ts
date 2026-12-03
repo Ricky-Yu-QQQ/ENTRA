@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { posix, relative, sep } from "node:path";
 import { encodePromptData } from "@entra/cognition";
-import type { Agent, ArtifactRef, Conversation, Task, TaskRun } from "@entra/contracts";
+import type { Agent, ArtifactRef, AssistantChat, AssistantChatMessage, AssistantInteraction, Conversation, Task, TaskRun } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
@@ -58,6 +58,51 @@ export class AssistantMessaging {
     private readonly files: LocalFileStore,
   ) {
     this.artifacts = new RunArtifacts(files);
+  }
+
+  readChat(conversationId: string, messageId: string): AssistantChat {
+    const origin = this.database.getConversation(conversationId);
+    const clicked = this.database.getMessage(messageId);
+    const interaction = clicked?.assistantInteraction;
+    const request = interaction && this.database.getAssistantMessage(interaction.requestId);
+    const run = request && this.database.getTaskRun(request.senderRunId);
+    const sender = run && this.database.getConversation(run.conversationId);
+    const missing = () => new ServiceError(404, "The assistant chat was not found for this message.");
+    if (!origin || clicked?.conversationId !== origin.id || !interaction || !request ||
+        !run || !sender || sender.agentId !== run.agentId || sender.agentId === request.recipientAgentId) throw missing();
+
+    const recipient = { agentId: request.recipientAgentId, projectId: request.recipientProjectId,
+      workspacePath: request.recipientWorkspacePath };
+    const [first, second] = interaction.kind === "received" ? [recipient, sender] : [sender, recipient];
+    if (origin.agentId !== first.agentId || interaction.peerAgentId !== second.agentId ||
+        origin.workspacePath !== first.workspacePath || (origin.projectId ?? null) !== (first.projectId ?? null)) throw missing();
+
+    const messages = this.database.listAssistantChat(first, second).flatMap((message): AssistantChatMessage[] => {
+      const peer = message.assistantInteraction;
+      if (!peer || peer.kind === "received") return [];
+      const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
+      return [{
+        id: message.id, requestId: peer.requestId, kind: peer.kind,
+        authorAgentId: peer.kind === "reply" ? peer.peerAgentId
+          : peer.peerAgentId === first.agentId ? second.agentId : first.agentId,
+        content: message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content,
+        createdAt: message.createdAt, artifacts: message.artifacts,
+      }];
+    });
+    const matching = messages.filter(({ requestId }) => requestId === request.id);
+    const focus = matching.find(({ id }) => id === messageId) ??
+      (interaction.kind === "reply" ? matching.findLast(({ kind, createdAt }) => kind === "reply" && createdAt === clicked.createdAt) : undefined) ??
+      matching.find(({ kind }) => kind === "sent");
+    if (!focus) throw missing();
+
+    return {
+      participants: [
+        { id: first.agentId, name: this.database.getAgent(first.agentId)?.name ?? "Assistant" },
+        { id: second.agentId, name: this.database.getAgent(second.agentId)?.name ?? interaction.peerName },
+      ],
+      messages,
+      focusMessageId: focus.id,
+    };
   }
 
   tools(
@@ -140,7 +185,10 @@ export class AssistantMessaging {
         body: message, artifactIds: selected, taskId: task?.id, createdAt: now, route,
         targetTaskId: taskId, expectsReply: expectsReply ?? priority,
       });
-      this.publishMessage(append, origin, `→ ${recipient.name}\n${message}`, now, artifacts, target);
+      this.publishMessage(append, origin, {
+        requestId: record.id, kind: "sent", peerAgentId: recipient.id, peerName: recipient.name,
+        peerConversationId: target?.id, traceRunId: run.id,
+      }, message, now, artifacts, target);
       if (target && task) this.kickDelivery(tasks, target, task, record, steer);
       return this.receipt(record);
     });
@@ -169,7 +217,11 @@ export class AssistantMessaging {
             const now = new Date().toISOString();
             const saved = this.database.upsertTask({ ...queued, status: "COMPLETED", updatedAt: now });
             append(taskUpdatedEvent(saved, runId));
-            this.publishMessage(append, conversation, `← ${this.inboxItem(record, "note").from}\n${record.body}`, now);
+            const sender = this.database.getTaskRun(record.senderRunId);
+            if (sender) this.publishMessage(append, conversation, {
+              requestId: record.id, kind: "received", peerAgentId: sender.agentId,
+              peerName: this.inboxItem(record, "note").from, peerConversationId: sender.conversationId, traceRunId: runId,
+            }, record.body, now);
             const steeredRun = this.database.getTaskRun(runId);
             if (steeredRun?.finishedAt && record.targetTaskId) {
               const original = this.database.getTask(record.targetTaskId);
@@ -320,7 +372,13 @@ export class AssistantMessaging {
     if (!sender || !origin || origin.agentId !== sender.agentId) return;
     const recipient = this.database.getAgent(request.recipientAgentId);
     const text = (status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status];
-    const reply = this.publishMessage(append, origin, `← ${recipient?.name ?? "Assistant"}\n${text}`, now);
+    const run = request.steeredRunId ? this.database.getTaskRun(request.steeredRunId)
+      : request.taskId ? this.database.listTaskRuns(request.taskId).find((run) => run.attempt === attempt) : undefined;
+    const reply = this.publishMessage(append, origin, {
+      requestId: request.id, kind: "reply", peerAgentId: request.recipientAgentId, peerName: recipient?.name ?? "Assistant",
+      peerConversationId: run?.conversationId, traceRunId: run?.id,
+      durationMs: run?.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined,
+    }, text, now);
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attempt, replyDeliveredRunId: null });
   }
 
@@ -362,11 +420,13 @@ export class AssistantMessaging {
   }
 
   private publishMessage(
-    append: AppendEvent, conversation: Conversation, content: string, createdAt: string,
+    append: AppendEvent, conversation: Conversation, interaction: AssistantInteraction, body: string, createdAt: string,
     artifacts?: ArtifactRef[], createdConversation?: Conversation,
   ) {
+    const content = `${interaction.kind === "sent" ? "→" : "←"} ${interaction.peerName}\n${body}`;
     const message = this.database.upsertMessage({
       id: randomUUID(), conversationId: conversation.id, role: "system", content, createdAt, artifacts,
+      assistantInteraction: interaction,
     });
     this.database.upsertConversation({
       ...conversation, updatedAt: createdAt > conversation.updatedAt ? createdAt : conversation.updatedAt,

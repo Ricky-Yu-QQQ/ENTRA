@@ -246,6 +246,14 @@ describe("EntraDatabase", () => {
       }
       legacy.prepare(`INSERT INTO messages (id, conversation_id, seq, role, content, created_at)
         VALUES ('old-reply', 'complete', 1, 'assistant', 'Previously delivered', ?)` ).run(now);
+      for (const migration of migrations.filter(({ version }) => version > 6 && version <= 10)) legacy.exec(migration.sql);
+      legacy.exec("PRAGMA user_version = 10");
+      conversation.run("nested", "nested", "/work", later, later);
+      legacy.prepare(`INSERT INTO messages (id, conversation_id, seq, role, content, created_at)
+        VALUES ('old-branch-point', 'mixed', 2, 'user', 'Existing draft', ?)` ).run(later);
+      legacy.prepare(`INSERT INTO conversation_threads (id, kind, space_id, parent_thread_id, branch_message_id, archived_at)
+        SELECT 'nested', 'side', space_id, id, 'old-branch-point', ? FROM conversation_threads WHERE id = 'mixed'
+      `).run(later);
     } finally {
       legacy.close();
     }
@@ -254,8 +262,17 @@ describe("EntraDatabase", () => {
     try {
       expect(upgraded.getThread("complete")).toMatchObject({ kind: "task", archivedAt: later });
       expect(upgraded.getThread("queued")).toMatchObject({ kind: "task", archivedAt: null });
-      expect(upgraded.getThread("mixed")).toMatchObject({ kind: "main", archivedAt: null });
+      const main = upgraded.getThread("main")!;
+      expect(main).toMatchObject({ kind: "main", archivedAt: null });
+      expect(upgraded.getThread("mixed")).toMatchObject({
+        kind: "side", spaceId: main.spaceId, parentThreadId: main.id, archivedAt: null,
+      });
+      expect(upgraded.getThread("nested")).toMatchObject({
+        kind: "side", spaceId: main.spaceId, parentThreadId: "mixed", branchMessageId: "old-branch-point", archivedAt: later,
+      });
       expect(upgraded.defaultConversation("agent")?.id).toBe("main");
+      upgraded.upsertAgent({ ...upgraded.getAgent("agent")!, workspacePath: "/previous-work" });
+      expect(upgraded.defaultConversation("agent")?.id).toBe("foreign-workspace");
       expect(upgraded.getMessage("old-reply")).toMatchObject({ conversationId: "complete", content: "Previously delivered" });
       expect(upgraded.findAssistantMessage({ taskId: "queued" })).toMatchObject({ senderRunId: "run", route: "legacy" });
       expect(upgraded.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

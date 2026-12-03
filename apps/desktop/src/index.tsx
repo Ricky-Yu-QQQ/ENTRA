@@ -7,6 +7,7 @@ import "./workspace.css";
 import "./workbench.css";
 import "./management.css";
 import "./controls.css";
+import "./messages.css";
 
 const root = document.getElementById("root")!;
 if (root.dataset.view === "a2ui") {
