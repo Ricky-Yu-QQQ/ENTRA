@@ -24,6 +24,7 @@ class MessageCard extends StatelessWidget {
     this.savedMemories = const [],
     this.onOpenMemory,
     this.onSaveSkill,
+    this.onBranch,
     this.onA2uiAction,
   });
 
@@ -37,6 +38,7 @@ class MessageCard extends StatelessWidget {
   final List<MemoryItem> savedMemories;
   final VoidCallback? onOpenMemory;
   final VoidCallback? onSaveSkill;
+  final VoidCallback? onBranch;
   final A2uiActionCallback? onA2uiAction;
 
   @override
@@ -80,6 +82,13 @@ class MessageCard extends StatelessWidget {
             icon: const Icon(Icons.auto_awesome_outlined, size: 15),
             visualDensity: VisualDensity.compact,
           ),
+        if (onBranch != null)
+          IconButton(
+            tooltip: context.l10n(UiText.branchFromMessage),
+            onPressed: onBranch,
+            icon: const Icon(Icons.account_tree_outlined, size: 15),
+            visualDensity: VisualDensity.compact,
+          ),
         if (canExpand)
           _PreviewButton(
             key: const ValueKey('workspace-expand-message'),
@@ -115,7 +124,7 @@ class MessageCard extends StatelessWidget {
                     ),
                   ),
                 ...surfaces,
-                if (canExpand) actions(),
+                if (canExpand || onBranch != null) actions(),
                 if (savedMemories.isNotEmpty)
                   _SavedMemories(
                     memories: savedMemories,

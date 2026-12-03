@@ -218,13 +218,16 @@ export class SkillEngine {
   retrieveForRun(run: TaskRun, prompt: string): Skill[] {
     const metadata = this.runMetadata(run);
     return this.database.transaction(() => {
-      const { agent, projectId } = this.requireExecution(metadata);
-      const skills = this.database.listSkills().filter((skill) => skill.validationStatus === "verified"
-        && this.canLoad(skill, agent, projectId)
-        && matchesDomain(prompt, `${skill.slug} ${skill.name} ${skill.description} ${skill.markdownContent}`));
+      const skills = this.listLoadableForRun(run).filter((skill) =>
+        matchesDomain(prompt, `${skill.slug} ${skill.name} ${skill.description} ${skill.markdownContent}`));
       for (const skill of skills) this.recordUsage(skill.id, "retrieved", { ...metadata, version: skill.currentVersion });
       return skills;
     });
+  }
+
+  listLoadableForRun(run: TaskRun): Skill[] {
+    const { agent, projectId } = this.requireExecution(this.runMetadata(run));
+    return this.database.listSkills().filter((skill) => skill.validationStatus === "verified" && this.canLoad(skill, agent, projectId));
   }
 
   markLoaded(run: TaskRun, skills: Skill[]): Skill[] {

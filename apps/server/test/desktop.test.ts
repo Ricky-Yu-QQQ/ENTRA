@@ -1,11 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RunnerLoginSchema } from "@entra/contracts";
-import { SimulatedProviderDriver } from "@entra/providers";
-import { EntraDatabase } from "@entra/storage";
+import { TaskEngine } from "@entra/core";
+import { CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
+import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { expect, it, vi } from "vitest";
+import { StdioRpc } from "../../../packages/providers/src/stdio-rpc.js";
 import { createEntraServer } from "../src/app.js";
+import { LocalRunMcp } from "../src/local-mcp.js";
 
 it("continues a desktop conversation on another runner and keeps the user's selection after restart", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "entra-runner-test-"));
@@ -95,7 +99,7 @@ it("continues a desktop conversation on another runner and keeps the user's sele
     await vi.waitFor(async () => expect((await request("GET", `${path}/messages`)).messages).toHaveLength(4), {
       timeout: 6000,
     });
-    expect(prompts.mock.calls.at(-1)?.[1].text).toContain("user: Remember blue-river.");
+    expect(prompts.mock.calls.at(-1)?.[1].text).toContain('"role":"user","excerpt":"Remember blue-river."');
   } finally {
     prompts.mockRestore();
     await app.close();
@@ -211,6 +215,388 @@ async function nativeRunnerFixture(root: string) {
   };
   return { dataDir, drivers, install, options };
 }
+
+it.each([
+  ["codex-app-server", "grok-acp"],
+  ["grok-acp", "codex-app-server"],
+] as const)("passes private assistant messages from %s to %s", async (senderProvider, recipientProvider) => {
+  const root = await mkdtemp(join(tmpdir(), "entra-assistant-message-"));
+  const fixture = await nativeRunnerFixture(root);
+  let app = createEntraServer(fixture.options);
+  const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
+  const inputs = new Map<string, string>();
+  const hold = new Map(["Hold recipient", "Ask for signature verification", "Signature work", "Queue restart request",
+    "Route explicit collaboration", "Scoped delegation work", "Hold a private check in the room"].map((text) =>
+    [text, Promise.withResolvers<void>()]));
+  const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype].map((driver) => {
+    const prompt = driver.prompt;
+    return vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
+      inputs.set(input.runId, input.text);
+      const entry = [...hold].find(([text]) => input.text.includes(text));
+      if (entry) await entry[1].promise;
+      await Reflect.apply(prompt, this, [sessionId, input]);
+    });
+  });
+  async function api(method: "GET" | "POST", url: string, payload?: object, status = 200) {
+    const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  }
+  async function start(conversationId: string, content: string): Promise<string> {
+    const { runId } = await api("POST", `/api/conversations/${conversationId}/prompt`, { content }, 202);
+    await vi.waitFor(() => expect(inputs.has(runId)).toBe(true));
+    return runId;
+  }
+  function mcp(runId: string, method: string, params = {}) {
+    const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
+    const server = mounts.mock.results[index]?.value?.server;
+    if (!server || !("url" in server)) throw new Error("The run has no MCP listener");
+    return fetch(server.url, { method: "POST", headers: {
+      ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+      "content-type": "application/json", accept: "application/json, text/event-stream",
+    }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  }
+  async function tool(runId: string, name: string, args: object) {
+    const response = await mcp(runId, "tools/call", { name, arguments: args });
+    expect(response.status).toBe(200);
+    const { result } = await response.json();
+    return result.isError ? result : JSON.parse(result.content[0].text);
+  }
+  const messages = async (id: string) => (await api("GET", `/api/conversations/${id}/messages`)).messages;
+  const task = async (id: string) => (await api("GET", "/api/tasks")).tasks.find((item: { id: string }) => item.id === id);
+  const waitForIdle = async (id: string) => {
+    await vi.waitFor(async () => {
+      const { conversations } = await api("GET", "/api/conversations");
+      expect(conversations.find((c: { id: string }) => c.id === id)?.activeRunId).toBeNull();
+    }, { timeout: 6000 });
+  };
+
+  try {
+    for (const { id, command } of fixture.drivers) {
+      await fixture.install(command);
+      const home = join(fixture.dataDir, "homes", id, ".profile");
+      await mkdir(home, { recursive: true });
+      await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    }
+    await app.ready();
+    const { agent: sender } = await api("POST", "/api/agents", { name: "发布助手", providerId: senderProvider }, 201);
+    const { agent: recipient } = await api("POST", "/api/agents", { name: "验收助手", providerId: recipientProvider }, 201);
+    const { conversation: origin } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Release" }, 201);
+    const { conversation: normalChat } = await api("POST", "/api/conversations", { agentId: recipient.id, title: "Acceptance" }, 201);
+    const { conversation: unrelated } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Unrelated" }, 201);
+    await start(normalChat.id, "Hold recipient");
+    const sourceRunId = await start(origin.id, "Ask for signature verification. Sender-only detail.");
+
+    const artifactId = randomUUID();
+    const database = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+    const fileStore = new LocalFileStore(fixture.dataDir);
+    const file = { id: artifactId, name: "signature.txt", path: `${artifactId}/content`, kind: "file" as const,
+      mimeType: "text/plain", sizeBytes: 9, createdAt: new Date().toISOString() };
+    try {
+      fileStore.write("artifacts", file.path, "signature");
+      fileStore.write("artifacts", `${artifactId}/metadata.json`, JSON.stringify(file));
+      database.upsertMessage({ id: randomUUID(), conversationId: origin.id, role: "assistant",
+        content: "Approved attachment", artifacts: [file], createdAt: file.createdAt });
+    } finally {
+      database.close();
+    }
+    expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
+    const brief = { targetAgentId: recipient.id, message: "Signature work", priority: true };
+    expect(await tool(sourceRunId, "send_to_agent", { ...brief, targetAgentId: sender.id })).toMatchObject({ isError: true });
+    expect(await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
+    const request = await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [artifactId] });
+    expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String) });
+    expect(await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [artifactId] })).toEqual(request);
+    expect(await task(request.taskId)).toMatchObject({ status: "QUEUED" });
+    const cancel = await tool(sourceRunId, "send_to_agent", { ...brief, message: "Cancel this queued check" });
+    expect(await api("POST", `/api/tasks/${cancel.taskId}/cancel`, {})).toMatchObject({ task: { status: "CANCELLED" } });
+    const note = await tool(sourceRunId, "send_to_agent", { ...brief, priority: false, message: "Background progress" });
+    expect(note).toEqual({ accepted: true, requestId: expect.any(String), priority: false });
+    expect(inputs.size).toBe(2);
+
+    hold.get("Ask for signature verification")!.resolve();
+    await waitForIdle(origin.id);
+    expect((await mcp(sourceRunId, "tools/list")).status).toBe(401);
+    hold.get("Hold recipient")!.resolve();
+    let recipientRunId = "";
+    await vi.waitFor(() => {
+      recipientRunId = [...inputs].find(([, text]) => text.includes('"body":"Signature work"'))?.[0] ?? "";
+      expect(recipientRunId).not.toBe("");
+    }, { timeout: 6000 });
+    const requestText = inputs.get(recipientRunId)!;
+    expect(requestText).not.toContain("Sender-only detail");
+    expect(requestText).not.toContain("Background progress");
+    const inbox = JSON.parse(/<assistant_inbox>\n([^\n]+)\n<\/assistant_inbox>/u.exec(requestText)![1]);
+    expect(inbox).toMatchObject([{ requestId: request.requestId, from: "发布助手", attachments: [{ name: "signature.txt" }] }]);
+    const attachmentPath = inbox[0].attachments[0].path;
+    expect(await readFile(attachmentPath, "utf8")).toBe("signature");
+    const listing = await (await mcp(recipientRunId, "tools/list")).json();
+    expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
+      "history_search", "history_read", "memory_search", "skill_search", "skill_read",
+    ]);
+    hold.get("Signature work")!.resolve();
+    await vi.waitFor(async () => {
+      expect(await task(request.taskId)).toMatchObject({ status: "COMPLETED" });
+      expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
+        role: "system", content: expect.stringMatching(/^← 验收助手\n.*fixture reply\./u),
+      }));
+      await expect(stat(attachmentPath)).rejects.toMatchObject({ code: "ENOENT" });
+    }, { timeout: 6000 });
+    expect(await messages(unrelated.id)).toEqual([]);
+    expect((await messages(origin.id)).filter((row: { content: string }) => row.content === "→ 验收助手\nSignature work")).toHaveLength(1);
+
+    const nextRecipient = await start(normalChat.id, "Continue my normal check");
+    expect(inputs.get(nextRecipient)).toContain('"body":"Background progress"');
+    await waitForIdle(normalChat.id);
+    const laterRecipient = await start(normalChat.id, "One more normal check");
+    expect(inputs.get(laterRecipient)).not.toContain("Background progress");
+    const nextOrigin = await start(origin.id, "What did the verifier say?");
+    expect(inputs.get(nextOrigin)).toContain('"kind":"reply"');
+    expect(inputs.get(nextOrigin)).toContain(request.requestId);
+    await Promise.all([waitForIdle(normalChat.id), waitForIdle(origin.id)]);
+
+    const deferQueue = vi.spyOn(TaskEngine.prototype, "drainQueued").mockImplementation(() => {});
+    let queued;
+    try {
+      const run = await start(origin.id, "Queue restart request");
+      queued = await tool(run, "send_to_agent", { ...brief, message: "Verify after restart" });
+      expect(await task(queued.taskId)).toMatchObject({ status: "QUEUED" });
+      hold.get("Queue restart request")!.resolve();
+      await waitForIdle(origin.id);
+      await app.close();
+    } finally {
+      deferQueue.mockRestore();
+    }
+    app = createEntraServer(fixture.options);
+    await app.ready();
+    await vi.waitFor(async () => expect(await task(queued.taskId)).toMatchObject({ status: "COMPLETED", attemptCount: 1 }));
+    expect((await messages(origin.id)).filter((row: { content: string }) =>
+      row.content.startsWith("← 验收助手\n") && row.content.includes("fixture reply."))).toHaveLength(2);
+
+    const routingRun = await start(origin.id, "Route explicit collaboration");
+    const toRecipient = { targetAgentId: recipient.id, message: "What model is in use?" };
+    const normal = await tool(routingRun, "send_message", toRecipient);
+    expect(normal).toMatchObject({ recipientConversationId: normalChat.id });
+    await vi.waitFor(async () => expect(await messages(normalChat.id))
+      .toContainEqual(expect.objectContaining({ content: expect.stringContaining(toRecipient.message), role: "system" })));
+    await waitForIdle(normalChat.id);
+    expect(await task(normal.taskId)).toBeUndefined();
+
+    const delegation = await tool(routingRun, "delegate_task", { ...toRecipient, message: "Scoped delegation work" });
+    expect(delegation.recipientConversationId).not.toBe(normalChat.id);
+    await vi.waitFor(() => expect([...inputs.values()].some((text) => text.includes('"body":"Scoped delegation work"'))).toBe(true));
+    const steer = recipientProvider === "codex-app-server"
+      ? vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValueOnce(undefined) : undefined;
+    try {
+      const followUp = await tool(routingRun, "send_message", {
+        ...toRecipient, taskId: delegation.taskId, message: "Keep the workspace unchanged.",
+      });
+      expect(followUp).toMatchObject({ taskId: delegation.taskId, recipientConversationId: delegation.recipientConversationId });
+      if (steer) await vi.waitFor(() => expect(steer.mock.lastCall?.[1].text).toContain("Keep the workspace unchanged."));
+      hold.get("Scoped delegation work")!.resolve();
+      hold.get("Route explicit collaboration")!.resolve();
+      await vi.waitFor(async () => {
+        const { threads } = await api("GET", "/api/conversations?threads=1");
+        expect(threads.find(({ id }: { id: string }) => id === delegation.recipientConversationId)).toMatchObject({
+          kind: "task", parentThreadId: normalChat.id, archivedAt: expect.any(String),
+        });
+      }, { timeout: 6000 });
+      const followUpUsed = [...inputs.values()].some((text) => text.includes('"body":"Keep the workspace unchanged."'));
+      expect(followUpUsed).toBe(!steer);
+    } finally {
+      steer?.mockRestore();
+    }
+
+    const { channel } = await api("POST", "/api/channels", {
+      title: "Release room", leadAgentId: sender.id, memberIds: [sender.id, recipient.id],
+    }, 201);
+    const room = `/api/channels/${channel.id}`;
+    const threadId = (await api("GET", room)).members.find(({ agentId }: { agentId: string }) => agentId === sender.id).threadId;
+    await api("POST", `${room}/messages`, { content: "Hold a private check in the room" }, 202);
+    const heldRun = await vi.waitFor(() => {
+      const id = [...inputs].find(([, text]) => text.includes("Hold a private check in the room"))?.[0];
+      expect(id).toBeDefined();
+      return id!;
+    });
+    const privateTask = await tool(heldRun, "delegate_task", { ...toRecipient, message: "Internal signing detail" });
+    expect(privateTask).toMatchObject({ accepted: true });
+    await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
+      role: "system", content: expect.stringMatching(/^← 验收助手/u),
+    })));
+    await tool(heldRun, "channel_post", { content: "The private check is complete." });
+    hold.get("Hold a private check in the room")!.resolve();
+    await waitForIdle(threadId);
+    expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
+      "Hold a private check in the room", "The private check is complete.",
+    ]);
+    await api("POST", `${room}/messages`, { content: "Continue the public discussion" }, 202);
+    await vi.waitFor(() => {
+      const prompt = [...inputs.values()].find((text) => text.includes("Continue the public discussion"));
+      expect(prompt).toContain('"kind":"reply"');
+      expect(prompt).toContain(privateTask.requestId);
+    });
+    await waitForIdle(threadId);
+  } finally {
+    for (const gate of hold.values()) gate.resolve();
+    await app.close();
+    mounts.mockRestore();
+    for (const spy of spies) spy.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it.each(["codex-app-server", "grok-acp"] as const)(
+  "mounts scoped ENTRA tools and rotates credentials when %s resumes",
+  async (providerId) => {
+    const root = await mkdtemp(join(tmpdir(), "entra-local-mcp-"));
+    const fixture = await nativeRunnerFixture(root);
+    const app = createEntraServer(fixture.options);
+    const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
+    const open = vi.spyOn(driver, "createSession");
+    const resume = vi.spyOn(driver, "resume");
+    const rpc = vi.spyOn(StdioRpc.prototype, "request");
+    const originalPrompt = driver.prompt;
+    let scheduled = { mounted: Promise.withResolvers<Extract<AcpMcpServer, { type: string }>>(),
+      proceed: Promise.withResolvers<void>() };
+    const prompt = vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
+      const current = scheduled;
+      const server = (resume.mock.lastCall?.[1] ?? open.mock.lastCall?.[0])?.mcpServers?.[0];
+      if (!server || !("url" in server)) {
+        current.mounted.reject(new Error("The run did not receive a local MCP server"));
+        return;
+      }
+      current.mounted.resolve(server);
+      await current.proceed.promise;
+      await Reflect.apply(originalPrompt, this, [sessionId, input]);
+    });
+
+    async function api(method: "GET" | "POST" | "DELETE", url: string, payload?: object, status = 200) {
+      const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+      expect(response.statusCode, response.body).toBe(status);
+      return response.json();
+    }
+
+    async function mcp(server: Extract<AcpMcpServer, { type: string }>, method: string, params = {}, origin?: string) {
+      const headers = Object.fromEntries(server.headers.map(({ name, value }) => [name, value]));
+      return fetch(server.url, {
+        method: "POST",
+        headers: { ...headers, ...(origin && { origin }), "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+    }
+
+    async function tool(server: Extract<AcpMcpServer, { type: string }>, name: string, args: object) {
+      const response = await mcp(server, "tools/call", { name, arguments: args });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      return result.isError ? result : JSON.parse(result.content[0].text);
+    }
+
+    try {
+      const { command } = fixture.drivers.find(({ id }) => id === providerId)!;
+      await fixture.install(command);
+      const home = join(fixture.dataDir, "homes", providerId, ".profile");
+      await mkdir(home, { recursive: true });
+      await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+      await app.ready();
+      const { agent } = await api("POST", "/api/agents", { name: "MCP tester", providerId }, 201);
+      const { conversation } = await api("POST", "/api/conversations", { agentId: agent.id, title: "MCP tester" }, 201);
+      const path = `/api/conversations/${conversation.id}`;
+      const saved = await api("POST", "/api/memories", { agentId: agent.id, scope: "agent.private", ownerId: agent.id,
+        type: "note", title: "Handwritten fixture", content: "上海办公室的邀请使用北京时间。" }, 201);
+      const skillDraft = { slug: "fixture-check", name: "Fixture Check", description: "Verify the fixture.",
+        scope: "agent.private", ownerId: agent.id, markdownContent: "# Fixture\n\n## Steps\n\n1. Verify the fixture response.\n" };
+      const { skill } = await api("POST", "/api/skills", skillDraft, 201);
+      expect(await api("POST", `/api/skills/${skill.id}/validate`, {})).toMatchObject({ passed: true });
+      await api("POST", `/api/skills/${skill.id}/install`, { agentId: agent.id });
+
+      const begin = async (content: string) => {
+        scheduled = { mounted: Promise.withResolvers(), proceed: Promise.withResolvers() };
+        await api("POST", `${path}/prompt`, { content }, 202);
+        return scheduled.mounted.promise;
+      };
+      const end = async (count: number) => {
+        scheduled.proceed.resolve();
+        await vi.waitFor(async () => expect((await api("GET", `${path}/messages`)).messages).toHaveLength(count), { timeout: 6_000 });
+      };
+
+      const first = await begin("History fixture alder");
+      const firstPrompt = prompt.mock.lastCall![1].text;
+      expect(firstPrompt).toContain(`"skillId":"${skill.id}"`);
+      expect(firstPrompt).not.toContain("SKILL.md");
+      expect(firstPrompt).not.toContain("Verify the fixture response.");
+      const inventory = await (await mcp(first, "tools/list")).json();
+      expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
+        "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
+        "assistant_search", "send_to_agent", "send_message", "delegate_task", "start_task",
+      ]);
+      expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
+      expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });
+      const loaded = await tool(first, "skill_read", { skillId: skill.id, version: skill.currentVersion });
+      expect(loaded.text).toContain("Verify the fixture response.");
+      const note = { title: "Alder fixture note", content: "Remember the fixture label." };
+      const remembered = await tool(first, "remember", note);
+      expect(remembered).toMatchObject({ id: expect.any(String), version: 1, created: true });
+      expect(await tool(first, "remember", note)).toMatchObject({ id: remembered.id, created: false });
+      await end(2);
+
+      const { skill: revised } = await api("POST", `/api/skills?expectedVersion=${skill.currentVersion}`, {
+        ...skillDraft, markdownContent: "# Fixture\n\n## Steps\n\n1. Verify the revised fixture response.\n",
+      }, 201);
+      expect(revised).toMatchObject({ id: skill.id, currentVersion: skill.currentVersion + 1 });
+      expect(await api("POST", `/api/skills/${skill.id}/validate`, {})).toMatchObject({ passed: true });
+      const second = await begin("Search prior work and verify the fixture");
+      const secondPrompt = prompt.mock.lastCall![1].text;
+      expect(secondPrompt).toContain(`"version":${revised.currentVersion},"skillId":"${skill.id}"`);
+      expect(secondPrompt).not.toContain("SKILL.md");
+      expect(second.headers).not.toEqual(first.headers);
+      expect(resume).toHaveBeenCalledTimes(1);
+      const wireMethod = providerId === "codex-app-server" ? "thread/resume" : "session/load";
+      const wireParams = rpc.mock.calls.find(([method]) => method === wireMethod)?.[1];
+      const [header] = second.headers;
+      expect(wireParams).toMatchObject(providerId === "codex-app-server" ? {
+        config: { mcp_servers: { entra: { url: second.url, http_headers: { [header.name]: header.value } } } },
+      } : { mcpServers: [{ type: "http", name: "entra", url: second.url, headers: second.headers }] });
+      expect((await mcp(first, "tools/call", { name: "remember", arguments: note })).status).toBe(401);
+      const history = await tool(second, "history_search", { query: "History fixture" });
+      expect(history.messages).toEqual([expect.objectContaining({ excerpt: "History fixture alder" })]);
+      expect(await tool(second, "history_read", { messageId: history.messages[0].id })).toMatchObject({
+        message: { text: "History fixture alder" },
+      });
+      expect(await tool(second, "memory_search", { query: "Alder fixture" })).toMatchObject({
+        memories: [{ id: remembered.id, version: 1, scope: "agent.private" }],
+      });
+      expect(await tool(second, "memory_search", { query: "上海办公室" })).toMatchObject({
+        memories: [{ id: saved.memory.id, content: "上海办公室的邀请使用北京时间。" }],
+      });
+      expect(await tool(second, "skill_read", { skillId: skill.id, version: revised.currentVersion }))
+        .toMatchObject({ version: revised.currentVersion, text: revised.markdownContent });
+      expect(await tool(second, "forget_memory", { memoryId: remembered.id, expectedVersion: 2 })).toMatchObject({ isError: true });
+      expect(await tool(second, "forget_memory", { memoryId: saved.memory.id, expectedVersion: 1 })).toMatchObject({ isError: true });
+      expect(await tool(second, "forget_memory", { memoryId: remembered.id, expectedVersion: 1 })).toEqual({ forgotten: remembered.id });
+      expect(await tool(second, "memory_search", { query: "Alder fixture" })).toEqual({ memories: [] });
+      await end(4);
+      expect((await mcp(second, "tools/list")).status).toBe(401);
+
+      await api("DELETE", `/api/skills/${skill.id}/installations/${agent.id}`);
+      const third = await begin("Verify the fixture again");
+      expect(prompt.mock.lastCall![1].text).not.toContain(skill.id);
+      expect(await tool(third, "skill_read", { skillId: skill.id, version: revised.currentVersion })).toMatchObject({ isError: true });
+      await end(6);
+    } finally {
+      scheduled.proceed.resolve();
+      prompt.mockRestore();
+      open.mockRestore();
+      resume.mockRestore();
+      rpc.mockRestore();
+      vi.unstubAllEnvs();
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
 
 it("lists native models, saves the selected avatar and model, and reports the last assistant reply", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-agent-models-"));

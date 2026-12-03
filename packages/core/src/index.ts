@@ -1,5 +1,7 @@
 export * from "./agent-service.js";
 export { loadAgentInstructions, maxAgentInstructionsBytes, saveAgentInstructions } from "./agent-instructions.js";
+export { AssistantMessaging } from "./assistant-messaging.js";
+export { ChannelService } from "./channel-service.js";
 export * from "./conversation-service.js";
 export * from "./event-journal.js";
 export * from "./pairing-service.js";

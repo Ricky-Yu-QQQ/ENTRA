@@ -10,6 +10,7 @@ import '../services/entra_api_client.dart';
 import '../state/workspace_controller.dart';
 import '../theme/entra_theme.dart';
 import 'agent_profile_view.dart';
+import 'channels_view.dart';
 import 'devices_view.dart';
 import 'dream_view.dart';
 import 'memory_view.dart';
@@ -720,6 +721,7 @@ UiText _shellLabel(WorkspaceTab tab) => switch (tab) {
 
 const _primaryTabs = [
   WorkspaceTab.chat,
+  WorkspaceTab.channels,
   WorkspaceTab.outcomes,
   WorkspaceTab.tasks,
   WorkspaceTab.usage,
@@ -1043,7 +1045,12 @@ class _GlobalRail extends StatelessWidget {
             child: SingleChildScrollView(
               child: Column(
                 spacing: 4,
-                children: [for (final tab in _primaryTabs) item(tab)],
+                children: [
+                  for (final tab in _primaryTabs)
+                    if (tab != WorkspaceTab.channels ||
+                        controller.hasCollaboration)
+                      item(tab),
+                ],
               ),
             ),
           ),
@@ -1148,6 +1155,8 @@ class _NavigationDrawer extends StatelessWidget {
                 children: [
                   for (final (tab, text) in [
                     (WorkspaceTab.chat, UiText.topics),
+                    if (controller.hasCollaboration)
+                      (WorkspaceTab.channels, UiText.channels),
                     (WorkspaceTab.outcomes, UiText.workflows),
                     (WorkspaceTab.tasks, UiText.tasks),
                     (WorkspaceTab.skills, UiText.skills),
@@ -1242,10 +1251,7 @@ class _NavigationDrawer extends StatelessWidget {
                                 style: theme.body,
                               ),
                             ),
-                            Text(
-                              '${usage.tokens} tokens',
-                              style: theme.code,
-                            ),
+                            Text('${usage.tokens} tokens', style: theme.code),
                           ],
                         ),
                         Text(
@@ -2549,9 +2555,68 @@ class _ConversationPaneState extends State<_ConversationPane> {
 
   WorkspaceController get controller => widget.controller;
 
+  Future<void> _createSide(String parentId, [String? messageId]) async {
+    var name = '';
+    final title = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          context.l10n(
+            messageId == null ? UiText.newSideThread : UiText.branchFromMessage,
+          ),
+        ),
+        content: TextField(
+          autofocus: true,
+          maxLength: 160,
+          onChanged: (value) => name = value,
+          decoration: InputDecoration(labelText: context.l10n(UiText.name)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(context.l10n(UiText.cancel)),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (name.trim().isNotEmpty) {
+                Navigator.of(context).pop(name.trim());
+              }
+            },
+            child: Text(context.l10n(UiText.save)),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || title == null) return;
+    try {
+      await controller.createSideThread(
+        parentId,
+        title,
+        branchMessageId: messageId,
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _archive(String id, bool archived) async {
+    try {
+      await controller.archiveThread(id, archived);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final conversation = controller.activeConversation;
+    final thread = controller.threadFor(conversation?.id);
     final agent = controller.activeAgent;
     final messages = controller.messages;
     final liveRunId = controller.activeRunId;
@@ -2616,6 +2681,13 @@ class _ConversationPaneState extends State<_ConversationPane> {
                         memory,
                   ],
                   onOpenMemory: () => controller.setTab(WorkspaceTab.memory),
+                  onBranch:
+                      conversation != null &&
+                          thread != null &&
+                          thread.kind != 'channel' &&
+                          thread.archivedAt == null
+                      ? () => _createSide(conversation.id, message.id)
+                      : null,
                   onSaveSkill:
                       message.role == 'assistant' &&
                           message.content.trim().isNotEmpty &&
@@ -2754,6 +2826,88 @@ class _ConversationPaneState extends State<_ConversationPane> {
               onContext: widget.onContext,
               onSwitchRunner: widget.onSwitchRunner,
             ),
+          if (controller.archivedThreads.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: PopupMenuButton<String>(
+                tooltip: context.l10n(UiText.archivedThreads),
+                icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                onSelected: (id) =>
+                    unawaited(controller.selectConversation(id)),
+                itemBuilder: (context) => [
+                  for (final archived in controller.archivedThreads)
+                    PopupMenuItem(
+                      value: archived.id,
+                      child: Text(archived.title),
+                    ),
+                ],
+              ),
+            ),
+          if (conversation != null &&
+              thread != null &&
+              thread.kind != 'channel')
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: DropdownButton<String>(
+                      isExpanded: true,
+                      value: conversation.id,
+                      items: [
+                        DropdownMenuItem(
+                          value: conversation.id,
+                          child: Text(
+                            conversation.title,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        for (final sibling in controller.conversations)
+                          if (sibling.id != conversation.id &&
+                              controller.threadFor(sibling.id)?.spaceId ==
+                                  thread.spaceId)
+                            DropdownMenuItem(
+                              value: sibling.id,
+                              child: Text(
+                                sibling.title,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                      ],
+                      onChanged: (id) {
+                        if (id != null) {
+                          unawaited(controller.selectConversation(id));
+                        }
+                      },
+                    ),
+                  ),
+                  if (thread.archivedAt == null)
+                    IconButton(
+                      tooltip: context.l10n(UiText.newSideThread),
+                      icon: const Icon(Icons.account_tree_outlined),
+                      onPressed: () => _createSide(conversation.id),
+                    ),
+                  IconButton(
+                    tooltip: context.l10n(
+                      thread.archivedAt == null
+                          ? UiText.archiveThread
+                          : UiText.reopenThread,
+                    ),
+                    icon: Icon(
+                      thread.archivedAt == null
+                          ? Icons.archive_outlined
+                          : Icons.unarchive_outlined,
+                    ),
+                    onPressed: controller.isStreaming
+                        ? null
+                        : () => _archive(
+                            conversation.id,
+                            thread.archivedAt == null,
+                          ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: entries.isEmpty
                 ? _ConversationEmpty(
@@ -2789,12 +2943,13 @@ class _ConversationPaneState extends State<_ConversationPane> {
                     },
                   ),
           ),
-          _Composer(
-            controller: controller,
-            draftKey: conversation?.id ?? 'new-${agent?.id}',
-            drafts: widget.drafts,
-            desktop: widget.desktop,
-          ),
+          if (thread?.archivedAt == null && thread?.kind != 'channel')
+            _Composer(
+              controller: controller,
+              draftKey: conversation?.id ?? 'new-${agent?.id}',
+              drafts: widget.drafts,
+              desktop: widget.desktop,
+            ),
         ],
       ),
     );
@@ -4113,9 +4268,7 @@ class _ContextPanel extends StatelessWidget {
                             context.l10n(UiText.moreEntries, [
                               memories.length - 3,
                             ]),
-                            style: theme.code.copyWith(
-                              color: theme.textMuted,
-                            ),
+                            style: theme.code.copyWith(color: theme.textMuted),
                           ),
                       ],
                     ),
@@ -4163,6 +4316,9 @@ class _WorkspacePage extends StatelessWidget {
       return UsageView(key: key, controller: controller, desktop: desktop);
     }
     if (tab == WorkspaceTab.devices) return DevicesView(controller: controller);
+    if (tab == WorkspaceTab.channels) {
+      return ChannelsView(key: key, controller: controller);
+    }
     if (tab == WorkspaceTab.memory) {
       return MemoryView(key: key, controller: controller);
     }

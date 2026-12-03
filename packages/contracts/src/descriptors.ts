@@ -179,6 +179,43 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "ConversationThreadModel",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "spaceId", type: "String" },
+      { name: "kind", type: "String", defaultExpr: "'main'" },
+      { name: "parentThreadId", type: "String", nullable: true },
+      { name: "branchMessageId", type: "String", nullable: true },
+      { name: "archivedAt", type: "String", nullable: true },
+    ],
+  },
+  {
+    name: "ChannelModel",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "spaceId", type: "String" },
+      { name: "title", type: "String" },
+      { name: "instructions", type: "String" },
+      { name: "leadAgentId", type: "String" },
+      { name: "memberIds", type: "List<String>" },
+      { name: "archivedAt", type: "String", nullable: true },
+      { name: "createdAt", type: "String" },
+      { name: "updatedAt", type: "String" },
+    ],
+  },
+  {
+    name: "ChannelMessageModel",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "channelId", type: "String" },
+      { name: "seq", type: "int" },
+      { name: "authorAgentId", type: "String", nullable: true },
+      { name: "content", type: "String" },
+      { name: "replyToMessageId", type: "String", nullable: true },
+      { name: "createdAt", type: "String" },
+    ],
+  },
+  {
     name: "MessageModel",
     fields: [
       { name: "id", type: "String" },

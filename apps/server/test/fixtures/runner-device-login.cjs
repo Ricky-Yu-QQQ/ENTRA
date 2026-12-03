@@ -35,6 +35,7 @@ if (grok && process.argv[2] === "--version") {
 } else {
   let selectedModel = "";
   let selectedEffort = "";
+  let codexMcp;
   const grokModels = [
     { value: "grok-fast", name: "Grok Fast" },
     { value: "grok-deep", name: "Grok Deep" },
@@ -54,7 +55,7 @@ if (grok && process.argv[2] === "--version") {
       case "initialize":
         reply(openCode ? { protocolVersion: 1, agentInfo: { name: "opencode", version: "1.19.6" } } : grok ? {
           protocolVersion: 1,
-          agentCapabilities: { loadSession: true },
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
           authMethods: [{ id: "grok.com" }, ...(existsSync(auth) ? [{ id: "cached_token" }] : [])],
         } : { userAgent: "codex/0.171.0 (fixture)" });
         break;
@@ -112,19 +113,47 @@ if (grok && process.argv[2] === "--version") {
       case "thread/start":
       case "thread/resume":
         selectedModel = params.model || "";
+        codexMcp = params.config?.mcp_servers?.entra;
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? "codex-fixture" } });
         else fail();
         break;
       case "turn/start": {
         const turn = { id: "fixture-turn", status: "completed" };
         reply({ turn });
+        const lines = params.input?.flatMap((item) => item.type === "text" ? item.text.split("\n") : []) ?? [];
+        const complete = (delta) => {
+          notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta });
+          notify("turn/completed", { threadId: params.threadId, turn });
+        };
+        const peer = lines.map((line) => /^请让「(.+?)」(.+)$/u.exec(line)).find(Boolean);
+        if (peer && codexMcp) {
+          const call = async (name, args) => {
+            const response = await fetch(codexMcp.url, {
+              method: "POST", headers: { ...codexMcp.http_headers,
+                "content-type": "application/json", accept: "application/json, text/event-stream" },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+                name, arguments: args,
+              } }),
+            });
+            const { result } = await response.json();
+            if (!result || result.isError) throw new Error("Fixture assistant tool call failed");
+            return JSON.parse(result.content[0].text);
+          };
+          void call("assistant_search", { query: peer[1] })
+            .then(({ agents }) => call("send_to_agent", {
+              targetAgentId: agents[0].id, message: peer[2], priority: true,
+            })).then(() => complete("已发送给验收助手。"))
+            .catch(() => complete("助手私聊发送失败。"));
+          break;
+        }
+        if (lines.some((line) => line.includes('"body":"检查安装包签名。"'))) {
+          complete("签名检查通过。");
+          break;
+        }
         const fixturePrefix = "Fixture reply: ";
-        const canned = params.input?.flatMap((item) => item.type === "text" ? item.text.split("\n") : [])
-          .find((line) => line.startsWith(fixturePrefix));
-        const delta = canned?.slice(fixturePrefix.length)
-          || [selectedModel, params.effort].filter(Boolean).join(":") || "Codex fixture reply.";
-        notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta });
-        notify("turn/completed", { threadId: params.threadId, turn });
+        const canned = lines.find((line) => line.startsWith(fixturePrefix));
+        complete(canned?.slice(fixturePrefix.length)
+          || [selectedModel, params.effort].filter(Boolean).join(":") || "Codex fixture reply.");
         break;
       }
     }

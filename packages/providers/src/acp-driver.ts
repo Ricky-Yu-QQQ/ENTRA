@@ -126,11 +126,13 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       throw new Error(`${this.agentName} did not advertise an ACP authentication method with ID: ${method}`);
     }
     const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
-    const mcpServers = config.mcpServers ?? [];
-    for (const server of mcpServers) {
+    const mcpServers = [];
+    for (const { optional, ...server } of config.mcpServers ?? []) {
       if ("type" in server && record(caps.mcpCapabilities)[server.type] !== true) {
+        if (optional) continue;
         throw new Error(`${this.agentName} does not support ${server.type} MCP servers`);
       }
+      mcpServers.push(server);
     }
     const params: RpcRecord = { cwd, mcpServers };
     const systemPrompt = record(caps.sessionCapabilities).systemPrompt;
@@ -161,7 +163,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         throw new Error(`${this.agentName} did not advertise a reasoning setting for the model`);
       }
     }
-    return { externalId: id, models: acpModels(response), state: {
+    return { externalId: id, models: acpModels(response), mcpServerNames: mcpServers.map(({ name }) => name), state: {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,
     } };

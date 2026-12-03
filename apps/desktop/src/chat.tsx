@@ -59,6 +59,7 @@ export function Chat(p: {
   identity: JSX.Element;
   go(section: "memory" | "tasks", recordId?: string): void;
   chatStarted(id: string): void;
+  branch(messageId: string): void;
 }) {
   const w = p.w;
   const [related] = createResource(
@@ -220,6 +221,10 @@ export function Chat(p: {
                     >
                       {copied() === m.id ? <Check size={12} /> : <Copy size={12} />}
                     </button>
+                    <Show when={!w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel"}>
+                      <IconButton class="message-branch copy" icon={Waypoints} label={t("从这条消息分支", "Branch from message")}
+                        onClick={() => p.branch(m.id)} />
+                    </Show>
                   </Show>
                   <Show when={annotations().memories.get(m.id)}>
                     {(ids) => (
@@ -330,6 +335,12 @@ export function Chat(p: {
           </Show>
         </div>
       </div>
+      <Show when={!w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel"} fallback={
+        <p class="thread-readonly muted">
+          {w.threadFor(w.id())?.archivedAt ? t("恢复线程后可以继续发消息。", "Reopen the thread to continue.")
+            : t("在群聊页面发送消息。", "Send messages from the channel.")}
+        </p>
+      }>
       <form
         class="composer"
         onSubmit={(e) => {
@@ -393,6 +404,7 @@ export function Chat(p: {
           />
         </Show>
       </form>
+      </Show>
       <Show when={artifact()} keyed>
         {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
       </Show>

@@ -1,10 +1,10 @@
 import type {
-  Agent, AgentSession, Approval, Device, MemoryItem, Message, Outcome,
+  Agent, AgentSession, Approval, ConversationThread, Device, MemoryItem, Message, Outcome,
   ProviderProfile, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { sql } from "drizzle-orm";
 import {
-  type AnySQLiteColumn, check, index, integer, real, sqliteTable, text, uniqueIndex,
+  type AnySQLiteColumn, check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const devices = sqliteTable("devices", {
@@ -67,6 +67,22 @@ export const conversations = sqliteTable("conversations", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (t) => [index("conversations_agent_idx").on(t.agentId, t.updatedAt)]);
+
+export const conversationSpaces = sqliteTable("conversation_spaces", {
+  id: text("id").primaryKey().notNull(),
+});
+
+export const conversationThreads = sqliteTable("conversation_threads", {
+  id: text("id").primaryKey().notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  spaceId: text("space_id").notNull().references(() => conversationSpaces.id),
+  kind: text("kind").$type<ConversationThread["kind"]>().notNull(),
+  parentThreadId: text("parent_thread_id").references(() => conversations.id, { onDelete: "set null" }),
+  branchMessageId: text("branch_message_id").references((): AnySQLiteColumn => messages.id, { onDelete: "set null" }),
+  archivedAt: text("archived_at"),
+}, (t) => [
+  index("conversation_threads_space_idx").on(t.spaceId, t.kind),
+  uniqueIndex("conversation_threads_main_idx").on(t.spaceId).where(sql`${t.kind} = 'main'`),
+]);
 
 export const outcomes = sqliteTable("outcomes", {
   id: text("id").primaryKey().notNull(),
@@ -152,6 +168,71 @@ export const messages = sqliteTable("messages", {
   a2uiSurfaces: text("a2ui_surfaces", { mode: "json" }).$type<Message["a2uiSurfaces"]>().notNull().default(sql`'[]'`),
   createdAt: text("created_at").notNull(),
 }, (t) => [uniqueIndex("messages_conversation_seq_idx").on(t.conversationId, t.seq)]);
+
+export const assistantMessages = sqliteTable("assistant_messages", {
+  id: text("id").primaryKey().notNull(),
+  dedupeKey: text("dedupe_key").notNull().unique(),
+  senderRunId: text("sender_run_id").notNull().references(() => taskRuns.id, { onDelete: "cascade" }),
+  recipientAgentId: text("recipient_agent_id").notNull().references(() => agents.id, { onDelete: "cascade" }),
+  recipientProjectId: text("recipient_project_id"),
+  recipientWorkspacePath: text("recipient_workspace_path").notNull(),
+  body: text("body").notNull(),
+  artifactIds: text("artifact_ids", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+  taskId: text("task_id").unique().references(() => tasks.id, { onDelete: "cascade" }),
+  deliveredRunId: text("delivered_run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  replyMessageId: text("reply_message_id").unique().references(() => messages.id, { onDelete: "set null" }),
+  replyAttempt: integer("reply_attempt"),
+  replyDeliveredRunId: text("reply_delivered_run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull(),
+  route: text("route").$type<"legacy" | "message" | "task" | "follow_up">().notNull().default("legacy"),
+  targetTaskId: text("target_task_id").references(() => tasks.id, { onDelete: "set null" }),
+  expectsReply: integer("expects_reply", { mode: "boolean" }).notNull().default(true),
+  steeredRunId: text("steered_run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+}, (t) => [
+  index("assistant_messages_inbox_idx").on(t.recipientAgentId, t.createdAt),
+  index("assistant_messages_sender_idx").on(t.senderRunId, t.createdAt),
+]);
+
+export const threadBranchMessages = sqliteTable("thread_branch_messages", {
+  id: text("message_id").primaryKey().notNull().references(() => messages.id, { onDelete: "cascade" }),
+  sourceMessageId: text("source_message_id").references(() => messages.id, { onDelete: "set null" }),
+});
+
+export const channels = sqliteTable("channels", {
+  id: text("id").primaryKey().notNull(),
+  spaceId: text("space_id").notNull().unique().references(() => conversationSpaces.id),
+  title: text("title").notNull(),
+  instructions: text("instructions").notNull(),
+  leadAgentId: text("lead_agent_id").notNull().references(() => agents.id),
+  archivedAt: text("archived_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const channelMembers = sqliteTable("channel_members", {
+  channelId: text("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  threadId: text("thread_id").notNull().unique().references(() => conversations.id),
+}, (t) => [primaryKey({ columns: [t.channelId, t.agentId] })]);
+
+export const channelMessages = sqliteTable("channel_messages", {
+  id: text("id").primaryKey().notNull(),
+  channelId: text("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  seq: integer("seq").notNull(),
+  authorAgentId: text("author_agent_id").references(() => agents.id),
+  content: text("content").notNull(),
+  replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => channelMessages.id, { onDelete: "set null" }),
+  createdAt: text("created_at").notNull(),
+}, (t) => [uniqueIndex("channel_messages_seq_idx").on(t.channelId, t.seq)]);
+
+export const channelDeliveries = sqliteTable("channel_deliveries", {
+  id: text("task_id").primaryKey().notNull().references(() => tasks.id, { onDelete: "cascade" }),
+  channelId: text("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  rootMessageId: text("root_message_id").notNull().references(() => channelMessages.id, { onDelete: "cascade" }),
+  promptMessageId: text("prompt_message_id").notNull().references(() => channelMessages.id, { onDelete: "cascade" }),
+  publicMessageId: text("public_message_id").references(() => channelMessages.id, { onDelete: "set null" }),
+  depth: integer("depth").notNull().default(0),
+}, (t) => [index("channel_deliveries_channel_idx").on(t.channelId, t.rootMessageId)]);
 
 export const taskEvents = sqliteTable("task_events", {
   seq: integer("seq").primaryKey({ autoIncrement: true }),

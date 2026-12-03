@@ -94,6 +94,7 @@ let turnId;
 let started = 0;
 let replayUsage = false;
 let pendingApproval = false;
+let mcpDecision;
 const signedIn = join(process.env.CODEX_HOME, "signed-in");
 const finishLogin = join(process.env.CODEX_HOME, "finish-login");
 let totals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -107,6 +108,12 @@ const usage = (inputTokens, cachedInputTokens, outputTokens) => {
   update("thread/tokenUsage/updated", { tokenUsage: { total: totals, last } });
 };
 lines.on("line", report(({ id, method, params, result }) => {
+  if (id === "mcp-approval" && !method) {
+    assert.deepEqual(result, { action: mcpDecision, content: mcpDecision === "accept" ? {} : null });
+    update("serverRequest/resolved", { requestId: id });
+    finish();
+    return;
+  }
   if (id === "approve" && !method) {
     pendingApproval = false;
     assert.equal(result.decision, process.env.EXPECT_DECISION || "accept");
@@ -193,6 +200,14 @@ lines.on("line", report(({ id, method, params, result }) => {
       reply(id, { turn: { id: turnId, status: "inProgress" } });
       if (text === "wait") return;
       if (text === "failed") { finish("failed", { message: "turn failed" }); return; }
+      if (text === "mcp accept" || text === "mcp decline") {
+        mcpDecision = text.slice(4);
+        command("mcpServer/elicitation/request", "mcp-approval", { ...base(), serverName: "example", mode: "form",
+          message: "Allow forget_memory?", _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "forget_memory",
+            tool_params: { memoryId: "private-note", expectedVersion: 1 } },
+        });
+        return;
+      }
       if (text === "approval") {
         update("turn/plan/updated", { plan: [{ step: "Review change", status: "inProgress" }] });
         update("item/started", { item: { id: "shell", type: "commandExecution", command: "git status", status: "inProgress" } });
@@ -631,6 +646,23 @@ describe("L2 isolation", () => {
 });
 
 describe("Codex app-server", () => {
+  it("routes configured MCP tool approvals through the existing approval lifecycle", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const session = await driver.createSession({
+      workspacePath: workspace, modelName: "codex-test", systemPrompt: "Stable instructions", projectInstructions: "Project instructions",
+      mcpServers: [{ name: "example", type: "http", url: "https://example.invalid", headers: [{ name: "X-Test", value: "value" }] }],
+    });
+    const stream = await track(driver, session.id);
+    for (const [decision, action] of [["approved", "accept"], ["rejected", "decline"]] as const) {
+      await driver.prompt(session.id, { text: `mcp ${action}`, runId: action });
+      const approval = await stream.next("approval_requested", action);
+      expect(approval).toMatchObject({ toolName: "forget_memory", summary: "Allow forget_memory?", riskLevel: "high" });
+      await driver.resolveApproval(session.id, approval.approvalId, decision);
+      expect(await stream.next("approval_resolved", action)).toMatchObject({ decision });
+      await stream.next("run_finished", action);
+    }
+  });
+
   it("initializes, reads the account in the isolated environment and maps native turn events", async () => {
     vi.stubEnv("OPENAI_TEST_HOST", "ambient");
     vi.stubEnv("CODEX_HOME", join(homedir(), ".codex"));

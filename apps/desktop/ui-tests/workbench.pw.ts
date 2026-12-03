@@ -653,7 +653,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   const { conversation } = await write("conversations", { agentId: agent.id, title: "工作区简报" });
   const { conversation: archive } = await write("conversations", { agentId: agent.id, title: "项目归档" });
   const archivePath = agent.workspacePath + "/weekly-project-archive-" + "x".repeat(44);
-  await page.route(/\/api\/conversations\?replies=1&previews=1(?:&cursor=1)?$/u, async (route) => {
+  await page.route((url) => url.pathname === "/api/conversations" && url.searchParams.get("previews") === "1", async (route) => {
     const response = await route.fetch();
     const snapshot = await response.json();
     snapshot.conversations = snapshot.conversations.map((row: { id: string }) =>
@@ -918,5 +918,88 @@ test("keeps cached model choices available during background refresh and retries
     expect(reads).toBe(3);
   } finally {
     finishRefresh.resolve();
+  }
+});
+
+test("shows a delegated assistant's private reply in the originating chat", async ({ page, request }, info) => {
+  const setup = async (path: string, data: Record<string, string>) => {
+    const response = await request.post(`/api/${path}`, { data });
+    await expect(response).toBeOK();
+    return response.json();
+  };
+  const { agent: sender } = await setup("agents", { name: "私聊发布助手", providerId: "codex-app-server" });
+  await setup("agents", { name: "私聊验收助手", providerId: "codex-app-server" });
+  const { conversation } = await setup("conversations", { agentId: sender.id, title: "发布验收私聊" });
+  await page.goto(`/#chat/${conversation.id}`);
+  const editor = composer(page).getByRole("textbox");
+  await editor.fill("请让「私聊验收助手」检查安装包签名。");
+  await editor.press("Enter");
+  const transcript = page.locator(".transcript");
+  await expect(transcript.getByText("已发送给验收助手。", { exact: true })).toBeVisible();
+  const receipt = transcript.locator(".system .bubble").filter({ hasText: "→ 私聊验收助手" });
+  await expect(receipt).toContainText("检查安装包签名。");
+  const reply = transcript.locator(".system .bubble").filter({ hasText: "← 私聊验收助手" });
+  await expect(reply).toContainText("签名检查通过。");
+  await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
+  await screenshot(page, info, "private-assistant-reply");
+  await page.reload();
+  await expect(reply).toHaveCount(1);
+  await expect(reply).toContainText("签名检查通过。");
+});
+
+test("branches the current conversation and sends a directed channel message", async ({ page, request }, info) => {
+  const post = async (path: string, data: object) => {
+    const response = await request.post(`/api/${path}`, { data });
+    await expect(response).toBeOK();
+    return response.json();
+  };
+  const { agent } = await post("agents", { name: "分支策划", providerId: "codex-app-server" });
+  await post("agents", { name: "群聊验收", providerId: "codex-app-server" });
+  const { conversation } = await post("conversations", { agentId: agent.id, title: "发布计划" });
+  await page.goto(`/#chat/${conversation.id}`);
+  const editor = composer(page).getByRole("textbox");
+  await editor.fill("Fixture reply: 保留这条验收决定。");
+  await editor.press("Enter");
+  const source = page.locator(".turn.assistant").filter({ hasText: "保留这条验收决定。" });
+  await expect(source).toBeVisible();
+  await source.hover();
+  await source.getByRole("button", { name: "从这条消息分支" }).click();
+  const branch = page.getByRole("dialog", { name: "从这条消息分支" });
+  await branch.getByRole("textbox", { name: "名称" }).fill("备选发布");
+  await branch.getByRole("button", { name: "创建侧线程" }).click();
+  await expect(page.getByRole("tab", { name: "备选发布" })).toHaveAttribute("aria-selected", "true");
+  await expect(source).toBeVisible();
+  await expect(page).not.toHaveURL(new RegExp(`#chat/${conversation.id}$`));
+  await screenshot(page, info, "side-thread");
+  await page.getByRole("button", { name: "归档线程", exact: true }).click();
+  await expect(page.getByText("恢复线程后可以继续发消息。")).toBeVisible();
+  await page.getByRole("button", { name: "恢复线程", exact: true }).click();
+  await expect(editor).toBeVisible();
+
+  await nav(page).getByRole("button", { name: "群聊", exact: true }).click();
+  await page.getByRole("button", { name: "新建群聊" }).click();
+  const create = page.getByRole("dialog", { name: "新建群聊" });
+  await create.getByRole("textbox", { name: "名称" }).fill("发布群");
+  await create.getByRole("checkbox", { name: "分支策划" }).check();
+  await create.getByRole("checkbox", { name: "群聊验收" }).check();
+  await create.getByRole("button", { name: "创建", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "发布群" })).toBeVisible();
+  const input = page.getByRole("textbox", { name: "群聊消息" });
+  await input.fill("@群聊验收 检查签名。");
+  await input.press("Enter");
+  const feed = page.getByLabel("群聊消息", { exact: true }).filter({ has: page.locator("article") });
+  await expect(feed.getByText("群聊验收", { exact: true })).toBeVisible();
+  await expect(feed.getByText("Codex fixture reply.")).toBeVisible();
+  await expect(feed.getByText("分支策划", { exact: true })).toHaveCount(0);
+  await screenshot(page, info, "channel-desktop");
+  const mobile = await page.context().newPage();
+  try {
+    await mobile.setViewportSize({ width: 390, height: 844 });
+    await mobile.goto("/#channels");
+    await expect(mobile.getByRole("textbox", { name: "群聊消息" })).toBeVisible();
+    expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await screenshot(mobile, info, "channel-mobile");
+  } finally {
+    await mobile.close();
   }
 });

@@ -157,6 +157,40 @@ export const ConversationSchema = z.object({
 });
 export type Conversation = z.infer<typeof ConversationSchema>;
 
+export const ConversationThreadSchema = z.object({
+  id: z.string(),
+  spaceId: z.string(),
+  kind: z.enum(["main", "side", "task", "channel"]),
+  parentThreadId: z.string().nullable(),
+  branchMessageId: z.string().nullable(),
+  archivedAt: z.string().nullable(),
+});
+export type ConversationThread = z.infer<typeof ConversationThreadSchema>;
+
+export const ChannelSchema = z.object({
+  id: z.string(),
+  spaceId: z.string(),
+  title: z.string(),
+  instructions: z.string(),
+  leadAgentId: z.string(),
+  memberIds: z.array(z.string()),
+  archivedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Channel = z.infer<typeof ChannelSchema>;
+
+export const ChannelMessageSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  seq: z.number().int().positive(),
+  authorAgentId: z.string().nullable(),
+  content: z.string(),
+  replyToMessageId: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ChannelMessage = z.infer<typeof ChannelMessageSchema>;
+
 export const A2uiComponentTypeSchema = z.enum([
   "Text",
   "Markdown",
@@ -292,6 +326,9 @@ export const TaskEventTypeSchema = z.enum([
   "run_failed",
   "run_cancelled",
   "message_delta",
+  "message_added",
+  "thread_updated",
+  "channel_updated",
   "tool_call",
   "tool_update",
   "plan_updated",

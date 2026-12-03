@@ -15,9 +15,10 @@ export interface SessionConfig {
   approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
 }
 
-export type AcpMcpServer =
+export type AcpMcpServer = { optional?: boolean } & (
   | { name: string; command: string; args: readonly string[]; env: readonly { name: string; value: string }[] }
-  | { name: string; type: "http" | "sse"; url: string; headers: readonly { name: string; value: string }[] };
+  | { name: string; type: "http" | "sse"; url: string; headers: readonly { name: string; value: string }[] }
+);
 
 export type AgentImage =
   | { type: "image"; data: string; mimeType: string }
@@ -38,6 +39,8 @@ export interface AgentSessionHandle {
   worktreePath?: string | null;
   isolatedHomeDir: string;
   supportsResume: boolean;
+  /** MCP servers included in the native session's accepted configuration. */
+  mcpServerNames?: readonly string[];
   agentId?: string;
   compactionEpoch: number;
 }

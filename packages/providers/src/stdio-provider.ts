@@ -59,7 +59,9 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const savedConfig = existing?.config ?? config;
     if (!savedConfig) return Promise.reject(new Error(`No saved configuration for session: ${sessionId}`));
     const externalId = existing?.handle.externalSessionId ?? sessionId;
-    const reopen = this.openSession({ ...savedConfig }, externalId, existing)
+    // Keep the native session settings, but replace the connection's scoped MCP credentials.
+    const mcpServers = config && "mcpServers" in config ? config.mcpServers : savedConfig.mcpServers;
+    const reopen = this.openSession({ ...savedConfig, mcpServers }, externalId, existing)
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;
@@ -102,7 +104,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
 
   protected abstract handshake(rpc: StdioRpc): Promise<ProviderCapabilities>;
   protected abstract openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string):
-    Promise<{ externalId: string; state: State }>;
+    Promise<{ externalId: string; state: State; mcpServerNames?: readonly string[] }>;
   protected abstract onNotification(session: LiveSession<Run, State>, method: string, params: RpcRecord): void;
   protected abstract onRequest(session: LiveSession<Run, State>, id: RequestId, method: string, params: RpcRecord): void;
 
@@ -177,6 +179,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
         worktreePath: config.worktreePath,
         isolatedHomeDir: home,
         supportsResume: capabilities.supportsResume,
+        ...(native.mcpServerNames?.length ? { mcpServerNames: native.mcpServerNames } : {}),
         agentId: config.agentId,
         compactionEpoch: config.compactionEpoch ?? 0,
       };

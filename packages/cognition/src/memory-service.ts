@@ -14,6 +14,8 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 export interface MemoryAccessContext {
   userId: string;
   agentId?: string;
+  /** Bound by callers acting on a conversation. Project access comes from that saved conversation. */
+  conversationId?: string;
 }
 
 export type MemoryLocation = Pick<MemoryItem, "scope" | "ownerId">;
@@ -49,15 +51,17 @@ export class MemoryService {
     this.database.afterCommit(() => this.tryFlushMemoryMirrors());
   }
 
-  authorizedOwners({ userId, agentId }: MemoryAccessContext): MemoryLocation[] {
+  authorizedOwners({ userId, agentId, conversationId }: MemoryAccessContext): MemoryLocation[] {
     if (!userId) return [];
+    const conversation = conversationId === undefined ? undefined : this.database.getConversation(conversationId);
+    if (conversationId !== undefined && (!conversation || conversation.agentId !== agentId)) return [];
     if (agentId === undefined) return [{ scope: "user.public", ownerId: userId }];
 
     const agent = this.database.getAgent(agentId);
     if (!agent) return [];
     const owners: MemoryLocation[] = [];
     if (agent.memoryScopes.includes("user.public")) owners.push({ scope: "user.public", ownerId: userId });
-    if (agent.projectId && agent.memoryScopes.includes("project.shared")) {
+    if (agent.projectId && (!conversation || conversation.projectId === agent.projectId) && agent.memoryScopes.includes("project.shared")) {
       owners.push({ scope: "project.shared", ownerId: agent.projectId });
     }
     if (agent.memoryScopes.includes("agent.private")) owners.push({ scope: "agent.private", ownerId: agent.id });

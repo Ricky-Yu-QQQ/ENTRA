@@ -328,6 +328,113 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE agents ADD COLUMN reasoning_effort TEXT;
     `,
   },
+  {
+    version: 6,
+    sql: `
+      CREATE TABLE assistant_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        sender_run_id TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
+        recipient_agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        recipient_project_id TEXT,
+        recipient_workspace_path TEXT NOT NULL,
+        body TEXT NOT NULL,
+        artifact_ids TEXT NOT NULL DEFAULT '[]',
+        task_id TEXT UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+        delivered_run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL,
+        reply_message_id TEXT UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
+        reply_attempt INTEGER,
+        reply_delivered_run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX assistant_messages_inbox_idx ON assistant_messages(recipient_agent_id, created_at);
+      CREATE INDEX assistant_messages_sender_idx ON assistant_messages(sender_run_id, created_at);
+    `,
+  },
+  {
+    version: 7,
+    sql: `
+      CREATE TABLE conversation_spaces (id TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE conversation_threads (
+        id TEXT PRIMARY KEY NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        space_id TEXT NOT NULL REFERENCES conversation_spaces(id),
+        kind TEXT NOT NULL CHECK (kind IN ('main', 'side', 'task', 'channel')),
+        parent_thread_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        branch_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        archived_at TEXT
+      );
+      CREATE INDEX conversation_threads_space_idx ON conversation_threads(space_id, kind);
+      CREATE UNIQUE INDEX conversation_threads_main_idx ON conversation_threads(space_id) WHERE kind = 'main';
+      INSERT INTO conversation_spaces SELECT 'legacy-' || id FROM conversations;
+      INSERT INTO conversation_threads (id, space_id, kind)
+        SELECT id, 'legacy-' || id, 'main' FROM conversations;
+      UPDATE conversation_threads SET kind = 'task', archived_at = (
+        SELECT CASE WHEN count(*) = count(CASE WHEN t.status IN ('COMPLETED', 'FAILED', 'CANCELLED') THEN 1 END)
+          THEN max(t.updated_at) END FROM tasks t WHERE t.conversation_id = conversation_threads.id
+      ) WHERE EXISTS (
+        SELECT 1 FROM tasks t JOIN assistant_messages m ON m.task_id = t.id WHERE t.conversation_id = conversation_threads.id
+      ) AND NOT EXISTS (
+        SELECT 1 FROM tasks t WHERE t.conversation_id = conversation_threads.id
+          AND NOT EXISTS (SELECT 1 FROM assistant_messages m WHERE m.task_id = t.id)
+      );
+      CREATE TABLE thread_branch_messages (
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        source_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL
+      );
+
+      ALTER TABLE assistant_messages ADD COLUMN route TEXT NOT NULL DEFAULT 'legacy'
+        CHECK (route IN ('legacy', 'message', 'task', 'follow_up'));
+      ALTER TABLE assistant_messages ADD COLUMN target_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL;
+      ALTER TABLE assistant_messages ADD COLUMN expects_reply INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE assistant_messages ADD COLUMN steered_run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL;
+
+      CREATE TABLE channels (
+        id TEXT PRIMARY KEY NOT NULL,
+        space_id TEXT NOT NULL UNIQUE REFERENCES conversation_spaces(id),
+        title TEXT NOT NULL,
+        instructions TEXT NOT NULL,
+        lead_agent_id TEXT NOT NULL REFERENCES agents(id),
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE channel_members (
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id),
+        thread_id TEXT NOT NULL UNIQUE REFERENCES conversations(id),
+        PRIMARY KEY (channel_id, agent_id)
+      );
+      CREATE TABLE channel_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        author_agent_id TEXT REFERENCES agents(id),
+        content TEXT NOT NULL,
+        reply_to_message_id TEXT REFERENCES channel_messages(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (channel_id, seq)
+      );
+      CREATE TABLE channel_deliveries (
+        task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        root_message_id TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+        prompt_message_id TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+        public_message_id TEXT REFERENCES channel_messages(id) ON DELETE SET NULL,
+        depth INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX channel_deliveries_channel_idx ON channel_deliveries(channel_id, root_message_id);
+      CREATE TABLE thread_compactions (
+        thread_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        scope_key TEXT NOT NULL,
+        history_floor INTEGER NOT NULL,
+        through_seq INTEGER NOT NULL,
+        source_hash TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, scope_key, history_floor, through_seq)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

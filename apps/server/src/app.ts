@@ -12,7 +12,7 @@ import {
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import {
-  type AgentService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
+  type AgentService, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
   RunArtifacts, saveAgentInstructions, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
@@ -27,6 +27,7 @@ import { A2uiActionJournal } from "./a2ui-actions.js";
 import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
+import { LocalRunMcp } from "./local-mcp.js";
 
 export interface EntraServerOptions {
   dataDir?: string;
@@ -80,6 +81,17 @@ const updateAgentInstructionsBody = z.object({
 }).strict();
 const createConversationBody = z.object({ agentId: z.string().min(1), title: z.string() });
 const promptBody = z.object({ content: z.string().refine((content) => content.trim().length > 0, "Content is required") });
+const conversationName = z.string().trim().min(1).max(160);
+const channelMemberIds = z.array(z.string().trim().min(1).max(128)).min(1).max(32);
+const channelBody = z.object({
+  title: conversationName, instructions: z.string().trim().max(4000).default(""),
+  leadAgentId: z.string().trim().min(1).max(128), memberIds: channelMemberIds,
+}).strict();
+const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
+const channelMessageBody = z.object({
+  content: z.string().trim().min(1).max(16000), targetAgentIds: channelMemberIds.optional(),
+  replyToMessageId: z.string().min(1).max(128).optional(), requestId: z.string().uuid().optional(), broadcast: z.boolean().optional(),
+}).strict();
 const resolveApprovalBody = z.object({
   approved: z.boolean(),
   parameters: z.record(z.unknown()).optional(),
@@ -214,6 +226,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let journal: A2uiActionJournal;
   let agents: AgentService;
   let conversations: ConversationService;
+  let channels: ChannelService;
   let tasks: TaskEngine;
   let skills: SkillEngine;
   let outcomes: OutcomeManager;
@@ -222,6 +235,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     journal.append({ id: randomUUID(), type, payload, createdAt: new Date().toISOString() });
   };
   let memories: MemoryService;
+  let localMcp: LocalRunMcp | undefined;
   let dream: DreamAgent;
   let dreamTimer: NodeJS.Timeout | undefined;
   const dreamJobs = new Map<string, Promise<AuditedDreamRun>>();
@@ -297,14 +311,24 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       dream.reconcileInterruptedRuns();
       const dreamOnRunFinished = options.dreamOnRunFinished ?? process.env.ENTRA_DREAM_ON_RUN_FINISHED === "1";
       skills = new SkillEngine(database, files, (skill) => publishResource("skill_updated", { skill }));
+      const mcp = localMcp = new LocalRunMcp(database, memories, skills);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
+      const assistantMessaging = new AssistantMessaging(database, journal, files);
+      channels = new ChannelService(database, journal, () => tasks);
       execution = new ExecutionCoordinator(database, agents, journal, {
-        worktrees: options.worktrees, memoryService: memories, skills,
+        worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
+        summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
+        mountMcp: (context) => mcp.mount({ ...context,
+          assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
+            (taskId, requestId, message) => execution!.steerTask(taskId, requestId, message)),
+          channelTools: channels.tools(context.run),
+        }),
         dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
         onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
       });
-      conversations = new ConversationService(database, agents, execution);
-      tasks = new TaskEngine(database, journal, conversations, outcomes);
+      conversations = new ConversationService(database, agents, execution, journal);
+      tasks = new TaskEngine(database, journal, conversations, outcomes, assistantMessaging, channels);
+      await mcp.listen();
       tasks.reconcileStartup();
       routines = new RoutineScheduler(database, ({ agentId, outcomeId, title, prompt }) =>
         tasks.createTask({ agentId, outcomeId, title, description: prompt, autoStart: true },
@@ -342,6 +366,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       tasks?.stop();
       skills?.stop();
       try {
+        await localMcp?.close().catch(() => undefined);
         database?.close();
         database = undefined;
       } finally {
@@ -356,7 +381,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     try {
       await routines?.stop();
       tasks?.stop();
-      const shutdown = await Promise.allSettled([execution?.shutdown(), tailscale.close(), agents?.stopRunnerLogins()]);
+      const shutdown = await Promise.allSettled([execution?.shutdown(), localMcp?.close(), tailscale.close(), agents?.stopRunnerLogins()]);
       await Promise.allSettled(dreamJobs.values());
       try {
         if (database) skills?.flushMirrors();
@@ -813,16 +838,38 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
       return { artifacts: database!.listAgentArtifacts(agentId) };
     });
-    routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string } }>("/api/conversations", (request) => ({
+    routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string } }>("/api/conversations", (request) => ({
       conversations: conversations.listConversations(),
+      ...(request.query.threads === "1" ? { threads: database!.listThreads() } : {}),
       ...(request.query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
       ...(request.query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
       ...(request.query.cursor === "1" ? journal.snapshot() : {}),
     }));
     routes.post("/api/conversations", (request, reply) => {
       const { agentId, title } = parseBody(createConversationBody, request.body);
-      return reply.code(201).send({ conversation: conversations.createConversation(agentId, title) });
+      const conversation = conversations.createConversation(agentId, title);
+      return reply.code(201).send({ conversation, thread: database!.getThread(conversation.id) });
     });
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", (request, reply) => {
+      const { title, branchMessageId } = parseBody(z.object({ title: conversationName, branchMessageId: requiredText.optional() }).strict(), request.body);
+      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId));
+    });
+    routes.patch<{ Params: { id: string } }>("/api/conversations/:id/archive", (request) => {
+      const { archived } = parseBody(z.object({ archived: z.boolean() }).strict(), request.body);
+      return { thread: conversations.setThreadArchived(request.params.id, archived) };
+    });
+
+    routes.get("/api/channels", () => ({ channels: channels.list() }));
+    routes.post("/api/channels", (request, reply) =>
+      reply.code(201).send({ channel: channels.create(parseBody(channelBody, request.body), conversations) }));
+    routes.get<{ Params: { id: string }; Querystring: { before?: string } }>("/api/channels/:id", ({ params, query }) => {
+      const { before } = parseBody(z.object({ before: z.coerce.number().int().positive().optional() }).strict(), query);
+      return channels.read(params.id, before);
+    });
+    routes.patch<{ Params: { id: string } }>("/api/channels/:id", (request) =>
+      ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", (request, reply) =>
+      reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
     routes.get<{ Params: { id: string } }>("/api/conversations/:id/messages", ({ params }) =>
       ({ messages: conversations.listMessages(params.id), ...journal.snapshot() }));
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", (request, reply) => {
@@ -832,10 +879,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/a2ui-action", (request, reply) => {
       const action = parseBody(A2uiActionSchema, request.body);
       const conversationId = request.params.id;
-      const result = journal.submit(conversationId, action, (content) =>
-        conversations.dispatchA2uiAction(conversationId, content, (conversation) => tasks.createTask({
+      const result = journal.submit(conversationId, action, (content, sourceRunId) => {
+        if (database!.getThread(conversationId)?.kind === "channel") {
+          return channels.submitInterfaceAction(conversationId, sourceRunId, content);
+        }
+        return conversations.dispatchA2uiAction(conversationId, content, (conversation) => tasks.createTask({
           agentId: conversation.agentId, conversationId, title: conversation.title, description: content, autoStart: true,
-        }, { deferStart: true })));
+        }, { deferStart: !!conversation.activeRunId }));
+      });
       return reply.code(202).send({ accepted: true, ...(result.runId
         ? { runId: result.runId } : { taskId: result.taskId, queued: result.queued }) });
     });

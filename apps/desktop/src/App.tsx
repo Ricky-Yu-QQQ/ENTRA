@@ -13,6 +13,8 @@ import {
   Search,
   Settings as SettingsIcon,
   X,
+  Waypoints,
+  BookOpen,
 } from "./icons";
 import { CreateAgentPane } from "./agent-create";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
@@ -24,11 +26,11 @@ import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel, type RuntimeSelection } from "./runtime-model-picker";
-import { Avatar, IconButton, Modal } from "./ui";
+import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
 import { createWorkspace } from "./workspace";
 import { ActivityTabs, find, isAgentSection, type ActivityFilter, type AgentSection } from "./workbench";
 
-const nav: Page[] = ["chat", "routines", "outcomes", "usage"];
+const nav: Page[] = ["chat", "channels", "routines", "outcomes", "usage"];
 const settingsPages: Page[] = ["settings", "providers", "devices", "a2ui"];
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
@@ -75,6 +77,8 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
   const chatActive = () => page() === "chat" && !creatingAgent();
   const detailsOpen = () => context() && chatActive() && !!w.agent();
   const [detail, setDetail] = createSignal<DetailSelection & { agentId: string }>();
+  const [sideThreadForm, setSideThreadForm] = createSignal<ActionForm>();
+  const [archives, setArchives] = createSignal(false);
   const activeDetail = createMemo(() => detail()?.agentId === w.agent()?.id ? detail() : undefined);
   const [pinned, setPinned] = createSignal(read(`${p.scope}.pin`) || "");
   const [back, setBack] = createSignal(false),
@@ -213,6 +217,16 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     const agentId = forAgent ?? w.agent()?.id;
     if (agentId && (w.id() || w.agent()?.id !== agentId)) w.select("", agentId);
     goHash(agentId ? newChatPath(agentId) : "#chat");
+  }
+  function addSideThread(branchMessageId?: string) {
+    const parent = w.chat();
+    if (!parent) return;
+    setSideThreadForm({
+      title: branchMessageId ? t("从这条消息分支", "Branch from message") : t("新建侧线程", "New side thread"),
+      fields: [textField("title", t("名称", "Name"))],
+      confirm: t("创建侧线程", "Create side thread"),
+      submit: async ({ title }) => openChat(await w.createSideThread(parent.id, title, branchMessageId)),
+    });
   }
   function sidebarChat(agent: Agent) {
     const last = w.agent()?.id === agent.id ? w.chat() : w.lastChatFor(agent.id);
@@ -383,6 +397,12 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                 <ConversationTabs agentName={agent().name} chats={w.chatsFor(agent().id)} selected={w.id()}
                   pinned={pinned()} unread={w.unread} running={w.isRunning} open={openChat} />
                 <IconButton class="new-conversation" icon={Plus} label={t("新建对话", "New chat")} onClick={newChat} />
+                <Show when={w.id() && !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel"}>
+                  <IconButton icon={Waypoints} label={t("新建侧线程", "New side thread")} onClick={() => addSideThread()} />
+                </Show>
+                <Show when={w.archivedChats().length}>
+                  <IconButton icon={BookOpen} label={t("已归档线程", "Archived threads")} onClick={() => setArchives(true)} />
+                </Show>
               </>
             )}
           </Show>
@@ -579,7 +599,8 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
             </main>
           }>
             {(agent) => (
-              <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} identity={
+              <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} branch={addSideThread} identity={
+                <>
                 <button type="button" ref={detailsTrigger} class="bot-details-toggle"
                   title={t("查看助手资料", "View agent details")}
                   aria-label={t(`查看助手资料：${agent().name}`, `View agent details: ${agent().name}`)}
@@ -588,6 +609,13 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                   <span>{agent().name}</span>
                   <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
+                <Show when={w.id() && w.threadFor(w.id()) && w.threadFor(w.id())?.kind !== "channel"}>
+                  <button class="thread-lifecycle" type="button" disabled={w.running()} onClick={() =>
+                    void w.archiveConversation(w.id(), !w.threadFor(w.id())?.archivedAt).catch(w.report)}>
+                    {w.threadFor(w.id())?.archivedAt ? t("恢复线程", "Reopen thread") : t("归档线程", "Archive thread")}
+                  </button>
+                </Show>
+                </>
               } />
             )}
           </Show>
@@ -601,6 +629,19 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           </Show>
         </div>
       </div>
+      <Show when={sideThreadForm()} keyed>
+        {(form) => <EditDialog form={form} close={() => setSideThreadForm(undefined)} />}
+      </Show>
+      <Show when={archives()}>
+        <Modal title={t("已归档线程", "Archived threads")} close={() => setArchives(false)}>
+          <div class="archived-threads">
+            <For each={w.archivedChats()}>{(chat) => <button type="button" class="nav-row" onClick={() => {
+              setArchives(false);
+              openChat(chat.id);
+            }}>{chat.title}</button>}</For>
+          </div>
+        </Modal>
+      </Show>
       <Show when={w.error()}>
         <div class="toast" role="alert">
           {w.error()}

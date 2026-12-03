@@ -181,7 +181,10 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       : rpc.request("thread/resume", { ...params, threadId: externalId, excludeTurns: true })));
     const id = asString(record(result.thread).id);
     if (!id) throw new Error("Codex did not return a thread ID");
-    return { externalId: id, state: { total: externalId === undefined ? zeroUsage() : undefined } };
+    return {
+      externalId: id, mcpServerNames: config.mcpServers?.map(({ name }) => name),
+      state: { total: externalId === undefined ? zeroUsage() : undefined },
+    };
   }
 
   async prompt(sessionId: string, input: AgentInput): Promise<void> {
@@ -315,7 +318,12 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const command = method === "item/commandExecution/requestApproval";
     const file = method === "item/fileChange/requestApproval";
     const permissions = method === "item/permissions/requestApproval";
-    if (!command && !file && !permissions) {
+    const meta = record(params._meta);
+    const mcpTool = method === "mcpServer/elicitation/request" && params.mode === "form" &&
+      meta.codex_approval_kind === "mcp_tool_call" &&
+      session.config.mcpServers?.some(({ name }) => name === params.serverName) &&
+      asString(meta.tool_name);
+    if (!command && !file && !permissions && !mcpTool) {
       session.rpc.reject(id, -32601, `Unsupported Codex request: ${method}`);
       return;
     }
@@ -323,6 +331,13 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const reply = (decision: "approved" | "rejected" | "cancelled") => {
       if (permissions) {
         session.rpc.reply(id, { permissions: decision === "approved" ? record(params.permissions) : {}, scope: "turn" });
+        return;
+      }
+      if (mcpTool) {
+        session.rpc.reply(id, {
+          action: decision === "approved" ? "accept" : decision === "rejected" ? "decline" : "cancel",
+          content: decision === "approved" ? {} : null,
+        });
         return;
       }
       session.rpc.reply(id, { decision: decision === "approved" ? "accept" : decision === "rejected" ? "decline" : "cancel" });
@@ -334,15 +349,15 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     }
     if (run.approvalRequests.has(id)) return;
     const network = record(params.networkApprovalContext);
-    const toolName = permissions ? "permissions" : file ? "fileChange" : "commandExecution";
+    const toolName = mcpTool || (permissions ? "permissions" : file ? "fileChange" : "commandExecution");
     const approval: CodexApproval = { approvalId: randomUUID() };
     run.approvalRequests.set(id, approval);
     this.requestApproval(session, run, {
       toolName,
       toolCallId: asString(params.itemId),
-      summary: asString(params.reason) ?? `Approve Codex ${toolName}?`,
+      summary: asString(params.reason ?? params.message) ?? `Approve Codex ${toolName}?`,
       commandOrArgs: asString(params.command) ?? asString(network.host) ?? asString(params.grantRoot) ??
-        JSON.stringify(params.permissions ?? {}),
+        JSON.stringify(params.permissions ?? meta.tool_params ?? {}),
       riskLevel: file ? "medium" : "high",
       ...(Array.isArray(params.availableDecisions) ? { availableDecisions: params.availableDecisions } : {}),
     }, (decision) => {

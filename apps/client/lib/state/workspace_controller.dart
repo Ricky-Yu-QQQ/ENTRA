@@ -13,6 +13,7 @@ import '../services/workspace_preferences.dart';
 
 enum WorkspaceTab {
   chat(UiText.chat, Icons.chat_bubble_outline),
+  channels(UiText.channels, Icons.forum_outlined),
   tasks(UiText.tasks, Icons.checklist),
   outcomes(UiText.schedule, Icons.calendar_today_outlined),
   usage(UiText.usage, Icons.bar_chart_rounded),
@@ -144,14 +145,73 @@ class WorkspaceController extends ChangeNotifier {
   final _approvals = <String, ApprovalModel>{};
   final _approvalFields = <String, Map<String, String>>{};
   final _resolving = <String>{};
+  Map<String, ConversationThreadModel> _threads = {};
+  bool _hasCollaboration = false;
+  int _channelRevision = 0;
 
   List<AgentModel> get agents => List.unmodifiable(_agents);
   List<ProviderProfile> get providers => List.unmodifiable(_providers);
   EdgeRelayStatus get edgeRelayStatus => _edgeRelayStatus;
   String? get edgeRelayError => _edgeRelayError;
   bool get loadingEdgeRelay => _loadingEdgeRelay;
-  List<ConversationModel> get conversations =>
-      List.unmodifiable(_conversations);
+  List<ConversationModel> get conversations => List.unmodifiable(
+    _conversations.where((chat) {
+      final thread = _threads[chat.id];
+      return thread == null ||
+          (thread.archivedAt == null &&
+              (thread.kind == 'main' || thread.kind == 'side'));
+    }),
+  );
+  List<ConversationModel> get archivedThreads => List.unmodifiable(
+    _conversations.where((chat) {
+      final thread = _threads[chat.id];
+      return chat.agentId == _activeAgentId &&
+          thread?.archivedAt != null &&
+          (thread?.kind == 'main' || thread?.kind == 'side');
+    }),
+  );
+  bool get hasCollaboration => _hasCollaboration;
+  int get channelRevision => _channelRevision;
+  ConversationThreadModel? threadFor(String? id) => _threads[id];
+  CollaborationClient get _collaboration => client as CollaborationClient;
+
+  Future<List<ChannelModel>> listChannels() => _collaboration.listChannels();
+  Future<ChannelSnapshot> readChannel(String id, {int? before}) =>
+      _collaboration.readChannel(id, before: before);
+  Future<ChannelModel> writeChannel(String? id, Map<String, Object?> fields) =>
+      _collaboration.writeChannel(id, fields);
+  Future<void> sendChannelMessage(String id, String text, {String? replyTo}) =>
+      _collaboration.sendChannelMessage(id, text, replyTo: replyTo);
+
+  Future<void> createSideThread(
+    String parent,
+    String title, {
+    String? branchMessageId,
+  }) async {
+    final generation = _workspaceGeneration;
+    final result = await _collaboration.createSideThread(
+      parent,
+      title,
+      branchMessageId: branchMessageId,
+    );
+    if (!_isCurrentWorkspace(generation)) return;
+    _threads[result.thread.id] = result.thread;
+    _conversations = [
+      result.conversation,
+      ..._conversations.where((chat) => chat.id != result.conversation.id),
+    ];
+    await selectConversation(result.conversation.id);
+  }
+
+  Future<void> archiveThread(String id, bool archived) async {
+    final generation = _workspaceGeneration;
+    final result = await _collaboration.archiveThread(id, archived);
+    if (!_isCurrentWorkspace(generation)) return;
+    _threads[result.id] = result;
+    _notify();
+    await refresh();
+  }
+
   EntraConnection get connection => _connection;
   int get lastSeq => client.lastSeq;
   List<DeviceModel> get devices => List.unmodifiable(_devices);
@@ -416,14 +476,21 @@ class WorkspaceController extends ChangeNotifier {
       _providers = profiles;
       _agents = agents;
       _conversations = conversations;
+      final connectionClient = client;
+      if (connectionClient is CollaborationClient) {
+        final metadata =
+            (connectionClient as CollaborationClient).threadMetadata;
+        _hasCollaboration = metadata != null;
+        _threads = {...?metadata};
+      }
       _waitingForJournalSnapshot = false;
       final visible = activeConversation;
       if (visible != null) {
         _activeAgentId = visible.agentId;
       } else if (!_loaded) {
-        _activeConversationId = conversations.firstOrNull?.id;
+        _activeConversationId = this.conversations.firstOrNull?.id;
         _activeAgentId =
-            conversations.firstOrNull?.agentId ?? agents.firstOrNull?.id;
+            this.conversations.firstOrNull?.agentId ?? agents.firstOrNull?.id;
       } else {
         _activeConversationId = null;
         if (activeAgent == null) _activeAgentId = agents.firstOrNull?.id;
@@ -1520,6 +1587,9 @@ class WorkspaceController extends ChangeNotifier {
     _edgeRelayError = null;
     _loadingEdgeRelay = false;
     _conversations = const [];
+    _threads = {};
+    _hasCollaboration = false;
+    _channelRevision = 0;
     _activeAgentId = null;
     _activeConversationId = null;
     _resetAgentProfile();
@@ -1640,7 +1710,7 @@ class WorkspaceController extends ChangeNotifier {
     _markActiveConversationRead();
     _activeAgentId = id;
     _activeConversationId = null;
-    final conversation = _conversations
+    final conversation = conversations
         .where((item) => item.agentId == id)
         .firstOrNull;
     if (fresh || conversation == null) {
@@ -1653,6 +1723,14 @@ class WorkspaceController extends ChangeNotifier {
     } else {
       unawaited(selectConversation(conversation.id));
     }
+  }
+
+  Future<void> openLinkedConversation(String id) async {
+    final generation = _workspaceGeneration;
+    if (!_conversations.any((chat) => chat.id == id)) {
+      await refresh();
+    }
+    if (_isCurrentWorkspace(generation)) await selectConversation(id);
   }
 
   Future<void> selectConversation(String id) async {
@@ -1774,6 +1852,12 @@ class WorkspaceController extends ChangeNotifier {
           return (accepted: false, conversationId: null);
         }
         id = conversation.id;
+        final connectionClient = client;
+        if (connectionClient is CollaborationClient) {
+          final thread =
+              (connectionClient as CollaborationClient).threadMetadata?[id];
+          if (thread != null) _threads[id] = thread;
+        }
         _messages.putIfAbsent(id, () => const []);
         _conversations = [
           conversation,
@@ -2049,6 +2133,33 @@ class WorkspaceController extends ChangeNotifier {
   void _applyEvent(TaskEventModel event) {
     final payload = event.payload;
     switch (event.type) {
+      case 'channel_updated':
+        _channelRevision++;
+        return;
+      case 'thread_updated':
+        final raw = payload['thread'];
+        if (raw is Map<String, dynamic>) {
+          final thread = ConversationThreadModel.fromJson(raw);
+          final created = !_threads.containsKey(thread.id);
+          _threads[thread.id] = thread;
+          if (created && !_conversations.any((chat) => chat.id == thread.id)) {
+            unawaited(refresh());
+          }
+        }
+        return;
+      case 'message_added':
+        final created = payload['createdConversation'];
+        if (created is Map<String, dynamic>) {
+          final conversation = ConversationModel.fromJson(created);
+          if (!_conversations.any((item) => item.id == conversation.id)) {
+            _conversations = [conversation, ..._conversations];
+          }
+        }
+        final id = event.conversationId;
+        if (id != null && id == _activeConversationId) {
+          unawaited(_readMessages(id, reportError: false));
+        }
+        return;
       case 'task_updated':
         final task = payload['task'];
         final id =

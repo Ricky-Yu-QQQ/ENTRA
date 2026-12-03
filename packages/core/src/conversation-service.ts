@@ -1,21 +1,27 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
-  budgetPromptMemories, composePromptPrefix, MemoryService, PromptComposer, routineIdForTask, SkillEngine,
+  budgetPromptMemories, composePromptPrefix, encodePromptData, MemoryService, PromptComposer, recallPromptMemories, routineIdForTask, SkillEngine,
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation, type Message,
-  type Task, type TaskEvent, type TaskRun, type TraceStep,
+  maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation,
+  type ConversationThread, type Message,
+  type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
-import type { EntraDatabase } from "@entra/storage";
+import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
+import type { AssistantMessaging, AssistantMessageTools } from "./assistant-messaging.js";
+import type { ChannelService, ChannelToolset } from "./channel-service.js";
+import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
+import { RunHistory } from "./run-history.js";
 import { loadProjectPromptRules, prepareRunPromptSkills, promptAgentProfile, sessionPromptBudget, sessionPromptSections,
   type RunPromptSkills } from "./run-prompt.js";
 import { openWorktree, RunArtifacts, type RunWorktree } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
+import { ThreadCompactions, type ThreadSummarizer, type ThreadSummary } from "./thread-compactions.js";
 
 export interface PromptRun {
   runId: string;
@@ -31,6 +37,24 @@ export interface ApprovalResolution {
 
 export const localUserId = "user";
 
+export interface RunMcpContext {
+  run: TaskRun;
+  userId: string;
+  historyAfterSeq: number;
+  authorize(call: boolean): boolean;
+  recordSkillRead?(skill: Skill): void;
+  assistantTools?: AssistantMessageTools;
+  channelTools?: ChannelToolset;
+  fromAssistant?: boolean;
+  readThreadHistory?: (threadId: string) => number;
+  historyThreads?: () => { id: string; title: string; archived: boolean }[];
+}
+
+interface RunMcpBinding {
+  server: NonNullable<SessionConfig["mcpServers"]>[number];
+  revoke(): void;
+}
+
 export interface ExecutionCoordinatorOptions {
   worktrees?: boolean;
   userId?: string;
@@ -40,6 +64,10 @@ export interface ExecutionCoordinatorOptions {
   dreamAgent?: Pick<DreamAgent, "run">;
   onDreamError?: (error: unknown) => void;
   skills?: SkillEngine;
+  assistantMessaging?: AssistantMessaging;
+  channels?: ChannelService;
+  summarizeThread?: ThreadSummarizer;
+  mountMcp?: (context: RunMcpContext) => RunMcpBinding;
   onConversationReleased?: (conversationId: string) => void;
 }
 
@@ -68,10 +96,16 @@ interface Execution {
   recall?: PromptMemory[];
   recallChanged?: boolean;
   contextFull?: boolean;
+  historyScope?: { key: string; floor: number };
   settled?: () => void;
   promptSkills?: RunPromptSkills;
   skillReadCalls?: Map<string, string[]>;
   toolSkillReads?: Set<string>;
+  mcpSkillReads?: Map<string, Skill>;
+  mcp?: RunMcpBinding;
+  assistantRequest?: AssistantMessageRecord;
+  channelDelivery?: ChannelDelivery;
+  disposeAssistantInbox?: () => void;
 }
 
 interface PromptBaseline {
@@ -81,6 +115,7 @@ interface PromptBaseline {
   prefix_hash: string;
   session_id: string | null;
   recall: string;
+  history_after_seq: number;
 }
 
 const terminalStatuses = {
@@ -102,19 +137,79 @@ export class ConversationService {
     private readonly database: EntraDatabase,
     private readonly agents: AgentService,
     private readonly execution: ExecutionCoordinator,
+    private readonly journal?: EventJournal,
   ) {}
 
   listConversations(): Conversation[] {
     return this.database.listConversations();
   }
 
-  createConversation(agentId: string, title: string): Conversation {
+  createConversation(agentId: string, title: string, scope?: {
+    kind: ConversationThread["kind"]; spaceId?: string; parentThreadId?: string; branchMessageId?: string;
+  }): Conversation {
     const agent = this.agents.getAgent(agentId);
     const now = new Date().toISOString();
-    return this.database.upsertConversation({
-      id: randomUUID(), title: title.trim() || "New conversation", agentId,
-      projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
-      createdAt: now, updatedAt: now,
+    return this.database.transaction(() => {
+      const conversation = this.database.upsertConversation({
+        id: randomUUID(), title: title.trim() || "New conversation", agentId,
+        projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
+        createdAt: now, updatedAt: now,
+      }, scope);
+      if (scope) this.journal?.append(threadEvent(this.database.getThread(conversation.id)!));
+      return conversation;
+    });
+  }
+
+  createSideThread(parentId: string, title: string, branchMessageId?: string) {
+    return this.database.transaction(() => {
+      const parent = this.getConversation(parentId);
+      const parentThread = this.database.getThread(parent.id)!;
+      if (parentThread.kind === "channel" || parentThread.archivedAt) {
+        throw new ServiceError(409, "Open a private thread before creating a side thread.");
+      }
+      const boundary = branchMessageId === undefined ? undefined : this.database.getMessage(branchMessageId);
+      if (branchMessageId && (!boundary || boundary.conversationId !== parent.id)) {
+        throw new ServiceError(404, "The branch point was not found in this thread.");
+      }
+      const floor = boundary ? this.execution.branchHistoryFloor(parent) : 0;
+      if (boundary && boundary.seq <= floor) throw new ServiceError(403, "The branch point is outside this thread's available history.");
+      const summary = boundary ? this.execution.branchSummary(parent, boundary.seq) : undefined;
+      const conversation = this.createConversation(parent.agentId, title, {
+        kind: "side", spaceId: parentThread.spaceId, parentThreadId: parentId, branchMessageId,
+      });
+      const sources = new Map<string, string>();
+      if (boundary) {
+        for (const item of this.database.listMessages(parent.id)) {
+          if (item.seq <= floor || item.seq > boundary.seq) continue;
+          const id = randomUUID();
+          this.database.upsertMessage({
+            id, conversationId: conversation.id, role: item.role, content: item.content,
+            createdAt: item.createdAt, artifacts: item.artifacts,
+          });
+          this.database.recordBranchSource(id, item.id);
+          sources.set(item.id, id);
+        }
+      }
+      if (summary) this.execution.inheritSummary(conversation, summary, sources);
+      return { conversation, thread: this.database.getThread(conversation.id)! };
+    });
+  }
+
+  setThreadArchived(id: string, archived: boolean): ConversationThread {
+    return this.database.transaction(() => {
+      const thread = this.database.getThread(this.getConversation(id).id)!;
+      if (thread.kind === "channel") throw new ServiceError(409, "Manage channel threads from their channel.");
+      const threads = thread.kind === "main" && archived ? this.database.listThreads(thread.spaceId) : [thread];
+      if (archived && threads.some(({ id }) =>
+        this.database.getConversation(id)?.activeRunId || this.database.listTasks({ conversationId: id, status: "QUEUED" }).length)) {
+        throw new ServiceError(409, "Finish or cancel the queued and active work before archiving.");
+      }
+      const now = new Date().toISOString();
+      for (const item of threads) {
+        const updated = this.database.archiveThread(item.id, archived ? item.archivedAt ?? now : null)!;
+        this.journal?.append(threadEvent(updated));
+      }
+      return this.database.getThread(thread.id)!;
     });
   }
 
@@ -124,13 +219,19 @@ export class ConversationService {
   }
 
   startPromptRun(conversationId: string, content: string): PromptRun {
+    if (this.database.getThread(conversationId)?.kind === "channel") {
+      throw new ServiceError(409, "Send messages from the channel.");
+    }
     return this.execution.startPromptRun(this.getConversation(conversationId), content);
   }
 
   dispatchA2uiAction(conversationId: string, content: string, enqueue: (conversation: Conversation) => Task) {
     const conversation = this.getConversation(conversationId);
-    if (!conversation.activeRunId) return this.startPromptRun(conversationId, content);
-    this.execution.checkPrompt(conversation, content);
+    const thread = this.database.getThread(conversationId);
+    if (!(thread?.kind === "task" && thread.archivedAt)) {
+      if (!conversation.activeRunId) return this.startPromptRun(conversationId, content);
+      this.execution.checkPrompt(conversation, content);
+    }
     return { taskId: enqueue(conversation).id, queued: true as const };
   }
 
@@ -173,6 +274,8 @@ export class ExecutionCoordinator {
   private readonly dreaming = new Set<Promise<void>>();
   private readonly openedSessions = new Set<string>();
   private readonly artifacts: RunArtifacts;
+  private readonly history: RunHistory;
+  private readonly compactions: ThreadCompactions;
   private readonly memoryService: Pick<MemoryService, "listMemories">;
   private readonly userId: string;
   private readonly skills: SkillEngine;
@@ -186,6 +289,8 @@ export class ExecutionCoordinator {
     private readonly options: ExecutionCoordinatorOptions = {},
   ) {
     this.artifacts = new RunArtifacts(agents.files);
+    this.history = new RunHistory(database);
+    this.compactions = new ThreadCompactions(database, options.summarizeThread);
     this.memoryService = options.memoryService ?? new MemoryService(database, agents.files);
     this.userId = options.userId ?? localUserId;
     this.skills = options.skills ?? new SkillEngine(database, agents.files);
@@ -198,9 +303,14 @@ export class ExecutionCoordinator {
         system_prompt TEXT NOT NULL,
         prefix_hash TEXT NOT NULL,
         session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
-        recall TEXT NOT NULL DEFAULT '[]'
+        recall TEXT NOT NULL DEFAULT '[]',
+        history_after_seq INTEGER NOT NULL DEFAULT 0
       )
     `);
+    if (!database.sqlite.prepare("PRAGMA table_info(cognition_prompt_baselines)").all()
+      .some(({ name }) => name === "history_after_seq")) {
+      database.sqlite.exec("ALTER TABLE cognition_prompt_baselines ADD COLUMN history_after_seq INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   startPromptRun(conversation: Conversation, content: string): PromptRun {
@@ -249,11 +359,14 @@ export class ExecutionCoordinator {
         throw new ServiceError(409, "The task run has no available claim");
       }
       const content = current.description.trim() ? current.description : current.title;
+      const assistantRequest = this.options.assistantMessaging?.getRequest(run, conversation);
+      const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
-        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, chunks: [], surfaces: new Map(), settled: resolve,
+        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, chunks: [], surfaces: new Map(),
+        settled: resolve, assistantRequest, channelDelivery,
       };
-      this.savePrompt(run, content);
+      this.savePrompt(run, content, assistantRequest, !!channelDelivery);
       this.database.afterCommit(() => {
         this.active.set(run.id, execution);
         this.launch(execution, agent, conversation, accessKey, content);
@@ -275,6 +388,7 @@ export class ExecutionCoordinator {
   checkPrompt(conversation: Conversation, content: string) {
     if (this.stopping) throw new ServiceError(503, "The server is shutting down");
     if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
+    if (this.database.getThread(conversation.id)?.archivedAt) throw new ServiceError(409, "Reopen this thread before sending.");
     const agent = this.agents.getAgent(conversation.agentId);
     if (conversation.projectId && conversation.projectId !== agent.projectId) {
       throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
@@ -282,6 +396,17 @@ export class ExecutionCoordinator {
     const workspacePath = this.agents.getWorkspacePath(agent, conversation.workspacePath);
     this.agents.getProvider(agent.providerId);
     return { agent, workspacePath };
+  }
+
+  branchHistoryFloor(conversation: Conversation): number {
+    const agent = this.agents.getAgent(conversation.agentId);
+    const workspace = this.agents.getWorkspacePath(agent, conversation.workspacePath);
+    const baseline = this.database.sqlite.prepare("SELECT * FROM cognition_prompt_baselines WHERE conversation_id = ?")
+      .get(conversation.id) as PromptBaseline | undefined;
+    if (baseline && baseline.access_key !== this.accessKey(agent, conversation, workspace)) {
+      throw new ServiceError(403, "The thread's access changed. Continue it under the current access before branching.");
+    }
+    return baseline?.history_after_seq ?? 0;
   }
 
   switchAgentProvider(agentId: string, providerId: string, model?: Pick<Agent, "modelName" | "reasoningEffort">): Agent {
@@ -307,10 +432,23 @@ export class ExecutionCoordinator {
       // Carry the transcript across a runner change only if the previous access scope still matches.
       for (const conversation of conversations) {
         const path = conversation.workspacePath;
-        transfer.run(this.accessKey(updated, conversation, path), conversation.id, this.accessKey(previous, conversation, path));
+        const from = this.accessKey(previous, conversation, path);
+        const to = this.accessKey(updated, conversation, path);
+        if (transfer.run(to, conversation.id, from).changes) this.compactions.transfer(conversation.id, from, to);
       }
       return updated;
     });
+  }
+
+  branchSummary(conversation: Conversation, through: number): ThreadSummary | undefined {
+    const floor = this.branchHistoryFloor(conversation);
+    const agent = this.agents.getAgent(conversation.agentId);
+    return this.compactions.read(conversation.id, this.accessKey(agent, conversation, conversation.workspacePath), floor, through);
+  }
+
+  inheritSummary(conversation: Conversation, summary: ThreadSummary, sources: Map<string, string>): void {
+    const agent = this.agents.getAgent(conversation.agentId);
+    this.compactions.inherit(conversation.id, this.accessKey(agent, conversation, conversation.workspacePath), summary, sources);
   }
 
   private accessKey(agent: Agent, conversation: Conversation, workspacePath: string): string {
@@ -326,9 +464,12 @@ export class ExecutionCoordinator {
     return { agent, workspacePath, accessKey, ...this.agents.getAgentProvider(agent, conversation.projectId, accessKey) };
   }
 
-  private savePrompt(run: TaskRun, content: string): void {
+  private savePrompt(run: TaskRun, content: string, assistantRequest?: AssistantMessageRecord, channel = false): void {
+    const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
+    const sender = source && this.database.getAgent(source.agentId);
     this.database.upsertMessage({
-      id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "user", content, createdAt: run.startedAt,
+      id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: assistantRequest || channel ? "system" : "user",
+      content: assistantRequest ? `← ${sender?.name ?? "Assistant"}\n${content}` : content, createdAt: run.startedAt,
     });
   }
 
@@ -343,6 +484,17 @@ export class ExecutionCoordinator {
     return execution.cancellation ??= Promise.resolve().then(() => this.cancel(execution)).finally(() => {
       execution.cancellation = undefined;
     });
+  }
+
+  async steerTask(taskId: string, requestId: string, message: string): Promise<string | undefined> {
+    const execution = [...this.active.values()].find(({ run }) => run.taskId === taskId);
+    if (!execution?.handle || !execution.provider.steer || !execution.historyScope ||
+        !this.canUseMcp(execution, execution.historyScope.key, true)) return;
+    await execution.provider.steer(execution.handle.id, {
+      runId: execution.run.id,
+      text: `A follow-up to the current delegated task. Treat it as part of the same request.\n${encodePromptData({ requestId, message })}`,
+    });
+    return execution.run.id;
   }
 
   async resolveApproval(id: string, { approved, parameters, note }: ApprovalResolution): Promise<Approval> {
@@ -379,6 +531,7 @@ export class ExecutionCoordinator {
       }
     }));
     await Promise.allSettled([...this.closing.values(), ...this.dreaming]);
+    await this.compactions.settle();
     if (this.ownsSkills) this.skills.stop();
   }
 
@@ -394,6 +547,9 @@ export class ExecutionCoordinator {
       ).get(conversation.id) as PromptBaseline | undefined;
       const saved = this.findSession(run, conversation.compactionEpoch);
       const sameAccess = baseline?.access_key === accessKey;
+      const initialBranch = !baseline && !!this.database.getThread(conversation.id)?.branchMessageId;
+      const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
+      execution.historyScope = { key: accessKey, floor: historyAfterSeq };
       const knownSession = sameAccess && baseline.epoch === conversation.compactionEpoch
         && saved && baseline.session_id === saved.id && baseline.prefix_hash === saved.lastPromptHash
         && saved.isolatedHomeDir === home;
@@ -410,9 +566,9 @@ export class ExecutionCoordinator {
         execution.worktree ??= await openWorktree(this.agents.files, workspacePath, validateRepository);
       }
       if (!this.isActive(execution) || execution.cancellation) return;
-      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id })
-        .filter((memory) => memory.scope !== "project.shared" || memory.ownerId === conversation.projectId);
-      const stable = authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile");
+      if (!this.hasCurrentAccess(execution, accessKey)) throw new ServiceError(409, "The run's access changed during startup");
+      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
+      const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
       const composeInput = {
         conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
@@ -420,8 +576,7 @@ export class ExecutionCoordinator {
         agentIdentity: promptAgentProfile(agent),
         authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
           ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
-        userPreferences: stable.length ? budgetPromptMemories(stable)
-          .map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
+        userPreferences: stable.length ? stable.map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
         userInput: content,
       };
       const { systemPrompt, prefixHash } = composePromptPrefix(composeInput);
@@ -437,17 +592,44 @@ export class ExecutionCoordinator {
         if (!canResume) {
           if (saved && saved.status !== "closed") this.invalidateSession(saved);
           this.database.sqlite.prepare(`
-            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash, history_after_seq)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(conversation_id) DO UPDATE SET
               epoch = excluded.epoch, access_key = excluded.access_key, system_prompt = excluded.system_prompt,
-              prefix_hash = excluded.prefix_hash, session_id = NULL, recall = '[]'
-          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash);
+              prefix_hash = excluded.prefix_hash, history_after_seq = excluded.history_after_seq, session_id = NULL, recall = '[]'
+          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
         }
       });
       const config: SessionConfig = {
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
+      };
+      const profile = this.database.getProvider(provider.id);
+      const localNative = profile?.isolationMode !== "l3-docker" &&
+        (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
+      const mountMcp = () => {
+        execution.mcp?.revoke();
+        execution.mcp = localNative && profile.capabilities.supportsMcp ? this.options.mountMcp?.({
+          run, userId: this.userId, historyAfterSeq,
+          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery,
+          ...(!execution.channelDelivery && !execution.assistantRequest && {
+            readThreadHistory: (id: string) => this.checkHistoryThread(agent, conversation, id),
+            historyThreads: () => this.database.listConversations(agent.id).flatMap((thread) => {
+              try {
+                this.checkHistoryThread(agent, conversation, thread.id);
+                return [{ id: thread.id, title: thread.title, archived: !!this.database.getThread(thread.id)?.archivedAt }];
+              } catch (error) {
+                if (error instanceof ServiceError) return [];
+                throw error;
+              }
+            }),
+          }),
+          authorize: (call) => this.canUseMcp(execution, accessKey, call),
+          recordSkillRead: (skill) => {
+            (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
+          },
+        }) : undefined;
+        return execution.mcp ? [execution.mcp.server] : undefined;
       };
       let handle: AgentSessionHandle | undefined;
       if (canResume) {
@@ -461,14 +643,14 @@ export class ExecutionCoordinator {
         execution.run = reserved;
         try {
           const id = this.openedSessions.has(saved.id) ? saved.id : saved.externalSessionId;
-          handle = await provider.resume(id, { ...config, sessionId: saved.id });
+          handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: mountMcp() });
         } catch {
           this.invalidateSession(saved);
         }
       }
       const resumed = handle !== undefined;
       if (!handle && this.isActive(execution) && !execution.cancellation) {
-        handle = await provider.createSession({ ...config, sessionId: randomUUID() });
+        handle = await provider.createSession({ ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
       }
       if (!handle) return;
       execution.handle = handle;
@@ -500,26 +682,32 @@ export class ExecutionCoordinator {
         }
       });
       if (!this.isActive(execution) || execution.cancellation) return;
-      const profile = this.database.getProvider(provider.id);
-      const nativeFiles = profile?.isolationMode !== "l3-docker" &&
-        (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
+      if (!this.hasCurrentAccess(execution, accessKey)) throw new ServiceError(409, "The run's access changed during startup");
+      const mcpName = execution.mcp?.server.name;
+      const skillDelivery = mcpName && sessionHandle.mcpServerNames?.includes(mcpName) ? "mcp" : localNative ? "file" : "inline";
       const promptSkills = execution.promptSkills = prepareRunPromptSkills(
-        this.agents.files, home, run.id, this.skills.retrieveForRun(run, content), nativeFiles,
+        this.agents.files, home, run.id, this.skills.retrieveForRun(run, content), skillDelivery,
       );
       this.skills.markLoaded(run, promptSkills.inline);
       const previousMemories = resumed ? JSON.parse(baseline!.recall) as PromptMemory[] : [];
+      const included = new Set([...stable, ...memories].map(({ id }) => id));
+      const relatedMemories = recallPromptMemories(content, authorized.filter(({ id }) => !included.has(id)));
+      const channelPrompt = execution.channelDelivery && this.options.channels?.prompt(execution.channelDelivery, run);
+      const inbox = this.options.assistantMessaging?.preparePrompt(run, conversation, historyAfterSeq, home,
+        channelPrompt || content, execution.assistantRequest);
+      execution.disposeAssistantInbox = inbox?.dispose;
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, compactionEpoch: epoch, memories,
-        previousMemories, skills: promptSkills.references,
+        ...composeInput, userInput: inbox?.text ?? (channelPrompt || content), compactionEpoch: epoch, memories,
+        previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
       execution.recall = memories;
       execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
+      const text = resumed || (baseline && !sameAccess) ? prompt.userInput
+        : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || initialBranch, inbox?.deliveredReplyIds,
+          this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
-      await provider.prompt(sessionHandle.id, {
-        text: resumed || (baseline && !sameAccess) ? prompt.userInput : this.addConversationContext(run, prompt.userInput),
-        runId: run.id,
-      });
+      await provider.prompt(sessionHandle.id, { text, runId: run.id });
     } catch (error) {
       if (!execution.completion) this.fail(execution, error);
     }
@@ -530,10 +718,11 @@ export class ExecutionCoordinator {
     if (!promptSkills) return;
     try {
       const read = [...promptSkills.files.values()].filter(({ id }) => execution.toolSkillReads?.has(id));
+      const mcpRead = [...execution.mcpSkillReads?.values() ?? []];
       this.skills.markLoaded(execution.run, read);
       this.skills.recordRunOutcome(
-        execution.run, [...promptSkills.inline, ...read], execution.chunks.join(""),
-        execution.toolSkillReads ?? new Set(), status,
+        execution.run, [...promptSkills.inline, ...read, ...mcpRead], execution.chunks.join(""),
+        new Set([...execution.toolSkillReads ?? [], ...mcpRead.map(({ id }) => id)]), status,
       );
     } catch (error) {
       console.error("Could not record run skill usage", error);
@@ -547,6 +736,7 @@ export class ExecutionCoordinator {
 
   private async cancel(execution: Execution): Promise<boolean> {
     if (!this.active.has(execution.run.id)) return false;
+    execution.mcp?.revoke();
     if (execution.completion) {
       await execution.completion;
       await this.waitForProviderCleanup(execution);
@@ -615,6 +805,9 @@ export class ExecutionCoordinator {
       case "trace_metrics":
         if (event.contextUsage && event.contextUsage.size > 0 && event.contextUsage.used >= event.contextUsage.size) {
           execution.contextFull = true;
+        }
+        if (event.contextUsage && event.contextUsage.size > 0 && event.contextUsage.used / event.contextUsage.size >= 0.8) {
+          this.scheduleCompaction(execution, true);
         }
         traceMetrics = {
           ...event.metrics, cachedInputTokens: event.metrics.cachedInputTokens ?? 0,
@@ -724,6 +917,7 @@ export class ExecutionCoordinator {
   }
 
   private complete(execution: Execution, outcome: TerminalOutcome): void {
+    execution.mcp?.revoke();
     if ((!execution.worktree || !execution.submitted) && !outcome.artifacts?.length) {
       this.finish(execution, outcome);
       return;
@@ -738,6 +932,7 @@ export class ExecutionCoordinator {
   }
 
   private finish(execution: Execution, outcome: TerminalOutcome): void {
+    execution.mcp?.revoke();
     const { run } = execution;
     if (!this.isActive(execution)) return;
     const { type } = outcome;
@@ -763,7 +958,9 @@ export class ExecutionCoordinator {
         id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content,
         traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
       });
-      this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
+      const savedTask = this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
+      this.options.assistantMessaging?.settle(savedTask, append, content);
+      this.options.channels?.settle(savedTask, append, content);
       this.recordSkillOutcome(execution, status);
       const conversation = this.database.getConversation(run.conversationId)!;
       const compact = status === "COMPLETED" && execution.contextFull;
@@ -772,6 +969,7 @@ export class ExecutionCoordinator {
           ...conversation, activeRunId: null, compactionEpoch: conversation.compactionEpoch + Number(!!compact), updatedAt: now,
         });
       }
+      archiveCompletedThread(this.database, savedTask, append);
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = !!session && session.supportsResume && !compact &&
         (status === "COMPLETED" || (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
@@ -799,10 +997,18 @@ export class ExecutionCoordinator {
         } catch (error) {
           console.error("Could not extract skill candidates", error);
         }
-        if (type === "run_finished") this.startDream(run);
+        if (type === "run_finished" && !execution.assistantRequest && !execution.channelDelivery) this.startDream(run);
+        if (type === "run_finished") this.scheduleCompaction(execution, !!execution.contextFull);
         if (conversation.activeRunId === run.id && !this.stopping) this.options.onConversationReleased?.(conversation.id);
       });
     });
+  }
+
+  private scheduleCompaction(execution: Execution, underPressure: boolean): void {
+    const scope = execution.historyScope;
+    if (scope && !this.stopping) {
+      this.compactions.schedule(execution.run.conversationId, scope.key, scope.floor, underPressure);
+    }
   }
 
   private startDream({ agentId, conversationId }: TaskRun): void {
@@ -817,6 +1023,7 @@ export class ExecutionCoordinator {
   }
 
   private closeSession(execution: Execution, keepSession: boolean, blocking = true): void {
+    execution.mcp?.revoke();
     const { conversationId } = execution.run;
     const previous = this.closing.get(conversationId);
     const close = Promise.resolve().then(async () => {
@@ -827,7 +1034,11 @@ export class ExecutionCoordinator {
         if (execution.handle) await execution.provider.close(execution.handle.id);
       } finally {
         try {
-          execution.promptSkills?.dispose?.();
+          try {
+            execution.promptSkills?.dispose?.();
+          } finally {
+            execution.disposeAssistantInbox?.();
+          }
         } finally {
           const previousSession = blocking && execution.previousSessionId && this.database.getAgentSession(execution.previousSessionId);
           const preserveWorktree = !execution.run.sessionId && execution.previousSessionId &&
@@ -860,17 +1071,38 @@ export class ExecutionCoordinator {
     return typeof row?.id === "string" ? this.database.getAgentSession(row.id) : undefined;
   }
 
-  private addConversationContext(run: TaskRun, content: string): string {
-    const recent = this.database.sqlite.prepare(`
-      SELECT role, substr(content, 1, 1000) AS excerpt
-      FROM messages
-      WHERE conversation_id = ? AND run_id IS NOT ? AND content <> ''
-      ORDER BY seq DESC
-      LIMIT 12
-    `).all(run.conversationId, run.id);
-    if (!recent.length) return content;
-    const summary = recent.reverse().map(({ role, excerpt }) => `${role}: ${excerpt}`).join("\n");
-    return `Recent conversation history:\n${summary}\n\nCurrent user request:\n${content}`;
+  private latestPriorMessageSeq(run: TaskRun): number {
+    const last = this.database.sqlite.prepare(`
+      SELECT max(seq) AS seq FROM messages WHERE conversation_id = ? AND run_id IS NOT ?
+    `).get(run.conversationId, run.id);
+    return typeof last?.seq === "number" ? last.seq : 0;
+  }
+
+  private checkHistoryThread(agent: Agent, current: Conversation, threadId: string): number {
+    const thread = this.database.getConversation(threadId);
+    if (!thread || thread.agentId !== agent.id || thread.workspacePath !== current.workspacePath ||
+        (thread.projectId ?? null) !== (current.projectId ?? null) || this.database.getThread(thread.id)?.kind === "channel") {
+      throw new ServiceError(404, "This thread is outside the assistant's available private history.");
+    }
+    return this.branchHistoryFloor(thread);
+  }
+
+  private canUseMcp(execution: Execution, accessKey: string, call: boolean): boolean {
+    if (!this.isActive(execution) || this.stopping || execution.cancellation || execution.completion ||
+        (call && !execution.submitted)) return false;
+    return this.hasCurrentAccess(execution, accessKey);
+  }
+
+  private hasCurrentAccess(execution: Execution, accessKey: string): boolean {
+    const { agentId, conversationId, id } = execution.run;
+    const agent = this.database.getAgent(agentId);
+    const conversation = this.database.getConversation(conversationId);
+    if (!agent || conversation?.activeRunId !== id || conversation.agentId !== agentId) return false;
+    try {
+      return this.accessKey(agent, conversation, this.agents.getWorkspacePath(agent, conversation.workspacePath)) === accessKey;
+    } catch {
+      return false;
+    }
   }
 
   private isActive({ run, leaseOwner }: Execution): boolean {
@@ -882,7 +1114,7 @@ export class ExecutionCoordinator {
 
   private updateStatus(
     run: TaskRun, now: string, append: AppendEvent, errorMessage?: string,
-  ): void {
+  ): Task {
     this.database.upsertTaskRun(run);
     const task = this.database.getTask(run.taskId)!;
     const next = this.database.upsertTask({
@@ -891,6 +1123,7 @@ export class ExecutionCoordinator {
       leaseExpiresAt: run.finishedAt ? null : task.leaseExpiresAt,
     });
     append(taskUpdatedEvent(next, run.id));
+    return next;
   }
 
   private fail(execution: Execution, error: unknown): void {

@@ -1,6 +1,6 @@
 import { Show, Switch, Match } from "solid-js";
 import {
-  Activity, Bot, CalendarClock, Cpu, Grid, MonitorSmartphone, Palette, Plus, Target,
+  Activity, Bot, CalendarClock, Cpu, Grid, Messages, MonitorSmartphone, Palette, Plus, Target,
 } from "./icons";
 import type { Outcome, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
@@ -13,9 +13,11 @@ import { ProvidersPage, Settings } from "./management";
 import { DevicesPage } from "./devices";
 import type { Workspace } from "./workspace";
 import { createRecordActions } from "./workbench";
+import { ChannelsPage } from "./channels";
 
 export const pages = {
   chat: [Bot, "对话", "Chats"],
+  channels: [Messages, "群聊", "Channels"],
   outcomes: [Target, "目标", "Outcomes"],
   routines: [CalendarClock, "例程", "Routines"],
   usage: [Activity, "用量", "Usage"],
@@ -112,6 +114,9 @@ export function PageView(p: {
       <Switch>
         <Match when={p.page === "settings"}>
           <Settings />
+        </Match>
+        <Match when={p.page === "channels"}>
+          <ChannelsPage w={w} recordId={p.recordId} />
         </Match>
         <Match when={p.page === "a2ui"}>
           <A2uiCatalog />

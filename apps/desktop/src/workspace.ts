@@ -9,6 +9,7 @@ import {
   type Agent,
   type Approval,
   type Conversation,
+  type ConversationThread,
   type Message,
   type ProviderProfile,
   type TaskEvent,
@@ -46,6 +47,8 @@ export function createWorkspace(scope: string) {
   const [providers, setProviders] = createSignal<ProviderProfile[]>([]);
   const runtimeCatalog = createRuntimeCatalog(providers);
   const [chats, setChats] = createSignal<Conversation[]>([]);
+  const [threads, setThreads] = createSignal<Record<string, ConversationThread>>({});
+  const threadFor = (id: string) => threads()[id];
   const chatsByAgent = createMemo(() => {
     const groups = new Map<string, Conversation[]>();
     for (const chat of chats()) {
@@ -55,11 +58,21 @@ export function createWorkspace(scope: string) {
     }
     return groups;
   });
-  const chatsFor = (agentId: string) => chatsByAgent().get(agentId) ?? noChats;
+  function chatsFor(agentId: string) {
+    const current = threadFor(id());
+    return (chatsByAgent().get(agentId) ?? noChats).filter((chat) => {
+      const thread = threadFor(chat.id);
+      if (chat.id === id() || !thread) return true;
+      return !thread.archivedAt && (thread.kind === "main" || (thread.kind === "side" && thread.spaceId === current?.spaceId));
+    });
+  }
   const lastChatKey = (agentId: string) => `${scope}.lastChat.${agentId}`;
   function lastChatFor(agentId: string) {
     const selected = read(lastChatKey(agentId));
-    const available = chatsFor(agentId);
+    const available = (chatsByAgent().get(agentId) ?? noChats).filter(({ id }) => {
+      const entry = threadFor(id);
+      return !entry?.archivedAt && entry?.kind !== "task" && entry?.kind !== "channel";
+    });
     return selected === "" ? undefined : available.find(({ id }) => id === selected) ?? available[0];
   }
   const replyMarksKey = `${scope}.readReplies`;
@@ -85,6 +98,10 @@ export function createWorkspace(scope: string) {
   const agent = createMemo(
     () => agents().find((row) => row.id === (chat()?.agentId || draftAgent())) || agents()[0],
   );
+  const archivedChats = createMemo(() => (chatsByAgent().get(agent()?.id ?? "") ?? noChats).filter((chat) => {
+    const thread = threadFor(chat.id);
+    return thread?.archivedAt && (thread.kind === "main" || thread.kind === "side");
+  }));
   const run = createMemo(() => live()[id()]);
   const isRunning = (chat: Conversation) => Boolean(live()[chat.id] || chat.activeRunId);
   const running = createMemo(() => !!(run() || chat()?.activeRunId));
@@ -144,10 +161,10 @@ export function createWorkspace(scope: string) {
     const request = ++indexRequest;
     const [c, a, p] = await Promise.all([
       api<{
-        conversations: Conversation[]; replySeqs?: Record<string, number>; previews?: Record<string, ChatPreview>;
+        conversations: Conversation[]; threads?: ConversationThread[]; replySeqs?: Record<string, number>; previews?: Record<string, ChatPreview>;
         maxSeq?: number; journalGeneration?: string;
       }>(
-        "conversations?replies=1&previews=1" + (withCursor ? "&cursor=1" : ""),
+        "conversations?replies=1&previews=1&threads=1" + (withCursor ? "&cursor=1" : ""),
       ),
       api<{ agents: Agent[] }>("agents"),
       api<{ providers: ProviderProfile[] }>("providers"),
@@ -157,6 +174,7 @@ export function createWorkspace(scope: string) {
       setAgents(a.agents);
       setProviders(p.providers);
       setChats(c.conversations);
+      setThreads(Object.fromEntries((c.threads ?? []).map((thread) => [thread.id, thread])));
       setPreviews(c.previews ?? {});
       if (c.replySeqs) {
         if (!readReplies()) {
@@ -189,7 +207,7 @@ export function createWorkspace(scope: string) {
           return next;
         });
     }
-    if (!replay && ["task_updated", "outcome_updated", "routine_updated", "skill_updated"].includes(type))
+    if (!replay && ["message_added", "thread_updated", "channel_updated", "task_updated", "outcome_updated", "routine_updated", "skill_updated"].includes(type))
       queueRefresh();
     if (!conversationId || !runId) return;
     if (type === "run_finished" || type === "run_failed" || type === "run_cancelled") {
@@ -269,7 +287,10 @@ export function createWorkspace(scope: string) {
     if (disposed) return;
     const selection = read(`${scope}.conversation`);
     select(selection !== null && (selection === "" || chats().some((c) => c.id === selection))
-      ? selection : chats()[0]?.id || "");
+      ? selection : chats().find(({ id }) => {
+        const thread = threadFor(id);
+        return !thread?.archivedAt && (!thread || thread.kind === "main");
+      })?.id || "");
     setLoaded(true);
     stopJournal = followJournal(
       {
@@ -288,17 +309,36 @@ export function createWorkspace(scope: string) {
     );
   }
   async function createConversation(agentId: string, title: string) {
-    const { conversation } = await api<{ conversation: Conversation }>("conversations", "POST", {
+    const { conversation, thread } = await api<{ conversation: Conversation; thread?: ConversationThread }>("conversations", "POST", {
       agentId,
       title,
     });
     setChats((rows) => [conversation, ...rows.filter((c) => c.id !== conversation.id)]);
+    if (thread) setThreads((rows) => ({ ...rows, [thread.id]: thread }));
     return conversation.id;
+  }
+  async function createSideThread(parentId: string, title: string, branchMessageId?: string) {
+    const { conversation, thread } = await api<{ conversation: Conversation; thread: ConversationThread }>(
+      `conversations/${encodeURIComponent(parentId)}/side-threads`, "POST", { title, branchMessageId },
+    );
+    batch(() => {
+      setChats((rows) => [conversation, ...rows.filter(({ id }) => id !== conversation.id)]);
+      setThreads((rows) => ({ ...rows, [thread.id]: thread }));
+    });
+    return conversation.id;
+  }
+  async function archiveConversation(id: string, archived: boolean) {
+    const { thread } = await api<{ thread: ConversationThread }>(
+      `conversations/${encodeURIComponent(id)}/archive`, "PATCH", { archived },
+    );
+    setThreads((rows) => ({ ...rows, [thread.id]: thread }));
+    await refresh();
   }
   async function send(onChatStarted?: (id: string) => void) {
     const text = draft().trim(),
       author = agent();
-    if (!text || !author || running() || sending()) return;
+    const selected = threadFor(id());
+    if (!text || !author || running() || sending() || selected?.archivedAt || selected?.kind === "channel") return;
     setSending(true);
     setError("");
     let target = id();
@@ -346,6 +386,10 @@ export function createWorkspace(scope: string) {
     runtimeCatalog,
     chats,
     chatsFor,
+    threadFor,
+    archivedChats,
+    createSideThread,
+    archiveConversation,
     lastChatFor,
     previewFor,
     unread,

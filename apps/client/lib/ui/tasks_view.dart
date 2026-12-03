@@ -326,6 +326,12 @@ class _TaskCardState extends State<_TaskCard> {
               icon: Icon(_showEvents ? Icons.expand_less : Icons.expand_more),
               label: Text(context.l10n(UiText.timeline)),
             ),
+            if (controller.hasCollaboration && task.conversationId != null)
+              OutlinedButton(
+                onPressed: () =>
+                    controller.openLinkedConversation(task.conversationId!),
+                child: Text(context.l10n(UiText.openTaskThread)),
+              ),
             if (task.status == 'CREATED')
               OutlinedButton(
                 onPressed: busy

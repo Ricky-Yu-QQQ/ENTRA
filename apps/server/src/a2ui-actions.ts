@@ -30,7 +30,7 @@ export class A2uiActionJournal extends EventJournal {
     `);
   }
 
-  submit(conversationId: string, input: A2uiAction, dispatch: (prompt: string) => Followup): Followup {
+  submit(conversationId: string, input: A2uiAction, dispatch: (prompt: string, sourceRunId?: string | null) => Followup): Followup {
     const action = bindAction(input);
     return this.commit((append) => {
       const conversation = this.storage.getConversation(conversationId);
@@ -55,8 +55,9 @@ export class A2uiActionJournal extends EventJournal {
       };
       let followup: Followup;
       try {
-        followup = dispatch(`Submitted interface action:\n${JSON.stringify(envelope)}`);
+        followup = dispatch(`Submitted interface action:\n${JSON.stringify(envelope)}`, runId);
       } catch (cause) {
+        if (cause instanceof ServiceError) throw cause;
         throw new ServiceError(503, "Could not dispatch the A2UI follow-up", { cause });
       }
       this.storage.sqlite.prepare(`

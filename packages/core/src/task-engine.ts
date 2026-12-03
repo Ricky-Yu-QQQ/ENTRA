@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager } from "@entra/cognition";
 import { TaskSchema, type Conversation, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
+import type { AssistantMessaging } from "./assistant-messaging.js";
+import type { ChannelService } from "./channel-service.js";
 import type { ConversationService } from "./conversation-service.js";
+import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { ServiceError } from "./service-error.js";
 
@@ -51,6 +54,8 @@ export class TaskEngine {
     private readonly outcomes = new OutcomeManager(database, (outcome) => journal.append({
       id: randomUUID(), type: "outcome_updated", payload: { outcome }, createdAt: outcome.updatedAt,
     })),
+    private readonly assistantMessaging?: AssistantMessaging,
+    private readonly channels?: ChannelService,
   ) {}
 
   createTask(
@@ -77,7 +82,7 @@ export class TaskEngine {
   }
 
   listTasks(filter?: TaskFilter): Task[] {
-    return this.database.listTasks(filter);
+    return this.database.listTasks(filter).filter(({ id }) => !this.database.isInternalTask(id));
   }
 
   getTask(id: string): Task {
@@ -238,9 +243,14 @@ export class TaskEngine {
 
   drainQueued(conversationId?: string): void {
     if (this.stopped) return;
-    const queued = this.database.listTasks({ status: "QUEUED", conversationId })
+    const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
+    const queued = this.database.listTasks({ status: "QUEUED", ...(agentId ? { agentId } : { conversationId }) })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-    for (const task of queued) this.startIfReady(task.id);
+    for (const task of queued) {
+      if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
+        this.startIfReady(task.id);
+      }
+    }
   }
 
   private drainAfterCommit(conversationId?: string): void {
@@ -262,15 +272,21 @@ export class TaskEngine {
     if (!resumed) this.checkAttemptLimit(task);
     const agent = this.requireAgent(task.agentId);
     const now = new Date().toISOString();
+    const main = task.conversationId == null ? this.database.defaultConversation(agent.id) : undefined;
     const conversation = task.conversationId != null
       ? this.requireConversation(task.conversationId, agent.id)
       : this.database.upsertConversation({
         id: randomUUID(), agentId: agent.id, title: task.title.trim() || "New conversation",
         projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
         createdAt: now, updatedAt: now,
-      });
-    if (conversation.activeRunId && conversation.activeRunId !== resumed?.id) {
+      }, { kind: "task", spaceId: main && this.database.getThread(main.id)?.spaceId, parentThreadId: main?.id });
+    if ((conversation.activeRunId && conversation.activeRunId !== resumed?.id) || this.recipientBusy(task, resumed?.id)) {
       throw new ServiceError(409, "This conversation already has an active run");
+    }
+    const thread = this.database.getThread(conversation.id);
+    if (thread?.archivedAt) {
+      if (thread.kind !== "task") throw new ServiceError(409, "Reopen this thread before starting the task.");
+      append(threadEvent(this.database.archiveThread(thread.id, null)!));
     }
     const leaseOwner = randomUUID();
     const attempt = resumed ? task.attemptCount : task.attemptCount + 1;
@@ -294,13 +310,19 @@ export class TaskEngine {
     this.journal.commit((append) => {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED") return;
-      if (task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) return;
+      if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
       if (task.attemptCount >= task.maxAttempts) {
         this.saveRecovery(append, task, this.currentRun(task), "The task has reached its attempt limit", new Date().toISOString());
         return;
       }
       this.claim(append, task);
     });
+  }
+
+  private recipientBusy(task: Task, resumedRunId?: string): boolean {
+    if (this.assistantMessaging?.isRouting(task.id)) return true;
+    return !!this.assistantMessaging && this.database.findAssistantMessage({ taskId: task.id })?.route === "legacy" &&
+      this.database.listConversations(task.agentId).some(({ activeRunId }) => !!activeRunId && activeRunId !== resumedRunId);
   }
 
   private execute(task: Task, run: TaskRun, conversation: Conversation, resuming: boolean, leaseOwner: string): void {
@@ -435,6 +457,9 @@ export class TaskEngine {
   private saveTask(append: AppendEvent, task: Task, runId?: string): Task {
     const saved = this.database.upsertTask(task);
     append(taskUpdatedEvent(saved, runId));
+    this.assistantMessaging?.settle(saved, append);
+    this.channels?.settle(saved, append);
+    archiveCompletedThread(this.database, saved, append);
     return saved;
   }
 

@@ -690,6 +690,7 @@ void main() {
     expect((await client.listProviders()).single.id, 'codex');
     expect((await client.listAgents()).single.id, 'code');
     expect((await client.listConversations()).single.id, 'chat');
+    expect(client.threadMetadata, isNull);
     expect((await client.listMessages('a/b')).single.content, '你好');
     expect(
       (await client.createAgent(name: 'Code', providerId: 'codex')).id,
@@ -717,11 +718,77 @@ void main() {
     ]);
     expect(jsonDecode(requests[7].body), {'content': 'Hello'});
     expect(jsonDecode(requests.last.body), {'approved': false});
-    expect(requests.every((request) => !request.url.hasQuery), isTrue);
+    expect(
+      requests
+          .where((request) => request.url.hasQuery)
+          .single
+          .url
+          .queryParameters,
+      {'threads': '1'},
+    );
     expect(
       requests.map((request) => request.headers['authorization']),
       everyElement('Bearer auth-token'),
     );
+  });
+
+  test('loads collaboration metadata and sends a group reply', () async {
+    final client = HttpEntraApiClient(
+      baseUrl: Uri.parse('http://127.0.0.1:3192'),
+      httpClient: MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/conversations' && request.method == 'GET') {
+          expect(request.url.queryParameters, {'threads': '1'});
+          return http.Response(
+            '{"conversations":[{"id":"main"}],'
+            '"threads":[{"id":"main","spaceId":"space","kind":"main"}]}',
+            200,
+          );
+        }
+        if (path == '/api/conversations/main/side-threads') {
+          expect(jsonDecode(request.body), {
+            'title': 'Review',
+            'branchMessageId': 'source',
+          });
+          return http.Response(
+            '{"conversation":{"id":"side"},"thread":'
+            '{"id":"side","spaceId":"space","kind":"side","branchMessageId":"source"}}',
+            201,
+          );
+        }
+        if (path == '/api/channels/room') {
+          expect(request.url.queryParameters, {'before': '9'});
+          return http.Response(
+            '{"channel":{"id":"room"},"messages":'
+            '[{"id":"question","seq":8}],"nextBefore":8,"pending":0,'
+            '"members":[{"agentId":"lead","threadId":"member-thread"}]}',
+            200,
+          );
+        }
+        expect(path, '/api/channels/room/messages');
+        expect(request.method, 'POST');
+        expect(jsonDecode(request.body), {
+          'content': 'Looks good',
+          'replyToMessageId': 'question',
+        });
+        return http.Response('{}', 202);
+      }),
+    );
+    addTearDown(client.dispose);
+    expect((await client.listConversations()).single.id, 'main');
+    expect(client.threadMetadata?['main']?.spaceId, 'space');
+    final branch = await client.createSideThread(
+      'main',
+      'Review',
+      branchMessageId: 'source',
+    );
+    expect(branch.thread.kind, 'side');
+    expect(branch.thread.branchMessageId, 'source');
+    final history = await client.readChannel('room', before: 9);
+    expect(history.messages.single.id, 'question');
+    expect(history.memberThreads, {'lead': 'member-thread'});
+    expect(history.nextBefore, 8);
+    await client.sendChannelMessage('room', 'Looks good', replyTo: 'question');
   });
 
   test(
@@ -807,6 +874,39 @@ void main() {
         'third',
         'persisted',
       ]);
+
+      client.remote = [
+        const MessageModel(
+          id: 'assistant-mail',
+          conversationId: 'demo-chat',
+          seq: 5,
+          role: 'system',
+          content: '← Verifier\nSignature accepted.',
+          createdAt: '2026-12-01T10:04:00Z',
+          traceSteps: [],
+          artifacts: [],
+          a2uiSurfaces: [],
+        ),
+        ...client.remote,
+      ];
+      client.updates.add(
+        const TaskEventModel(
+          seq: 43,
+          id: 'evt-43',
+          conversationId: 'demo-chat',
+          type: 'message_added',
+          payload: {
+            'createdConversation': {'id': 'verifier-chat', 'title': 'Verifier'},
+          },
+          createdAt: '2026-12-01T10:04:00Z',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(ids().last, 'assistant-mail');
+      expect(
+        controller.conversations.map((chat) => chat.id),
+        contains('verifier-chat'),
+      );
     },
   );
 
@@ -868,9 +968,13 @@ void main() {
         'token': 'socket + token',
       });
       channels.last.send(4);
-      channels.last.send(5);
+      channels.last.send(
+        5,
+        overrides: {'type': 'message_added', 'runId': null},
+      );
       expect(await second, isTrue);
       expect(events.current.seq, 5);
+      expect(events.current.type, 'message_added');
       expect(client.connection.value, EntraConnection.connected);
     },
   );

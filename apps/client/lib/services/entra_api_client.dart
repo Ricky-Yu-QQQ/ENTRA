@@ -24,6 +24,25 @@ abstract interface class ConfigurableAgentClient {
   });
 }
 
+typedef ChannelSnapshot = ({
+  ChannelModel channel,
+  List<ChannelMessageModel> messages,
+  Map<String, String> memberThreads,
+  int pending,
+  int? nextBefore,
+});
+
+abstract interface class CollaborationClient {
+  Map<String, ConversationThreadModel>? get threadMetadata;
+  Future<({ConversationModel conversation, ConversationThreadModel thread})>
+  createSideThread(String parent, String title, {String? branchMessageId});
+  Future<ConversationThreadModel> archiveThread(String id, bool archived);
+  Future<List<ChannelModel>> listChannels();
+  Future<ChannelSnapshot> readChannel(String id, {int? before});
+  Future<ChannelModel> writeChannel(String? id, Map<String, Object?> fields);
+  Future<void> sendChannelMessage(String id, String content, {String? replyTo});
+}
+
 abstract interface class EntraClient {
   Uri get baseUrl;
   int get lastSeq;
@@ -274,7 +293,8 @@ class EntraApiException implements Exception {
   String toString() => message;
 }
 
-class HttpEntraApiClient implements EntraClient, ConfigurableAgentClient {
+class HttpEntraApiClient
+    implements EntraClient, ConfigurableAgentClient, CollaborationClient {
   HttpEntraApiClient({
     Uri? baseUrl,
     String? bearerToken,
@@ -548,19 +568,147 @@ class HttpEntraApiClient implements EntraClient, ConfigurableAgentClient {
   );
 
   @override
-  Future<List<ConversationModel>> listConversations() =>
-      _list(['api', 'conversations'], ConversationModel.fromJson);
+  Map<String, ConversationThreadModel>? threadMetadata;
+
+  @override
+  Future<List<ConversationModel>> listConversations() async {
+    final data = await _request(
+      ['api', 'conversations'],
+      queryParameters: {'threads': '1'},
+    );
+    final records = data is Map ? data['threads'] : null;
+    threadMetadata = records is List
+        ? {
+            for (final raw in records.whereType<Map>())
+              if (raw['id'] is String)
+                raw['id'] as String: ConversationThreadModel.fromJson(
+                  Map<String, dynamic>.from(raw),
+                ),
+          }
+        : null;
+    final chats = _value(data, 'conversations');
+    if (chats is! List) {
+      throw EntraApiException('Expected a list of conversations.');
+    }
+    return chats
+        .map(
+          (row) =>
+              ConversationModel.fromJson(Map<String, dynamic>.from(row as Map)),
+        )
+        .toList();
+  }
+
+  @override
+  Future<({ConversationModel conversation, ConversationThreadModel thread})>
+  createSideThread(
+    String parent,
+    String title, {
+    String? branchMessageId,
+  }) async {
+    final result = await _request(
+      ['api', 'conversations', parent, 'side-threads'],
+      body: {'title': title, 'branchMessageId': ?branchMessageId},
+    );
+    if (result is! Map) throw EntraApiException('Expected the new thread.');
+    return (
+      conversation: _decodeItem(
+        result['conversation'],
+        'conversation',
+        ConversationModel.fromJson,
+      ),
+      thread: _decodeItem(
+        result['thread'],
+        'thread',
+        ConversationThreadModel.fromJson,
+      ),
+    );
+  }
+
+  @override
+  Future<ConversationThreadModel> archiveThread(String id, bool archived) =>
+      _writeItem(
+        ['api', 'conversations', id, 'archive'],
+        'thread',
+        {'archived': archived},
+        ConversationThreadModel.fromJson,
+        method: 'PATCH',
+      );
+
+  @override
+  Future<List<ChannelModel>> listChannels() =>
+      _list(['api', 'channels'], ChannelModel.fromJson);
+
+  @override
+  Future<ChannelSnapshot> readChannel(String id, {int? before}) async {
+    final result = await _request(
+      ['api', 'channels', id],
+      queryParameters: {if (before != null) 'before': before.toString()},
+    );
+    if (result is! Map) {
+      throw EntraApiException('Expected the channel transcript.');
+    }
+    return (
+      channel: _decodeItem(result['channel'], 'channel', ChannelModel.fromJson),
+      messages: (result['messages'] as List? ?? const [])
+          .map(
+            (row) => ChannelMessageModel.fromJson(
+              Map<String, dynamic>.from(row as Map),
+            ),
+          )
+          .toList(),
+      memberThreads: {
+        for (final row
+            in (result['members'] as List? ?? const []).whereType<Map>())
+          if (row['agentId'] is String && row['threadId'] is String)
+            row['agentId'] as String: row['threadId'] as String,
+      },
+      pending: result['pending'] as int? ?? 0,
+      nextBefore: result['nextBefore'] as int?,
+    );
+  }
+
+  @override
+  Future<ChannelModel> writeChannel(String? id, Map<String, Object?> fields) =>
+      _writeItem(
+        ['api', 'channels', ?id],
+        'channel',
+        fields,
+        ChannelModel.fromJson,
+        method: id == null ? 'POST' : 'PATCH',
+      );
+
+  @override
+  Future<void> sendChannelMessage(
+    String id,
+    String content, {
+    String? replyTo,
+  }) async {
+    await _request(
+      ['api', 'channels', id, 'messages'],
+      body: {'content': content, 'replyToMessageId': ?replyTo},
+    );
+  }
 
   @override
   Future<ConversationModel> createConversation({
     required String agentId,
     required String title,
-  }) => _writeItem(
-    ['api', 'conversations'],
-    'conversation',
-    {'agentId': agentId, 'title': title},
-    ConversationModel.fromJson,
-  );
+  }) async {
+    final result = await _request(
+      ['api', 'conversations'],
+      body: {'agentId': agentId, 'title': title},
+    );
+    final rawThread = result is Map ? result['thread'] : null;
+    if (rawThread is Map<String, dynamic>) {
+      final thread = ConversationThreadModel.fromJson(rawThread);
+      (threadMetadata ??= {})[thread.id] = thread;
+    }
+    return _decodeItem(
+      _value(result, 'conversation'),
+      'conversation',
+      ConversationModel.fromJson,
+    );
+  }
 
   @override
   Future<List<MessageModel>> listMessages(String conversationId) => _list([
@@ -1295,6 +1443,9 @@ const _taskEventTypes = {
   'run_failed',
   'run_cancelled',
   'message_delta',
+  'message_added',
+  'thread_updated',
+  'channel_updated',
   'tool_call',
   'tool_update',
   'plan_updated',

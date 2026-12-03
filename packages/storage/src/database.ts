@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ArtifactRefSchema } from "@entra/contracts";
 import type {
-  Agent, AgentSession, Approval, Conversation, DailyTokenUsage, Device, MemoryItem, Outcome,
+  Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { and, asc, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
@@ -18,6 +19,19 @@ export type SkillVersion = typeof schema.skillVersions.$inferSelect;
 export type SkillUsageEvent = typeof schema.skillUsageEvents.$inferSelect;
 export type MessageRecord = typeof schema.messages.$inferSelect;
 export type NewMessage = Omit<typeof schema.messages.$inferInsert, "seq">;
+export type AssistantMessageRecord = typeof schema.assistantMessages.$inferSelect;
+export type ChannelDelivery = typeof schema.channelDeliveries.$inferSelect;
+
+export const threadHistoryRoles = `(role IN ('user', 'assistant') OR (role = 'system' AND (
+  id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+  OR id IN (SELECT message_id FROM thread_branch_messages)
+  OR EXISTS (
+    SELECT 1 FROM task_runs r WHERE r.id = messages.run_id AND (
+      EXISTS (SELECT 1 FROM assistant_messages mail WHERE mail.task_id = r.task_id)
+      OR EXISTS (SELECT 1 FROM channel_deliveries room WHERE room.task_id = r.task_id)
+    )
+  )
+)))`;
 
 type MemoryRow = typeof schema.memories.$inferSelect;
 type MemorySourceRow = typeof schema.memorySources.$inferSelect;
@@ -77,7 +91,12 @@ export class EntraDatabase {
   private readonly providers;
   private readonly agents;
   private readonly conversations;
+  private readonly conversationThreads;
+  private readonly channels;
+  private readonly channelMessages;
+  private readonly channelDeliveries;
   private readonly messages;
+  private readonly assistantMessages;
   private readonly tasks;
   private readonly taskRuns;
   private readonly agentSessions;
@@ -110,7 +129,12 @@ export class EntraDatabase {
     this.providers = new TableStore(this.sqlite, schema.providers);
     this.agents = new TableStore(this.sqlite, schema.agents);
     this.conversations = new TableStore(this.sqlite, schema.conversations);
+    this.conversationThreads = new TableStore(this.sqlite, schema.conversationThreads);
+    this.channels = new TableStore(this.sqlite, schema.channels);
+    this.channelMessages = new TableStore(this.sqlite, schema.channelMessages);
+    this.channelDeliveries = new TableStore(this.sqlite, schema.channelDeliveries);
     this.messages = new TableStore(this.sqlite, schema.messages);
+    this.assistantMessages = new TableStore(this.sqlite, schema.assistantMessages);
     this.tasks = new TableStore(this.sqlite, schema.tasks);
     this.taskRuns = new TableStore(this.sqlite, schema.taskRuns);
     this.agentSessions = new TableStore(this.sqlite, schema.agentSessions);
@@ -199,7 +223,50 @@ export class EntraDatabase {
   }
 
 
-  upsertConversation = (value: Conversation): Conversation => this.conversations.upsert(value);
+  createConversationSpace(): string {
+    const id = randomUUID();
+    this.sqlite.prepare("INSERT INTO conversation_spaces (id) VALUES (?)").run(id);
+    return id;
+  }
+
+  upsertConversation(value: Conversation, thread?: { spaceId?: string; kind: ConversationThread["kind"];
+    parentThreadId?: string; branchMessageId?: string }): Conversation {
+    if (this.conversationThreads.get(value.id)) return this.conversations.upsert(value);
+    return this.transaction(() => {
+      const conversation = this.conversations.upsert(value);
+      if (!this.conversationThreads.get(value.id)) {
+        this.conversationThreads.insert({
+          ...thread, id: value.id, kind: thread?.kind ?? "main", spaceId: thread?.spaceId ?? this.createConversationSpace(),
+        });
+      }
+      return conversation;
+    });
+  }
+
+  getThread = (id: string): ConversationThread | undefined => this.conversationThreads.get(id);
+  listThreads = (spaceId?: string): ConversationThread[] =>
+    this.conversationThreads.list(spaceId ? eq(schema.conversationThreads.spaceId, spaceId) : undefined);
+  archiveThread = (id: string, archivedAt: string | null): ConversationThread | undefined =>
+    this.conversationThreads.update(eq(schema.conversationThreads.id, id), { archivedAt });
+
+  recordBranchSource(messageId: string, sourceMessageId: string): void {
+    this.sqlite.prepare("INSERT INTO thread_branch_messages (message_id, source_message_id) VALUES (?, ?)").run(messageId, sourceMessageId);
+  }
+
+  hasBranchMessage(messageId: string): boolean {
+    return !!this.sqlite.prepare("SELECT 1 FROM thread_branch_messages WHERE message_id = ?").get(messageId);
+  }
+
+  defaultConversation(agentId: string): Conversation | undefined {
+    const row = this.sqlite.prepare(`
+      SELECT c.id FROM conversations c JOIN conversation_threads t ON t.id = c.id JOIN agents a ON a.id = c.agent_id
+      WHERE c.agent_id = ? AND t.kind = 'main' AND t.archived_at IS NULL
+        AND c.project_id IS a.project_id AND c.workspace_path = a.workspace_path
+      ORDER BY c.created_at, c.id LIMIT 1
+    `).get(agentId);
+    return typeof row?.id === "string" ? this.getConversation(row.id) : undefined;
+  }
+
   getConversation = (id: string): Conversation | undefined => this.conversations.get(id);
   listConversations = (agentId?: string): Conversation[] => this.conversations.list(
     agentId === undefined ? undefined : eq(schema.conversations.agentId, agentId),
@@ -210,7 +277,9 @@ export class EntraDatabase {
   latestAssistantReplies(): Record<string, number> {
     const rows = this.sqlite.prepare(`
       SELECT id, (
-        SELECT seq FROM messages WHERE conversation_id = conversations.id AND role = 'assistant'
+        SELECT seq FROM messages WHERE conversation_id = conversations.id AND (
+          role = 'assistant' OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+        )
         ORDER BY seq DESC LIMIT 1
       ) AS reply FROM conversations
     `).all();
@@ -223,7 +292,9 @@ export class EntraDatabase {
       SELECT c.id, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
-        SELECT id FROM messages WHERE conversation_id = c.id AND role IN ('user', 'assistant')
+        SELECT id FROM messages WHERE conversation_id = c.id AND (
+          role IN ('user', 'assistant') OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+        )
           AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
         ORDER BY seq DESC LIMIT 1
       )
@@ -264,6 +335,124 @@ export class EntraDatabase {
     eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
   );
   deleteMessage = (id: string): boolean => this.messages.deleteById(id);
+
+  createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord =>
+    this.assistantMessages.insert(value);
+
+  findAssistantMessage = (key: { dedupeKey: string } | { taskId: string }): AssistantMessageRecord | undefined =>
+    this.assistantMessages.find("dedupeKey" in key
+      ? eq(schema.assistantMessages.dedupeKey, key.dedupeKey) : eq(schema.assistantMessages.taskId, key.taskId));
+
+  updateAssistantMessage = (id: string, value: Pick<Partial<AssistantMessageRecord>,
+    "deliveredRunId" | "replyMessageId" | "replyAttempt" | "replyDeliveredRunId" | "steeredRunId">): AssistantMessageRecord | undefined =>
+    this.assistantMessages.update(eq(schema.assistantMessages.id, id), value);
+
+  listAssistantFollowUps(targetTaskId: string): AssistantMessageRecord[] {
+    return this.assistantMessages.list(eq(schema.assistantMessages.targetTaskId, targetTaskId));
+  }
+
+  isInternalTask(id: string): boolean {
+    const message = this.findAssistantMessage({ taskId: id });
+    return message?.route === "message" || message?.route === "follow_up" || !!this.channelDeliveries.get(id);
+  }
+
+  pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean) {
+    const mail = schema.assistantMessages;
+    const retry = (run: typeof mail.deliveredRunId | typeof mail.replyDeliveredRunId) => sql`(${run} IS NULL OR EXISTS (
+      SELECT 1 FROM task_runs WHERE id = ${run} AND status IN ('FAILED', 'CANCELLED')
+    ))`;
+    return {
+      notes: includeNotes ? this.assistantMessages.list(and(eq(mail.recipientAgentId, conversation.agentId), isNull(mail.taskId),
+        this.defaultConversation(conversation.agentId)?.id === conversation.id ? undefined : eq(mail.route, "legacy"),
+        eq(mail.recipientWorkspacePath, conversation.workspacePath),
+        conversation.projectId ? eq(mail.recipientProjectId, conversation.projectId) : isNull(mail.recipientProjectId),
+        retry(mail.deliveredRunId),
+      ), [asc(mail.createdAt), asc(mail.id)], limit) : [],
+      replies: this.assistantMessages.query(sql`
+        SELECT ${mail}.* FROM ${mail} JOIN messages ON messages.id = ${mail.replyMessageId}
+        WHERE messages.conversation_id = ${conversation.id} AND messages.seq > ${historyAfterSeq}
+          AND ${retry(mail.replyDeliveredRunId)}
+        ORDER BY messages.seq LIMIT ${limit}
+      `),
+    };
+  }
+
+  conversationArtifactIds(conversationId: string, historyAfterSeq: number, ids: readonly string[]): Set<string> {
+    const rows = this.sqlite.prepare(`
+      SELECT DISTINCT json_extract(item.value, '$.id') AS id
+      FROM messages JOIN json_each(messages.artifacts) AS item
+      WHERE conversation_id = ? AND seq > ? AND item.type = 'object'
+        AND json_extract(item.value, '$.id') IN (SELECT value FROM json_each(?))
+    `).all(conversationId, historyAfterSeq, JSON.stringify(ids));
+    return new Set(rows.map(({ id }) => String(id)));
+  }
+
+  saveChannel(value: Omit<Channel, "memberIds"> & { memberIds?: readonly string[] }): Channel {
+    const { memberIds: _ignored, ...row } = value;
+    const channel = this.channels.upsert(row);
+    return { ...channel, memberIds: this.channelMemberThreads(channel.id).map(({ agentId }) => agentId) };
+  }
+
+  getChannel(id: string): Channel | undefined {
+    const channel = this.channels.get(id);
+    return channel && { ...channel, memberIds: this.channelMemberThreads(id).map(({ agentId }) => agentId) };
+  }
+
+  listChannels(): Channel[] {
+    return this.channels.list(undefined, [desc(schema.channels.updatedAt), asc(schema.channels.id)]).map((channel) => ({
+      ...channel, memberIds: this.channelMemberThreads(channel.id).map(({ agentId }) => agentId),
+    }));
+  }
+
+  channelMemberThreads(channelId: string): { agentId: string; threadId: string }[] {
+    return this.sqlite.prepare(`
+      SELECT agent_id AS agentId, thread_id AS threadId FROM channel_members WHERE channel_id = ? ORDER BY rowid
+    `).all(channelId) as { agentId: string; threadId: string }[];
+  }
+
+  countOpenChannelTurns(channelId: string, agentIds?: readonly string[]): number {
+    return Number(this.sqlite.prepare(`
+      SELECT count(*) AS pending FROM channel_deliveries d JOIN tasks t ON t.id = d.task_id
+      WHERE d.channel_id = ? AND t.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+        AND (? IS NULL OR t.agent_id IN (SELECT value FROM json_each(?)))
+    `).get(channelId, agentIds ? 1 : null, JSON.stringify(agentIds ?? []))?.pending ?? 0);
+  }
+
+  addChannelMember(channelId: string, agentId: string, threadId: string): void {
+    this.sqlite.prepare("INSERT INTO channel_members (channel_id, agent_id, thread_id) VALUES (?, ?, ?)")
+      .run(channelId, agentId, threadId);
+  }
+
+  removeChannelMember(channelId: string, agentId: string): void {
+    this.sqlite.prepare("DELETE FROM channel_members WHERE channel_id = ? AND agent_id = ?").run(channelId, agentId);
+  }
+
+  getChannelMessage = (id: string): ChannelMessage | undefined => this.channelMessages.get(id);
+  listChannelMessages = (channelId: string, limit = 500, before?: number): ChannelMessage[] =>
+    this.channelMessages.list(and(eq(schema.channelMessages.channelId, channelId),
+      before === undefined ? undefined : sql`${schema.channelMessages.seq} < ${before}`),
+    [desc(schema.channelMessages.seq)], limit).reverse();
+
+  appendChannelMessage(value: Omit<ChannelMessage, "seq">): ChannelMessage {
+    return this.channelMessages.insert({
+      ...value,
+      seq: sql`(SELECT coalesce(max(seq), 0) + 1 FROM channel_messages WHERE channel_id = ${value.channelId})`,
+    });
+  }
+
+  addChannelDelivery(value: typeof schema.channelDeliveries.$inferInsert): ChannelDelivery {
+    return this.channelDeliveries.insert(value);
+  }
+
+  getChannelDelivery = (taskId: string): ChannelDelivery | undefined => this.channelDeliveries.get(taskId);
+
+  listChannelDeliveries = (channelId: string, rootMessageId?: string): ChannelDelivery[] =>
+    this.channelDeliveries.list(and(eq(schema.channelDeliveries.channelId, channelId),
+      rootMessageId ? eq(schema.channelDeliveries.rootMessageId, rootMessageId) : undefined));
+
+  markChannelPosted(taskId: string, messageId: string): void {
+    this.channelDeliveries.update(eq(schema.channelDeliveries.id, taskId), { publicMessageId: messageId });
+  }
 
   listDailyTokenUsage(from: string, until: string): DailyTokenUsage[] {
     // A finished run can also carry a copy of its message metrics. Count the recorded reply once.
@@ -408,13 +597,26 @@ export class EntraDatabase {
     if (!terms) return [];
     const match = terms.map((term) => `"${term}"`).join(" AND ");
     const where = this.memoryWhere(filter);
-    return this.transact(() => this.withMemorySources(this.memories.query(sql`
-      SELECT memories.* FROM memories_fts
-      JOIN memories ON memories.rowid = memories_fts.rowid
-      WHERE memories_fts MATCH ${match} ${where ? sql`AND ${where}` : sql.empty()}
-      ORDER BY bm25(memories_fts), memories.updated_at DESC, memories.id ASC
-      ${filter.limit === undefined ? sql.empty() : sql`LIMIT ${filter.limit}`}
-    `)), "BEGIN");
+    const constrained = where ? sql`AND ${where}` : sql.empty();
+    const limit = filter.limit === undefined ? sql.empty() : sql`LIMIT ${filter.limit}`;
+    return this.transact(() => {
+      const ranked = this.memories.query(sql`
+        SELECT memories.* FROM memories_fts
+        JOIN memories ON memories.rowid = memories_fts.rowid
+        WHERE memories_fts MATCH ${match} ${constrained}
+        ORDER BY bm25(memories_fts), memories.updated_at DESC, memories.id ASC ${limit}
+      `);
+      if (ranked.length || filter.limit === 0 || !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(query)) {
+        return this.withMemorySources(ranked);
+      }
+      // unicode61 may index an entire CJK phrase as one token. Preserve whole-word search for the other scripts.
+      const literal = query.trim();
+      return this.withMemorySources(this.memories.query(sql`
+        SELECT memories.* FROM memories
+        WHERE (instr(lower(title), lower(${literal})) > 0 OR instr(lower(content), lower(${literal})) > 0) ${constrained}
+        ORDER BY updated_at DESC, id ASC ${limit}
+      `));
+    }, "BEGIN");
   }
 
   listMemorySources(id: string): MemorySourceRow[] {

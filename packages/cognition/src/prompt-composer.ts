@@ -43,7 +43,7 @@ function readableSkillPath(workspace: string, skillPath: string): string | undef
 export type PromptMemory = Pick<MemoryItem, "id" | "title" | "content"> & Partial<Pick<MemoryItem, "scope">>;
 export type PromptStatus = Readonly<Record<string, string | number | boolean | null>>;
 export type PromptSkill = { name: string; description: string; version: number } & (
-  { path: string } | { instructions: string }
+  { skillId: string } | { path: string } | { instructions: string }
 );
 
 export const encodePromptData = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
@@ -61,6 +61,56 @@ export function budgetPromptMemories(memories: readonly PromptMemory[]): PromptM
     bytes += size;
   }
   return [...selected.values()];
+}
+
+const memoryWords = new Intl.Segmenter(undefined, { granularity: "word" });
+const genericRecallWords = new Set([
+  "about", "an", "and", "are", "as", "at", "be", "by", "can", "could", "do", "for", "from", "have", "how", "in", "is", "it",
+  "me", "of", "on", "or", "please", "so", "that", "the", "this", "to", "us", "was", "we", "what", "when", "where", "with", "would",
+  "you", "your", "一下", "之前", "什么", "可以", "怎么", "我们", "现在", "继续", "这个", "那个",
+]);
+
+export function recallPromptMemories(query: string, memories: readonly PromptMemory[]): PromptMemory[] {
+  const normalize = (text: string) => text.normalize("NFKC").toLowerCase();
+  const terms = [...new Set([...memoryWords.segment(normalize(query.slice(0, 8000)))]
+    .filter(({ segment, isWordLike }) => isWordLike && segment.length >= 2 && !genericRecallWords.has(segment))
+    .map(({ segment }) => segment))].slice(0, 24);
+  if (!terms.length) return [];
+
+  const candidates = memories.flatMap(({ id, title, content, scope }) => {
+    const heading = normalize(title);
+    const body = normalize(content.slice(0, 8000));
+    const matches = terms.filter((term) => heading.includes(term) || body.includes(term));
+    if (!matches.length) return [];
+    const titleWords = new Set([...memoryWords.segment(heading)].map(({ segment }) => segment));
+    const bodyWords = new Set([...memoryWords.segment(body)].map(({ segment }) => segment));
+    let score = 0;
+    let position = Infinity;
+    for (const term of matches) {
+      const literal = /\p{Script=Han}/u.test(term);
+      if (titleWords.has(term) || (literal && heading.includes(term))) score += 3;
+      if (bodyWords.has(term) || (literal && body.includes(term))) {
+        score += 1;
+        position = Math.min(position, body.indexOf(term));
+      }
+    }
+    if (!score) return [];
+    const start = Number.isFinite(position) ? Math.max(0, position - 60) : 0;
+    const memory = { id, scope, title: Array.from(title).slice(0, 120).join(""),
+      content: Array.from(content.slice(start)).slice(0, 350).join("") };
+    return [{ score, memory }];
+  }).sort((left, right) => right.score - left.score);
+
+  const selected: PromptMemory[] = [];
+  let bytes = 2;
+  for (const { memory } of candidates) {
+    const size = Buffer.byteLength(encodePromptData(memory)) + Number(selected.length > 0);
+    if (bytes + size > 2048) continue;
+    selected.push(memory);
+    bytes += size;
+    if (selected.length === 4) break;
+  }
+  return selected;
 }
 
 export interface ComposePromptInput {
@@ -81,6 +131,8 @@ export interface ComposePromptInput {
   memories?: readonly PromptMemory[];
   /** The snapshot acknowledged by the native session, supplied by the coordinator when resuming. */
   previousMemories?: readonly PromptMemory[];
+  /** Supplemental matches for the current request. They never participate in snapshot changes. */
+  relatedMemories?: readonly PromptMemory[];
   skills?: readonly PromptSkill[];
   status?: PromptStatus;
 }
@@ -185,6 +237,7 @@ export class PromptComposer {
       if (removed.length) update.removed_status = removed;
       prefix.status = status;
     }
+    if (input.relatedMemories?.length) update.related_memories = input.relatedMemories;
     if (input.skills?.length) update.skills = input.skills;
 
     // A memory can contain markup. Escape it within the JSON so it cannot close the block.

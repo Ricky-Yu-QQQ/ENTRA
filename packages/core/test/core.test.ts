@@ -12,8 +12,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AgentService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, type ExecutionCoordinatorOptions,
 } from "../src/index.js";
+import { ThreadCompactions } from "../src/thread-compactions.js";
 
 const cleanups: (() => Promise<void>)[] = [];
+
+function recoveredHistory(text: string) {
+  return JSON.parse(/<conversation_recovery>\n([^\n]+)\n<\/conversation_recovery>/u.exec(text)![1]);
+}
 
 afterEach(async () => {
   try {
@@ -468,7 +473,9 @@ describe("ConversationService", () => {
     expect(replacement.lastPromptHash).toBe(first.lastPromptHash);
     expect(create.mock.lastCall![0].systemPrompt).toBe(systemPrompt);
     expect(update().memories).toHaveLength(1);
-    expect(prompt.mock.lastCall![1].text).toContain("user: Keep going");
+    expect(recoveredHistory(prompt.mock.lastCall![1].text).recent).toContainEqual(
+      expect.objectContaining({ role: "user", excerpt: "Keep going" }),
+    );
 
     await writeFile(rulesPath, "Use a new rule in the next epoch.\n");
     memories.updateMemory(access, publicMemory.id, 1, { content: "Use short bullet points." });
@@ -563,11 +570,148 @@ describe("ConversationService", () => {
     resume.mockRejectedValueOnce(new Error("Native session expired"));
     expect(await run(conversation.id, "Finish the review")).not.toBe(sessionId);
     expect(db.getAgentSession(sessionId)?.status).toBe("invalid");
-    const input = prompt.mock.lastCall?.[1].text;
-    expect(input).toContain("user: Remember the cedar tree");
+    const input = prompt.mock.lastCall![1].text;
+    expect(recoveredHistory(input).recent).toContainEqual(
+      expect.objectContaining({ role: "user", excerpt: "Remember the cedar tree" }),
+    );
     expect(input).toContain("Current user request:\nFinish the review");
     expect(input).not.toContain("oak");
     expect(conversations.listMessages(conversation.id).map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("recovers an older acceptance decision by source ID and respects the new history floor", async () => {
+    const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const agent = agents.listAgents()[0];
+    const conversation = conversations.createConversation(agent.id, "Release review");
+    const prompt = vi.spyOn(driver, "prompt");
+    const resume = vi.spyOn(driver, "resume");
+    const submit = async (content: string) => {
+      const { runId } = conversations.startPromptRun(conversation.id, content);
+      await waitForEvent(journal, runId, "run_finished");
+      return prompt.mock.lastCall![1].text;
+    };
+    const acceptance = "验收必须同时测 Grok 和 Codex。";
+    await submit(acceptance);
+    const source = db.listMessages(conversation.id)[0];
+    const step = (prefix: string) => {
+      for (let index = 0; index < 14; index++) db.upsertMessage({
+        id: `${prefix}-${index}`, conversationId: conversation.id, role: index % 2 === 0 ? "user" : "assistant",
+        content: `${prefix} ${index}`, createdAt: new Date().toISOString(),
+      });
+    };
+    step("Pre-change progress");
+    expect(await submit("继续验收")).toBe("继续验收");
+    const checkpoint = () => db.sqlite.prepare("SELECT * FROM cognition_history_checkpoints WHERE conversation_id = ?")
+      .get(conversation.id);
+    expect(checkpoint()).toBeUndefined();
+
+    resume.mockRejectedValueOnce(new Error("Native history expired"));
+    const recovered = recoveredHistory(await submit("继续验收"));
+    expect(recovered.recent).toHaveLength(12);
+    expect(recovered.recent.map(({ excerpt }: { excerpt: string }) => excerpt)).not.toContain(acceptance);
+    expect(recovered.summary).toContainEqual({ messageId: source.id, seq: source.seq, role: "user", excerpt: acceptance });
+    expect(checkpoint()).toEqual({
+      conversation_id: conversation.id, history_after_seq: 0, before_seq: recovered.recent[0].seq,
+      source_ids: expect.stringContaining(source.id),
+    });
+    expect(checkpoint()?.source_ids).not.toContain(acceptance);
+
+    step("More progress");
+    resume.mockRejectedValueOnce(new Error("Native history expired again"));
+    expect(recoveredHistory(await submit("继续验收")).summary).toContainEqual(
+      expect.objectContaining({ messageId: source.id, excerpt: acceptance }),
+    );
+
+    db.upsertAgent({ ...agent, memoryScopes: [] });
+    expect(await submit("Start under the new access scope")).toBe("Start under the new access scope");
+    step("Post-change progress");
+    resume.mockRejectedValueOnce(new Error("Native history expired"));
+    const scoped = await submit("Continue under the new scope");
+    expect(scoped).toContain("Post-change progress");
+    expect(scoped).not.toContain(acceptance);
+    expect(recoveredHistory(scoped).summary).not.toContainEqual(expect.objectContaining({ messageId: source.id }));
+  });
+
+  it("checks a background summary against the transcript and remaps its references for a branch", async () => {
+    const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const agent = agents.listAgents()[0];
+    const parent = conversations.createConversation(agent.id, "Release");
+    const first = conversations.startPromptRun(parent.id, "Use the signed installation package.");
+    await waitForEvent(journal, first.runId, "run_finished");
+    const scope = db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id = ?")
+      .get(parent.id)!.access_key as string;
+    for (let i = 0; i < 28; i++) db.upsertMessage({
+      id: `history-${i}`, conversationId: parent.id, content: "Release progress. ".repeat(180),
+      role: "user", createdAt: new Date().toISOString(),
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const summarize = vi.fn(async (input: { messages: { id: string }[] }) => {
+      entered.resolve();
+      await release.promise;
+      return { entries: [{ category: "constraint", text: "Retain the signed installation requirement.",
+        messageIds: [input.messages[0].id] }] };
+    });
+    const compact = new ThreadCompactions(db, summarize);
+    compact.schedule(parent.id, scope, 0, false);
+    await entered.promise;
+    const original = db.listMessages(parent.id)[0];
+    db.upsertMessage({ ...original, content: "Use the signed replacement package." });
+    release.resolve();
+    await compact.settle();
+    expect(compact.read(parent.id, scope, 0)).toBeUndefined();
+    compact.schedule(parent.id, scope, 0, false);
+    await compact.settle();
+    const saved = compact.read(parent.id, scope, 0)!;
+    expect(saved.entries[0]).toMatchObject({ category: "constraint", messageIds: [original.id] });
+    compact.schedule(parent.id, scope, 0, true);
+    await compact.settle();
+    const latest = compact.read(parent.id, scope, 0)!;
+    expect(latest.throughSeq).toBeGreaterThan(saved.throughSeq);
+    const point = db.listMessages(parent.id)[saved.throughSeq + 1];
+    expect(point.seq).toBeLessThan(latest.throughSeq);
+    const branch = conversations.createSideThread(parent.id, "Alternative", point.id);
+    const inherited = compact.read(branch.conversation.id, scope, 0)!;
+    expect(inherited.entries[0].messageIds).not.toEqual(saved.entries[0].messageIds);
+    expect(db.getMessage(inherited.entries[0].messageIds[0])?.conversationId).toBe(branch.conversation.id);
+    const prompt = vi.spyOn(driver, "prompt");
+    const next = conversations.startPromptRun(branch.conversation.id, "Continue the alternative.");
+    await waitForEvent(journal, next.runId, "run_finished");
+    const handoff = recoveredHistory(prompt.mock.lastCall![1].text);
+    expect(handoff.continuation).toMatchObject({
+      entries: [{ text: "Retain the signed installation requirement." }],
+    });
+    expect(handoff.recent).toEqual([expect.objectContaining({ seq: point.seq - 1 }), expect.objectContaining({ seq: point.seq })]);
+  });
+
+  it("recalls a relevant older memory without putting it in the persistent snapshot", async () => {
+    const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const agent = agents.listAgents()[0];
+    const conversation = conversations.createConversation(agent.id, "Office calendar");
+    const prompt = vi.spyOn(driver, "prompt");
+    const resume = vi.spyOn(driver, "resume");
+    const older = db.createMemory({
+      id: "shanghai-calendar", ownerId: agent.id, scope: "agent.private", type: "note", title: "上海办公室",
+      content: "上海办公室的会议邀请统一用 Asia/Shanghai 时区。", editedBy: "agent", confidence: 1, version: 1,
+      createdAt: "2025-01-01T00:00:00.000Z", updatedAt: "2025-01-01T00:00:00.000Z",
+    });
+    for (let index = 0; index < 24; index++) db.createMemory({
+      ...older, id: `recent-${index}`, title: `Unrelated entry ${index}`, content: "An old build artifact name.",
+      createdAt: "2025-09-01T00:00:00.000Z", updatedAt: "2025-09-01T00:00:00.000Z",
+    });
+    const submit = async (content: string) => {
+      const { runId } = conversations.startPromptRun(conversation.id, content);
+      await waitForEvent(journal, runId, "run_finished");
+      return prompt.mock.lastCall![1].text;
+    };
+    expect(await submit("整理报价单")).not.toContain(older.id);
+    const related = await submit("上海办公室的邀请格式怎么写？");
+    const update = JSON.parse(/<instructions_update>\n([^\n]+)\n<\/instructions_update>/u.exec(related)![1]);
+    expect(update).toEqual({ related_memories: [expect.objectContaining({ id: older.id, content: older.content })] });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(await submit("继续")).toBe("继续");
+    expect(db.sqlite.prepare("SELECT recall FROM cognition_prompt_baselines WHERE conversation_id = ?")
+      .get(conversation.id)?.recall).not.toContain(older.id);
   });
 
   it("uses isolated Git worktrees and snapshots bounded diffs and regular files", async () => {
@@ -672,7 +816,9 @@ describe("ConversationService", () => {
     const next = conversations.startPromptRun(conversation.id, "Keep reviewing");
     await waitForEvent(journal, next.runId, "run_finished");
     expect(resume).not.toHaveBeenCalled();
-    expect(prompt.mock.lastCall?.[1].text).toContain("user: Review the spruce tree");
+    expect(recoveredHistory(prompt.mock.lastCall![1].text).recent).toContainEqual(
+      expect.objectContaining({ role: "user", excerpt: "Review the spruce tree" }),
+    );
     expect(conversations.getRunTrace(next.runId).run.sessionId).not.toBe(conversations.getRunTrace(first.runId).run.sessionId);
   });
 

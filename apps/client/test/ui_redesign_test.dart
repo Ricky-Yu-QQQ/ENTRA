@@ -163,8 +163,9 @@ void main() {
       final box = tester.widget<DecoratedBox>(composerBox);
       expect((box.decoration as BoxDecoration).color, tokens.bgComposer);
 
+      expect(find.byKey(const ValueKey('rail-channels')), findsNothing);
       for (final tab in WorkspaceTab.values.where(
-        (tab) => tab != WorkspaceTab.chat,
+        (tab) => tab != WorkspaceTab.chat && tab != WorkspaceTab.channels,
       )) {
         await _openDesktopTab(tester, tab);
         expect(controller.activeTab, tab);
@@ -910,7 +911,9 @@ void main() {
               await _tap(tester, find.byTooltip('Close navigation'));
             }
           }
-          for (final tab in WorkspaceTab.values) {
+          for (final tab in WorkspaceTab.values.where(
+            (tab) => tab != WorkspaceTab.channels,
+          )) {
             if (mobile) {
               await _openMobileTab(tester, tab, locale: locale);
             } else {

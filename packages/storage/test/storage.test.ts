@@ -209,6 +209,61 @@ describe("EntraDatabase", () => {
     }
   });
 
+  it("preserves existing conversations and distinguishes old assistant deliveries from private chats", () => {
+    const legacyPath = join(directory, "version-six.db");
+    const legacy = new DatabaseSync(legacyPath);
+    try {
+      for (const migration of migrations.filter(({ version }) => version <= 6)) legacy.exec(migration.sql);
+      legacy.exec("PRAGMA user_version = 6");
+      legacy.prepare(`INSERT INTO providers
+        (id, name, kind, command, args, isolated_home_dir, isolation_mode, capabilities, status, updated_at)
+        VALUES ('runner', 'Simulated', 'simulated', 'simulate', '[]', '/home', 'l1-home', '{}', 'ready', ?)
+      `).run(now);
+      legacy.prepare(`INSERT INTO agents
+        (id, name, description, role, provider_id, memory_scopes, skill_scopes, tool_permissions, workspace_path, status, created_at, updated_at)
+        VALUES ('agent', 'Engineer', '', '', 'runner', '[]', '[]', '[]', '/work', 'active', ?, ?)
+      `).run(now, now);
+      const conversation = legacy.prepare(`INSERT INTO conversations
+        (id, title, agent_id, workspace_path, compaction_epoch, created_at, updated_at) VALUES (?, ?, 'agent', ?, 0, ?, ?)`);
+      for (const id of ["complete", "queued", "mixed", "main"]) {
+        conversation.run(id, id, "/work", id === "mixed" ? later : now, later);
+      }
+      conversation.run("foreign-workspace", "other", "/previous-work", now, now);
+      const task = legacy.prepare(`INSERT INTO tasks
+        (id, conversation_id, agent_id, title, description, status, attempt_count, created_at, updated_at)
+        VALUES (?, ?, 'agent', ?, '', ?, 0, ?, ?)`);
+      task.run("user-task", "main", "main", "COMPLETED", now, later);
+      task.run("another-user-task", "mixed", "mixed", "COMPLETED", now, later);
+      legacy.prepare(`INSERT INTO task_runs
+        (id, task_id, conversation_id, agent_id, provider_id, attempt, status, started_at)
+        VALUES ('run', 'user-task', 'main', 'agent', 'runner', 1, 'COMPLETED', ?)` ).run(now);
+      const delivery = legacy.prepare(`INSERT INTO assistant_messages
+        (id, dedupe_key, sender_run_id, recipient_agent_id, recipient_workspace_path, body, task_id, created_at)
+        VALUES (?, ?, 'run', 'agent', '/work', 'Please review', ?, ?)`);
+      for (const [id, status] of [["complete", "COMPLETED"], ["queued", "QUEUED"], ["mixed", "COMPLETED"]]) {
+        task.run(id, id, id, status, now, later);
+        delivery.run(id, id, id, now);
+      }
+      legacy.prepare(`INSERT INTO messages (id, conversation_id, seq, role, content, created_at)
+        VALUES ('old-reply', 'complete', 1, 'assistant', 'Previously delivered', ?)` ).run(now);
+    } finally {
+      legacy.close();
+    }
+
+    const upgraded = new EntraDatabase(legacyPath);
+    try {
+      expect(upgraded.getThread("complete")).toMatchObject({ kind: "task", archivedAt: later });
+      expect(upgraded.getThread("queued")).toMatchObject({ kind: "task", archivedAt: null });
+      expect(upgraded.getThread("mixed")).toMatchObject({ kind: "main", archivedAt: null });
+      expect(upgraded.defaultConversation("agent")?.id).toBe("main");
+      expect(upgraded.getMessage("old-reply")).toMatchObject({ conversationId: "complete", content: "Previously delivered" });
+      expect(upgraded.findAssistantMessage({ taskId: "queued" })).toMatchObject({ senderRunId: "run", route: "legacy" });
+      expect(upgraded.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("rolls back a failed migration and rejects a newer schema", () => {
     const brokenPath = join(directory, "broken.db");
     const broken = new DatabaseSync(brokenPath);

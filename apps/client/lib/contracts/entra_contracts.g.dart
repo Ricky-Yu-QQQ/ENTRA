@@ -602,6 +602,142 @@ class ConversationModel {
   }
 }
 
+class ConversationThreadModel {
+  final String id;
+  final String spaceId;
+  final String kind;
+  final String? parentThreadId;
+  final String? branchMessageId;
+  final String? archivedAt;
+
+  const ConversationThreadModel({
+    required this.id,
+    required this.spaceId,
+    this.kind = 'main',
+    this.parentThreadId,
+    this.branchMessageId,
+    this.archivedAt,
+  });
+
+  factory ConversationThreadModel.fromJson(Map<String, dynamic> json) {
+    return ConversationThreadModel(
+      id: (json['id'] as String?) ?? '',
+      spaceId: (json['spaceId'] as String?) ?? '',
+      kind: (json['kind'] as String?) ?? 'main',
+      parentThreadId: json['parentThreadId'] as String?,
+      branchMessageId: json['branchMessageId'] as String?,
+      archivedAt: json['archivedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'spaceId': spaceId,
+      'kind': kind,
+      'parentThreadId': parentThreadId,
+      'branchMessageId': branchMessageId,
+      'archivedAt': archivedAt,
+    };
+  }
+}
+
+class ChannelModel {
+  final String id;
+  final String spaceId;
+  final String title;
+  final String instructions;
+  final String leadAgentId;
+  final List<String> memberIds;
+  final String? archivedAt;
+  final String createdAt;
+  final String updatedAt;
+
+  const ChannelModel({
+    required this.id,
+    required this.spaceId,
+    required this.title,
+    required this.instructions,
+    required this.leadAgentId,
+    required this.memberIds,
+    this.archivedAt,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory ChannelModel.fromJson(Map<String, dynamic> json) {
+    return ChannelModel(
+      id: (json['id'] as String?) ?? '',
+      spaceId: (json['spaceId'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      instructions: (json['instructions'] as String?) ?? '',
+      leadAgentId: (json['leadAgentId'] as String?) ?? '',
+      memberIds: (json['memberIds'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      archivedAt: json['archivedAt'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+      updatedAt: (json['updatedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'spaceId': spaceId,
+      'title': title,
+      'instructions': instructions,
+      'leadAgentId': leadAgentId,
+      'memberIds': memberIds,
+      'archivedAt': archivedAt,
+      'createdAt': createdAt,
+      'updatedAt': updatedAt,
+    };
+  }
+}
+
+class ChannelMessageModel {
+  final String id;
+  final String channelId;
+  final int seq;
+  final String? authorAgentId;
+  final String content;
+  final String? replyToMessageId;
+  final String createdAt;
+
+  const ChannelMessageModel({
+    required this.id,
+    required this.channelId,
+    required this.seq,
+    this.authorAgentId,
+    required this.content,
+    this.replyToMessageId,
+    required this.createdAt,
+  });
+
+  factory ChannelMessageModel.fromJson(Map<String, dynamic> json) {
+    return ChannelMessageModel(
+      id: (json['id'] as String?) ?? '',
+      channelId: (json['channelId'] as String?) ?? '',
+      seq: (json['seq'] as int?) ?? 0,
+      authorAgentId: json['authorAgentId'] as String?,
+      content: (json['content'] as String?) ?? '',
+      replyToMessageId: json['replyToMessageId'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'channelId': channelId,
+      'seq': seq,
+      'authorAgentId': authorAgentId,
+      'content': content,
+      'replyToMessageId': replyToMessageId,
+      'createdAt': createdAt,
+    };
+  }
+}
+
 class MessageModel {
   final String id;
   final String conversationId;
