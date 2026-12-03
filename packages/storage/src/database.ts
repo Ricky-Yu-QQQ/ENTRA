@@ -96,6 +96,7 @@ export class EntraDatabase {
   private readonly channelMessages;
   private readonly channelDeliveries;
   private readonly messages;
+  private readonly nativeTurnCheckpoints;
   private readonly assistantMessages;
   private readonly tasks;
   private readonly taskRuns;
@@ -134,6 +135,7 @@ export class EntraDatabase {
     this.channelMessages = new TableStore(this.sqlite, schema.channelMessages);
     this.channelDeliveries = new TableStore(this.sqlite, schema.channelDeliveries);
     this.messages = new TableStore(this.sqlite, schema.messages);
+    this.nativeTurnCheckpoints = new TableStore(this.sqlite, schema.nativeTurnCheckpoints);
     this.assistantMessages = new TableStore(this.sqlite, schema.assistantMessages);
     this.tasks = new TableStore(this.sqlite, schema.tasks);
     this.taskRuns = new TableStore(this.sqlite, schema.taskRuns);
@@ -256,6 +258,9 @@ export class EntraDatabase {
   hasBranchMessage(messageId: string): boolean {
     return !!this.sqlite.prepare("SELECT 1 FROM thread_branch_messages WHERE message_id = ?").get(messageId);
   }
+
+  recordNativeTurn = (value: typeof schema.nativeTurnCheckpoints.$inferInsert) => this.nativeTurnCheckpoints.insert(value);
+  getNativeTurn = (messageId: string) => this.nativeTurnCheckpoints.get(messageId);
 
   defaultConversation(agentId: string): Conversation | undefined {
     const row = this.sqlite.prepare(`

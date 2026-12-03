@@ -169,6 +169,17 @@ export const messages = sqliteTable("messages", {
   createdAt: text("created_at").notNull(),
 }, (t) => [uniqueIndex("messages_conversation_seq_idx").on(t.conversationId, t.seq)]);
 
+export const nativeTurnCheckpoints = sqliteTable("native_turn_checkpoints", {
+  id: text("message_id").primaryKey().notNull().references(() => messages.id, { onDelete: "cascade" }),
+  sessionId: text("session_id").notNull().references(() => agentSessions.id, { onDelete: "cascade" }),
+  turnId: text("turn_id").notNull(),
+  promptIndex: integer("prompt_index"),
+  cwd: text("cwd").notNull(),
+  accessKey: text("access_key").notNull(),
+  historyAfterSeq: integer("history_after_seq").notNull(),
+  recall: text("recall").notNull(),
+});
+
 export const assistantMessages = sqliteTable("assistant_messages", {
   id: text("id").primaryKey().notNull(),
   dedupeKey: text("dedupe_key").notNull().unique(),

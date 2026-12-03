@@ -185,12 +185,12 @@ it("edits the bot profile and its workspace instructions while preserving conver
   }
 });
 
-async function nativeRunnerFixture(root: string) {
+async function nativeRunnerFixture(root: string, fixtureSupportsForks = false) {
   const dataDir = join(root, "data");
   const bin = join(root, "bin");
   const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
   const install = (command: string) =>
-    writeFile(join(bin, command), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    writeFile(join(bin, command), `#!${process.execPath}\nconst fixtureSupportsForks = ${fixtureSupportsForks};\n${fixture}`, { mode: 0o700 });
   const drivers = [
     { id: "codex-app-server", command: "codex", args: ["app-server"] },
     { id: "grok-acp", command: "grok", args: ["agent", "stdio"] },
@@ -215,6 +215,100 @@ async function nativeRunnerFixture(root: string) {
   };
   return { dataDir, drivers, install, options };
 }
+
+it.each(["codex-app-server", "grok-acp"] as const)(
+  "forks %s at a verified completed turn and restores snapshots when the boundary differs",
+  async (providerId) => {
+    const root = await mkdtemp(join(tmpdir(), "entra-native-fork-"));
+    const fixture = await nativeRunnerFixture(root, true);
+    let app = createEntraServer(fixture.options);
+    const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
+    const fork = vi.spyOn(driver, "forkSession");
+    const fresh = vi.spyOn(driver, "createSession");
+    const prompts = vi.spyOn(driver, "prompt");
+    const requests = vi.spyOn(StdioRpc.prototype, "request");
+    const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+    async function api(method: "GET" | "POST", url: string, payload?: object, status = 200) {
+      const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+      expect(response.statusCode, response.body).toBe(status);
+      return response.json();
+    }
+    async function submit(id: string, content: string) {
+      const { runId } = await api("POST", `/api/conversations/${id}/prompt`, { content }, 202);
+      return vi.waitFor(async () => {
+        const { run } = await api("GET", `/api/runs/${runId}/trace`);
+        expect(run.status).toBe("COMPLETED");
+        return run;
+      });
+    }
+
+    try {
+      await fixture.install(fixture.drivers.find(({ id }) => id === providerId)!.command);
+      const profile = join(fixture.dataDir, "homes", providerId, ".profile");
+      await mkdir(profile, { recursive: true });
+      await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+      await app.ready();
+      const { agent } = await api("POST", "/api/agents", { name: "Fork tester", providerId }, 201);
+      const { conversation } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
+      const path = `/api/conversations/${conversation.id}`;
+      await submit(conversation.id, "Opening message.");
+      const parentServer = fresh.mock.lastCall?.[0].mcpServers?.[0];
+      const anchorRun = await submit(conversation.id, "Earlier agreement.");
+      await submit(conversation.id, "Later details in the main conversation.");
+      const { messages } = await api("GET", `${path}/messages`);
+      const anchor = db.getNativeTurn(messages[3].id)!;
+      const source = db.getAgentSession(anchorRun.sessionId)!;
+      expect(anchor.sessionId).toBe(source.id);
+      const branch = async (title: string, branchMessageId: string) =>
+        (await api("POST", `${path}/side-threads`, { title, branchMessageId }, 201)).conversation;
+      const exact = await branch("Completed turn", messages[3].id);
+      const partial = await branch("Mid-turn user message", messages[2].id);
+      const mismatched = await branch("Provider rejects the cutoff", messages[3].id);
+
+      await app.close();
+      app = createEntraServer(fixture.options);
+      await app.ready();
+      const first = await submit(exact.id, "Use the completed branch.");
+      expect(first.sessionId).not.toBe(source.id);
+      expect(db.getAgentSession(first.sessionId)?.externalSessionId).not.toBe(source.externalSessionId);
+      expect(fork.mock.lastCall?.[0]).toMatchObject({ externalSessionId: source.externalSessionId, turnId: anchor.turnId });
+      expect(requests.mock.calls).toContainEqual(expect.arrayContaining(providerId === "codex-app-server"
+        ? ["thread/fork", expect.objectContaining({ threadId: source.externalSessionId, lastTurnId: anchor.turnId })]
+        : ["_x.ai/session/fork", expect.objectContaining({ sourceSessionId: source.externalSessionId, targetPromptIndex: 1 })]));
+      const branchServer = fork.mock.lastCall?.[1].mcpServers?.[0];
+      expect(branchServer).toBeDefined();
+      expect(parentServer).toBeDefined();
+      expect(branchServer).not.toEqual(parentServer);
+      const resume = await submit(exact.id, "Continue this native branch.");
+      expect(resume.sessionId).toBe(first.sessionId);
+      expect(prompts.mock.calls.find(([, input]) => input.runId === first.id)?.[1].text).not.toContain("<conversation_recovery>");
+
+      await submit(partial.id, "Use the user message only.");
+      expect(fork).toHaveBeenCalledTimes(1);
+      expect(prompts.mock.lastCall?.[1].text).toContain("<conversation_recovery>");
+      expect(prompts.mock.lastCall?.[1].text).toContain("Earlier agreement.");
+      expect(prompts.mock.lastCall?.[1].text).not.toContain("Later details");
+
+      await writeFile(join(source.isolatedHomeDir, "ignore-fork-boundary"), "fixture");
+      await submit(mismatched.id, "Reconstruct the exact history.");
+      expect(fork).toHaveBeenCalledTimes(2);
+      expect(fresh.mock.lastCall?.[0].mcpServers?.[0]).not.toEqual(fork.mock.lastCall?.[1].mcpServers?.[0]);
+      expect(prompts.mock.lastCall?.[1].text).toContain("<conversation_recovery>");
+      expect(prompts.mock.lastCall?.[1].text).not.toContain("Later details");
+      expect((await api("GET", `${path}/messages`)).messages).toHaveLength(6);
+    } finally {
+      await app.close();
+      db.close();
+      fork.mockRestore();
+      fresh.mockRestore();
+      prompts.mockRestore();
+      requests.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
 
 it.each([
   ["codex-app-server", "grok-acp"],

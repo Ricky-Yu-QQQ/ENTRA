@@ -9,7 +9,7 @@ import {
   type ConversationThread, type Message,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
-import type { AgentProvider, AgentSessionHandle, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
+import type { AgentProvider, AgentSessionHandle, NativeForkPoint, NativeTurnPosition, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
 import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
 import type { AssistantMessaging, AssistantMessageTools } from "./assistant-messaging.js";
@@ -72,7 +72,7 @@ export interface ExecutionCoordinatorOptions {
 }
 
 type TerminalEvent = Extract<ProviderEvent, { type: "run_finished" | "run_failed" | "run_cancelled" }>;
-type TerminalOutcome = ({ type: "run_finished"; stopReason?: string }
+type TerminalOutcome = ({ type: "run_finished"; stopReason?: string; nativeTurn?: NativeTurnPosition }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }) & { artifacts?: TaskRun["artifacts"] };
 
@@ -547,7 +547,8 @@ export class ExecutionCoordinator {
       ).get(conversation.id) as PromptBaseline | undefined;
       const saved = this.findSession(run, conversation.compactionEpoch);
       const sameAccess = baseline?.access_key === accessKey;
-      const initialBranch = !baseline && !!this.database.getThread(conversation.id)?.branchMessageId;
+      const thread = this.database.getThread(conversation.id);
+      const initialBranch = !baseline && !!thread?.branchMessageId;
       const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
       execution.historyScope = { key: accessKey, floor: historyAfterSeq };
       const knownSession = sameAccess && baseline.epoch === conversation.compactionEpoch
@@ -649,6 +650,17 @@ export class ExecutionCoordinator {
         }
       }
       const resumed = handle !== undefined;
+      const fork = initialBranch && localNative && provider.forkSession
+        ? this.branchForkPoint(thread, execution, accessKey, prefixHash) : undefined;
+      let forked = false;
+      if (!handle && fork && provider.forkSession && this.isActive(execution) && !execution.cancellation) {
+        try {
+          handle = await provider.forkSession(fork.point, { ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
+          forked = true;
+        } catch {
+          // A native session may have expired or the runtime may lack an exact fork. The snapshot remains available.
+        }
+      }
       if (!handle && this.isActive(execution) && !execution.cancellation) {
         handle = await provider.createSession({ ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
       }
@@ -689,7 +701,8 @@ export class ExecutionCoordinator {
         this.agents.files, home, run.id, this.skills.retrieveForRun(run, content), skillDelivery,
       );
       this.skills.markLoaded(run, promptSkills.inline);
-      const previousMemories = resumed ? JSON.parse(baseline!.recall) as PromptMemory[] : [];
+      const priorRecall = resumed ? baseline?.recall : forked ? fork?.recall : undefined;
+      const previousMemories = priorRecall ? JSON.parse(priorRecall) as PromptMemory[] : [];
       const included = new Set([...stable, ...memories].map(({ id }) => id));
       const relatedMemories = recallPromptMemories(content, authorized.filter(({ id }) => !included.has(id)));
       const channelPrompt = execution.channelDelivery && this.options.channels?.prompt(execution.channelDelivery, run);
@@ -703,7 +716,7 @@ export class ExecutionCoordinator {
       });
       execution.recall = memories;
       execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
-      const text = resumed || (baseline && !sameAccess) ? prompt.userInput
+      const text = resumed || forked || (baseline && !sameAccess) ? prompt.userInput
         : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || initialBranch, inbox?.deliveredReplyIds,
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
@@ -959,6 +972,14 @@ export class ExecutionCoordinator {
         traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
       });
       const savedTask = this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
+      const nativeCwd = execution.handle?.nativeCwd;
+      const scope = execution.historyScope;
+      if (outcome.type === "run_finished" && outcome.nativeTurn && run.sessionId && nativeCwd && scope) {
+        this.database.recordNativeTurn({
+          ...outcome.nativeTurn, id: message.id, sessionId: run.sessionId, cwd: nativeCwd,
+          accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
+        });
+      }
       this.options.assistantMessaging?.settle(savedTask, append, content);
       this.options.channels?.settle(savedTask, append, content);
       this.recordSkillOutcome(execution, status);
@@ -1055,6 +1076,29 @@ export class ExecutionCoordinator {
     execution.closing = close;
     if (blocking) this.closing.set(conversationId, close);
     void close.catch((error: unknown) => console.error("Could not close provider session", error));
+  }
+
+  private branchForkPoint(thread: ConversationThread | undefined, { run, home }: Execution, accessKey: string, prefixHash: string):
+    { point: NativeForkPoint; recall: string } | undefined {
+    if (!thread?.parentThreadId || !thread.branchMessageId) return;
+    const message = this.database.getMessage(thread.branchMessageId);
+    const sourceRun = message?.runId ? this.database.getTaskRun(message.runId) : undefined;
+    if (message?.role !== "assistant" || message.conversationId !== thread.parentThreadId ||
+        sourceRun?.status !== "COMPLETED" || sourceRun.conversationId !== message.conversationId ||
+        sourceRun.agentId !== run.agentId || sourceRun.providerId !== run.providerId) return;
+    const checkpoint = this.database.getNativeTurn(message.id);
+    if (!checkpoint || checkpoint.sessionId !== sourceRun.sessionId || checkpoint.accessKey !== accessKey) return;
+    const source = this.database.getAgentSession(checkpoint.sessionId);
+    if (!source?.supportsResume || source.status === "invalid" || source.isolatedHomeDir !== home || source.lastPromptHash !== prefixHash) return;
+    const parent = this.database.sqlite.prepare(`
+      SELECT access_key, history_after_seq FROM cognition_prompt_baselines WHERE conversation_id = ?
+    `).get(thread.parentThreadId);
+    if (parent?.access_key !== accessKey || parent.history_after_seq !== checkpoint.historyAfterSeq) return;
+    return {
+      point: { externalSessionId: source.externalSessionId, cwd: checkpoint.cwd, turnId: checkpoint.turnId,
+        promptIndex: checkpoint.promptIndex ?? undefined },
+      recall: checkpoint.recall,
+    };
   }
 
   private findSession(run: TaskRun, epoch: number): AgentSession | undefined {

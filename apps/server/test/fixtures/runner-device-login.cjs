@@ -1,4 +1,5 @@
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { randomUUID } = require("node:crypto");
 const { basename, join } = require("node:path");
 const { createInterface } = require("node:readline");
 
@@ -6,6 +7,24 @@ const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME : process.env.CODEX_HOME;
 const auth = join(home, "auth.json");
+const nativeForks = typeof fixtureSupportsForks !== "undefined" && fixtureSupportsForks;
+
+function readTurns(sessionId) {
+  const path = join(home, `${sessionId}-fixture-turns.json`);
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
+}
+
+function writeTurns(sessionId, turns) {
+  writeFileSync(join(home, `${sessionId}-fixture-turns.json`), JSON.stringify(turns));
+}
+
+function forkTurns(sourceId, index) {
+  const turns = readTurns(sourceId);
+  if (!turns[index]) throw new Error("Unknown fixture fork point");
+  const id = randomUUID();
+  writeTurns(id, existsSync(join(home, "ignore-fork-boundary")) ? turns : turns.slice(0, index + 1));
+  return id;
+}
 
 function isAuthorized() {
   try {
@@ -88,12 +107,29 @@ if (grok && process.argv[2] === "--version") {
         else fail();
         break;
       case "session/new":
-      case "session/load":
-        if (openCode || isAuthorized()) reply({ sessionId: params.sessionId ?? "acp-fixture", configOptions: [{
+      case "session/load": {
+        const sessionId = params.sessionId ?? (nativeForks ? randomUUID() : "acp-fixture");
+        if (nativeForks && params.sessionId) {
+          readTurns(sessionId).forEach((turn, promptIndex) => {
+            notify("session/update", { sessionId, update: { sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: turn.text }, _meta: { promptIndex } } });
+            notify("session/update", { sessionId, _meta: { promptId: turn.id }, update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Grok fixture reply." },
+            } });
+          });
+        }
+        if (openCode || isAuthorized()) reply({ sessionId, configOptions: [{
           id: "model", category: "model", type: "select", currentValue: models[0].value,
           options: [{ name: "Models", group: "models", options: models }],
         }, ...(openCode ? [] : [effortOptions])] });
         else fail();
+        break;
+      }
+      case "_x.ai/session/fork":
+        reply({ newSessionId: forkTurns(params.sourceSessionId, params.targetPromptIndex) });
+        break;
+      case "_x.ai/rewind/points":
+        reply({ rewind_points: readTurns(params.sessionId).map((_, prompt_index) => ({ prompt_index })) });
         break;
       case "session/set_config_option":
         if (params.configId === "model" && models.some(({ value }) => value === params.value)) selectedModel = params.value;
@@ -102,23 +138,35 @@ if (grok && process.argv[2] === "--version") {
         else { fail(); break; }
         reply({});
         break;
-      case "session/prompt":
+      case "session/prompt": {
+        const turn = { id: randomUUID(), text: params.prompt.find((item) => item.type === "text")?.text ?? "" };
+        if (nativeForks) writeTurns(params.sessionId, [...readTurns(params.sessionId), turn]);
         notify("session/update", { sessionId: params.sessionId, update: {
           sessionUpdate: "agent_message_chunk", content: {
             type: "text", text: [selectedModel, selectedEffort].filter(Boolean).join(":") || "Grok fixture reply.",
           },
         } });
-        reply({ stopReason: "end_turn" });
+        reply({ stopReason: "end_turn", ...(nativeForks && { _meta: { promptId: turn.id } }) });
         break;
+      }
       case "thread/start":
       case "thread/resume":
         selectedModel = params.model || "";
         codexMcp = params.config?.mcp_servers?.entra;
-        if (isAuthorized()) reply({ thread: { id: params.threadId ?? "codex-fixture" } });
+        if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
         else fail();
         break;
+      case "thread/fork": {
+        const index = readTurns(params.threadId).findIndex(({ id }) => id === params.lastTurnId);
+        reply({ thread: { id: forkTurns(params.threadId, index) } });
+        break;
+      }
+      case "thread/turns/list":
+        reply({ data: readTurns(params.threadId).slice(-1) });
+        break;
       case "turn/start": {
-        const turn = { id: "fixture-turn", status: "completed" };
+        const turn = { id: nativeForks ? randomUUID() : "fixture-turn", status: "completed" };
+        if (nativeForks) writeTurns(params.threadId, [...readTurns(params.threadId), turn]);
         reply({ turn });
         const lines = params.input?.flatMap((item) => item.type === "text" ? item.text.split("\n") : []) ?? [];
         const complete = (delta) => {

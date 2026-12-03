@@ -3,8 +3,8 @@ import { A2uiTransport } from "./a2ui-transport.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
 import { asArray, asString, errorMessage, record, RpcError, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
-import type { AcpAuthMethod, AgentInput, ContextUsage, InitializeResult, SessionConfig, StdioProviderOptions,
-  ToolStatus } from "./types.js";
+import type { AcpAuthMethod, AgentInput, ContextUsage, InitializeResult, NativeForkPoint, NativeTurnPosition,
+  SessionConfig, StdioProviderOptions, ToolStatus } from "./types.js";
 
 class AcpRun extends ProviderRun {
   cancelling = false;
@@ -119,7 +119,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       (await this.openNativeSession(rpc, { workspacePath: cwd }, cwd)).models);
   }
 
-  protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string) {
+  protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint) {
     const caps = this.negotiated.get(rpc)?.capabilities ?? {};
     const method = this.connectionAuthMethod(rpc);
     if (method && !await this.authenticateConnection(rpc, method) && !this.grokCompatibility) {
@@ -136,9 +136,10 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     }
     const params: RpcRecord = { cwd, mcpServers };
     const systemPrompt = record(caps.sessionCapabilities).systemPrompt;
+    const starting = externalId === undefined && !fork;
     if (this.grokCompatibility) {
       // Grok keeps its native rules with the session. Reopen it without injecting a second copy.
-      if (externalId === undefined) {
+      if (starting) {
         params._meta = {
           ...(instructions ? { rules: instructions } : {}),
           agentProfile: { name: "entra", description: "ENTRA workspace assistant", agentsMd: false, discoverSkills: false },
@@ -147,19 +148,20 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     } else if (instructions && systemPrompt) {
       params.systemPrompt = { mode: "append", content: [{ type: "text", text: instructions }] };
     }
-    const response = record(await (externalId === undefined
+    const response = record(await (fork ? this.loadGrokFork(rpc, cwd, params, fork)
+      : externalId === undefined
       ? rpc.request("session/new", params)
       : rpc.request("session/load", { ...params, sessionId: externalId })));
     const id = asString(response.sessionId) ?? externalId;
     if (!id) throw new Error(`${this.agentName} did not return a session ID`);
-    const updated = config.modelName && (externalId === undefined || configOption(response, "model") || response.models)
+    const updated = config.modelName && (starting || configOption(response, "model") || response.models)
       ? await this.setModel(rpc, id, response, config.modelName) : response;
     if (config.reasoningEffort) {
       const effort = reasoningOption(updated) ?? reasoningOption(response);
       const configId = asString(effort?.id ?? effort?.configId);
       if (configId && effort?.currentValue !== config.reasoningEffort) {
         await rpc.request("session/set_config_option", { sessionId: id, configId, value: config.reasoningEffort });
-      } else if (!configId && externalId === undefined) {
+      } else if (!configId && starting) {
         throw new Error(`${this.agentName} did not advertise a reasoning setting for the model`);
       }
     }
@@ -167,6 +169,39 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,
     } };
+  }
+
+  private async loadGrokFork(rpc: StdioRpc, cwd: string, params: RpcRecord, point: NativeForkPoint): Promise<RpcRecord> {
+    if (!this.grokCompatibility || promptIndex(point.promptIndex) === undefined) {
+      throw new Error("Grok has no exact prompt index for this turn");
+    }
+    const fork = record(await rpc.request("_x.ai/session/fork", {
+      sourceSessionId: point.externalSessionId, sourceCwd: point.cwd, newCwd: cwd, targetPromptIndex: point.promptIndex,
+    }));
+    const id = asString(fork.newSessionId);
+    if (!id || id === point.externalSessionId) throw new Error("Grok did not return a new session ID");
+    let index: number | undefined;
+    let turnId: string | undefined;
+    const previous = rpc.onNotification;
+    rpc.onNotification = (method, updateParams) => {
+      if (method !== "session/update" || updateParams.sessionId !== id) return;
+      const update = record(updateParams.update);
+      if (update.sessionUpdate === "user_message_chunk") {
+        index = promptIndex(record(update._meta).promptIndex ?? record(updateParams._meta).promptIndex);
+        turnId = undefined;
+      } else if (update.sessionUpdate === "agent_message_chunk") {
+        turnId = asString(record(updateParams._meta).promptId ?? record(update._meta).promptId) ?? turnId;
+      }
+    };
+    try {
+      const loaded = record(await rpc.request("session/load", { ...params, sessionId: id }));
+      if ((loaded.sessionId && loaded.sessionId !== id) || index !== point.promptIndex || turnId !== point.turnId) {
+        throw new Error("Grok did not replay the requested fork boundary");
+      }
+      return { ...loaded, sessionId: id };
+    } finally {
+      rpc.onNotification = previous;
+    }
   }
 
   private async setModel(rpc: StdioRpc, sessionId: string, response: RpcRecord, model: string): Promise<RpcRecord> {
@@ -194,7 +229,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const run = new AcpRun(input.runId);
     this.begin(session, run);
     void session.rpc.request("session/prompt", { sessionId: session.handle.externalSessionId, prompt }, 0)
-      .then((response) => {
+      .then(async (response) => {
         const result = record(response);
         const usage = getUsage(result);
         if (usage) run.updateUsage(usage);
@@ -202,7 +237,9 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         if (stopReason === "cancelled") {
           this.finish(session, run, { type: "run_cancelled" });
         } else if (stopReason && ["end_turn", "max_tokens", "max_turn_requests", "refusal"].includes(stopReason)) {
-          this.finish(session, run, { type: "run_finished", artifacts: run.artifacts, stopReason });
+          const nativeTurn = this.grokCompatibility && stopReason === "end_turn"
+            ? await this.grokTurnPosition(session, result) : undefined;
+          this.finish(session, run, { type: "run_finished", artifacts: run.artifacts, stopReason, ...(nativeTurn && { nativeTurn }) });
         } else {
           this.finish(session, run, { type: "run_failed",
             error: stopReason ? `${this.agentName} returned an unknown stop reason: ${stopReason}` : `${this.agentName} returned no stop reason` });
@@ -213,6 +250,20 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
           ? { type: "run_cancelled" }
           : { type: "run_failed", error: errorMessage(error) });
       });
+  }
+
+  private async grokTurnPosition(session: AcpSession, result: RpcRecord): Promise<NativeTurnPosition | undefined> {
+    const meta = record(result._meta);
+    const turnId = asString(meta.promptId);
+    if (!turnId) return;
+    let index = promptIndex(meta.promptIndex);
+    if (index === undefined) {
+      // Current Grok versions return a prompt ID on completion and expose indices through rewind points.
+      const reply = await session.rpc.request("_x.ai/rewind/points", { sessionId: session.handle.externalSessionId }, 2000)
+        .catch(() => undefined);
+      index = promptIndex(record(asArray(record(reply).rewind_points).at(-1)).prompt_index);
+    }
+    return index === undefined ? undefined : { turnId, promptIndex: index };
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -364,6 +415,10 @@ function acpInput({ text, attachments }: AgentInput, supportsImages: boolean, ag
   }
   if (result.length === 0) throw new Error("A prompt requires text or an image");
   return result;
+}
+
+function promptIndex(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function getUsage(value: RpcRecord): Partial<TokenUsage> | undefined {

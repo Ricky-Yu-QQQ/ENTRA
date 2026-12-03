@@ -435,6 +435,21 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 8,
+    sql: `
+      CREATE TABLE native_turn_checkpoints (
+        message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL,
+        prompt_index INTEGER,
+        cwd TEXT NOT NULL,
+        access_key TEXT NOT NULL,
+        history_after_seq INTEGER NOT NULL,
+        recall TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

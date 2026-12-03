@@ -4,7 +4,7 @@ import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TerminalEvent, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
 import { RpcError, asArray, asString, errorMessage, record, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
-import type { AcpMcpServer, AgentInput, ApprovalDecision, AuthStatus, DeviceLogin, SessionConfig, StdioProviderOptions } from "./types.js";
+import type { AcpMcpServer, AgentInput, ApprovalDecision, AuthStatus, DeviceLogin, NativeForkPoint, SessionConfig, StdioProviderOptions } from "./types.js";
 
 const CAPABILITIES: ProviderCapabilities = {
   nativeSystemPrompt: true,
@@ -159,7 +159,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     }
   }
 
-  protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string) {
+  forkSession(point: NativeForkPoint, config: SessionConfig) {
+    return this.openForkedSession(point, config);
+  }
+
+  protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint) {
     const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
     const isolatedByOs = (this.options.isolationMode ?? "l2-sandbox") === "l2-sandbox";
     const params = {
@@ -176,14 +180,24 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       // The OS wrapper already confines commands and their descendants.
       sandbox: isolatedByOs ? "danger-full-access" : "workspace-write",
     };
-    const result = record(await (externalId === undefined
+    const result = record(await (fork
+      ? rpc.request("thread/fork", { ...params, threadId: fork.externalSessionId, lastTurnId: fork.turnId, excludeTurns: true })
+      : externalId === undefined
       ? rpc.request("thread/start", params)
       : rpc.request("thread/resume", { ...params, threadId: externalId, excludeTurns: true })));
     const id = asString(record(result.thread).id);
     if (!id) throw new Error("Codex did not return a thread ID");
+    if (fork) {
+      // Earlier servers may accept an unknown lastTurnId parameter and fork the whole thread.
+      const history = record(await rpc.request("thread/turns/list", { threadId: id, limit: 1, sortDirection: "desc" }));
+      const last = record(asArray(history.data)[0]);
+      if (last.id !== fork.turnId || last.status !== "completed") {
+        throw new Error("Codex did not fork through the requested turn");
+      }
+    }
     return {
       externalId: id, mcpServerNames: config.mcpServers?.map(({ name }) => name),
-      state: { total: externalId === undefined ? zeroUsage() : undefined },
+      state: { total: externalId === undefined && !fork ? zeroUsage() : undefined },
     };
   }
 
@@ -304,7 +318,10 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         return;
       }
       case "turn/completed":
-        if (turn.status === "completed") this.finish(session, run, { type: "run_finished", artifacts: run.artifacts });
+        if (turn.status === "completed") {
+          this.finish(session, run, { type: "run_finished", artifacts: run.artifacts,
+            ...(run.turnId && { nativeTurn: { turnId: run.turnId } }) });
+        }
         else if (turn.status === "interrupted" || turn.status === "cancelled") {
           this.finish(session, run, { type: "run_cancelled" });
         } else {

@@ -9,7 +9,7 @@ import { ProviderRun, dispatch, type RunEvent, type TerminalEvent } from "./prov
 import { buildSandboxCommand, type SpawnCommand } from "./sandbox.js";
 import { StdioRpc, type RequestId, type RpcRecord } from "./stdio-rpc.js";
 import type { AgentInput, AgentProvider, AgentSessionHandle, ApprovalDecision, ProviderEventHandler,
-  InitializeResult, SessionConfig, StdioProviderOptions, Unsubscribe } from "./types.js";
+  InitializeResult, NativeForkPoint, SessionConfig, StdioProviderOptions, Unsubscribe } from "./types.js";
 
 export interface LiveSession<Run extends ProviderRun, State> {
   handle: AgentSessionHandle;
@@ -44,7 +44,14 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   }
 
   createSession(config: SessionConfig): Promise<AgentSessionHandle> {
-    const opening = this.openSession({ ...config });
+    return this.trackOpening(this.openSession({ ...config }));
+  }
+
+  protected openForkedSession(point: NativeForkPoint, config: SessionConfig): Promise<AgentSessionHandle> {
+    return this.trackOpening(this.openSession({ ...config }, { fork: point }));
+  }
+
+  private trackOpening(opening: Promise<AgentSessionHandle>): Promise<AgentSessionHandle> {
     this.opening.add(opening);
     return opening.finally(() => this.opening.delete(opening));
   }
@@ -61,7 +68,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const externalId = existing?.handle.externalSessionId ?? sessionId;
     // Keep the native session settings, but replace the connection's scoped MCP credentials.
     const mcpServers = config && "mcpServers" in config ? config.mcpServers : savedConfig.mcpServers;
-    const reopen = this.openSession({ ...savedConfig, mcpServers }, externalId, existing)
+    const reopen = this.openSession({ ...savedConfig, mcpServers }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;
@@ -103,7 +110,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   abstract cancel(sessionId: string): Promise<void>;
 
   protected abstract handshake(rpc: StdioRpc): Promise<ProviderCapabilities>;
-  protected abstract openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string):
+  protected abstract openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint):
     Promise<{ externalId: string; state: State; mcpServerNames?: readonly string[] }>;
   protected abstract onNotification(session: LiveSession<Run, State>, method: string, params: RpcRecord): void;
   protected abstract onRequest(session: LiveSession<Run, State>, id: RequestId, method: string, params: RpcRecord): void;
@@ -160,15 +167,17 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     }
   }
 
-  private async openSession(config: SessionConfig, externalId?: string, existing?: LiveSession<Run, State>):
-    Promise<AgentSessionHandle> {
+  private async openSession(config: SessionConfig, { externalId, existing, fork }: {
+    externalId?: string; existing?: LiveSession<Run, State>; fork?: NativeForkPoint;
+  } = {}): Promise<AgentSessionHandle> {
     if (existing) await existing.rpc.close();
     const { rpc, capabilities, home, cwd } = await this.connect(config.worktreePath ?? config.workspacePath);
     try {
       if (externalId !== undefined && !capabilities.supportsResume) throw new Error("Native session resume is unavailable");
-      const native = await this.openNativeSession(rpc, config, cwd, externalId);
+      const native = await this.openNativeSession(rpc, config, cwd, externalId, fork);
       if (!rpc.connected) throw new Error("Provider disconnected while opening the session");
       if (externalId !== undefined && native.externalId !== externalId) throw new Error("Provider returned a different session ID");
+      if (fork && native.externalId === fork.externalSessionId) throw new Error("Provider returned the source session for a fork");
       const id = existing?.handle.id ?? config.sessionId ?? native.externalId;
       if (!existing && this.sessions.has(id)) throw new Error(`Session already exists: ${id}`);
       const handle: AgentSessionHandle = {
@@ -176,6 +185,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
         externalSessionId: native.externalId,
         providerId: this.id,
         workspacePath: config.workspacePath,
+        nativeCwd: cwd,
         worktreePath: config.worktreePath,
         isolatedHomeDir: home,
         supportsResume: capabilities.supportsResume,

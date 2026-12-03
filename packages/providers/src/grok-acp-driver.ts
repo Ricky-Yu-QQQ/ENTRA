@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import { AcpDriver } from "./acp-driver.js";
 import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device-login.js";
-import type { DeviceLogin, InitializeResult, StdioProviderOptions } from "./types.js";
+import type { DeviceLogin, InitializeResult, NativeForkPoint, SessionConfig, StdioProviderOptions } from "./types.js";
 
 export class GrokAcpDriver extends AcpDriver {
   constructor(options: StdioProviderOptions) {
@@ -28,6 +28,10 @@ export class GrokAcpDriver extends AcpDriver {
         ? (home) => ["agent", "stdio", "--leader-socket", join(home, "leader.sock")]
         : undefined,
     }, true);
+  }
+
+  forkSession(point: NativeForkPoint, config: SessionConfig) {
+    return this.openForkedSession(point, config);
   }
 
   override async initialize(): Promise<InitializeResult> {

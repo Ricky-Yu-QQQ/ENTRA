@@ -36,6 +36,8 @@ export interface AgentSessionHandle {
   externalSessionId: string;
   providerId: string;
   workspacePath: string;
+  /** The exact working directory passed to the native process. */
+  nativeCwd?: string;
   worktreePath?: string | null;
   isolatedHomeDir: string;
   supportsResume: boolean;
@@ -43,6 +45,17 @@ export interface AgentSessionHandle {
   mcpServerNames?: readonly string[];
   agentId?: string;
   compactionEpoch: number;
+}
+
+export interface NativeTurnPosition {
+  turnId: string;
+  /** Grok addresses completed prompts by both their ID and their zero-based index. */
+  promptIndex?: number;
+}
+
+export interface NativeForkPoint extends NativeTurnPosition {
+  externalSessionId: string;
+  cwd: string;
 }
 
 export type ToolStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
@@ -94,7 +107,7 @@ export type ProviderEvent = { sessionId: string; runId: string } & (
   | { type: "approval_requested"; approvalId: string; toolName: string; summary: string; commandOrArgs: string;
       riskLevel: "low" | "medium" | "high"; toolCallId?: string; availableDecisions?: readonly unknown[] }
   | { type: "approval_resolved"; approvalId: string; decision: ApprovalDecision | "cancelled" }
-  | { type: "run_finished"; artifacts: ArtifactRef[]; stopReason?: string }
+  | { type: "run_finished"; artifacts: ArtifactRef[]; stopReason?: string; nativeTurn?: NativeTurnPosition }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }
   | { type: "a2ui_surface"; surface: A2uiSurface }
@@ -109,6 +122,8 @@ export interface AgentProvider {
   initialize(): Promise<InitializeResult>;
   listModels?(): Promise<RuntimeModel[]>;
   createSession(config: SessionConfig): Promise<AgentSessionHandle>;
+  /** Open a separate native session and verify that its history ends at this point. */
+  forkSession?(point: NativeForkPoint, config: SessionConfig): Promise<AgentSessionHandle>;
   /** Submit a prompt. The subscription receives its terminal outcome. */
   prompt(sessionId: string, input: AgentInput): Promise<void>;
   steer?(sessionId: string, input: AgentInput): Promise<void>;
