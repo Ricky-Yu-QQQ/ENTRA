@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,11 +41,11 @@ import okhttp3.HttpUrl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun WorkbenchScreen(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
+internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (HttpUrl) -> Boolean) {
     val navigation = LocalWorkbenchNavigation.current
     var page by rememberSaveable { mutableStateOf("chat") }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
-    var settings by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf<String?>(null) }
     var newMenu by remember { mutableStateOf(false) }
     val credentials = model.credentials
     val savedPages = rememberSaveableStateHolder()
@@ -61,6 +62,16 @@ internal fun WorkbenchScreen(model: Workbench, openLogin: (HttpUrl) -> Boolean) 
             model.clearNotice()
         }
     }
+    val update = model.updates.release
+    val updateNotice = update?.let { stringResource(R.string.update_available, it.name) }
+    val viewUpdate = stringResource(R.string.update_view)
+    LaunchedEffect(resumed, update?.code, settings, sheet) {
+        if (!resumed || sheet != null || update == null || updateNotice == null || settings != null ||
+            model.updates.announced == update.code) return@LaunchedEffect
+        val result = snackbar.showSnackbar(updateNotice, viewUpdate, withDismissAction = true, duration = SnackbarDuration.Long)
+        model.updates.announce(update.code)
+        if (result == SnackbarResult.ActionPerformed) settings = "updates"
+    }
     BackHandler(credentials != null && (drawer.isOpen || active != null || page != "chat")) {
         when {
             drawer.isOpen -> closeDrawer()
@@ -73,7 +84,7 @@ internal fun WorkbenchScreen(model: Workbench, openLogin: (HttpUrl) -> Boolean) 
         LaunchedEffect(Unit) {
             page = "chat"
             sheet = null
-            settings = false
+            settings = null
             newMenu = false
             drawer.snapTo(DrawerValue.Closed)
         }
@@ -110,7 +121,7 @@ internal fun WorkbenchScreen(model: Workbench, openLogin: (HttpUrl) -> Boolean) 
                     drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp), windowInsets = WindowInsets(0)) {
                     WorkspaceDrawer(model, closeDrawer) { target ->
                         closeDrawer()
-                        if (target == "preferences") settings = true else page = target
+                        if (target == "preferences") settings = "" else page = target
                     }
                 }
             },
@@ -155,7 +166,7 @@ internal fun WorkbenchScreen(model: Workbench, openLogin: (HttpUrl) -> Boolean) 
         }
     }
 
-    if (settings) PhoneSettings(model, openLogin) { settings = false }
+    settings?.let { PhoneSettings(model, openLogin, it) { settings = null } }
     if (newMenu) CreationMenu(model.bots.isNotEmpty(), { newMenu = false }) { group ->
         newMenu = false
         sheet = if (group) "channel" else "assistant"

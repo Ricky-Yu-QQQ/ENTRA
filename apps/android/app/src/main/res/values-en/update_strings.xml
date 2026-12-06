@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_updates">App updates</string>
+    <string name="update_available">Update %1$s available</string>
+    <string name="update_view">View update</string>
+    <string name="update_installed">Installed version</string>
+    <string name="update_version">%1$s (%2$d)</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_no_release">No update available</string>
+    <string name="update_waiting">Waiting for the workspace</string>
+    <string name="update_available_version">Version %1$s</string>
+    <string name="update_delta_size">Differential package · %1$s</string>
+    <string name="update_full_size">Full installer · %1$s</string>
+    <string name="update_download_delta">Download patch and install</string>
+    <string name="update_download_apk">Download full installer</string>
+    <string name="update_download_progress">Downloading · %1$d%%</string>
+    <string name="update_rebuilding">Rebuilding and verifying installer…</string>
+    <string name="update_install">Install now</string>
+    <string name="update_unavailable">App updates are unavailable on this Mac workspace</string>
+    <string name="update_check_failed">Could not check for updates. Check your connection to the Mac workspace.</string>
+    <string name="update_verification_failed">Could not verify the installer. Check for updates again.</string>
+    <string name="update_download_failed">Download failed. Check the connection and try again.</string>
+    <string name="update_permission_required">Allow ENTRA to install apps, then tap Install now.</string>
+    <string name="update_install_incomplete">Installation is incomplete. You can open the system installer again.</string>
+</resources>

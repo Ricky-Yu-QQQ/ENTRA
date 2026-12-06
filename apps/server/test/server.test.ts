@@ -1,4 +1,4 @@
-import { createPublicKey, randomUUID, verify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEntraServer, type EntraServerOptions } from "../src/app.js";
+import { writeApkDelta } from "../../android/scripts/apk-delta.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -1213,6 +1214,63 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 });
 
 describe("Entra server", () => {
+  it("publishes Android deltas atomically and serves them only to authenticated devices", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-ota-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const app = await setup(false, { dataDir });
+    const http = await cognitionHttp(app);
+    const phone = await pairDevice(http);
+    const stream = await connect(app, 0);
+    const applicationId = "dev.entra.entra_client.nativepreview";
+    const endpoint = `/api/android-updates/${applicationId}`;
+    const directory = join(dataDir, "android-updates", applicationId);
+    const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const original = randomBytes(80 * 1024);
+    const next = Buffer.concat([Buffer.from("Modified prefix"), original, Buffer.from("New tail")]);
+    const certificateSha256 = "a".repeat(64);
+    const makeRelease = async (code: number, apk: Buffer, sha256 = digest(apk), cert = certificateSha256) => {
+      const stagingId = randomUUID();
+      const stage = join(directory, `.staging-${stagingId}`);
+      await mkdir(stage, { recursive: true });
+      await writeFile(join(stage, "update.apk"), apk);
+      const patch = code > 3 ? await (async () => {
+        const path = join(stage, "from-3.patch");
+        await writeApkDelta(original, apk, path);
+        return readFile(path);
+      })() : null;
+      const update = {
+        applicationId, versionCode: code, versionName: `1.2.${code - 3}`, minSdk: 24,
+        size: apk.length, sha256, certificateSha256: cert,
+        patches: patch ? [{ baseVersionCode: 3, baseSha256: digest(original), size: patch.length, sha256: digest(patch) }] : [],
+      };
+      await writeFile(join(stage, "manifest.json"), JSON.stringify(update));
+      return { update, patch, request: { method: "POST" as const, url: endpoint, payload: { stagingId } } };
+    };
+    expect(await http(200, { url: `${endpoint}/latest` }, phone)).toEqual({ update: null });
+    const base = await makeRelease(3, original);
+    await http(403, base.request, phone);
+    expect((await app.inject({ url: `${endpoint}/latest` })).statusCode).toBe(401);
+    expect((await http(201, base.request)).update).toEqual(base.update);
+    const tampered = await makeRelease(4, next, "b".repeat(64));
+    await http(422, tampered.request);
+    expect((await http(200, { url: `${endpoint}/latest` }, phone)).update).toEqual(base.update);
+    const release = await makeRelease(4, next);
+    expect(release.patch!.length).toBeLessThan(next.length / 10);
+    expect((await http(201, release.request)).update).toEqual(release.update);
+    await vi.waitFor(() => expect(stream.events.find(({ type, payload }) =>
+      type === "android_update_published" && payload.versionCode === 4)?.payload).toEqual({ applicationId, versionCode: 4 }));
+    const headers = { authorization: `Bearer ${phone}` };
+    const path = `${endpoint}/4/patch/3`;
+    const download = await app.inject({ url: path, headers });
+    expect(download.statusCode).toBe(200);
+    expect(download.headers["cache-control"]).toBe("no-store");
+    expect(download.rawPayload).toEqual(release.patch);
+    expect((await app.inject({ url: `${endpoint}/4/apk`, headers })).rawPayload).toEqual(next);
+    expect((await app.inject({ url: path })).statusCode).toBe(401);
+    expect((await app.inject({ url: `${endpoint}/4/patch/2`, headers })).statusCode).toBe(404);
+    await http(409, (await makeRelease(3, original)).request);
+    await http(422, (await makeRelease(5, next, digest(next), "c".repeat(64))).request);
+  });
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
     const { http, connect } = await startTransport(app);

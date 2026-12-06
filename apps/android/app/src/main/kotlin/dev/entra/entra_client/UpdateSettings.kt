@@ -1,0 +1,71 @@
+package dev.entra.entra_client
+
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun UpdateSettings(updates: AndroidUpdates) {
+    val release = updates.release
+    val progress = updates.progress
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { updates.check(manual = true) }
+    LaunchedEffect(release?.code) { release?.let { updates.announce(it.code) } }
+    RecordList {
+        PhoneCard {
+            PhoneRow(stringResource(R.string.update_installed),
+                value = stringResource(R.string.update_version, updates.versionName, updates.versionCode))
+            if (release != null) {
+                val download = release.patch ?: release.apk
+                val size = Formatter.formatShortFileSize(context, download.size)
+                PanelDivider()
+                PhoneRow(stringResource(R.string.update_available_version, release.name),
+                    detail = stringResource(if (release.patch == null) R.string.update_full_size else R.string.update_delta_size, size))
+            }
+        }
+        val status = when {
+            updates.rebuilding -> stringResource(R.string.update_rebuilding)
+            progress != null -> stringResource(R.string.update_download_progress, progress)
+            updates.checking -> stringResource(R.string.update_checking)
+            release == null && updates.checkError == null ->
+                stringResource(if (updates.checked) R.string.update_no_release else R.string.update_waiting)
+            else -> null
+        }
+        if (status != null) {
+            Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (progress != null) {
+                    if (updates.rebuilding) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+        (updates.installError ?: updates.checkError)?.let { error ->
+            Text(stringResource(error), Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium)
+        }
+        if (release != null) {
+            val label = when {
+                updates.ready -> R.string.update_install
+                release.patch != null -> R.string.update_download_delta
+                else -> R.string.update_download_apk
+            }
+            PhoneAction(stringResource(label), { updates.download() }, Modifier.fillMaxWidth(), enabled = progress == null)
+        }
+        TextButton({ updates.check(manual = true) }, Modifier.fillMaxWidth(), enabled = !updates.checking && progress == null) {
+            Text(stringResource(R.string.update_check))
+        }
+    }
+}

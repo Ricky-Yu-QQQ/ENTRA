@@ -24,6 +24,7 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { A2uiActionJournal } from "./a2ui-actions.js";
+import { registerAndroidUpdateRoutes } from "./android-updates.js";
 import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
@@ -449,6 +450,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
   app.register(websocket);
   app.register(cors, { origin: true, credentials: true });
+  app.register(async (routes) => {
+    registerAndroidUpdateRoutes(routes, files.dataDir, requireAdmin, ({ applicationId, versionCode }) =>
+      publishResource("android_update_published", { applicationId, versionCode }));
+  });
   const webDir = options.webDir ?? process.env.ENTRA_WEB_DIR;
   if (webDir) {
     const root = resolve(webDir);

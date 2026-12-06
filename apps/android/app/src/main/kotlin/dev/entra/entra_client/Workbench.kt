@@ -42,6 +42,7 @@ internal data class LiveReply(
 internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     private val daemon = Daemon(app)
     private val local = app.getSharedPreferences("native-workbench", 0)
+    val updates = AndroidUpdates(app, viewModelScope) { unpair(true) }
 
     var appearance by mutableStateOf(ThemeChoice.load(local))
         private set
@@ -237,6 +238,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
 
     private fun reset() {
         session++
+        updates.clear()
         socket?.cancel()
         socket = null
         connection = null
@@ -278,6 +280,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                 connected = true
                 reconnects = 0
                 issue = null
+                updates.useConnection(route)
                 refresh()
             }
 
@@ -379,6 +382,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             }
             "message_added", "thread_updated" -> refresh()
             "routine_updated", "outcome_updated", "skill_updated", "device_updated" -> resourceRevision++
+            "android_update_published" -> updates.publication(data.text("applicationId"), data.optLong("versionCode"))
         }
     }
 

@@ -387,8 +387,30 @@ export const TaskEventTypeSchema = z.enum([
   "outcome_updated",
   "routine_updated",
   "device_updated",
+  "android_update_published",
 ]);
 export type TaskEventType = z.infer<typeof TaskEventTypeSchema>;
+
+const androidVersionCode = z.number().int().positive().max(2_100_000_000);
+const androidPackageSize = z.number().int().positive().max(150 * 1024 * 1024);
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/u);
+export const AndroidUpdatePatchSchema = z.object({
+  baseVersionCode: androidVersionCode,
+  baseSha256: sha256Hex,
+  size: androidPackageSize,
+  sha256: sha256Hex,
+}).strict();
+export const AndroidUpdateSchema = z.object({
+  applicationId: z.enum(["dev.entra.entra_client", "dev.entra.entra_client.nativepreview"]),
+  versionCode: androidVersionCode,
+  versionName: z.string().trim().min(1).max(64).regex(/^[^\x00-\x1f\x7f]+$/u),
+  minSdk: z.number().int().positive(),
+  size: androidPackageSize,
+  sha256: sha256Hex,
+  certificateSha256: sha256Hex,
+  patches: z.array(AndroidUpdatePatchSchema).max(3).default([]),
+}).strict();
+export type AndroidUpdate = z.infer<typeof AndroidUpdateSchema>;
 
 export const TaskEventSchema = z.object({
   seq: z.number().int().positive(),

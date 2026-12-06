@@ -13,6 +13,14 @@
 
 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev.entra.entra_client.nativepreview`，可与 Flutter 版并存。Go Tailnet 库使用现有 arm64 构建，联调请选择 arm64 设备或模拟器。现有 Tailnet 库还需验证 16 KB 内存页设备。
 
+## 差分 OTA
+
+手机先覆盖安装一次支持 OTA 的 APK，再从「设置 → 应用更新」安装后续版本。在线时通过工作区连接收到更新提示，打开应用时也会检查。允许安装应用的权限和最终安装确认使用 Android 系统界面。
+
+在 Mac 的仓库根目录运行 `npm run android:publish`，使用当前工作区的守护进程和相同的 Android 签名。命令会递增版本号、构建、签名校验并发布。可以用 `-- --version-name 1.2.1` 指定显示版本，或用 `-- --apk /path/to/ENTRA.apk` 发布已签名的包。`--port` 和 `--data-dir` 分别指定工作区端口和数据目录，默认 `3192` 和 `.entra-data`。请保留生成现有预览包的调试签名密钥。
+
+发布命令为最近三个已发布的版本生成差分包。手机校验本机 APK 的版本号与 SHA-256 后下载对应补丁，在本地重建并校验 APK 和签名。没有匹配补丁时，更新页显示需下载完整包及其大小。发布文件保存在工作区数据目录的 `android-updates` 中，配对设备通过原有认证连接下载。
+
 ## 配对与迁移
 
 在桌面端「设备与配对」生成二维码。在 Android 扫描后，已入网的设备会直接配对。需要登录时自动打开 Tailscale 的浏览器登录页，入网后使用同一个二维码完成配对。返回 ENTRA 即可进入会话列表。也可以手动粘贴配对信息。

@@ -20,8 +20,8 @@ android {
         applicationId = "dev.entra.entra_client"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = providers.gradleProperty("entraAndroidVersionCode").get().toInt()
+        versionName = providers.gradleProperty("entraAndroidVersionName").get()
         ndk { abiFilters += "arm64-v8a" }
     }
 

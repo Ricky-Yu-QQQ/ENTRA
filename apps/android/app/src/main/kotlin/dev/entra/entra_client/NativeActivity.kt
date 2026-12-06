@@ -4,11 +4,14 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color as SystemColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,7 +35,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
+import androidx.core.content.FileProvider
+import java.io.File
 import okhttp3.HttpUrl
+
+class UpdateFileProvider : FileProvider()
 
 class NativeActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
@@ -50,6 +57,13 @@ class NativeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val model = ViewModelProvider(this)[Workbench::class.java]
+        val updates = model.updates
+        val sources = activityResultRegistry.register("update-sources", this, ActivityResultContracts.StartActivityForResult()) {
+            updates.permissionResult(canInstallUpdate())
+        }
+        val installer = activityResultRegistry.register("update-installer", this, ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK) updates.installIncomplete()
+        }
         val navigation = WorkbenchNavigation(assets)
         setContent {
             val dark = model.appearance.dark(isSystemInDarkTheme())
@@ -57,15 +71,40 @@ class NativeActivity : ComponentActivity() {
             LaunchedEffect(login, resumed) {
                 if (resumed && login != null) model.browserOpened(login, openLogin(login))
             }
+            LaunchedEffect(resumed) { if (resumed) updates.check() }
+            LaunchedEffect(resumed, updates.installRequest, model.unlinking) {
+                if (!resumed || model.unlinking || model.credentials == null) return@LaunchedEffect
+                val apk = updates.claimInstall() ?: return@LaunchedEffect
+                try {
+                    if (canInstallUpdate()) installer.launch(updateInstaller(apk))
+                    else {
+                        updates.requestPermission(apk)
+                        sources.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null)))
+                    }
+                } catch (_: ActivityNotFoundException) {
+                    updates.installIncomplete()
+                } catch (_: SecurityException) {
+                    updates.installIncomplete()
+                }
+            }
             SideEffect {
                 val bar = if (dark) SystemBarStyle.dark(SystemColor.TRANSPARENT)
                     else SystemBarStyle.light(SystemColor.TRANSPARENT, SystemColor.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
             CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
-                EntraTheme(dark) { Surface { WorkbenchScreen(model, ::openLogin) } }
+                EntraTheme(dark) { Surface { WorkbenchScreen(model, resumed, ::openLogin) } }
             }
         }
+    }
+
+    private fun canInstallUpdate() = Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+
+    @Suppress("DEPRECATION")
+    private fun updateInstaller(apk: File): Intent {
+        val uri = FileProvider.getUriForFile(this, "$packageName.updates", apk)
+        return Intent(Intent.ACTION_INSTALL_PACKAGE, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putExtra(Intent.EXTRA_RETURN_RESULT, true)
     }
 
     private fun openLogin(url: HttpUrl): Boolean {

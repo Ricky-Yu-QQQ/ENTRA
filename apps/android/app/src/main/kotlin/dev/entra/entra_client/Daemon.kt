@@ -228,6 +228,8 @@ internal class Connection(private val host: HttpUrl, private val token: String?,
         }
     }
 
+    fun updateDownload(path: String): okhttp3.Call = readClient.newCall(request(path).build())
+
     fun withToken(token: String) = Connection(host, token, client)
 
     fun socket(cursor: JournalCursor, listener: WebSocketListener): WebSocket =

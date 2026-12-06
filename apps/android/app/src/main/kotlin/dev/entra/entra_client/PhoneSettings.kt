@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import okhttp3.HttpUrl
@@ -47,12 +48,13 @@ internal enum class ThemeChoice(val label: String) {
 }
 
 @Composable
-internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, close: () -> Unit) {
+internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initial: String, close: () -> Unit) {
     val navigation = LocalWorkbenchNavigation.current
-    var route by rememberSaveable { mutableStateOf("") }
+    var route by rememberSaveable(initial) { mutableStateOf(initial) }
     val provider = route.takeIf { it.startsWith("runtime/") }?.substringAfter('/')
     val title = when {
         provider != null -> providerLabel(provider)
+        route == "updates" -> stringResource(R.string.app_updates)
         route.isBlank() -> "设置"
         else -> navigation.settings.find { it.id == route }?.label.orEmpty()
     }
@@ -67,6 +69,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, close:
                 route == "devices" -> DeviceSettings(model, login)
                 route == "providers" -> RuntimePreferences(model) { route = "runtime/$it" }
                 route == "usage" -> MobileUsage(model)
+                route == "updates" -> UpdateSettings(model.updates)
                 route == "a2ui" -> MobileInterfaceCatalog()
                 else -> RecordList {
                     PhoneCard {
@@ -86,6 +89,10 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, close:
                     PhoneSection("偏好设置") {
                         PhoneRow(navigation.settings.first { it.id == "settings" }.label, value = model.appearance.label,
                             icon = Icons.Outlined.Settings, click = { route = "settings" })
+                        PanelDivider()
+                        PhoneRow(stringResource(R.string.app_updates), icon = Icons.Outlined.Info,
+                            value = model.updates.release?.let { stringResource(R.string.update_available_version, it.name) },
+                            click = { route = "updates" })
                     }
                     PhoneSection("工具") {
                         PhoneRow(navigation.settings.first { it.id == "a2ui" }.label,
