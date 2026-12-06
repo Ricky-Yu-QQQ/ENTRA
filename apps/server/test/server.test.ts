@@ -1577,6 +1577,42 @@ describe("Entra server", () => {
     expect((await app.inject({ url: "/api/devices", headers })).json()).toEqual({ devices: [revoked.json().device] });
   });
 
+  it("lets a phone revoke its own grant and reports changes to the workspace while reusing its row", async () => {
+    const app = await setup();
+    await app.ready();
+    const admin = { authorization: `Bearer ${app.authToken}` };
+    const watch = await connect(app, 0);
+    const pair = async () => {
+      const created = await app.inject({ method: "POST", url: "/api/pairing/sessions", headers: admin,
+        payload: { tailnetEndpoint: "100.64.0.1:3192" } });
+      expect(created.statusCode).toBe(201);
+      const response = await app.inject({ method: "POST", url: "/api/pairing/redeem", payload: {
+        pairCode: created.json().pairing.pairCode, name: "Test phone", platform: "android", pairingKey: "A".repeat(43),
+      } });
+      expect(response.statusCode).toBe(200);
+      return response.json() as { device: { id: string; revoked: boolean }; deviceToken: string };
+    };
+    const original = await pair();
+    const phone = { authorization: `Bearer ${original.deviceToken}` };
+    const currentUrl = "/api/devices/current";
+    expect((await app.inject({ method: "DELETE", url: currentUrl, headers: admin })).statusCode).toBe(403);
+    const self = await app.inject({ method: "DELETE", url: currentUrl, headers: phone });
+    expect(self.statusCode).toBe(200);
+    expect(self.json().device).toMatchObject({ id: original.device.id, revoked: true });
+    expect((await app.inject({ url: "/api/devices", headers: phone })).statusCode).toBe(401);
+    const replacement = await pair();
+    expect(replacement.device).toMatchObject({ id: original.device.id, revoked: false });
+    const current = { authorization: `Bearer ${replacement.deviceToken}` };
+    const rotated = await pair();
+    expect(rotated.device.id).toBe(original.device.id);
+    expect((await app.inject({ url: "/api/devices", headers: current })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/api/devices", headers: admin })).json()).toEqual({ devices: [rotated.device] });
+    await vi.waitFor(() => {
+      const changes = watch.events.filter(({ type }) => type === "device_updated");
+      expect(changes.map(({ payload }) => payload)).toEqual(Array(4).fill({ deviceId: original.device.id }));
+    });
+  });
+
   it("limits redeem bodies to 4096 bytes and throttles malformed pairing codes", async () => {
     const app = await setup();
     const redeem = (pairCode: string) => app.inject({

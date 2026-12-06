@@ -1,0 +1,803 @@
+package dev.entra.entra_client
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import org.json.JSONArray
+
+internal data class Transcript(
+    val messages: List<Message> = emptyList(),
+    val before: Long? = null,
+    val loaded: Boolean = false,
+    val working: Boolean = false,
+    val error: String? = null,
+)
+
+internal data class LiveReply(
+    val id: String,
+    val text: String = "",
+    val surfaces: Map<String, JSONObject> = emptyMap(),
+)
+
+internal class Workbench(private val app: Application) : AndroidViewModel(app) {
+    private val daemon = Daemon(app)
+    private val local = app.getSharedPreferences("native-workbench", 0)
+
+    var appearance by mutableStateOf(ThemeChoice.load(local))
+        private set
+
+    fun chooseAppearance(theme: ThemeChoice) {
+        appearance = theme
+        local.edit { putString("appearance.theme", theme.name) }
+    }
+    private var connection: Connection? = null
+    private var socket: WebSocket? = null
+    private var cursor = JournalCursor()
+    private var connectJob: Job? = null
+    private var pairingJob: Job? = null
+    private var refreshJob: Job? = null
+    private var refreshAgain = false
+    private var reconnects = 0
+    private var session = 0
+    private val transcriptReloads = mutableSetOf<ChatKey>()
+    private val transcripts = mutableStateMapOf<ChatKey, Transcript>()
+    private val drafts = mutableStateMapOf<String, String>()
+    private val runs = mutableStateMapOf<String, LiveReply>()
+    private val opening = mutableSetOf<String>()
+    private val pins = mutableStateMapOf<String, Boolean>()
+    private val pinnedMessages = mutableStateMapOf<String, List<MessagePin>>()
+    private val read = mutableStateMapOf<String, Long>()
+    private val groupRepliesSeq = mutableStateMapOf<String, Long>()
+
+    var credentials by mutableStateOf<Credentials?>(null)
+        private set
+    var connected by mutableStateOf(false)
+        private set
+    var busy by mutableStateOf(true)
+        private set
+    var unlinking by mutableStateOf(false)
+        private set
+    var unlinkError by mutableStateOf<String?>(null)
+        private set
+    var issue by mutableStateOf<String?>(null)
+        private set
+    var loginUrl by mutableStateOf<String?>(null)
+        private set
+    var pairingProgress by mutableStateOf<PairingProgress?>(null)
+        private set
+    var browserLogin by mutableStateOf<HttpUrl?>(null)
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+    var resourceRevision by mutableStateOf(0)
+        private set
+    var bots by mutableStateOf<List<Bot>>(emptyList())
+        private set
+    var threads by mutableStateOf<List<Thread>>(emptyList())
+        private set
+    var groups by mutableStateOf<List<Group>>(emptyList())
+        private set
+    private var taskSnapshot by mutableStateOf<List<JSONObject>>(emptyList())
+    private val promptTasks = mutableStateMapOf<String, Boolean>()
+    val tasks: List<JSONObject> get() = taskSnapshot.filter { promptTasks[it.text("id")] != true }
+    var providers by mutableStateOf<List<JSONObject>>(emptyList())
+        private set
+    val pending = mutableStateMapOf<String, Pending>()
+    private var previews by mutableStateOf(JSONObject())
+    private var groupPreviews by mutableStateOf(JSONObject())
+    private var replies by mutableStateOf(JSONObject())
+    var lastOpenedChat by mutableStateOf<ChatKey?>(null)
+        private set
+
+    var activeChat by mutableStateOf<ChatKey?>(null)
+        private set
+
+    init {
+        viewModelScope.launch {
+            try {
+                credentials = daemon.restore()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                issue = "无法读取配对信息，请重新配对"
+            } finally {
+                busy = false
+            }
+            if (credentials != null) reconnect()
+        }
+    }
+
+    fun clearNotice() { notice = null }
+    fun report(message: String) { notice = message }
+
+    fun reconnect() {
+        if (unlinking) return
+        connectJob?.cancel()
+        socket?.cancel()
+        socket = null
+        connected = false
+        connectJob = viewModelScope.launch {
+            val current = credentials ?: return@launch
+            loginUrl = null
+            busy = true
+            try {
+                val route = daemon.connect(current)
+                connection = route
+                listen(route)
+                refresh()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                issue = message(error)
+                loginUrl = (error as? TailnetLogin)?.url?.toString()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun beginPairing(input: String, address: String = "") {
+        if (busy || credentials != null) return
+        issue = null
+        val request = try {
+            PairingRequest.parse(input, address)
+        } catch (failure: IllegalArgumentException) {
+            issue = failure.message ?: "无法识别配对信息"
+            return
+        }
+        busy = true
+        pairingProgress = PairingProgress.Starting
+        pairingJob = viewModelScope.launch {
+            var offeredLogin = false
+            try {
+                val paired = daemon.pair(request) { progress ->
+                    pairingProgress = progress
+                    if (progress is PairingProgress.Login && !offeredLogin) {
+                        offeredLogin = true
+                        browserLogin = progress.url
+                    } else if (progress !is PairingProgress.Login) {
+                        browserLogin = null
+                    }
+                }
+                reset()
+                credentials = paired.credentials
+                connection = paired.connection
+                listen(paired.connection)
+                refresh()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                issue = when {
+                    error is ApiError && error.status == 400 -> "配对码已失效，请在桌面端生成新的二维码"
+                    error is ApiError && error.status == 429 -> "配对请求过于频繁，请稍后再试"
+                    error is TailnetNotReady -> error.message ?: "Tailscale 暂未就绪"
+                    else -> message(error)
+                }
+            } finally {
+                browserLogin = null
+                pairingProgress = null
+                busy = false
+            }
+        }
+    }
+
+    fun browserOpened(url: HttpUrl, opened: Boolean) {
+        if (browserLogin == url) browserLogin = null
+        if (pairingProgress is PairingProgress.Login) {
+            issue = if (opened) null else "无法打开浏览器，请点「打开 Tailscale 登录」重试"
+        }
+    }
+
+    fun cancelPairing() {
+        if (pairingProgress != PairingProgress.Redeeming) pairingJob?.cancel()
+    }
+
+    fun unpair(revoked: Boolean = false) {
+        val previous = credentials ?: return
+        if (unlinking) return
+        unlinking = true
+        unlinkError = null
+        val route = connection
+        viewModelScope.launch {
+            try {
+                daemon.unlink(previous, route, revoked)
+                reset()
+                local.edit {
+                    val prefix = "${previous.host}|${previous.deviceId.orEmpty()}|"
+                    local.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) }
+                }
+                credentials = null
+                issue = if (revoked) "此设备的访问已被撤销，请重新配对" else null
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                unlinkError = message(error)
+                loginUrl = (error as? TailnetLogin)?.url?.toString()
+            } finally {
+                unlinking = false
+            }
+        }
+    }
+
+    private fun reset() {
+        session++
+        socket?.cancel()
+        socket = null
+        connection = null
+        connectJob?.cancel()
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshAgain = false
+        reconnects = 0
+        connected = false
+        cursor = JournalCursor()
+        runs.clear()
+        pending.clear()
+        drafts.clear()
+        pins.clear()
+        pinnedMessages.clear()
+        opening.clear()
+        read.clear()
+        groupRepliesSeq.clear()
+        transcripts.clear()
+        transcriptReloads.clear()
+        submittingChats.clear()
+        activeChat = null
+        lastOpenedChat = null
+        bots = emptyList()
+        threads = emptyList()
+        groups = emptyList()
+        taskSnapshot = emptyList()
+        promptTasks.clear()
+        providers = emptyList()
+        resourceRevision++
+        previews = JSONObject()
+        groupPreviews = JSONObject()
+        replies = JSONObject()
+    }
+
+    private fun listen(route: Connection) {
+        socket = route.socket(cursor, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = onSocket(webSocket) {
+                connected = true
+                reconnects = 0
+                issue = null
+                refresh()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) = onSocket(webSocket) {
+                val frame = runCatching { JSONObject(text) }.getOrNull() ?: return@onSocket
+                val event = cursor.read(frame) {
+                    pending.clear()
+                    runs.clear()
+                    promptTasks.clear()
+                    resetRead()
+                    refresh()
+                }
+                event?.let(::apply)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, null)
+                lost(webSocket, code == 4003)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+                lost(webSocket, response?.code == 401)
+        })
+    }
+
+    private fun onSocket(source: WebSocket, operation: () -> Unit) {
+        viewModelScope.launch { if (source === socket) operation() }
+    }
+
+    private fun lost(source: WebSocket, revoked: Boolean) = onSocket(source) {
+        if (unlinking) {
+            socket = null
+            connected = false
+            return@onSocket
+        }
+        if (revoked) {
+            unpair(true)
+        } else {
+            socket = null
+            connected = false
+            issue = "连接已断开，正在重连"
+            connectJob?.cancel()
+            connectJob = viewModelScope.launch {
+                delay((1L shl reconnects.coerceAtMost(5)) * 1000)
+                reconnects++
+                reconnect()
+            }
+        }
+    }
+
+    private fun apply(event: Event) {
+        val data = event.payload
+        val conversation = event.conversationId
+        val run = event.runId
+        when (event.type) {
+            "approval_requested", "human_interrupt" -> Pending.from(event)?.let { pending[it.id] = it }
+            "approval_resolved" -> (data.string("approvalId") ?: data.optJSONObject("approval")?.string("id"))
+                ?.let(pending::remove)
+            "run_started" -> if (conversation != null && run != null) runs[conversation] = LiveReply(run)
+            "message_delta", "a2ui_surface" -> if (conversation != null && run != null) {
+                val current = runs[conversation]?.takeIf { it.id == run } ?: LiveReply(run)
+                val surface = data.optJSONObject("surface")
+                val surfaces = when {
+                    surface != null -> current.surfaces + (surface.text("surfaceId") to surface)
+                    data.optBoolean("deleted") -> current.surfaces - data.text("surfaceId")
+                    else -> current.surfaces
+                }
+                runs[conversation] = current.copy(text = current.text + data.text("delta"), surfaces = surfaces)
+            }
+            "run_finished", "run_cancelled", "run_failed" -> {
+                if (runs[conversation]?.id == run) runs.remove(conversation)
+                if (run != null) pending.values.filter { it.run == run }.forEach { pending.remove(it.id) }
+                if (event.type == "run_failed" && activeChat?.id == conversation && cursor.caughtUp) {
+                    notice = data.string("message") ?: data.string("error") ?: "本次运行失败"
+                }
+                if (cursor.caughtUp) resourceRevision++
+                refresh()
+            }
+            "task_updated" -> {
+                data.optJSONObject("task")?.let { task ->
+                    val id = task.text("id")
+                    // Prompt runs are created in RUNNING. Explicit tasks first publish CREATED or QUEUED.
+                    if (id.isNotBlank() && id !in promptTasks) {
+                        promptTasks[id] = run != null && task.text("status") == "RUNNING" &&
+                            task.optInt("attemptCount") == 1 && task.text("createdAt") == task.text("updatedAt")
+                    }
+                }
+                refresh()
+            }
+            "channel_updated" -> {
+                val id = data.optJSONObject("channel")?.string("id")
+                val message = data.optJSONObject("message")
+                if (id != null && message?.string("authorAgentId") != null) {
+                    groupRepliesSeq[id] = event.seq
+                    val chat = ChatKey(id, group = true)
+                    if (chat == activeChat) markRead(chat)
+                }
+                refresh()
+            }
+            "message_added", "thread_updated" -> refresh()
+            "routine_updated", "outcome_updated", "skill_updated", "device_updated" -> resourceRevision++
+        }
+    }
+
+    fun refresh() {
+        if (connection == null) return
+        if (refreshJob?.isActive == true) {
+            refreshAgain = true
+            return
+        }
+        refreshJob = viewModelScope.launch {
+            do {
+                refreshAgain = false
+                delay(160)
+                val route = connection ?: break
+                try {
+                    coroutineScope {
+                        val agents = async(Dispatchers.IO) { route.call("api/agents").objects("agents").map(::Bot) }
+                        val chats = async(Dispatchers.IO) { route.call("api/conversations", query = mapOf(
+                            "threads" to "1", "previews" to "1", "replies" to "1",
+                        )) }
+                        val channels = async(Dispatchers.IO) { route.call("api/channels", query = mapOf("previews" to "1")) }
+                        val work = async(Dispatchers.IO) { route.call("api/tasks").objects("tasks") }
+                        val agentList = agents.await()
+                        val chatList = chats.await()
+                        val channelList = channels.await()
+                        val taskList = work.await()
+                        if (route !== connection) return@coroutineScope
+                        bots = agentList
+                        val meta = chatList.objects("threads").associateBy { it.text("id") }
+                        threads = chatList.objects("conversations").map { Thread(it, meta[it.text("id")]) }
+                        groups = channelList.objects("channels").filter { it.string("archivedAt") == null }.map(::Group)
+                        taskSnapshot = taskList
+                        previews = chatList.optJSONObject("previews") ?: JSONObject()
+                        groupPreviews = channelList.optJSONObject("previews") ?: JSONObject()
+                        replies = chatList.optJSONObject("replySeqs") ?: JSONObject()
+                        activeChat?.let { load(it); markRead(it) }
+                        if (connected) issue = null
+                    }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    if (route === connection) fail(error, global = true)
+                }
+            } while (refreshAgain)
+        }
+    }
+
+    fun main(botId: String): Thread? = threads.filter {
+        it.botId == botId && it.kind == "main" && !it.archived
+    }.maxByOrNull(Thread::updated)
+
+    private fun visibleThreads(botId: String) = threads.filter { it.botId == botId && it.kind != "channel" && !it.archived }
+
+    fun sidebarThread(botId: String): Thread? {
+        val choices = visibleThreads(botId)
+        val current = (activeChat ?: lastOpenedChat)?.takeUnless { it.group }
+        return choices.find { it.id == current?.id } ?: choices.maxByOrNull(Thread::updated)
+    }
+
+    fun assistantUnread(botId: String): Boolean = visibleThreads(botId).any(::unread)
+
+    fun preview(thread: Thread?): String {
+        val row = previews.optJSONObject(thread?.id.orEmpty()) ?: return ""
+        return row.text("content").ifBlank { row.optInt("attachmentCount").takeIf { it > 0 }?.let { "$it 个附件" }.orEmpty() }
+    }
+
+    fun preview(group: Group): String = groupPreviews.text(group.id)
+
+    fun group(chat: ChatKey): Group? = groups.find { it.id == chat.id }
+
+    fun groupMembers(group: Group?): List<Bot> =
+        group?.members.orEmpty().mapNotNull { id -> bots.find { it.id == id } }
+
+    fun groupThread(group: Group, botId: String): Thread? =
+        threads.find { it.kind == "channel" && it.spaceId == group.spaceId && it.botId == botId }
+
+    fun acceptBot(response: JSONObject) {
+        val bot = response.optJSONObject("agent")?.let(::Bot) ?: return
+        bots = bots.map { if (it.id == bot.id) bot else it }
+    }
+
+    fun acceptGroup(response: JSONObject) {
+        val channel = response.optJSONObject("channel") ?: return
+        val group = Group(channel)
+        groups = groups.mapNotNull {
+            if (it.id != group.id) it else group.takeIf { channel.string("archivedAt") == null }
+        }
+    }
+
+    fun assistantRunning(botId: String): Boolean =
+        threads.any { it.botId == botId && isRunning(ChatKey(it.id)) }
+
+    fun runtimeTitle(bot: Bot): String =
+        listOf(providerLabel(bot.provider, providers.find { it.text("id") == bot.provider }?.string("name")),
+            bot.model, bot.reasoning?.let(::reasoningLabel).orEmpty()).filter(String::isNotBlank).joinToString(" · ")
+
+    fun bot(chat: ChatKey): Bot? =
+        threads.find { it.id == chat.id }?.let { thread -> bots.find { it.id == thread.botId } }
+
+    fun source(conversationId: String): ChatKey {
+        val thread = threads.find { it.id == conversationId && it.kind == "channel" }
+        val group = thread?.spaceId?.let { space -> groups.find { it.spaceId == space } }
+        return group?.let { ChatKey(it.id, group = true) } ?: ChatKey(conversationId)
+    }
+
+    fun title(chat: ChatKey): String = if (chat.group) {
+        groups.find { it.id == chat.id }?.name ?: "群聊"
+    } else bot(chat)?.name ?: threads.find { it.id == chat.id }?.title ?: "对话"
+
+    fun isRunning(chat: ChatKey): Boolean =
+        !chat.group && (runs[chat.id] != null || threads.find { it.id == chat.id }?.runId != null)
+
+    fun live(chat: ChatKey): LiveReply? = runs[chat.id]
+
+    fun groupReplies(chat: ChatKey): List<Pair<Thread, LiveReply>> {
+        if (!chat.group) return emptyList()
+        val space = groups.find { it.id == chat.id }?.spaceId ?: return emptyList()
+        return threads.filter { it.kind == "channel" && it.spaceId == space }.mapNotNull { thread ->
+            runs[thread.id]?.let { thread to it }
+        }
+    }
+
+    fun transcript(chat: ChatKey) = transcripts[chat] ?: Transcript()
+
+    fun open(chat: ChatKey) {
+        activeChat = chat
+        lastOpenedChat = chat
+        load(chat)
+        markRead(chat)
+    }
+
+    fun leave() { activeChat = null }
+
+    fun open(bot: Bot) {
+        val existing = main(bot.id)
+        if (existing != null) {
+            open(ChatKey(existing.id))
+            return
+        }
+        if (!opening.add(bot.id)) return
+        mutate("api/conversations", json("agentId" to bot.id, "title" to bot.name), done = { opening.remove(bot.id) }) {
+            val row = it.getJSONObject("conversation")
+            val thread = Thread(row, it.optJSONObject("thread"))
+            threads = threads + thread
+            open(ChatKey(thread.id))
+        }
+    }
+
+    private fun key(chat: ChatKey, item: String) =
+        "${credentials?.host}|${credentials?.deviceId.orEmpty()}|$item|${chat.group}|${chat.id}"
+
+    fun draft(chat: ChatKey): String {
+        val key = key(chat, "draft")
+        return drafts[key] ?: local.getString(key, "").orEmpty()
+    }
+
+    fun draft(chat: ChatKey, value: String) {
+        val key = key(chat, "draft")
+        drafts[key] = value
+        local.edit { putString(key, value) }
+    }
+
+    fun attachment(chat: ChatKey): DraftAttachment? {
+        val key = key(chat, "attachment")
+        val name = local.getString(key, null) ?: return null
+        return DraftAttachment(name, local.getString("$key|text", "").orEmpty())
+    }
+
+    fun attachment(chat: ChatKey, value: DraftAttachment?) {
+        val key = key(chat, "attachment")
+        local.edit {
+            if (value == null) {
+                remove(key)
+                remove("$key|text")
+            } else {
+                putString(key, value.name)
+                putString("$key|text", value.text)
+            }
+        }
+    }
+
+    fun pinned(bot: Bot): Boolean {
+        val key = key(ChatKey(bot.id), "pinned")
+        return pins[key] ?: local.getBoolean(key, false)
+    }
+
+    fun pin(bot: Bot) {
+        val key = key(ChatKey(bot.id), "pinned")
+        val value = !pinned(bot)
+        pins[key] = value
+        local.edit { putBoolean(key, value) }
+    }
+
+    fun messagePins(chat: ChatKey): List<MessagePin> {
+        val storageKey = key(chat, "messagePins")
+        return pinnedMessages[storageKey] ?: runCatching {
+            val rows = JSONArray(local.getString(storageKey, "[]"))
+            List(rows.length()) { rows.getJSONObject(it) }.map { MessagePin(it.text("id"), it.text("excerpt")) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun setMessagePin(chat: ChatKey, pin: MessagePin, pinned: Boolean) {
+        val storageKey = key(chat, "messagePins")
+        val existing = messagePins(chat).filterNot { it.id == pin.id }
+        val next = if (pinned) (listOf(pin) + existing).take(100) else existing
+        pinnedMessages[storageKey] = next
+        local.edit { putString(storageKey, JSONArray(next.map { json("id" to it.id, "excerpt" to it.excerpt) }).toString()) }
+    }
+
+    fun anchor(chat: ChatKey): Pair<String, Int>? {
+        val key = key(chat, "anchor")
+        val id = local.getString(key, null) ?: return null
+        return id to local.getInt("$key|offset", 0)
+    }
+
+    fun saveAnchor(chat: ChatKey, id: String?, offset: Int) {
+        val key = key(chat, "anchor")
+        local.edit {
+            if (id == null) {
+                remove(key)
+                remove("$key|offset")
+            } else {
+                putString(key, id)
+                putInt("$key|offset", offset)
+            }
+        }
+    }
+
+    fun unread(thread: Thread): Boolean {
+        val key = key(ChatKey(thread.id), "read")
+        return replies.optLong(thread.id) > (read[key] ?: local.getLong(key, 0L))
+    }
+
+    fun groupUnread(group: Group): Boolean {
+        val chat = ChatKey(group.id, group = true)
+        val readKey = key(chat, "read")
+        return (groupRepliesSeq[group.id] ?: 0) > (read[readKey] ?: local.getLong(readKey, 0))
+    }
+
+    private fun markRead(chat: ChatKey) {
+        val key = key(chat, "read")
+        val seq = if (chat.group) groupRepliesSeq[chat.id] ?: return else replies.optLong(chat.id)
+        read[key] = seq
+        local.edit { putLong(key, seq) }
+    }
+
+    private fun resetRead() {
+        read.clear()
+        groupRepliesSeq.clear()
+        val prefix = "${credentials?.host}|${credentials?.deviceId.orEmpty()}|read|"
+        local.edit { local.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) } }
+    }
+
+    fun load(chat: ChatKey, earlier: Boolean = false) {
+        val current = transcript(chat)
+        val before = if (earlier) current.before ?: return else null
+        if (current.working) {
+            if (!earlier) transcriptReloads.add(chat)
+            return
+        }
+        val route = connection ?: return
+        transcripts[chat] = current.copy(working = true, error = null)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    route.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
+                        query = before?.let { mapOf("before" to it.toString()) }.orEmpty())
+                }
+                if (route !== connection) return@launch
+                val messages = result.objects("messages").map { Message(it, chat.group) }
+                val merged = if (earlier) messages + current.messages
+                    else if (chat.group && current.messages.isNotEmpty()) {
+                        val first = messages.firstOrNull()?.id
+                        val at = current.messages.indexOfFirst { it.id == first }
+                        if (at >= 0) current.messages.take(at) + messages else messages
+                    } else messages
+                val retainedEarlier = !earlier && merged.size > messages.size
+                val next = if (retainedEarlier) current.before else (result.opt("nextBefore") as? Number)?.toLong()
+                transcripts[chat] = Transcript(merged.distinctBy(Message::id), next, loaded = true)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (route === connection) {
+                    transcripts[chat] = current.copy(error = message(error), working = false)
+                    if (error is ApiError && error.status == 401) unpair(true)
+                }
+            } finally {
+                if (route === connection && transcriptReloads.remove(chat)) load(chat)
+            }
+        }
+    }
+
+    private val submittingChats = mutableStateMapOf<ChatKey, Boolean>()
+    fun sending(chat: ChatKey) = submittingChats[chat] == true
+
+    fun send(chat: ChatKey, value: String, attachment: DraftAttachment?, replyTo: String?, accepted: () -> Unit) {
+        if ((value.isBlank() && attachment == null) || sending(chat) || isRunning(chat)) return
+        val content = buildList {
+            if (value.isNotBlank()) add(value)
+            attachment?.let { add("[${it.name}]\n${it.text}") }
+        }.joinToString("\n\n")
+        val request = json("content" to content)
+        replyTo?.let { request.put("replyToMessageId", it) }
+        submittingChats[chat] = true
+        val path = if (chat.group) "api/channels/${chat.id}/messages" else "api/conversations/${chat.id}/prompt"
+        mutate(path, request, done = { submittingChats.remove(chat) }) {
+            if (draft(chat) == value && attachment(chat) == attachment) {
+                draft(chat, "")
+                attachment(chat, null)
+            }
+            accepted()
+            load(chat)
+        }
+    }
+
+    fun stop(chat: ChatKey) = mutate("api/conversations/${chat.id}/cancel", JSONObject())
+
+    fun createSide(chat: ChatKey, title: String) = mutate(
+        "api/conversations/${chat.id}/side-threads", json("title" to title),
+    ) {
+        val thread = Thread(it.getJSONObject("conversation"), it.getJSONObject("thread"))
+        threads = threads + thread
+        open(ChatKey(thread.id))
+    }
+
+    suspend fun resource(path: String, query: Map<String, String> = emptyMap()): JSONObject {
+        val route = connection ?: throw IOException("尚未连接工作区")
+        try {
+            return withContext(Dispatchers.IO) { route.call(path, query = query) }.also {
+                if (route !== connection) throw CancellationException("Workspace changed")
+            }
+        } catch (error: ApiError) {
+            if (route === connection && error.status == 401) unpair(true)
+            throw error
+        }
+    }
+
+    fun requestProviders() {
+        viewModelScope.launch {
+            try { providers = resource("api/providers").objects("providers") }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                fail(error)
+            }
+        }
+    }
+
+    fun saveArtifact(id: String, uri: Uri) {
+        val route = connection ?: return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri)?.use { route.artifact(id, it) }
+                        ?: throw IOException("无法写入文件")
+                }
+                notice = "已保存附件"
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                fail(error)
+            }
+        }
+    }
+
+    fun resolve(item: Pending, approved: Boolean, values: Map<String, String>, result: (String?) -> Unit) =
+        mutate("api/approvals/${item.id}/resolve",
+            json("approved" to approved, "parameters" to JSONObject(values)),
+            onError = result) {
+            if (it.optJSONObject("approval")?.text("status") in setOf("approved", "rejected")) pending.remove(item.id)
+            result(null)
+        }
+
+    fun mutate(
+        path: String,
+        body: JSONObject?,
+        method: String = "POST",
+        done: () -> Unit = {},
+        onError: ((String) -> Unit)? = null,
+        query: Map<String, String> = emptyMap(),
+        success: (JSONObject) -> Unit = {},
+    ) {
+        val route = connection
+        if (route == null) {
+            done()
+            (onError ?: { notice = it })("尚未连接工作区")
+            return
+        }
+        val stamp = session
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { route.call(path, body, query, method) }
+                if (stamp == session) {
+                    success(result)
+                    resourceRevision++
+                    refresh()
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (stamp == session) {
+                    if (error is ApiError && error.status == 401) unpair(true)
+                    else if (onError != null) onError(message(error)) else fail(error)
+                    refresh()
+                }
+            } finally {
+                done()
+            }
+        }
+    }
+
+    private fun fail(error: Exception, global: Boolean = false) {
+        if (error is ApiError && error.status == 401) unpair(true)
+        else if (global) issue = message(error) else notice = message(error)
+    }
+
+    override fun onCleared() {
+        socket?.cancel()
+        daemon.close()
+    }
+}
+
+internal fun message(error: Exception): String = when (error) {
+    is ApiError, is TailnetLogin, is IllegalArgumentException -> error.message ?: "操作失败"
+    is IOException -> "无法连接工作区，请检查网络后重试"
+    else -> "无法读取工作区数据，请重试"
+}

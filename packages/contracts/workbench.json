@@ -1,0 +1,42 @@
+{
+  "conversations": [
+    { "id": "chat", "zh": "对话", "en": "Chats" },
+    { "id": "channels", "zh": "群聊", "en": "Channels" }
+  ],
+  "workspace": [
+    { "id": "outcomes", "zh": "目标", "en": "Outcomes" },
+    { "id": "routines", "zh": "例程", "en": "Routines" }
+  ],
+  "settings": [
+    { "id": "settings", "zh": "外观", "en": "Appearance" },
+    { "id": "providers", "zh": "运行时", "en": "Runtime" },
+    { "id": "devices", "zh": "设备与配对", "en": "Devices" },
+    { "id": "usage", "zh": "用量", "en": "Usage" },
+    { "id": "a2ui", "zh": "A2UI 组件图鉴", "en": "A2UI component catalog" }
+  ],
+  "assistant": [
+    { "id": "tasks", "zh": "任务", "en": "Tasks" },
+    { "id": "automations", "zh": "自动化任务", "en": "Automations" },
+    { "id": "memory", "zh": "记忆", "en": "Memory" },
+    { "id": "dream", "zh": "记忆整理", "en": "Memory consolidation" },
+    { "id": "skills", "zh": "技能", "en": "Skills" },
+    { "id": "instructions", "zh": "指令", "en": "Instructions" }
+  ],
+  "assistantTabs": [
+    { "id": "info", "zh": "信息", "en": "Info" },
+    { "id": "files", "zh": "附件", "en": "Attachments" }
+  ],
+  "channelTabs": [
+    { "id": "info", "zh": "详情", "en": "Details" },
+    { "id": "library", "zh": "资料库", "en": "Library" },
+    { "id": "members", "zh": "成员", "en": "Members" }
+  ],
+  "avatarColors": {
+    "iris": "#b69cff",
+    "lilac": "#e89bcb",
+    "ocean": "#6ca6e5",
+    "jade": "#70d5a3",
+    "ochre": "#efa959",
+    "lagoon": "#5dced6"
+  }
+}

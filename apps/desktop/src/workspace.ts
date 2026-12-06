@@ -221,6 +221,7 @@ export function createWorkspace(scope: string) {
           return next;
         });
     }
+    if (type === "device_updated") setRevision((v) => v + 1);
     if (!replay && ["message_added", "thread_updated", "channel_updated", "task_updated", "outcome_updated", "routine_updated", "skill_updated"].includes(type))
       queueRefresh();
     if (!conversationId || !runId) return;

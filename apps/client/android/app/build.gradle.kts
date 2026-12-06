@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "dev.entra.entra_client"
     compileSdk = flutter.compileSdkVersion
+    sourceSets["main"].java.srcDir("../../../android/platform/src/main/kotlin")
     ndkVersion = "27.1.12297006"
 
     compileOptions {

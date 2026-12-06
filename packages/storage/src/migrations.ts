@@ -489,6 +489,13 @@ export const migrations: readonly Migration[] = [
       WHERE roots.id <> roots.main_id AND thread.space_id = roots.space_id;
     `,
   },
+  {
+    version: 12,
+    sql: `
+      ALTER TABLE devices ADD COLUMN pairing_key_hash TEXT;
+      CREATE UNIQUE INDEX devices_platform_pairing_key ON devices (platform, pairing_key_hash);
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

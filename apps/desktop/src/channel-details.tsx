@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Agent, Channel } from "@entra/contracts";
+import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { api } from "./api";
 import { ChannelAvatar } from "./channel-editor";
 import { Plus, Search, X } from "./icons";
@@ -13,7 +14,6 @@ import { find } from "./workbench";
 
 export const channelDetailsId = "channel-details";
 type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "leadAgentId" | "memberIds">> & { archived?: boolean };
-const tabs = [["info", "详情", "Details"], ["library", "资料库", "Library"], ["members", "成员", "Members"]] as const;
 
 export function ChannelDetails(p: {
   channel: Channel;
@@ -25,7 +25,7 @@ export function ChannelDetails(p: {
   unpin(pin: MessagePin): void;
   close(): void;
 }) {
-  const [tab, setTab] = createSignal<(typeof tabs)[number][0]>("info");
+  const [tab, setTab] = createSignal("info");
   const [title, setTitle] = createSignal<string>();
   const [instructions, setInstructions] = createSignal<string>();
   const [lead, setLead] = createSignal<string>();
@@ -115,7 +115,7 @@ export function ChannelDetails(p: {
         <h3>{p.channel.title}</h3>
       </div>
       <div class="context-tabs channel-details-tabs" role="group" aria-label={t("群聊资料栏目", "Channel details sections")}>
-        <For each={tabs}>{([id, zh, en]) => <button type="button" aria-pressed={tab() === id}
+        <For each={navigation.channelTabs}>{({ id, zh, en }) => <button type="button" aria-pressed={tab() === id}
           onClick={() => { setError(""); setTab(id); }}>{t(zh, en)}</button>}</For>
       </div>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>

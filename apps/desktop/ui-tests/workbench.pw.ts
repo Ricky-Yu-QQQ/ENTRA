@@ -1471,3 +1471,31 @@ test("branches a conversation and manages a channel with directed messages from 
     await mobile.close();
   }
 });
+
+test("updates the open devices page when Android revokes and pairs again", async ({ page, request }) => {
+  await page.goto("/#devices");
+  await expect(page.getByRole("heading", { name: "设备与配对" })).toBeVisible();
+  const redeem = async () => {
+    const session = await request.post("/api/pairing/sessions", { data: { tailnetEndpoint: "100.64.0.1:3192" } });
+    expect(session.status()).toBe(201);
+    const response = await request.post("/api/pairing/redeem", { data: {
+      pairCode: (await session.json()).pairing.pairCode, name: "配对测试手机",
+      platform: "android", pairingKey: "C".repeat(42) + "A",
+    } });
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+  const row = page.locator(".library-row").filter({ hasText: "配对测试手机" });
+  const first = await redeem();
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText("已授权", { exact: true })).toBeVisible();
+  const revoked = await request.delete("/api/devices/current", {
+    headers: { authorization: `Bearer ${first.deviceToken}` },
+  });
+  expect(revoked.status()).toBe(200);
+  await expect(row.getByText("已撤销", { exact: true })).toBeVisible();
+  const next = await redeem();
+  expect(next.device.id).toBe(first.device.id);
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText("已授权", { exact: true })).toBeVisible();
+});

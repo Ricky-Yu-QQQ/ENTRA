@@ -3,6 +3,7 @@ import {
   Activity, Bot, CalendarClock, Cpu, Grid, Messages, MonitorSmartphone, Palette, Plus, Target,
 } from "./icons";
 import type { Outcome, ProviderProfile } from "@entra/contracts";
+import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { api } from "./api";
 import { A2uiCatalog } from "./catalog";
 import { OutcomesPage, RoutinesPage, outcomeText } from "./planning";
@@ -15,18 +16,25 @@ import type { Workspace } from "./workspace";
 import { createRecordActions } from "./workbench";
 
 export const pages = {
-  chat: [Bot, "对话", "Chats"],
-  channels: [Messages, "群聊", "Channels"],
-  outcomes: [Target, "目标", "Outcomes"],
-  routines: [CalendarClock, "例程", "Routines"],
-  usage: [Activity, "用量", "Usage"],
-  providers: [Cpu, "运行时", "Runtime"],
-  devices: [MonitorSmartphone, "设备与配对", "Devices"],
-  settings: [Palette, "外观", "Appearance"],
-  a2ui: [Grid, "A2UI 组件图鉴", "A2UI component catalog"],
+  chat: Bot,
+  channels: Messages,
+  outcomes: Target,
+  routines: CalendarClock,
+  usage: Activity,
+  providers: Cpu,
+  devices: MonitorSmartphone,
+  settings: Palette,
+  a2ui: Grid,
 } as const;
 export type Page = keyof typeof pages;
-export const pageLabel = (page: Page) => t(pages[page][1], pages[page][2]);
+const isPage = (page: string): page is Page => Object.hasOwn(pages, page);
+const labels = new Map([...navigation.conversations, ...navigation.workspace, ...navigation.settings].map((item) => [item.id, item]));
+export const workspacePages = navigation.workspace.map(({ id }) => id).filter(isPage);
+export const settingsPages = navigation.settings.map(({ id }) => id).filter(isPage);
+export function pageLabel(page: Page) {
+  const { zh, en } = labels.get(page)!;
+  return t(zh, en);
+}
 const enc = encodeURIComponent;
 export function PageView(p: {
   page: Page;

@@ -1,0 +1,58 @@
+plugins {
+    id("com.android.application") version "9.1.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+}
+
+val syncMobileAssets = tasks.register<Sync>("syncMobileAssets") {
+    from("../../client/assets") {
+        include("avatars/**", "fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")
+    }
+    from("../../../packages/contracts/workbench.json")
+    into(layout.buildDirectory.dir("generated/mobile-assets"))
+}
+
+android {
+    namespace = "dev.entra.entra_client"
+    compileSdk = 36
+    ndkVersion = "27.1.12297006"
+
+    defaultConfig {
+        applicationId = "dev.entra.entra_client"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.1.0"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    buildTypes {
+        debug { applicationIdSuffix = ".nativepreview" }
+    }
+
+    buildFeatures { compose = true }
+
+    sourceSets["main"].kotlin.directories.add("../platform/src/main/kotlin")
+    sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/mobile-assets").get().asFile.path)
+
+    compileOptions {
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+tasks.named("preBuild") { dependsOn(syncMobileAssets) }
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250107")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.compose.material3:material3:1.3.2")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.3")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation(files("../../client/android/app/libs/entropyzero-tailnet.aar"))
+}

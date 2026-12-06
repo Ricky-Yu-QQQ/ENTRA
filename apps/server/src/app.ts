@@ -110,6 +110,8 @@ const redeemPairingBody = DeviceSchema.pick({ platform: true }).extend({
   pairCode: z.string().refine(isPairCode),
   name: z.string().trim().min(1).max(256),
   tailnetNodeName: z.string().trim().min(1).max(253).nullish(),
+  pairingKey: z.string().refine(isPairCode).optional(),
+  previousTokenHash: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
 });
 const establishSessionBody = z.object({ token: z.string().min(1).max(4096) });
 const identityQuery = z.object({ nonce: z.string().min(1).max(256) });
@@ -243,6 +245,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const publishResource = (type: TaskEvent["type"], payload: TaskEvent["payload"]) => {
     journal.append({ id: randomUUID(), type, payload, createdAt: new Date().toISOString() });
   };
+  async function deviceChanged(id: string) {
+    const closing = [...(deviceSockets.get(id) ?? [])].map(disconnectRevokedDevice);
+    publishResource("device_updated", { deviceId: id });
+    await Promise.all(closing);
+  }
   let memories: MemoryService;
   let localMcp: LocalRunMcp | undefined;
   let dream: DreamAgent;
@@ -491,7 +498,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       return reply.header("Cache-Control", "no-store").code(201).send(pairing.createSession({ ...input, tailnetEndpoint }));
     });
-    routes.post(redeemPairingPath, { bodyLimit: 4096 }, (request, reply) => {
+    routes.post(redeemPairingPath, { bodyLimit: 4096 }, async (request, reply) => {
       pairingFailures.check(request.ip, reply);
       const parsed = redeemPairingBody.safeParse(request.body);
       if (!parsed.success) {
@@ -502,18 +509,26 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         throw invalidBody(parsed.error);
       }
       try {
-        return pairing.redeemSession(parsed.data);
+        const redeemed = pairing.redeemSession(parsed.data);
+        await deviceChanged(redeemed.device.id);
+        return redeemed;
       } catch (error) {
         if (error instanceof InvalidPairingCodeError) pairingFailures.record(request.ip);
         throw error;
       }
     });
     routes.get("/api/devices", () => ({ devices: pairing.listDevices() }));
+    routes.delete("/api/devices/current", async (request) => {
+      const principal = request.authPrincipal;
+      if (principal?.kind !== "device") throw new ServiceError(403, "A paired device token is required");
+      const device = pairing.revokeDevice(principal.deviceId);
+      await deviceChanged(device.id);
+      return { device };
+    });
     routes.delete<{ Params: { id: string } }>("/api/devices/:id", async (request) => {
       requireAdmin(request);
       const device = pairing.revokeDevice(request.params.id);
-      const sockets = deviceSockets.get(device.id);
-      if (sockets) await Promise.all([...sockets].map(disconnectRevokedDevice));
+      await deviceChanged(device.id);
       return { device };
     });
     routes.get("/api/network/tailscale", async () => ({
@@ -946,8 +961,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const principal = request.authPrincipal;
       let sockets: Set<websocket.WebSocket> | undefined;
       if (principal?.kind === "device") {
-        // A DELETE can run between authentication and the WebSocket handshake.
-        if (!pairing.isDeviceActive(principal.deviceId)) return disconnectRevokedDevice(socket);
+        // Revocation or token rotation can run between authentication and the handshake.
+        const current = auth.authenticate(request, request.query.token);
+        if (current?.kind !== "device" || current.deviceId !== principal.deviceId) return disconnectRevokedDevice(socket);
         sockets = deviceSockets.get(principal.deviceId) ?? new Set();
         sockets.add(socket);
         deviceSockets.set(principal.deviceId, sockets);

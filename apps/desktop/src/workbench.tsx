@@ -13,6 +13,7 @@ import { Dynamic } from "solid-js/web";
 import { CalendarClock, Database, FileText, ListCheck, MoonStar, Search, Sparkles } from "./icons";
 import { ApiError } from "./api";
 import type { Agent } from "@entra/contracts";
+import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { language, t } from "./preferences";
 import { Modal, type ActionForm, type Glyph } from "./ui";
 import type { Workspace } from "./workspace";
@@ -26,17 +27,22 @@ export type WorkbenchProps = {
 type Tab = { id: string; label: string; count: number };
 export const path = (page: string, id: string) => "#" + page + "/" + encodeURIComponent(id);
 export const agentSections = {
-  tasks: [ListCheck, "任务", "Tasks"],
-  automations: [CalendarClock, "自动化任务", "Automations"],
-  memory: [Database, "记忆", "Memory"],
-  dream: [MoonStar, "记忆整理", "Memory consolidation"],
-  skills: [Sparkles, "技能", "Skills"],
-  instructions: [FileText, "指令", "Instructions"],
+  tasks: ListCheck,
+  automations: CalendarClock,
+  memory: Database,
+  dream: MoonStar,
+  skills: Sparkles,
+  instructions: FileText,
 } as const;
 export type AgentSection = keyof typeof agentSections;
 export const isAgentSection = (value?: string): value is AgentSection =>
   value !== undefined && Object.hasOwn(agentSections, value);
-export const sectionLabel = (section: AgentSection) => t(agentSections[section][1], agentSections[section][2]);
+export const agentSectionOrder = navigation.assistant.map(({ id }) => id).filter(isAgentSection);
+const sectionLabels = new Map(navigation.assistant.map((item) => [item.id, item]));
+export function sectionLabel(section: AgentSection) {
+  const { zh, en } = sectionLabels.get(section)!;
+  return t(zh, en);
+}
 export function agentPath(id: string, section?: AgentSection, recordId?: string) {
   return (
     path("agents", id) +

@@ -1,0 +1,259 @@
+package dev.entra.entra_client
+
+import android.content.Context
+import android.os.Build
+import android.util.Base64
+import java.io.EOFException
+import java.io.IOException
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.json.JSONObject
+
+internal class ApiError(val status: Int, message: String) : IOException(message)
+internal class TailnetLogin(val url: HttpUrl) : IOException("请登录 Tailscale 后重新连接工作区")
+
+internal data class PairedWorkspace(val credentials: Credentials, val connection: Connection)
+
+private fun HttpUrl.isLocal() = host in setOf("127.0.0.1", "localhost", "::1", "10.0.2.2")
+
+internal fun endpoint(input: String): HttpUrl {
+    val value = input.trim()
+    val explicit = "://" in value
+    val parsed = (if (explicit) value else "http://$value").toHttpUrlOrNull()
+    require(parsed != null && parsed.username.isEmpty() && parsed.password.isEmpty() &&
+        parsed.query == null && parsed.fragment == null) { "请输入有效的 Tailnet 地址" }
+    val uri = runCatching { URI(if (explicit) value else "http://$value") }.getOrNull()
+    require(uri != null) { "请输入有效的 Tailnet 地址" }
+    return if (!explicit && uri.port == -1) parsed.newBuilder().port(3192).build() else parsed
+}
+
+internal data class Credentials(val host: HttpUrl, val token: String, val key: String, val deviceId: String?) {
+    fun encode() = json(
+        "baseUrl" to host.toString(), "tailnetEndpoint" to host.toString(),
+        "deviceToken" to token, "serverPubKey" to key, "deviceId" to deviceId,
+    ).toString()
+
+    companion object {
+        fun decode(raw: String): Credentials {
+            val row = JSONObject(raw)
+            return Credentials(endpoint(row.getString("tailnetEndpoint")),
+                row.getString("deviceToken").also { require(it.isNotBlank()) },
+                row.text("serverPubKey"), row.string("deviceId"))
+        }
+    }
+}
+
+internal class Daemon(private val context: Context) {
+    private val tailnet = TailnetSession()
+    private val installation = PairingInstallation(context)
+    private val baseClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS).build()
+
+    suspend fun restore(): Credentials? = withContext(Dispatchers.IO) {
+        DeviceCredentialsFile.read(context)?.let(Credentials::decode)
+    }
+
+    suspend fun unlink(credentials: Credentials, connection: Connection?, revoked: Boolean) = withContext(Dispatchers.IO) {
+        if (!revoked) {
+            try {
+                (connection ?: route(credentials.host, credentials.token)).call("api/devices/current", method = "DELETE")
+            } catch (error: ApiError) {
+                if (error.status == 403 || error.status == 404) {
+                    throw IllegalArgumentException("请更新 Mac 工作台，或在 Mac 上撤销本机授权")
+                }
+                if (error.status != 401) throw error
+            }
+        }
+        installation.rememberRevocation(credentials)
+        DeviceCredentialsFile.clear(context)
+        tailnet.stopProxy()
+    }
+
+    fun close() = tailnet.dispose()
+
+    suspend fun connect(credentials: Credentials): Connection = withContext(Dispatchers.IO) {
+        route(credentials.host, credentials.token)
+    }
+
+    suspend fun pair(request: PairingRequest, update: (PairingProgress) -> Unit): PairedWorkspace {
+        if (!request.host.isLocal()) waitForTailnet(request, status = {
+            withContext(Dispatchers.IO) { tailnetStatus() }
+        }, update = update)
+        request.checkExpiry()
+        update(PairingProgress.Verifying)
+        val (connection, workspaceKey) = verifiedPairingRoute(request)
+        request.checkExpiry()
+        update(PairingProgress.Redeeming)
+        // Once redemption starts, keep the successful token even if the UI is closed.
+        return withContext(NonCancellable + Dispatchers.IO) {
+            val body = json(
+                "pairCode" to request.code, "name" to ("Android · " + Build.MODEL).take(256), "platform" to "android",
+                "pairingKey" to installation.key(workspaceKey),
+            )
+            installation.previousTokenHash(workspaceKey)?.let { body.put("previousTokenHash", it) }
+            val result = connection.call("api/pairing/redeem", body)
+            val resultKey = result.string("serverPubKey")
+            require(resultKey == null || workspaceKey == resultKey) {
+                "服务器密钥与二维码不一致"
+            }
+            val credentials = Credentials(request.host, result.getString("deviceToken").also { require(it.isNotBlank()) },
+                workspaceKey, result.optJSONObject("device")?.string("id"))
+            DeviceCredentialsFile.write(context, credentials.encode())
+            installation.paired(workspaceKey)
+            PairedWorkspace(credentials, connection.withToken(credentials.token))
+        }
+    }
+
+    private suspend fun verifiedPairingRoute(request: PairingRequest): Pair<Connection, String> {
+        // A peer's route may take a moment to become reachable after the local node signs in.
+        val deadline = Instant.now().plusSeconds(16)
+        while (true) {
+            request.checkExpiry()
+            try {
+                return withContext(Dispatchers.IO) {
+                    val connection = route(request.host, null)
+                    connection to connection.verifyIdentity(request.serverKey)
+                }
+            } catch (error: IOException) {
+                val transient = when (error) {
+                    is ConnectException, is SocketTimeoutException, is UnknownHostException, is EOFException -> true
+                    is ApiError -> error.status in 502..504
+                    else -> false
+                }
+                if (request.host.isLocal() || !transient || !Instant.now().isBefore(deadline)) throw error
+            }
+            delay(800)
+        }
+    }
+
+    private fun tailnetStatus() = TailnetStatus.decode(tailnet.status(context))
+
+    private fun route(host: HttpUrl, token: String?): Connection {
+        if (host.isLocal()) return Connection(host, token, baseClient)
+        val initial = tailnetStatus()
+        if (initial.state != "Running" && initial.loginUrl != null) throw TailnetLogin(initial.loginUrl)
+        val port = try {
+            tailnet.startProxy(context, host.host, host.port).also { require(it in 1..65535) }
+        } catch (error: Exception) {
+            val current = runCatching { tailnetStatus() }.getOrDefault(initial)
+            val login = current.loginUrl
+            if (current.state != "Running" && login != null) throw TailnetLogin(login)
+            throw error
+        }
+        if (!host.isHttps) return Connection(host.newBuilder().host("127.0.0.1").port(port).build(), token, baseClient)
+
+        // Connect the raw socket to tsnet, leaving the URL, SNI and trust checks on the real host.
+        val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val loopbackDns = object : Dns {
+            override fun lookup(hostname: String) = listOf(loopback)
+        }
+        val transport = baseClient.newBuilder().connectionPool(okhttp3.ConnectionPool())
+            .dns(loopbackDns).socketFactory(ProxySocketFactory(InetSocketAddress(loopback, port))).build()
+        return Connection(host, token, transport)
+    }
+}
+
+private class ProxySocketFactory(private val target: InetSocketAddress) : SocketFactory() {
+    override fun createSocket(): Socket = object : Socket() {
+        override fun connect(endpoint: SocketAddress?, timeout: Int) = super.connect(target, timeout)
+    }
+    override fun createSocket(host: String, port: Int) = createSocket().apply { connect(target) }
+    override fun createSocket(host: InetAddress, port: Int) = createSocket().apply { connect(target) }
+    override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) =
+        createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(target) }
+    override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) =
+        createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(target) }
+}
+
+internal class Connection(private val host: HttpUrl, private val token: String?, private val client: OkHttpClient) {
+    // Recover stale pooled sockets for reads. Mutations retain a single attempt.
+    private val readClient = client.newBuilder().retryOnConnectionFailure(true).build()
+
+    private fun request(path: String, query: Map<String, String> = emptyMap()): Request.Builder {
+        val url = host.newBuilder().apply {
+            encodedPath(host.encodedPath.trimEnd('/') + "/")
+            path.split('/').forEach(::addPathSegment)
+            query.forEach(::addQueryParameter)
+        }.build()
+        return Request.Builder().url(url).apply { token?.let { header("Authorization", "Bearer $it") } }
+    }
+
+    fun call(path: String, body: JSONObject? = null, query: Map<String, String> = emptyMap(), method: String? = null): JSONObject {
+        val request = request(path, query).apply {
+            if (body != null || method != null) method(method ?: "POST", body?.toString()?.toRequestBody("application/json".toMediaType()))
+        }.build()
+        val transport = if (request.method == "GET") readClient else client
+        return transport.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).string("message") ?: JSONObject(raw).string("error") }.getOrNull()
+                throw ApiError(response.code, detail ?: "请求失败（${response.code}）")
+            }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
+    fun artifact(id: String, output: java.io.OutputStream) {
+        readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "附件下载失败（${response.code}）")
+            response.body?.byteStream()?.use { it.copyTo(output) } ?: throw IOException("附件为空")
+        }
+    }
+
+    fun withToken(token: String) = Connection(host, token, client)
+
+    fun socket(cursor: JournalCursor, listener: WebSocketListener): WebSocket =
+        client.newWebSocket(request("ws", cursor.query()).build(), listener)
+
+    fun verifyIdentity(expected: String?): String {
+        val nonce = randomPairingSecret()
+        val proof = call("api/pairing/identity", query = mapOf("nonce" to nonce))
+        require(proof.string("nonce") == nonce) { "服务器配对签名验证失败" }
+        val reported = proof.getString("serverPubKey")
+        val prefix = byteArrayOf(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0)
+        fun rawKey(encoded: String): ByteArray {
+            val key = Base64.decode(encoded, Base64.URL_SAFE)
+            if (key.size == 32) return key
+            require(key.size == 44 && key.copyOfRange(0, 12).contentEquals(prefix)) { "二维码的服务器密钥无效" }
+            return key.copyOfRange(12, 44)
+        }
+        val publicKey = rawKey(reported)
+        require(expected == null || rawKey(expected).contentEquals(publicKey)) { "服务器密钥与二维码不一致" }
+        val message = "entra-pair-v1:$nonce".encodeToByteArray()
+        val signature = Base64.decode(proof.getString("signature"), Base64.URL_SAFE)
+        val verifier = Ed25519Signer().apply {
+            init(false, Ed25519PublicKeyParameters(publicKey, 0))
+            update(message, 0, message.size)
+        }
+        require(signature.size == 64 && verifier.verifySignature(signature)) { "服务器配对签名验证失败" }
+        return base64Url(prefix + publicKey)
+    }
+}

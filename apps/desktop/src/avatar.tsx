@@ -1,5 +1,6 @@
 import { Show, createEffect, createMemo, onCleanup } from "solid-js";
 import { AgentAvatarSchema, type Agent, type AgentAvatar, type AgentAvatarDesign } from "@entra/contracts";
+import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { BotAvatar, type BotAppearance } from "../tools/bot-avatar-studio/src/BotAvatar.js";
 import { reduceMotion } from "./preferences";
 import iris from "../../client/assets/avatars/felt-iris.webp";
@@ -11,9 +12,7 @@ import lagoon from "../../client/assets/avatars/felt-lagoon.webp";
 // The legacy lilac bitmap is purple. Render pink from the shared tint in every view.
 const images: Partial<Record<AgentAvatar, string>> = { iris, ocean, jade, ochre, lagoon };
 export const agentAvatars = AgentAvatarSchema.options;
-export const avatarColors: Record<AgentAvatar, string> = {
-  iris: "#b69cff", lilac: "#e89bcb", ocean: "#6ca6e5", jade: "#70d5a3", ochre: "#efa959", lagoon: "#5dced6",
-};
+export const avatarColors: Record<AgentAvatar, string> = navigation.avatarColors;
 export const defaultAvatarDesign = {
   shape: "orb", accessory: "none", brows: "none", eyes: "classic", glasses: "none", material: "plush",
 } as const;

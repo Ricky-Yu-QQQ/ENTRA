@@ -604,10 +604,13 @@ export class EntraDatabase {
     );
   }
 
-  upsertDevice = (value: Device & { tokenHash?: string | null }): DeviceRecord => this.devices.upsert(value);
+  upsertDevice = (value: Device & { tokenHash?: string | null; pairingKeyHash?: string | null }): DeviceRecord =>
+    this.devices.upsert(value);
   getDevice = (id: string): DeviceRecord | undefined => this.devices.get(id);
   getDeviceByTokenHash = (hash: string): DeviceRecord | undefined =>
     this.devices.find(eq(schema.devices.tokenHash, hash));
+  getDeviceByPairingKey = (platform: Device["platform"], hash: string): DeviceRecord | undefined =>
+    this.devices.find(and(eq(schema.devices.platform, platform), eq(schema.devices.pairingKeyHash, hash))!);
   listDevices = (): DeviceRecord[] => this.devices.list(undefined, [asc(schema.devices.id)]);
   revokeDevice = (id: string): DeviceRecord | undefined =>
     this.devices.update(eq(schema.devices.id, id), { revoked: true });

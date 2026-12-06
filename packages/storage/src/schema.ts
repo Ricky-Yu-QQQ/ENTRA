@@ -16,7 +16,8 @@ export const devices = sqliteTable("devices", {
   revoked: integer("revoked", { mode: "boolean" }).notNull().default(false),
   lastSeenAt: text("last_seen_at").notNull(),
   createdAt: text("created_at").notNull(),
-});
+  pairingKeyHash: text("pairing_key_hash"),
+}, (table) => [uniqueIndex("devices_platform_pairing_key").on(table.platform, table.pairingKeyHash)]);
 
 export const providers = sqliteTable("providers", {
   id: text("id").primaryKey().notNull(),

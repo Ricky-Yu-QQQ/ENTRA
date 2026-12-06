@@ -127,6 +127,29 @@ describe("PairingService", () => {
     expect(service.listDevices()).toEqual([]);
     expect(() => service.createSession({ tailnetEndpoint: endpoint, ttlSeconds: 301 })).toThrow(/TTL/u);
   });
+
+  it("reuses the authorized installation and links a revoked legacy row with its prior token digest", () => {
+    const redeem = (input: { pairingKey?: string; previousTokenHash?: string } = {}) =>
+      service.redeemSession({ ...phone, ...input, pairCode: service.createSession({ tailnetEndpoint: endpoint }).pairing.pairCode });
+    const legacy = redeem();
+    service.revokeDevice(legacy.device.id);
+    const pairingKey = "A".repeat(43);
+    const linked = redeem({ pairingKey, previousTokenHash: sha256(legacy.deviceToken) });
+    expect(linked.device).toEqual(legacy.device);
+    expect(linked.device).not.toHaveProperty("pairingKeyHash");
+    expect(service.verifyDeviceToken(legacy.deviceToken)).toBeUndefined();
+
+    vi.setSystemTime(new Date("2026-03-01T10:00:30Z"));
+    const refreshed = redeem({ pairingKey });
+    expect(refreshed.device).toEqual({ ...legacy.device, lastSeenAt: "2026-03-01T10:00:30.000Z" });
+    expect(service.verifyDeviceToken(linked.deviceToken)).toBeUndefined();
+    expect(service.verifyDeviceToken(refreshed.deviceToken)?.id).toBe(legacy.device.id);
+    expect(service.listDevices()).toHaveLength(1);
+
+    const other = redeem({ pairingKey: "C".repeat(42) + "A" });
+    expect(other.device.id).not.toBe(legacy.device.id);
+    expect(service.listDevices()).toHaveLength(2);
+  });
 });
 
 describe("TailscaleService", () => {

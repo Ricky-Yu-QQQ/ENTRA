@@ -386,6 +386,7 @@ export const TaskEventTypeSchema = z.enum([
   "skill_updated",
   "outcome_updated",
   "routine_updated",
+  "device_updated",
 ]);
 export type TaskEventType = z.infer<typeof TaskEventTypeSchema>;
 

@@ -196,6 +196,10 @@ describe("EntraDatabase", () => {
         INSERT INTO memories (id, scope, owner_id, type, title, content, edited_by, confidence, created_at, updated_at)
         VALUES ('legacy', 'user.public', 'user', 'note', 'Legacy record', 'backfill me', 'user', 1, ?, ?)
       `).run(now, now);
+      legacy.prepare(`
+        INSERT INTO devices (id, name, platform, last_seen_at, created_at)
+        VALUES ('legacy-phone', 'Phone', 'android', ?, ?)
+      `).run(now, now);
     } finally {
       legacy.close();
     }
@@ -203,6 +207,7 @@ describe("EntraDatabase", () => {
     const upgraded = new EntraDatabase(legacyPath);
     try {
       expect(upgraded.searchMemories("backfill")).toMatchObject([{ id: "legacy", version: 1 }]);
+      expect(upgraded.getDevice("legacy-phone")).toMatchObject({ revoked: false, pairingKeyHash: null, createdAt: now });
       expect(upgraded.sqlite.prepare("PRAGMA user_version").get()).toEqual({ user_version: migrations.at(-1)?.version });
     } finally {
       upgraded.close();

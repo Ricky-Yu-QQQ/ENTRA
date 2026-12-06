@@ -13,7 +13,8 @@ import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
 import { AgentSkills } from "./skills";
 import { Avatar, EditDialog, IconButton } from "./ui";
-import { agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
+import navigation from "@entra/contracts/workbench.json" with { type: "json" };
+import { agentSectionOrder, agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
 import type { Workspace } from "./workspace";
 
 export const agentDetailsId = "bot-details";
@@ -159,7 +160,7 @@ function AgentSummary(p: {
   open(section: AgentSection): void;
   switchRunner(): void;
 }) {
-  const [tab, setTab] = createSignal<"info" | "files">("info");
+  const [tab, setTab] = createSignal("info");
   const runtime = () => [
     p.provider ? runnerName(p.provider) : p.agent.providerId,
     p.agent.modelName,
@@ -171,8 +172,9 @@ function AgentSummary(p: {
         {(_id) => <AgentProfileHeader w={p.w} agent={p.agent} running={p.running} />}
       </Show>
       <div class="context-tabs" role="group" aria-label={t("资料栏目", "Agent details sections")}>
-        <button type="button" aria-pressed={tab() === "info"} onClick={() => setTab("info")}>{t("信息", "Info")}</button>
-        <button type="button" aria-pressed={tab() === "files"} onClick={() => setTab("files")}>{t("附件", "Attachments")}</button>
+        <For each={navigation.assistantTabs}>{({ id, zh, en }) =>
+          <button type="button" aria-pressed={tab() === id} onClick={() => setTab(id)}>{t(zh, en)}</button>}
+        </For>
       </div>
       <Show when={tab() === "info"} fallback={
         <Show when={p.agent.id} keyed>{(id) => <AgentFiles agentId={id} revision={p.w.revision()} />}</Show>
@@ -200,10 +202,10 @@ function AgentSummary(p: {
           {(_id) => <AgentDirectories w={p.w} agent={p.agent} />}
         </Show>
         <div class="context-links">
-          <For each={Object.keys(agentSections) as AgentSection[]}>
+          <For each={agentSectionOrder}>
             {(section) => (
               <button type="button" onClick={() => p.open(section)}>
-                <Dynamic component={agentSections[section][0]} size={16} aria-hidden="true" />
+                <Dynamic component={agentSections[section]} size={16} aria-hidden="true" />
                 {sectionLabel(section)}
                 <ChevronRight size={14} aria-hidden="true" />
               </button>

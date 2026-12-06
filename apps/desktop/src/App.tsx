@@ -21,7 +21,7 @@ import { Chat } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
 import { ConversationTabs, conversationTabId } from "./conversation-tabs";
-import { PageView, pages, pageLabel, type Page } from "./pages";
+import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
@@ -32,8 +32,6 @@ import { createWorkspace } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { isAgentSection, type AgentSection } from "./workbench";
 
-const workspacePages: Page[] = ["outcomes", "routines"];
-const settingsPages: Page[] = ["settings", "providers", "devices", "usage", "a2ui"];
 type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
@@ -389,7 +387,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     <For each={workspacePages}>{(item) => <button type="button" class="nav-row"
       classList={{ chosen: current().page === item }} aria-current={current().page === item ? "page" : undefined}
       onClick={() => { close(); route(item); }}>
-      <Dynamic component={pages[item][0]} size={19} aria-hidden="true" />{pageLabel(item)}
+      <Dynamic component={pages[item]} size={19} aria-hidden="true" />{pageLabel(item)}
     </button>}</For>
   </nav>;
   const searchSections = (): SearchSection[] => [
@@ -409,7 +407,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     ] },
     { label: t("设置", "Settings"), items: [...settingsPages, "routines" as const, "outcomes" as const].map((item) => ({
       id: `page/${item}`, label: pageLabel(item), keywords: t("设置", "settings"),
-      icon: <Dynamic component={pages[item][0]} size={17} aria-hidden="true" />, open: () => route(item),
+      icon: <Dynamic component={pages[item]} size={17} aria-hidden="true" />, open: () => route(item),
     })) },
     { label: t("操作", "Actions"), items: [
       { id: "new/agent", label: t("新建助手", "New agent"), keywords: "Bot", icon: <Plus size={17} aria-hidden="true" />, open: newAgent },
@@ -543,7 +541,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
             <div class="tab-strip" data-tauri-drag-region>
               <Show when={chatActive() && w.agent()} fallback={
                 <Show when={page() !== "channels" && !creatingChannel()}><span class="tab">
-                  <Dynamic component={pages[page()][0]} size={14} />
+                  <Dynamic component={pages[page()]} size={14} />
                   <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
                 </span></Show>
               }>
@@ -696,7 +694,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
               <For each={settingsPages}>{(item) => (
                 <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
                   aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
-                  <Dynamic component={pages[item][0]} size={18} aria-hidden="true" />{pageLabel(item)}
+                  <Dynamic component={pages[item]} size={18} aria-hidden="true" />{pageLabel(item)}
                 </button>
               )}</For>
               <div class="settings-daemon" title={p.endpoint}>

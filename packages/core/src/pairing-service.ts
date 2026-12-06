@@ -39,6 +39,8 @@ export interface CreatePairingSessionInput {
 
 export type RedeemPairingSessionInput = Pick<Device, "name" | "platform" | "tailnetNodeName"> & {
   pairCode: string;
+  pairingKey?: string;
+  previousTokenHash?: string;
 };
 
 function sha256(value: string | Buffer): string {
@@ -93,7 +95,7 @@ function loadIdentity(dataDir: string): ServerIdentity {
   }
 }
 
-function publicDevice({ tokenHash: _tokenHash, ...device }: DeviceRecord): Device {
+function publicDevice({ tokenHash: _tokenHash, pairingKeyHash: _pairingKeyHash, ...device }: DeviceRecord): Device {
   return device;
 }
 
@@ -138,19 +140,27 @@ export class PairingService {
   }
 
   redeemSession({
-    pairCode, name, platform, tailnetNodeName,
+    pairCode, name, platform, tailnetNodeName, pairingKey, previousTokenHash,
   }: RedeemPairingSessionInput): { device: Device; deviceToken: string; serverPubKey: string } {
     if (!isPairCode(pairCode)) throw new InvalidPairingCodeError();
+    if (pairingKey !== undefined && !isPairCode(pairingKey)) throw new ServiceError(400, "Invalid device pairing key");
     const pairCodeHash = sha256(pairCode);
-    const id = randomUUID();
+    const pairingKeyHash = pairingKey === undefined ? undefined : sha256(pairingKey);
     const deviceToken = randomBytes(32).toString("base64url");
     const device = this.database.transaction(() => {
       const now = new Date().toISOString();
       const session = this.database.getPairingSessionByCodeHash(pairCodeHash);
       if (!session || session.consumedAt !== null || session.expiresAt <= now) throw new InvalidPairingCodeError();
-      // Insert the device before consuming the session so its foreign key resolves.
+      let previous = pairingKeyHash === undefined ? undefined : this.database.getDeviceByPairingKey(platform, pairingKeyHash);
+      if (!previous && pairingKeyHash !== undefined && previousTokenHash && /^[0-9a-f]{64}$/u.test(previousTokenHash)) {
+        const legacy = this.database.getDeviceByTokenHash(previousTokenHash);
+        if (legacy?.platform === platform && legacy.pairingKeyHash === null) previous = legacy;
+      }
+      // Redeeming a new QR rotates the bearer token even when the device row is reused.
+      const id = previous?.id ?? randomUUID();
       const record = this.database.upsertDevice({
-        id, name, platform, tailnetNodeName, tokenHash: sha256(deviceToken), revoked: false, createdAt: now, lastSeenAt: now,
+        id, name, platform, tailnetNodeName: tailnetNodeName ?? previous?.tailnetNodeName,
+        tokenHash: sha256(deviceToken), pairingKeyHash, revoked: false, createdAt: previous?.createdAt ?? now, lastSeenAt: now,
       });
       if (!this.database.consumePairingSession(pairCodeHash, id, now)) throw new InvalidPairingCodeError();
       return publicDevice(record);
@@ -166,10 +176,6 @@ export class PairingService {
     const device = this.database.revokeDevice(id);
     if (!device) throw new ServiceError(404, "Device was not found");
     return publicDevice(device);
-  }
-
-  isDeviceActive(id: string): boolean {
-    return this.database.getDevice(id)?.revoked === false;
   }
 
   verifyDeviceToken(token: string): Device | undefined {
