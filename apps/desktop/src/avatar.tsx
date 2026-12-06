@@ -3,13 +3,13 @@ import { AgentAvatarSchema, type Agent, type AgentAvatar, type AgentAvatarDesign
 import { BotAvatar, type BotAppearance } from "../tools/bot-avatar-studio/src/BotAvatar.js";
 import { reduceMotion } from "./preferences";
 import iris from "../../client/assets/avatars/felt-iris.webp";
-import lilac from "../../client/assets/avatars/felt-lilac.webp";
 import ocean from "../../client/assets/avatars/felt-ocean.webp";
 import jade from "../../client/assets/avatars/felt-jade.webp";
 import ochre from "../../client/assets/avatars/felt-ochre.webp";
 import lagoon from "../../client/assets/avatars/felt-lagoon.webp";
 
-const images = { iris, lilac, ocean, jade, ochre, lagoon };
+// The legacy lilac bitmap is purple. Render pink from the shared tint in every view.
+const images: Partial<Record<AgentAvatar, string>> = { iris, ocean, jade, ochre, lagoon };
 export const agentAvatars = AgentAvatarSchema.options;
 export const avatarColors: Record<AgentAvatar, string> = {
   iris: "#b69cff", lilac: "#e89bcb", ocean: "#6ca6e5", jade: "#70d5a3", ochre: "#efa959", lagoon: "#5dced6",
@@ -110,9 +110,11 @@ export function Avatar(p: {
     "avatar-thumbnail": p.size === "thumbnail", "avatar-silhouette": Boolean(p.silhouette),
   });
   const design = createMemo(() => studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign));
-  const custom = () => p.gaze || p.silhouette || designFields.some((field) => design()[field] !== defaultAvatarDesign[field]);
+  const bitmap = () => images[color()];
+  const custom = () => !bitmap() || p.gaze || p.silhouette ||
+    designFields.some((field) => design()[field] !== defaultAvatarDesign[field]);
   return (
-    <Show when={custom()} fallback={<img class="avatar avatar-bitmap" classList={classes()} src={images[color()]} alt="" draggable={false} />}>
+    <Show when={custom()} fallback={<img class="avatar avatar-bitmap" classList={classes()} src={bitmap()} alt="" draggable={false} />}>
       <StudioPortrait color={color()} design={design()} classes={classes()} gaze={p.gaze} />
     </Show>
   );

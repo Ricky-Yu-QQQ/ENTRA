@@ -114,15 +114,14 @@ pre {
 .shell {
   height: 100%;
   display: grid;
-  grid-template: var(--top) minmax(0, 1fr) / minmax(0, 1fr);
-  padding: 0 4px 4px 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   background: var(--frame);
 }
 .titlebar {
-  grid-column: 1/-1;
   display: flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
   padding: 0 8px;
   user-select: none;
   -webkit-user-select: none;
@@ -248,14 +247,32 @@ pre {
 }
 .canvas {
   grid-column: 1;
-  grid-row: 2;
   display: flex;
   overflow: hidden;
   min-width: 0;
   min-height: 0;
   background: var(--canvas);
-  border-radius: 13px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 48%, transparent);
+}
+@media (min-width: 621px) {
+  .canvas {
+    display: grid;
+    grid-template: var(--top) minmax(0, 1fr) / var(--side) minmax(0, 1fr);
+    background: var(--workspace-chat);
+  }
+  .canvas > .sidebar {
+    grid-area: 1 / 1 / -1;
+    background: var(--workspace-sidebar);
+  }
+  .canvas > .titlebar { grid-area: 1 / 2; }
+  .canvas > :not(.sidebar, .titlebar) { grid-area: 2 / 2; }
+}
+@media (min-width: 881px) {
+  .canvas:has(> :is(.chat-content-host, .channels-page):not([hidden]) > .context) > .titlebar {
+    margin-inline-end: var(--context);
+  }
+  .canvas > :is(.chat-content-host, .channels-page) > .context {
+    margin-block-start: calc(-1 * var(--top));
+  }
 }
 .chat-content-host {
   position: relative;
@@ -1490,7 +1507,7 @@ dialog::backdrop {
   max-height: 60vh;
 }
 @media (max-width: 1050px) {
-  .with-context {
+  :root {
     --context: 282px;
   }
 }
@@ -1549,17 +1566,13 @@ dialog::backdrop {
   animation: none !important;
 }
 
-.title-leading {
-  display: flex;
-  flex: 0 0 calc(var(--side) - 8px);
-  align-items: center;
+.sidebar-toolbar {
+  flex: 0 0 var(--top);
   justify-content: flex-end;
   gap: 6px;
-  min-width: 0;
-  height: 100%;
-  padding-inline-end: 6px;
+  padding-inline: 3px;
 }
-.mac-native .title-leading {
+.sidebar-toolbar.mac-native {
   padding-inline-start: 70px;
 }
 .tab-strip {
@@ -1570,12 +1583,6 @@ dialog::backdrop {
     grid-template: 58px minmax(0, 1fr) / minmax(0, 1fr);
     padding: 0;
     background: var(--canvas);
-  }
-  .shell > .titlebar { display: none; }
-  .shell > .canvas {
-    grid-column: 1;
-    border-radius: 0;
-    box-shadow: none;
   }
   .mobile-header {
     display: flex;

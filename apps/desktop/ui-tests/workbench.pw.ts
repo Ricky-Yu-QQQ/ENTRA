@@ -402,6 +402,16 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(panel.getByText("整理工作记录与审阅笔记。")).toBeVisible();
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByRole("button", { name: "收起助手资料" })).toBeFocused();
+  const sidebar = page.locator(".sidebar");
+  const toolbar = page.locator(".canvas > .titlebar");
+  await expect(sidebar).toHaveCSS("background-color", "rgb(13, 13, 13)");
+  await expect(page.locator(".canvas")).toHaveCSS("background-color", "rgb(19, 19, 19)");
+  await expect.poll(async () => {
+    const left = (await sidebar.boundingBox())!;
+    const middle = (await toolbar.boundingBox())!;
+    const right = (await panel.boundingBox())!;
+    return [left.y, middle.y, right.y, Math.round(right.x - middle.x - middle.width)];
+  }).toEqual([0, 0, 0, 0]);
   await trigger.hover();
   await expect(hint).toBeHidden();
   expect(await pillStyle()).toEqual(restingPill);
@@ -681,6 +691,44 @@ test("matches all three avatar materials to the previous plush portrait size", a
       await stage.screenshot({ path: info.outputPath(`${shapeId}-${materialId}.png`), animations: "disabled" });
     }
   }
+});
+
+test("uses the same pink felt in the texture and glasses previews", async ({ page }, info) => {
+  await page.goto("/#chat");
+  await chooseCreate(page, "新建助手");
+  const picker = form(page);
+  await picker.getByRole("button", { name: "丁香", exact: true }).click();
+  const feltLayer = 'image[data-role="feltLayer"]:not(.hidden)';
+  const stage = picker.locator(".agent-look-stage").locator(feltLayer);
+
+  for (const [category, option, capture] of [
+    ["纹理", "毛毡", "pink-felt-texture"],
+    ["眼镜", "无眼镜", "pink-felt-glasses"],
+    ["眼镜", "圆框眼镜", "pink-felt-round-glasses"],
+  ]) {
+    await chooseLook(page, category, option);
+    const sample = picker.getByRole("tabpanel", { name: category })
+      .getByRole("button", { name: option, exact: true }).locator(feltLayer);
+    await expect(sample).toBeVisible();
+    await expect(stage).toBeVisible();
+    expect(await stage.getAttribute("href") === await sample.getAttribute("href")).toBe(true);
+    await screenshot(page, info, capture);
+  }
+
+  const tint = await stage.evaluate(async (element) => {
+    const image = new Image();
+    image.src = element.getAttribute("href")!;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const [red, green, blue] = context.getImageData(image.width / 2, image.height / 3, 1, 1).data;
+    return [red - blue, blue - green];
+  });
+  expect(tint[0]).toBeGreaterThan(12);
+  expect(tint[1]).toBeGreaterThan(10);
 });
 
 async function measureJadePortrait(stage: Locator) {

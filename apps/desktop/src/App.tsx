@@ -454,58 +454,16 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           </Modal>
         </Show>
       </Show>
-      <Show when={!mobile()}>
-      <header class="titlebar" classList={{ "mac-native": native && /Mac/.test(navigator.platform) }} data-tauri-drag-region>
-        <div class="title-leading" data-tauri-drag-region>
-          <IconButton icon={Search} class="workspace-search-button" label={t("快速查找", "Quick search")} onClick={() => setSearch(true)} />
-          {createMenu()}
-        </div>
-        <div class="tab-strip" data-tauri-drag-region>
-          <Show when={chatActive() && w.agent()} fallback={
-            <Show when={page() !== "channels" && !creatingChannel()}><span class="tab">
-              <Dynamic component={pages[page()][0]} size={14} />
-              <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
-            </span></Show>
-          }>
-            {(agent) => (
-              <>
-                {chatTabs(agent)}
-                {conversationMenu()}
-              </>
-            )}
-          </Show>
-        </div>
-        <Show when={chatActive() && w.agent()}>
-          <button
-            class="runner"
-            aria-label={t("切换运行时", "Switch runtime")}
-            onClick={runner}
-            disabled={currentAgentRunning()}
-            title={t("切换运行时", "Switch runtime")}
-          >
-            <RuntimeIcon kind={provider()?.kind} size={15} />
-            <span>{provider() ? runnerName(provider()!) : t("运行时", "Runtime")}
-              {w.agent()?.modelName ? " · " + w.agent()!.modelName!.split("/").at(-1) : ""}
-              {w.agent()?.reasoningEffort ? " · " + reasoningLabel(w.agent()!.reasoningEffort!) : ""}</span>
-            <ChevronDown size={12} />
-          </button>
-          <IconButton
-            icon={Pin}
-            label={t("置顶当前对话", "Pin current chat")}
-            active={!!w.id() && pinned() === w.id()}
-            disabled={!w.id()}
-            onClick={() => {
-              const id = pinned() === w.id() ? "" : w.id();
-              setPinned(id);
-              save(`${p.scope}.pin`, id);
-            }}
-          />
-        </Show>
-      </header>
-      </Show>
       <div class="canvas">
         <Show when={sidebarVisible()}>
           <aside class="sidebar">
+            <Show when={!mobile()}>
+              <header class="titlebar sidebar-toolbar" classList={{ "mac-native": native && /Mac/.test(navigator.platform) }}
+                data-tauri-drag-region>
+                <IconButton icon={Search} class="workspace-search-button" label={t("快速查找", "Quick search")} onClick={() => setSearch(true)} />
+                {createMenu()}
+              </header>
+            </Show>
             <Show when={mobileList()}><div class="mobile-list-label">{t("助手", "Bots")}</div></Show>
             <div class="chat-list" role="group" aria-label={t("会话列表", "Chat list")}>
               <For each={channels()}>{(channel) => (
@@ -579,6 +537,51 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
               </button>
             </Show>
           </aside>
+        </Show>
+        <Show when={!mobile()}>
+          <header class="titlebar" data-tauri-drag-region>
+            <div class="tab-strip" data-tauri-drag-region>
+              <Show when={chatActive() && w.agent()} fallback={
+                <Show when={page() !== "channels" && !creatingChannel()}><span class="tab">
+                  <Dynamic component={pages[page()][0]} size={14} />
+                  <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
+                </span></Show>
+              }>
+                {(agent) => (
+                  <>
+                    {chatTabs(agent)}
+                    {conversationMenu()}
+                  </>
+                )}
+              </Show>
+            </div>
+            <Show when={chatActive() && w.agent()}>
+              <button
+                class="runner"
+                aria-label={t("切换运行时", "Switch runtime")}
+                onClick={runner}
+                disabled={currentAgentRunning()}
+                title={t("切换运行时", "Switch runtime")}
+              >
+                <RuntimeIcon kind={provider()?.kind} size={15} />
+                <span>{provider() ? runnerName(provider()!) : t("运行时", "Runtime")}
+                  {w.agent()?.modelName ? " · " + w.agent()!.modelName!.split("/").at(-1) : ""}
+                  {w.agent()?.reasoningEffort ? " · " + reasoningLabel(w.agent()!.reasoningEffort!) : ""}</span>
+                <ChevronDown size={12} />
+              </button>
+              <IconButton
+                icon={Pin}
+                label={t("置顶当前对话", "Pin current chat")}
+                active={!!w.id() && pinned() === w.id()}
+                disabled={!w.id()}
+                onClick={() => {
+                  const id = pinned() === w.id() ? "" : w.id();
+                  setPinned(id);
+                  save(`${p.scope}.pin`, id);
+                }}
+              />
+            </Show>
+          </header>
         </Show>
         <Show when={page() !== "chat" && page() !== "channels" && !creatingChannel()}>
           <section class="page-scroller">
