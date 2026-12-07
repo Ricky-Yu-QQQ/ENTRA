@@ -1,11 +1,66 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
 import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
+
+it("distinguishes workspace connection failures and logs only safe diagnostics", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "entra-workspace-errors-"));
+  const app = createEntraServer({ dataDir, simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 });
+  const peer = createServer((socket) => socket.once("data", () => socket.end()));
+  const warn = vi.fn();
+  app.addHook("onRequest", async (request) => { request.log = { ...request.log, warn }; });
+  try {
+    peer.listen(0, "127.0.0.1");
+    await once(peer, "listening");
+    const invite: WorkspaceInvite = {
+      kind: "entra-workspace", version: 1, name: "Fixture host",
+      endpoint: `http://127.0.0.1:${(peer.address() as AddressInfo).port}`,
+      pairCode: randomBytes(32).toString("base64url"), serverPubKey: randomBytes(44).toString("base64url"),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    await app.ready();
+    async function expectFailure(status: number, reason: string, transportCode?: string) {
+      const code = `WORKSPACE_JOIN_IDENTITY_${reason}`;
+      const response = await app.inject({
+        method: "POST", url: "/api/workspace/join", payload: invite, headers: { authorization: `Bearer ${app.authToken}` },
+      });
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json()).toMatchObject({ code, message: expect.stringContaining("computer running the joining ENTRA daemon") });
+      expect(response.json()).not.toHaveProperty("transportCode");
+      expect(warn).toHaveBeenLastCalledWith({ stage: "identity", code, transportCode }, "Workspace join failed");
+      for (const value of [invite.endpoint, invite.pairCode, invite.serverPubKey, app.authToken]) {
+        expect(response.body + JSON.stringify(warn.mock.lastCall)).not.toContain(value);
+      }
+    }
+
+    await expectFailure(503, "NO_RESPONSE", "UND_ERR_SOCKET");
+    const transportError = (code: string) => {
+      const privateDetails = JSON.stringify(invite) + app.authToken;
+      return new TypeError(privateDetails, { cause: Object.assign(new Error(privateDetails), { code }) });
+    };
+    const fetch = vi.spyOn(globalThis, "fetch");
+    try {
+      fetch.mockRejectedValueOnce(transportError("ECONNREFUSED"));
+      await expectFailure(503, "REFUSED", "ECONNREFUSED");
+      fetch.mockRejectedValueOnce(transportError("UND_ERR_CONNECT_TIMEOUT"));
+      await expectFailure(504, "TIMEOUT", "UND_ERR_CONNECT_TIMEOUT");
+      fetch.mockRejectedValueOnce(transportError(invite.pairCode));
+      await expectFailure(503, "CONNECTION");
+      const interrupted = new ReadableStream({ start: (stream) => stream.error(transportError("UND_ERR_SOCKET")) });
+      fetch.mockResolvedValueOnce(new Response(interrupted));
+      await expectFailure(503, "CONNECTION", "UND_ERR_SOCKET");
+    } finally { fetch.mockRestore(); }
+  } finally {
+    await Promise.all([app.close(), new Promise<void>((resolve) => peer.close(() => resolve()))]);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 
 it("pairs two daemons, routes their chats, and settles delegations on the owning host", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-workspace-test-"));
@@ -40,11 +95,6 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect((await api(first, "workspace")).hosts).toEqual([expect.objectContaining({ id: firstId, name: "Mac 开发台" })]);
     const { invite } = await api(first, "workspace/invites", "POST", { endpoint }, 201) as { invite: WorkspaceInvite };
     expect(invite.name).toBe("Mac 开发台");
-    const pipe = vi.spyOn(globalThis, "fetch");
-    try {
-      pipe.mockRejectedValueOnce(new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }));
-      expect(await api(second, "workspace/join", "POST", invite, 503)).toMatchObject({ code: "WORKSPACE_JOIN_IDENTITY_REFUSED" });
-    } finally { pipe.mockRestore(); }
     await api(second, "workspace/join", "POST", { ...invite, serverPubKey: "A".repeat(59) }, 403);
     const originalFetch = globalThis.fetch;
     const redeemTimeout = vi.spyOn(globalThis, "fetch").mockImplementationOnce(originalFetch)

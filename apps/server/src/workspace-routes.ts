@@ -5,7 +5,7 @@ import { ServiceError, type EventJournal } from "@entra/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { WorkspaceDelegations } from "./workspace-delegations.js";
-import { redeemWorkspaceBody, renameWorkspaceHostBody, type WorkspaceHosts } from "./workspace-hosts.js";
+import { redeemWorkspaceBody, renameWorkspaceHostBody, WorkspaceJoinError, type WorkspaceHosts } from "./workspace-hosts.js";
 import { redeemWorkspacePath, workspaceSocketPath, type WorkspaceCall } from "./workspace-wire.js";
 
 const id = z.string().uuid();
@@ -114,7 +114,16 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
   routes.post("/api/workspace/join", { bodyLimit: 4096 }, async (request, reply) => {
     requireAdmin(request);
     requireAuthenticatedMode();
-    await hosts().join(parse(WorkspaceInviteSchema, request.body));
+    const invite = parse(WorkspaceInviteSchema, request.body);
+    try {
+      await hosts().join(invite);
+    } catch (error) {
+      if (error instanceof WorkspaceJoinError) {
+        const { stage, code, transportCode } = error;
+        request.log.warn({ stage, code, transportCode }, "Workspace join failed");
+      }
+      throw error;
+    }
     return reply.code(204).send();
   });
   routes.delete("/api/workspace/membership", async (request, reply) => {

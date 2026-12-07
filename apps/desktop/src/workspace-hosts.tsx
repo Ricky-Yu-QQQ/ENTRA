@@ -112,17 +112,25 @@ function parseInvitation(value: string): WorkspaceInvite {
 
 function joinError(error: unknown): string {
   if (!(error instanceof ApiError)) return error instanceof Error ? error.message : String(error);
-  const code = /^WORKSPACE_JOIN_(IDENTITY|REDEEM)_(.+)$/u.exec(error.code ?? "");
+  const code = /^WORKSPACE_JOIN_(IDENTITY|REDEEM)_([A-Z_]+)$/u.exec(error.code ?? "");
   if (!code) return error.message;
   const stage = code[1] === "IDENTITY" ? t("主机身份校验失败。", "Host identity check failed.")
     : t("邀请兑换失败。", "Invitation redemption failed.");
+  const connection = {
+    TIMEOUT: t("等待响应超时。", "The request timed out."),
+    CONNECTION: t("请求因网络错误中断。", "A network error interrupted the request."),
+    REFUSED: t("目标端口拒绝连接。", "The destination port refused the connection."),
+    NO_RESPONSE: t("连接在收到 HTTP 响应前关闭。", "The connection closed before an HTTP response arrived."),
+  };
+  const connectionError = connection[code[2] as keyof typeof connection];
+  if (connectionError) {
+    const guidance = t(
+      "请先在加入端（运行 ENTRA 守护进程的电脑）确认邀请地址可达。若使用 Tailscale，请确认加入端已接入同一 Tailnet，再检查邀请主机的 TCP Serve 端口。",
+      "Check that the invitation address is reachable from the computer running the joining ENTRA daemon. If using Tailscale, check that it is on the same Tailnet, then check the invitation host’s TCP Serve port.",
+    );
+    return `${stage} ${connectionError} ${guidance}`;
+  }
   const detail = {
-    TIMEOUT: t("等待响应超时。请检查两台电脑的 Tailscale 连接和邀请主机的 TCP Serve 端口。",
-      "The host did not respond in time. Check both Tailnet connections and the host’s TCP Serve port."),
-    CONNECTION: t("无法连接邀请地址。请检查两台电脑的 Tailscale 连接和邀请主机的 TCP Serve 端口。",
-      "The invitation address is unreachable. Check both Tailnet connections and the host’s TCP Serve port."),
-    REFUSED: t("目标端口拒绝连接。请检查邀请主机的 ENTRA 守护进程和 TCP Serve。",
-      "The port refused the connection. Check the host’s ENTRA daemon and TCP Serve."),
     INVALID_RESPONSE: t("邀请地址返回的内容无法识别。请核对地址和端口。", "The invitation address returned an invalid response. Check the address and port."),
     DECLINED: t(`邀请主机拒绝了请求（HTTP ${error.status}）。`, `The host rejected the request (HTTP ${error.status}).`),
     INVALID_CODE: t("邀请码无效、已过期或已使用，请生成新的邀请。", "The code is invalid, expired, or already used. Generate a new invitation."),

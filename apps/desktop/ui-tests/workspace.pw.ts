@@ -89,6 +89,13 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       await read(right.tab, "读取邀请").click();
       await expect(join.getByText(mac.url, { exact: true })).toBeVisible();
       await right.tab.route("**/api/workspace/join", (route) => route.fulfill({
+        status: 503, json: { code: "WORKSPACE_JOIN_IDENTITY_NO_RESPONSE", message: "Connection closed before an HTTP response" },
+      }), { times: 1 });
+      await read(right.tab, "确认加入").click();
+      await expect(join.getByRole("alert")).toContainText("主机身份校验失败。 连接在收到 HTTP 响应前关闭。");
+      await expect(join.getByRole("alert")).toContainText("请先在加入端");
+      await right.tab.screenshot({ path: info.outputPath("workspace-join-no-response.png") });
+      await right.tab.route("**/api/workspace/join", (route) => route.fulfill({
         status: 504, json: { code: "WORKSPACE_JOIN_IDENTITY_TIMEOUT", message: "Host identity check timed out" },
       }), { times: 1 });
       await read(right.tab, "确认加入").click();

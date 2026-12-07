@@ -42,13 +42,19 @@ export const renameWorkspaceHostBody = workspaceHostRename.pick({ name: true });
 const challengeFrame = z.object({ type: z.literal("challenge"), nonce: z.string().uuid(), proof: identityProof });
 const authenticateFrame = z.object({ type: z.literal("authenticate"), proof: identityProof });
 type JoinStep = "identity" | "redeem";
-type JoinFailure = "timeout" | "connection" | "refused" | "invalid_response" | "declined" | "invalid_code" | "identity_mismatch";
-class WorkspaceJoinError extends ServiceError {
+type JoinFailure = "timeout" | "connection" | "refused" | "no_response" | "invalid_response" | "declined" | "invalid_code" | "identity_mismatch";
+const joinTimeoutCodes = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+// Native error messages and causes can contain request details. Keep only known transport codes for logging.
+const joinTransportCodes = new Set([
+  ...joinTimeoutCodes, "UND_ERR_SOCKET", "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN",
+  "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+export class WorkspaceJoinError extends ServiceError {
   readonly code: string;
 
-  constructor(step: JoinStep, reason: JoinFailure, status: number, message: string) {
-    super(status, `${step === "identity" ? "Host identity check" : "Invitation redemption"} failed. ${message}`);
-    this.code = `WORKSPACE_JOIN_${step.toUpperCase()}_${reason.toUpperCase()}`;
+  constructor(readonly stage: JoinStep, reason: JoinFailure, status: number, message: string, readonly transportCode?: string) {
+    super(status, `${stage === "identity" ? "Host identity check" : "Invitation redemption"} failed. ${message}`);
+    this.code = `WORKSPACE_JOIN_${stage.toUpperCase()}_${reason.toUpperCase()}`;
   }
 }
 const inviteNonce = (code: string) => "workspace-invite:" + codeHash(code);
@@ -489,8 +495,9 @@ export class WorkspaceHosts {
 
   private async fetchJson(step: JoinStep, url: string, init?: RequestInit): Promise<unknown> {
     const signal = AbortSignal.timeout(8_000);
+    let response: Response | undefined;
     try {
-      const response = await fetch(url, { ...init, signal, redirect: "error" });
+      response = await fetch(url, { ...init, signal, redirect: "error" });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         if (step === "redeem" && response.status === 400) {
@@ -520,14 +527,19 @@ export class WorkspaceHosts {
         throw new WorkspaceJoinError(step, "invalid_response", 502, "The workspace host returned an invalid response.");
       }
       const cause = (error as Error | undefined)?.cause as NodeJS.ErrnoException | undefined;
-      if (signal.aborted || (error as Error | undefined)?.name === "TimeoutError" ||
-          cause?.code === "UND_ERR_CONNECT_TIMEOUT" || cause?.code === "ETIMEDOUT") {
-        throw new WorkspaceJoinError(step, "timeout", 504, "The workspace host did not respond in time. Check both computers' Tailnet connectivity and the host's TCP Serve port.");
+      const code = cause?.code ?? (error as NodeJS.ErrnoException | undefined)?.code;
+      const transportCode = typeof code === "string" && joinTransportCodes.has(code) ? code : undefined;
+      const guidance = "Check that the invitation address is reachable from the computer running the joining ENTRA daemon.";
+      if (signal.aborted || (error as Error | undefined)?.name === "TimeoutError" || transportCode && joinTimeoutCodes.has(transportCode)) {
+        throw new WorkspaceJoinError(step, "timeout", 504, `The request timed out. ${guidance}`, transportCode ?? "TimeoutError");
       }
-      if (cause?.code === "ECONNREFUSED") {
-        throw new WorkspaceJoinError(step, "refused", 503, "The address refused the connection. Check the host daemon and its TCP Serve port.");
+      if (transportCode === "ECONNREFUSED") {
+        throw new WorkspaceJoinError(step, "refused", 503, `The address refused the connection. ${guidance}`, transportCode);
       }
-      throw new WorkspaceJoinError(step, "connection", 503, "The workspace address could not be reached. Check both computers' Tailnet connectivity and the host's TCP Serve port.");
+      if (!response && (transportCode === "UND_ERR_SOCKET" || transportCode === "ECONNRESET")) {
+        throw new WorkspaceJoinError(step, "no_response", 503, `The connection closed before an HTTP response arrived. ${guidance}`, transportCode);
+      }
+      throw new WorkspaceJoinError(step, "connection", 503, `A network error interrupted the request. ${guidance}`, transportCode);
     }
   }
 }
