@@ -496,6 +496,10 @@ export const migrations: readonly Migration[] = [
       CREATE UNIQUE INDEX devices_platform_pairing_key ON devices (platform, pairing_key_hash);
     `,
   },
+  {
+    version: 13,
+    sql: `ALTER TABLE messages ADD COLUMN reply_to_part TEXT;`,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

@@ -86,7 +86,9 @@ const createConversationBody = z.object({ agentId: z.string().min(1), title: z.s
 const promptBody = z.object({
   content: z.string().refine((content) => content.trim().length > 0, "Content is required"),
   replyToMessageId: z.string().min(1).max(128).optional(),
-});
+  replyToPartIndex: z.number().int().nonnegative().optional(),
+}).refine(({ replyToMessageId, replyToPartIndex }) => replyToPartIndex === undefined || replyToMessageId !== undefined,
+  "A reply part requires a message ID");
 const conversationName = z.string().trim().min(1).max(160);
 const channelMemberIds = z.array(z.string().trim().min(1).max(128)).min(1).max(32);
 const channelBody = z.object({
@@ -927,7 +929,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get<{ Params: { id: string }; Querystring: { replyParts?: string } }>(
       "/api/conversations/:id/messages", ({ params, query }) => ({
         messages: conversations.listMessages(params.id),
-        ...(query.replyParts === "1" ? { replyParts: database!.listReplyParts(params.id) } : {}),
+        ...(query.replyParts === "1" ? { replyParts: database!.listReplyParts(params.id), canReplyToParts: true } : {}),
         ...journal.snapshot(),
       }),
     );
@@ -936,8 +938,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return assistantMessaging.readChat(id, messageId);
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", (request, reply) => {
-      const { content, replyToMessageId } = parseBody(promptBody, request.body);
-      return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId));
+      const { content, replyToMessageId, replyToPartIndex } = parseBody(promptBody, request.body);
+      return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId, replyToPartIndex));
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/a2ui-action", (request, reply) => {
       const action = parseBody(A2uiActionSchema, request.body);

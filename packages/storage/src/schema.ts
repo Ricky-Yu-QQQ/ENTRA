@@ -172,6 +172,7 @@ export const messages = sqliteTable("messages", {
   createdAt: text("created_at").notNull(),
   replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => messages.id, { onDelete: "set null" }),
   assistantInteraction: text("assistant_interaction", { mode: "json" }).$type<NonNullable<Message["assistantInteraction"]>>(),
+  replyToPart: text("reply_to_part", { mode: "json" }).$type<NonNullable<Message["replyToPart"]>>(),
 }, (t) => [uniqueIndex("messages_conversation_seq_idx").on(t.conversationId, t.seq)]);
 
 export const nativeTurnCheckpoints = sqliteTable("native_turn_checkpoints", {

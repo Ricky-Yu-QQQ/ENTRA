@@ -215,7 +215,7 @@ export function ChannelsPage(p: {
                           <div class="channel-bubble"><Markdown text={message.content} report={p.w.report} /></div>
                           <MessageActions content={message.content} runId={message.runId}
                             requestId={message.authorAgentId ? run()?.requestId : message.id}
-                            createdAt={message.createdAt} durationMs={run()?.durationMs ?? undefined}
+                            createdAt={message.createdAt}
                             pinned={pins().some(({ id }) => id === message.id)} unread={unread() === message.id}
                             togglePin={() => p.w.messageMarks.togglePin(id(), {
                               id: message.id, preview: messageExcerpt(message.content),

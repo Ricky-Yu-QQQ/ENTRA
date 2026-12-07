@@ -3,15 +3,13 @@ import { Dynamic, Portal } from "solid-js/web";
 import { Check, Pin, Reply, X } from "./icons";
 import { messageExcerpt, type MessagePin } from "./message-marks";
 import { stamp, t } from "./preferences";
-import { TraceElapsed } from "./run-trace";
 import { IconButton } from "./ui";
 
 export function MessageActions(p: {
   content: string;
   requestId?: string | null;
   runId?: string | null;
-  createdAt?: string;
-  durationMs?: number;
+  createdAt: string;
   pinned: boolean;
   unread: boolean;
   togglePin(): void;
@@ -54,9 +52,18 @@ export function MessageActions(p: {
     show({ x: e.clientX, y: e.clientY });
   }
   onMount(() => {
-    const row = trigger.closest("[data-message-id]");
-    row?.addEventListener("contextmenu", onContextMenu as EventListener);
-    onCleanup(() => row?.removeEventListener("contextmenu", onContextMenu as EventListener));
+    const row = trigger.closest<HTMLElement>("[data-message-id]");
+    if (!row) return;
+    const focusMessage = (event: MouseEvent) => {
+      if (event.target instanceof Element && !event.target.closest("a, button, input, textarea, select, summary, [contenteditable]")
+          && !window.getSelection()?.toString()) row.focus({ preventScroll: true });
+    };
+    row.addEventListener("click", focusMessage);
+    row.addEventListener("contextmenu", onContextMenu);
+    onCleanup(() => {
+      row.removeEventListener("click", focusMessage);
+      row.removeEventListener("contextmenu", onContextMenu);
+    });
   });
   createEffect(() => {
     if (!open()) return;
@@ -127,27 +134,22 @@ export function MessageActions(p: {
   };
   return (
     <>
-      <button type="button" ref={trigger} class="icon-button message-menu-trigger" aria-haspopup="menu"
-        classList={{ copied: copied() }}
-        aria-expanded={open()} aria-label={label()} title={label()}
-        onClick={() => open() ? close(true) : show()} onKeyDown={(e) => {
-          if (e.key === "ArrowDown") { e.preventDefault(); show(); }
-        }}>
-        <Show when={copied()}>
-          <Check size={16} aria-hidden={true} />
-        </Show>
-      </button>
+      <div class="message-actions">
+        <button type="button" ref={trigger} class="icon-button message-menu-trigger" aria-haspopup="menu"
+          classList={{ copied: copied() }}
+          aria-expanded={open()} aria-label={label()} title={label()}
+          onClick={() => open() ? close(true) : show()} onKeyDown={(e) => {
+            if (e.key === "ArrowDown") { e.preventDefault(); show(); }
+          }}>
+          <Show when={copied()}><Check size={16} aria-hidden={true} /></Show>
+        </button>
+        <time dateTime={p.createdAt}>{stamp(p.createdAt)}</time>
+      </div>
       <Show when={copied()}><span class="message-status-announcement" role="status">{t("已复制", "Copied")}</span></Show>
       <Show when={open()}>
         <Portal>
           <div ref={popup} class="message-menu"
             style={{ left: `${position().left}px`, top: `${position().top}px` }} onKeyDown={keys}>
-            <Show when={p.createdAt}>
-              {(value) => <div class="message-menu-meta">
-                <time dateTime={value()} title={new Date(value()).toLocaleString()}>{stamp(value())}</time>
-                <Show when={p.durationMs !== undefined}><TraceElapsed ms={p.durationMs!} /></Show>
-              </div>}
-            </Show>
             <div role="menu" aria-label={label()}>
               <For each={actions}>{(action) => <Show when={action.enabled?.() ?? true}>
                 <button type="button" role="menuitem" tabIndex={-1} onClick={() => { close(true); action.run(); }}>

@@ -2075,6 +2075,8 @@ class WorkspaceController extends ChangeNotifier {
       seq: message.seq,
       role: message.role,
       content: message.content,
+      replyToMessageId: message.replyToMessageId,
+      replyToPart: message.replyToPart,
       traceMetrics: message.traceMetrics,
       traceSteps: message.traceSteps,
       artifacts: message.artifacts,

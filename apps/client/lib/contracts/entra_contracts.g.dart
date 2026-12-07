@@ -890,6 +890,30 @@ class AssistantChat {
   }
 }
 
+class ReplyPartQuote {
+  final int index;
+  final String content;
+
+  const ReplyPartQuote({
+    required this.index,
+    required this.content,
+  });
+
+  factory ReplyPartQuote.fromJson(Map<String, dynamic> json) {
+    return ReplyPartQuote(
+      index: (json['index'] as int?) ?? 0,
+      content: (json['content'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'index': index,
+      'content': content,
+    };
+  }
+}
+
 class MessageModel {
   final String id;
   final String conversationId;
@@ -898,6 +922,7 @@ class MessageModel {
   final String role;
   final String content;
   final String? replyToMessageId;
+  final ReplyPartQuote? replyToPart;
   final AssistantInteractionModel? assistantInteraction;
   final TraceMetrics? traceMetrics;
   final List<TraceStep> traceSteps;
@@ -913,6 +938,7 @@ class MessageModel {
     required this.role,
     required this.content,
     this.replyToMessageId,
+    this.replyToPart,
     this.assistantInteraction,
     this.traceMetrics,
     required this.traceSteps,
@@ -930,6 +956,7 @@ class MessageModel {
       role: (json['role'] as String?) ?? '',
       content: (json['content'] as String?) ?? '',
       replyToMessageId: json['replyToMessageId'] as String?,
+      replyToPart: json['replyToPart'] is Map ? ReplyPartQuote.fromJson(Map<String, dynamic>.from(json['replyToPart'] as Map)) : null,
       assistantInteraction: json['assistantInteraction'] is Map ? AssistantInteractionModel.fromJson(Map<String, dynamic>.from(json['assistantInteraction'] as Map)) : null,
       traceMetrics: json['traceMetrics'] is Map ? TraceMetrics.fromJson(Map<String, dynamic>.from(json['traceMetrics'] as Map)) : null,
       traceSteps: (json['traceSteps'] as List<dynamic>? ?? const []).map((e) => TraceStep.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
@@ -948,6 +975,7 @@ class MessageModel {
       'role': role,
       'content': content,
       'replyToMessageId': replyToMessageId,
+      'replyToPart': replyToPart?.toJson(),
       'assistantInteraction': assistantInteraction?.toJson(),
       'traceMetrics': traceMetrics?.toJson(),
       'traceSteps': traceSteps.map((e) => e.toJson()).toList(),

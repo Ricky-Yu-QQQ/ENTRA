@@ -258,6 +258,13 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "ReplyPartQuote",
+    fields: [
+      { name: "index", type: "int" },
+      { name: "content", type: "String" },
+    ],
+  },
+  {
     name: "MessageModel",
     fields: [
       { name: "id", type: "String" },
@@ -267,6 +274,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "role", type: "String" },
       { name: "content", type: "String" },
       { name: "replyToMessageId", type: "String", nullable: true },
+      { name: "replyToPart", type: "ReplyPartQuote", nullable: true },
       { name: "assistantInteraction", type: "AssistantInteractionModel", nullable: true },
       { name: "traceMetrics", type: "TraceMetrics", nullable: true },
       { name: "traceSteps", type: "List<TraceStep>" },

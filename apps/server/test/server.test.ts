@@ -1271,6 +1271,60 @@ describe("Entra server", () => {
     await http(409, (await makeRelease(3, original)).request);
     await http(422, (await makeRelease(5, next, digest(next), "c".repeat(64))).request);
   });
+  it("quotes the selected part of a reply stored by an older daemon", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-legacy-reply-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const options = { dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
+      tailscale: unavailableTailscale(), dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 };
+    const app = createApp(options);
+    const agent = await createTestAgent(app);
+    const before = await cognitionHttp(app);
+    const createChat = () => before(201, { method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Review" } });
+    const { conversation } = await createChat();
+    const { conversation: other } = await createChat();
+    await app.close();
+
+    const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
+    const taskId = randomUUID(), legacyRun = randomUUID(), legacyId = randomUUID();
+    const createdAt = new Date().toISOString();
+    const parts = ["Plan the review.", "**Check the signature.**", "Report the result."];
+    try {
+      db.transaction(() => {
+        db.upsertTask({ id: taskId, conversationId: conversation.id, agentId: agent.id, title: "Review",
+          description: "Review the package", status: "COMPLETED", priority: "medium", attemptCount: 1, maxAttempts: 3,
+          createdAt, updatedAt: createdAt });
+        db.upsertTaskRun({ id: legacyRun, taskId, conversationId: conversation.id, agentId: agent.id, providerId: agent.providerId,
+          attempt: 1, status: "COMPLETED", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: createdAt, finishedAt: createdAt });
+        db.upsertMessage({ id: legacyId, conversationId: conversation.id, runId: legacyRun, role: "assistant",
+          content: parts.join(""), createdAt });
+        for (const [index, delta] of parts.entries()) {
+          db.appendEvent({ id: randomUUID(), taskId, runId: legacyRun, conversationId: conversation.id, type: "message_delta",
+            payload: { itemId: `item-${index}`, delta }, createdAt });
+        }
+        db.sqlite.exec("ALTER TABLE messages DROP COLUMN reply_to_part; PRAGMA user_version = 12;");
+      });
+    } finally { db.close(); }
+
+    const prompts = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
+    const http = await cognitionHttp(createApp(options));
+    const base = `/api/conversations/${conversation.id}`;
+    const readHistory = () => http(200, { url: `${base}/messages?replyParts=1` });
+    expect(await readHistory()).toMatchObject({ canReplyToParts: true, replyParts: { [legacyId]: parts },
+      messages: [expect.objectContaining({ id: legacyId, content: parts.join(""), replyToPart: null })] });
+    const payload = { content: "How do I verify it?", replyToMessageId: legacyId, replyToPartIndex: 1 };
+    await http(404, { method: "POST", url: `${base}/prompt`, payload: { ...payload, replyToPartIndex: 3 } });
+    await http(404, { method: "POST", url: `/api/conversations/${other.id}/prompt`, payload });
+    const { runId } = await http(202, { method: "POST", url: `${base}/prompt`, payload });
+    await vi.waitFor(async () => expect((await http(200, { url: `/api/runs/${runId}/trace` })).run.status).toBe("COMPLETED"));
+    const quote = prompts.mock.lastCall?.[1].text.match(/<reply_context>\n([^\n]+)\n<\/reply_context>/u)?.[1];
+    expect(JSON.parse(quote!)).toEqual({ messageId: legacyId, role: "assistant", partIndex: 1, content: parts[1] });
+    expect((await readHistory()).messages).toMatchObject([
+      { id: legacyId, content: parts.join("") },
+      { role: "user", replyToMessageId: legacyId, replyToPart: { index: 1, content: parts[1] } },
+      { role: "assistant", runId },
+    ]);
+  });
+
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
     const { http, connect } = await startTransport(app);

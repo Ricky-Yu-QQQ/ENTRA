@@ -225,8 +225,10 @@ export class AssistantMessaging {
             const steeredRun = this.database.getTaskRun(runId);
             if (steeredRun?.finishedAt && record.targetTaskId) {
               const original = this.database.getTask(record.targetTaskId);
-              const result = this.database.listMessages(thread.id).find((message) => message.runId === runId && message.role === "assistant");
-              if (original) this.replyToSteered(updated, original, append, result?.content);
+              const result = this.database.listMessages(thread.id)
+                .filter((message) => message.runId === runId && message.role === "assistant")
+                .map((message) => message.content).join("\n\n");
+              if (original) this.replyToSteered(updated, original, append, result || undefined);
             }
             archiveCompletedThread(this.database, saved, append);
           });

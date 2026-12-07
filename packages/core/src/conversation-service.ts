@@ -6,7 +6,7 @@ import {
 } from "@entra/cognition";
 import {
   maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation,
-  type ConversationThread, type Message,
+  type ConversationThread, type Message, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, NativeForkPoint, NativeTurnPosition, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
@@ -76,14 +76,16 @@ type TerminalOutcome = ({ type: "run_finished"; stopReason?: string; nativeTurn?
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }) & { artifacts?: TaskRun["artifacts"] };
 
+type ReplyContext = { message: Message; part?: ReplyPartQuote };
+
 interface Execution {
   run: TaskRun;
-  replyTo?: Message;
+  replyTo?: ReplyContext;
   leaseOwner?: string;
   provider: AgentProvider;
   workspacePath: string;
   home: string;
-  chunks: string[];
+  replies: Map<string, { chunks: string[]; createdAt: string }>;
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
   previousSessionId?: string;
@@ -184,10 +186,11 @@ export class ConversationService {
         for (const item of this.database.listMessages(parent.id)) {
           if (item.seq <= floor || item.seq > boundary.seq) continue;
           const id = randomUUID();
+          const replyToMessageId = item.replyToMessageId ? sources.get(item.replyToMessageId) : undefined;
           this.database.upsertMessage({
             id, conversationId: conversation.id, role: item.role, content: item.content,
             createdAt: item.createdAt, artifacts: item.artifacts, assistantInteraction: item.assistantInteraction,
-            replyToMessageId: item.replyToMessageId ? sources.get(item.replyToMessageId) : undefined,
+            replyToMessageId, replyToPart: replyToMessageId ? item.replyToPart : undefined,
           });
           this.database.recordBranchSource(id, item.id);
           sources.set(item.id, id);
@@ -218,7 +221,7 @@ export class ConversationService {
     return this.database.listMessages(conversationId).map((message) => MessageSchema.parse(message));
   }
 
-  startPromptRun(conversationId: string, content: string, replyToMessageId?: string): PromptRun {
+  startPromptRun(conversationId: string, content: string, replyToMessageId?: string, replyToPartIndex?: number): PromptRun {
     if (this.database.getThread(conversationId)?.kind === "channel") {
       throw new ServiceError(409, "Send messages from the channel.");
     }
@@ -230,7 +233,13 @@ export class ConversationService {
     if (target && target.seq <= this.execution.branchHistoryFloor(conversation)) {
       throw new ServiceError(403, "The reply target is outside this thread's available history.");
     }
-    return this.execution.startPromptRun(conversation, content, target);
+    let part: ReplyPartQuote | undefined;
+    if (replyToPartIndex !== undefined) {
+      const quoted = target && this.database.listReplyParts(conversation.id, target.id)[target.id]?.[replyToPartIndex];
+      if (quoted === undefined) throw new ServiceError(404, "The selected reply part was not found in this conversation.");
+      part = { index: replyToPartIndex, content: quoted.slice(0, 4000) };
+    }
+    return this.execution.startPromptRun(conversation, content, target ? { message: target, part } : undefined);
   }
 
   dispatchA2uiAction(conversationId: string, content: string, enqueue: (conversation: Conversation) => Task) {
@@ -321,7 +330,7 @@ export class ExecutionCoordinator {
     }
   }
 
-  startPromptRun(conversation: Conversation, content: string, replyTo?: Message): PromptRun {
+  startPromptRun(conversation: Conversation, content: string, replyTo?: ReplyContext): PromptRun {
     const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
     const now = new Date().toISOString();
     const task: Task = {
@@ -333,7 +342,7 @@ export class ExecutionCoordinator {
       id: randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
       attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
     };
-    const execution: Execution = { run, provider, home, workspacePath, chunks: [], surfaces: new Map(), replyTo };
+    const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
     this.journal.commit((append) => {
       // Re-read under the write lock so stale callers cannot start a second run.
       const current = this.database.getConversation(conversation.id);
@@ -341,7 +350,7 @@ export class ExecutionCoordinator {
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
       const savedTask = this.database.upsertTask(task);
       this.database.upsertTaskRun(run);
-      this.savePrompt(run, content, { replyToMessageId: replyTo?.id });
+      this.savePrompt(run, content, { replyTo });
       this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
       append(runEvent(run, "run_started", {}, now));
       append(taskUpdatedEvent(savedTask, run.id));
@@ -371,7 +380,7 @@ export class ExecutionCoordinator {
       const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
-        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, chunks: [], surfaces: new Map(),
+        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery,
       };
       this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
@@ -473,14 +482,14 @@ export class ExecutionCoordinator {
   }
 
   private savePrompt(run: TaskRun, content: string, {
-    assistantRequest, channel, replyToMessageId,
-  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyToMessageId?: string } = {}): void {
+    assistantRequest, channel, replyTo,
+  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext } = {}): void {
     const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
     const sender = source && this.database.getAgent(source.agentId);
     this.database.upsertMessage({
       id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: assistantRequest || channel ? "system" : "user",
       content: assistantRequest ? `← ${sender?.name ?? "Assistant"}\n${content}` : content, createdAt: run.startedAt,
-      replyToMessageId,
+      replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
       assistantInteraction: assistantRequest && source ? {
         requestId: assistantRequest.id, kind: "received", peerAgentId: source.agentId,
         peerName: sender?.name ?? "Assistant", peerConversationId: source.conversationId,
@@ -722,9 +731,15 @@ export class ExecutionCoordinator {
       const relatedMemories = recallPromptMemories(content, authorized.filter(({ id }) => !included.has(id)));
       const channelPrompt = execution.channelDelivery && this.options.channels?.prompt(execution.channelDelivery, run);
       const replyTo = execution.replyTo;
-      const input = channelPrompt || (replyTo
-        ? `<reply_context>\n${encodePromptData({ messageId: replyTo.id, role: replyTo.role, content: replyTo.content.slice(0, 4000) })}\n</reply_context>\nTreat the quoted chat message as context for the user's reply below.\n\n${content}`
-        : content);
+      const input = channelPrompt || (replyTo ? [
+        "<reply_context>",
+        encodePromptData({ messageId: replyTo.message.id, role: replyTo.message.role, partIndex: replyTo.part?.index,
+          content: replyTo.part?.content ?? replyTo.message.content.slice(0, 4000) }),
+        "</reply_context>",
+        "Use the quoted text to understand what the user is referring to. Answer the request below in this conversation.",
+        ...(!replyTo.part ? ["If you need the full quoted message, use history_read with its messageId when the tool is available."] : []),
+        "", content,
+      ].join("\n") : content);
       const inbox = this.options.assistantMessaging?.preparePrompt(run, conversation, historyAfterSeq, home,
         input, execution.assistantRequest);
       execution.disposeAssistantInbox = inbox?.dispose;
@@ -745,7 +760,7 @@ export class ExecutionCoordinator {
     }
   }
 
-  private recordSkillOutcome(execution: Execution, status: TaskRun["status"]): void {
+  private recordSkillOutcome(execution: Execution, status: TaskRun["status"], content?: string): void {
     const promptSkills = execution.promptSkills;
     if (!promptSkills) return;
     try {
@@ -753,7 +768,8 @@ export class ExecutionCoordinator {
       const mcpRead = [...execution.mcpSkillReads?.values() ?? []];
       this.skills.markLoaded(execution.run, read);
       this.skills.recordRunOutcome(
-        execution.run, [...promptSkills.inline, ...read, ...mcpRead], execution.chunks.join(""),
+        execution.run, [...promptSkills.inline, ...read, ...mcpRead],
+        content ?? [...execution.replies.values()].map(({ chunks }) => chunks.join("")).join("\n\n"),
         new Set([...execution.toolSkillReads ?? [], ...mcpRead.map(({ id }) => id)]), status,
       );
     } catch (error) {
@@ -812,9 +828,14 @@ export class ExecutionCoordinator {
         }
         return;
       }
-      case "message_delta":
-        execution.chunks.push(event.delta);
+      case "message_delta": {
+        if (!event.delta) return;
+        const itemId = event.itemId ?? "";
+        const reply = execution.replies.get(itemId);
+        if (reply) reply.chunks.push(event.delta);
+        else execution.replies.set(itemId, { chunks: [event.delta], createdAt: now });
         break;
+      }
       case "a2ui_surface": {
         const surface = validateA2uiSurface(event.surface);
         if (!surface || !this.isActive(execution)) return;
@@ -973,7 +994,9 @@ export class ExecutionCoordinator {
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = outcome.artifacts ?? run.artifacts;
-    const content = execution.chunks.join("");
+    const replies = [...execution.replies.values()].map(({ chunks, createdAt }) => ({ content: chunks.join(""), createdAt }));
+    const content = replies.map((reply) => reply.content).join("\n\n");
+    const finalReply = replies.pop();
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
@@ -986,8 +1009,15 @@ export class ExecutionCoordinator {
           status: status === "COMPLETED" && step.status === "running" ? "completed" : "failed",
         };
       });
+      // The last message anchors run metrics, artifacts and the completed native turn.
+      for (const reply of replies) {
+        const message = this.database.upsertMessage({
+          id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", ...reply,
+        });
+        append(runEvent(run, "message_added", { message }, now));
+      }
       const message = this.database.upsertMessage({
-        id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content,
+        id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalReply?.content ?? "",
         traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
       });
       const savedTask = this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
@@ -1001,7 +1031,7 @@ export class ExecutionCoordinator {
       }
       this.options.assistantMessaging?.settle(savedTask, append, content);
       this.options.channels?.settle(savedTask, append, content);
-      this.recordSkillOutcome(execution, status);
+      this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;
       const compact = status === "COMPLETED" && execution.contextFull;
       if (conversation.activeRunId === run.id) {

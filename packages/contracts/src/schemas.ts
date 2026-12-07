@@ -279,6 +279,12 @@ export const AssistantChatSchema = z.object({
 });
 export type AssistantChat = z.infer<typeof AssistantChatSchema>;
 
+export const ReplyPartQuoteSchema = z.object({
+  index: z.number().int().nonnegative(),
+  content: z.string(),
+});
+export type ReplyPartQuote = z.infer<typeof ReplyPartQuoteSchema>;
+
 export const MessageSchema = z.object({
   id: z.string(),
   conversationId: z.string(),
@@ -287,6 +293,7 @@ export const MessageSchema = z.object({
   role: z.enum(["user", "assistant", "system", "tool"]),
   content: z.string(),
   replyToMessageId: z.string().nullable().optional(),
+  replyToPart: ReplyPartQuoteSchema.nullable().optional(),
   assistantInteraction: AssistantInteractionSchema.nullable().optional(),
   traceMetrics: TraceMetricsSchema.nullable().optional(),
   traceSteps: z.array(TraceStepSchema).default([]),

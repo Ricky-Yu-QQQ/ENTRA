@@ -45,10 +45,16 @@ export function createMessageMarks(scope: string) {
   };
 }
 
-export function jumpToMessage(container: HTMLElement | undefined, messageId: string): boolean {
-  const message = container?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
-  if (!message) return false;
-  message.scrollIntoView({ block: "center" });
-  message.focus({ preventScroll: true });
+export function messageRowId(messageId: string, partIndex?: number): string {
+  return partIndex === undefined ? messageId : `${messageId}:part:${partIndex}`;
+}
+
+export function jumpToMessage(container: HTMLElement | undefined, messageId: string, partIndex?: number): boolean {
+  const find = (id: string) => container?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
+  const target = find(messageRowId(messageId, partIndex)) ?? (partIndex === undefined ? undefined : find(messageId))
+    ?? container?.querySelector<HTMLElement>(`[data-reply-message-id="${CSS.escape(messageId)}"]`);
+  if (!target) return false;
+  target.scrollIntoView({ block: "center" });
+  target.focus({ preventScroll: true });
   return true;
 }

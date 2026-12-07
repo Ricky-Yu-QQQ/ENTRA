@@ -19,7 +19,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { api, followJournal, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
-import { read, save } from "./preferences";
+import { read, save, t } from "./preferences";
 
 export type LiveRun = {
   id: string;
@@ -32,8 +32,20 @@ export type LiveRun = {
 
 const noChats: readonly Conversation[] = [];
 type ChatPreview = { content: string; attachmentCount: number };
-type ChatHistory = { messages: Message[]; replyParts?: Record<string, string[]> };
+type ChatHistory = { messages: Message[]; replyParts?: Record<string, string[]>; canReplyToParts?: boolean };
+type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
+
+function readReplyReference(value?: string): ReplyReference | undefined {
+  if (!value) return;
+  if (!value.startsWith("{")) return { replyToMessageId: value };
+  try {
+    const { replyToMessageId, replyToPartIndex } = JSON.parse(value);
+    if (typeof replyToMessageId === "string" && Number.isSafeInteger(replyToPartIndex) && replyToPartIndex >= 0) {
+      return { replyToMessageId, replyToPartIndex };
+    }
+  } catch { /* Ignore an invalid saved reference. */ }
+}
 
 function readReplyMarks(key: string): Record<string, number> | undefined {
   try {
@@ -94,7 +106,9 @@ export function createWorkspace(scope: string) {
   const [historyState, setHistoryState] = createStore<ChatHistory>({ messages: [], replyParts: {} });
   const messages = () => historyState.messages;
   const replyParts = (messageId: string) => historyState.replyParts?.[messageId];
-  const setHistory = ({ messages, replyParts = {} }: ChatHistory) => setHistoryState(reconcile({ messages, replyParts }));
+  const canReplyToParts = () => historyState.canReplyToParts === true;
+  const setHistory = ({ messages, replyParts = {}, canReplyToParts = false }: ChatHistory) =>
+    setHistoryState(reconcile({ messages, replyParts, canReplyToParts }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [error, setError] = createSignal("");
@@ -103,8 +117,16 @@ export function createWorkspace(scope: string) {
   const [revision, setRevision] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [draft, setDraft] = createSignal("");
-  const [replyToId, setReplyToId] = createSignal<string>();
-  const replyTo = createMemo(() => messages().find((message) => message.id === replyToId()));
+  const [savedReply, setSavedReply] = createSignal<string>();
+  const replyReference = createMemo(() => readReplyReference(savedReply()));
+  const replyTo = createMemo(() => {
+    const target = replyReference();
+    if (!target) return;
+    const message = messages().find(({ id }) => id === target.replyToMessageId);
+    if (!message) return;
+    const index = target.replyToPartIndex;
+    return { message, partIndex: index, partContent: index === undefined ? undefined : replyParts(message.id)?.[index] };
+  });
   const [draftAgent, setDraftAgent] = createSignal(read(`${scope}.draftAgent`) || "");
   const chat = createMemo(() => chats().find((row) => row.id === id()));
   const agent = createMemo(
@@ -138,9 +160,11 @@ export function createWorkspace(scope: string) {
     setDraft(value);
     save(draftKey(), value || null);
   }
-  function writeReply(messageId?: string) {
-    setReplyToId(messageId);
-    save(`${draftKey()}.reply`, messageId ?? null);
+  function writeReply(messageId?: string, partIndex?: number) {
+    const value = messageId && partIndex !== undefined
+      ? JSON.stringify({ replyToMessageId: messageId, replyToPartIndex: partIndex }) : messageId;
+    setSavedReply(value);
+    save(`${draftKey()}.reply`, value ?? null);
   }
   async function history() {
     const current = id(),
@@ -163,7 +187,7 @@ export function createWorkspace(scope: string) {
       }
       setHistory({ messages: [] });
       setDraft(read(draftKey()) || "");
-      setReplyToId(read(`${draftKey()}.reply`) ?? undefined);
+      setSavedReply(read(`${draftKey()}.reply`) ?? undefined);
     });
     save(`${scope}.conversation`, value);
     void history().catch(report);
@@ -365,12 +389,17 @@ export function createWorkspace(scope: string) {
       author = agent();
     const selected = threadFor(id());
     if (!text || !author || running() || sending() || selected?.archivedAt || selected?.kind === "channel") return;
+    const reference = replyReference();
+    if (reference?.replyToPartIndex !== undefined && (!canReplyToParts() || replyTo()?.partContent === undefined)) {
+      report(t("无法引用这段历史回复，请重新选择。", "This reply part is unavailable. Select it again."));
+      return;
+    }
     setSending(true);
     setError("");
     let target = id();
     const originalKey = draftKey(),
       originalDraft = draft(),
-      replyToMessageId = replyToId();
+      originalReply = savedReply();
     try {
       if (!target) {
         target = await createConversation(author.id, text.slice(0, 48));
@@ -382,13 +411,13 @@ export function createWorkspace(scope: string) {
         }
         save(originalKey, null);
       }
-      await api(`conversations/${encodeURIComponent(target)}/prompt`, "POST", { content: text, replyToMessageId });
+      await api(`conversations/${encodeURIComponent(target)}/prompt`, "POST", { content: text, ...reference });
       const key = `${scope}.draft.${target}`;
       if (id() === target && draft() === originalDraft) writeDraft("");
       else if (read(key) === originalDraft) save(key, null);
-      if (replyToMessageId) {
-        if (id() === target && replyToId() === replyToMessageId) writeReply();
-        else if (read(`${key}.reply`) === replyToMessageId) save(`${key}.reply`, null);
+      if (originalReply) {
+        if (id() === target && savedReply() === originalReply) writeReply();
+        else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
       }
       await Promise.all([refresh(), history()]);
     } catch (e) {
@@ -433,6 +462,7 @@ export function createWorkspace(scope: string) {
     agent,
     messages,
     replyParts,
+    canReplyToParts,
     run,
     running,
     approvals,

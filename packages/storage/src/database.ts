@@ -360,7 +360,7 @@ export class EntraDatabase {
     eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
   );
 
-  listReplyParts(conversationId: string): Record<string, string[]> {
+  listReplyParts(conversationId: string, messageId?: string): Record<string, string[]> {
     // Recover the original message boundaries only when the journal still matches the saved reply.
     const rows = this.sqlite.prepare(`
       WITH streams AS (
@@ -373,11 +373,11 @@ export class EntraDatabase {
       SELECT m.id AS messageId, group_concat(json_extract(e.payload, '$.delta'), '' ORDER BY e.seq) AS content
       FROM streams
       JOIN messages AS m ON m.run_id = streams.run_id AND m.conversation_id = ?
-        AND m.role = 'assistant' AND m.content = streams.content
+        AND m.role = 'assistant' AND m.content = streams.content AND (? IS NULL OR m.id = ?)
       JOIN task_events AS e ON e.run_id = streams.run_id AND e.conversation_id = ? AND e.type = 'message_delta'
       GROUP BY m.id, coalesce(json_extract(e.payload, '$.itemId'), '')
       ORDER BY min(e.seq)
-    `).all(conversationId, conversationId, conversationId) as { messageId: string; content: string }[];
+    `).all(conversationId, conversationId, messageId ?? null, messageId ?? null, conversationId) as { messageId: string; content: string }[];
     const parts = new Map<string, string[]>();
     for (const { messageId, content } of rows) {
       const reply = parts.get(messageId);

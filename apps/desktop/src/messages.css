@@ -2,6 +2,7 @@
   --message-motion: var(--menu-motion);
   --message-action-width: 24px;
   --message-action-height: 24px;
+  --message-time-width: 5ch;
 }
 .chat-main,
 .assistant-chat-pane,
@@ -72,13 +73,7 @@
 }
 .message-turn.user .message-line { flex-direction: row-reverse; }
 .message-turn.user .message-content { align-items: flex-end; }
-.message-turn:focus,
-.message-activity:focus,
-.channel-message:focus {
-  outline: 1px solid var(--subtle);
-  outline-offset: 4px;
-  border-radius: 7px;
-}
+[data-message-id]:focus { outline: none; }
 .run-elapsed,
 .run-step-count,
 .trace-step-time {
@@ -89,6 +84,24 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.message-actions {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 4px;
+  flex: none;
+  color: var(--muted);
+  font-size: var(--chat-meta-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--message-motion);
+}
+.message-actions time { min-inline-size: var(--message-time-width); text-align: center; }
+.message-turn.user .message-actions,
+.channel-user .message-actions { flex-direction: row-reverse; }
+.message-actions:has(:focus-visible, [aria-expanded="true"], .copied),
+[data-message-id]:focus-visible .message-actions { opacity: 1; }
 .message-menu-trigger.icon-button {
   width: var(--message-action-width);
   height: var(--message-action-height);
@@ -103,10 +116,10 @@
   background: currentColor;
   box-shadow: -5px 0, 5px 0;
 }
-.message-menu-trigger:hover,
+.message-menu-trigger.icon-button:hover,
 .message-menu-trigger[aria-expanded="true"] {
+  background: transparent;
   color: var(--text);
-  background: var(--hover);
 }
 .message-turn > .bubble,
 .message-content > .bubble,
@@ -197,7 +210,7 @@
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-inline-start: var(--message-action-width);
+  padding-inline-start: calc(var(--message-action-width) + var(--message-time-width) + 4px);
 }
 .timeline-summary,
 .timeline-link {
@@ -320,17 +333,6 @@
   box-shadow: 0 6px 20px var(--popup-shadow);
   font-size: 13px;
   animation: message-reveal var(--message-motion) both;
-}
-.message-menu-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 10px 7px;
-  margin-bottom: 3px;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 .message-menu [role="menuitem"] {
   width: 100%;
@@ -907,21 +909,11 @@ details[open].timeline-tasks > .timeline-link {
 }
 .channel-details .message-pins { margin: 0; }
 
-@media (hover: hover) and (pointer: fine) and (min-width: 621px) {
-  .message-line > .message-menu-trigger,
-  .activity-line > .message-menu-trigger,
-  .channel-message-line > .message-menu-trigger {
-    opacity: 0;
-    transition: opacity var(--message-motion);
-  }
-  .message-turn:hover .message-menu-trigger,
-  .message-turn:focus-within .message-menu-trigger,
-  .message-activity:hover .message-menu-trigger,
-  .message-activity:focus-within .message-menu-trigger,
-  .channel-message:hover .message-menu-trigger,
-  .channel-message:focus-within .message-menu-trigger,
-  .message-menu-trigger[aria-expanded="true"],
-  .message-menu-trigger.copied { opacity: 1; }
+@media (any-hover: hover) {
+  [data-message-id]:hover .message-actions { opacity: 1; }
+}
+@media (hover: none), (pointer: coarse) {
+  [data-message-id]:focus-within .message-actions { opacity: 1; }
 }
 @media (max-width: 620px), (pointer: coarse) {
   :root {

@@ -18,7 +18,7 @@ import type { ArtifactRef, MemoryItem, Task, Message } from "@entra/contracts";
 import { api } from "./api";
 import { t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
-import { jumpToMessage, messageExcerpt } from "./message-marks";
+import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
 import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
 import { Avatar, IconButton, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
@@ -112,6 +112,9 @@ export function Chat(p: {
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
   const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
   const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
+  const messageRowIds = createMemo(() => new Set(w.messages().flatMap(({ id }) => [
+    id, ...(w.replyParts(id)?.map((_, index) => messageRowId(id, index)) ?? []),
+  ])));
   const runStarts = createMemo(() => new Map(w.messages().flatMap((message) => message.runId && message.role !== "assistant"
     ? [[message.runId, message.createdAt] as const] : [])));
   const duration = (message: Message) => message.role === "assistant" && message.runId
@@ -122,8 +125,8 @@ export function Chat(p: {
     if (message.role === "user") return t("你", "You");
     return message.role === "assistant" ? w.agent()?.name || t("助手", "Assistant") : t("系统", "System");
   }
-  function jump(messageId: string) {
-    if (jumpToMessage(scroll, messageId)) follow = false;
+  function jump(messageId: string, partIndex?: number) {
+    if (jumpToMessage(scroll, messageId, partIndex)) follow = false;
   }
   function taskLink(task: Task) {
     return (
@@ -189,7 +192,7 @@ export function Chat(p: {
     <main class="chat-main" aria-hidden={assistantChat() ? "true" : undefined}
       style={{ "--chat-agent-color": avatarColors[resolveAvatarColor(w.agent()?.avatarId, w.agent()?.id)] }}>
       <div class="chat-identity-bar">{p.identity}</div>
-      <PinnedMessages pins={pins().filter(({ id }) => messagesById().has(id))}
+      <PinnedMessages pins={pins().filter(({ id }) => messageRowIds().has(id))}
         jump={(pin) => jump(pin.id)} unpin={(pin) => w.messageMarks.togglePin(w.id(), pin)} />
       <div
         ref={scroll}
@@ -216,61 +219,78 @@ export function Chat(p: {
                 const peer = () => m.assistantInteraction;
                 const body = () => messageText(m);
                 const parts = () => w.replyParts(m.id);
+                const lastPart = (index?: number) => index === undefined || index === (parts()?.length ?? 0) - 1;
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
                 const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
                 const hasTrace = () => m.traceSteps?.length > 0 || !!m.traceMetrics;
                 const elapsed = () => duration(m);
-                const pinned = () => pins().some(({ id }) => id === m.id);
-                const togglePin = () => w.messageMarks.togglePin(w.id(), {
-                  id: m.id, preview: messageExcerpt(body()),
-                });
-                const actions = () => (
-                  <Show when={p.active}>
-                    <MessageActions content={parts()?.join("\n\n") ?? body()} requestId={peer()?.requestId} runId={runId()}
-                      createdAt={m.createdAt} durationMs={!peer() && !hasTrace() ? elapsed() : undefined}
-                      pinned={pinned()} unread={unread() === m.id} togglePin={togglePin} report={w.report}
-                      toggleUnread={() => w.messageMarks.markUnread(w.id(), unread() === m.id ? undefined : m.id)}
-                      trace={runId() ? () => setTrace(runId()) : undefined}
-                      openThread={linkedThread() ? () => { location.hash = `chat/${encodeURIComponent(linkedThread()!)}`; } : undefined}
-                      reply={writable() ? () => { w.writeReply(m.id); editor.focus(); } : undefined}
-                      branch={writable() ? () => p.branch(m.id) : undefined} />
-                  </Show>
-                );
-                const content = () => (
-                  <div class="message-content">
-                    <Show when={m.replyToMessageId}>
-                      <ReplyPreview author={original() ? author(original()!) : undefined} content={original() ? messageText(original()!) : ""}
-                        jump={original() ? () => jump(m.replyToMessageId!) : undefined} />
+                const isUnread = (partIndex?: number) => unread() === messageRowId(m.id, partIndex)
+                  || (partIndex === 0 && unread() === m.id);
+                const actions = (text = body, partIndex?: number) => {
+                  const rowId = messageRowId(m.id, partIndex);
+                  const pinId = () => partIndex === 0 && pins().some(({ id }) => id === m.id) ? m.id : rowId;
+                  return (
+                    <Show when={p.active}>
+                      <MessageActions content={text()} requestId={peer()?.requestId} runId={runId()}
+                        createdAt={m.createdAt} report={w.report}
+                        pinned={pins().some(({ id }) => id === pinId())} unread={isUnread(partIndex)}
+                        togglePin={() => w.messageMarks.togglePin(w.id(), { id: pinId(), preview: messageExcerpt(text()) })}
+                        toggleUnread={() => w.messageMarks.markUnread(w.id(), isUnread(partIndex) ? undefined : rowId)}
+                        trace={runId() ? () => setTrace(runId()) : undefined}
+                        openThread={linkedThread() ? () => { location.hash = `chat/${encodeURIComponent(linkedThread()!)}`; } : undefined}
+                        reply={writable() && (partIndex === undefined || w.canReplyToParts())
+                          ? () => { w.writeReply(m.id, partIndex); editor.focus(); } : undefined}
+                        branch={writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined} />
                     </Show>
-                    <Show when={body()}>
-                      <Show when={m.role === "assistant" || peer()} fallback={<div class="bubble">{body()}</div>}>
-                        <For each={parts() ?? [body()]}>
-                          {(part) => <div class="bubble"><Markdown text={part} report={w.report} /></div>}
-                        </For>
-                      </Show>
+                  );
+                };
+                const row = (text = body, partIndex?: number) => (
+                  <>
+                    <Show when={isUnread(partIndex)}>
+                      <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
                     </Show>
-                    <Show when={m.artifacts?.length}>
-                      <div class="message-artifacts">
-                        <For each={m.artifacts}>{(a) => (
-                          <button class="artifact" onClick={() => setArtifact(a)}>
-                            <FileText size={15} />{a.name}
-                          </button>
-                        )}</For>
+                    <article class={`turn message-turn ${m.role}`} tabIndex={-1} data-message-id={messageRowId(m.id, partIndex)}
+                      data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
+                      <div class="message-line">
+                        <div class="message-content">
+                          <Show when={m.replyToMessageId}>
+                            <ReplyPreview author={original() ? author(original()!) : undefined}
+                              content={m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
+                              jump={original() ? () => jump(m.replyToMessageId!, m.replyToPart?.index) : undefined} />
+                          </Show>
+                          <Show when={text()}>
+                            <div class="bubble">
+                              {m.role === "assistant" || peer() ? <Markdown text={text()} report={w.report} /> : text()}
+                            </div>
+                          </Show>
+                          <Show when={lastPart(partIndex)}>
+                            <Show when={m.artifacts?.length}>
+                              <div class="message-artifacts">
+                                <For each={m.artifacts}>{(a) => (
+                                  <button class="artifact" onClick={() => setArtifact(a)}>
+                                    <FileText size={15} />{a.name}
+                                  </button>
+                                )}</For>
+                              </div>
+                            </Show>
+                            <For each={m.a2uiSurfaces}>
+                              {(s) => (
+                                <ConversationCard
+                                  value={s}
+                                  conversationId={m.conversationId}
+                                  messageId={m.id}
+                                  runId={m.runId}
+                                  updated={() => void w.history().catch(w.report)}
+                                />
+                              )}
+                            </For>
+                          </Show>
+                        </div>
+                        {actions(text, partIndex)}
                       </div>
-                    </Show>
-                    <For each={m.a2uiSurfaces}>
-                      {(s) => (
-                        <ConversationCard
-                          value={s}
-                          conversationId={m.conversationId}
-                          messageId={m.id}
-                          runId={m.runId}
-                          updated={() => void w.history().catch(w.report)}
-                        />
-                      )}
-                    </For>
-                  </div>
+                    </article>
+                  </>
                 );
                 return <>
                   <Show
@@ -285,20 +305,20 @@ export function Chat(p: {
                       {stamp(m.createdAt)}
                     </div>
                   </Show>
-                  <Show when={unread() === m.id}>
-                    <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
-                  </Show>
                   <Show when={peer()} fallback={
-                    <article class={`turn message-turn ${m.role}`} tabIndex={-1} data-message-id={m.id}>
-                      <div class="message-line">
-                        {content()}
-                        {actions()}
-                      </div>
+                    <>
+                      <Show when={parts()} fallback={row()}>
+                        {(items) => <Index each={items()}>{(text, index) => row(text, index)}</Index>}
+                      </Show>
                       <Show when={hasTrace()}>
                         <RunProcess steps={m.traceSteps ?? []} metrics={m.traceMetrics} durationMs={elapsed()} />
                       </Show>
-                    </article>
+                    </>
                   }>{(interaction) => (
+                    <>
+                      <Show when={isUnread()}>
+                        <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
+                      </Show>
                       <article class="message-activity" tabIndex={-1} data-message-id={m.id} data-peer-kind={interaction().kind}>
                         <div class="activity-line">
                           <button type="button" class="timeline-summary peer-link"
@@ -314,6 +334,7 @@ export function Chat(p: {
                           {actions()}
                         </div>
                       </article>
+                    </>
                   )}</Show>
                   <Show when={annotations().memories.get(m.id)}>
                     {(ids) => (
@@ -343,23 +364,27 @@ export function Chat(p: {
             </For>
             <Show when={w.run()}>
               {(r) => (
-                <Show when={r().parts.size || r().surfaces.length}>
-                  <div class="turn message-turn assistant">
-                    <Index each={[...r().parts.values()]}>
-                      {(part) => <div class="bubble streaming"><Markdown text={part()} report={w.report} /></div>}
-                    </Index>
-                    <For each={r().surfaces}>
-                      {(s) => (
+                <>
+                  <For each={[...r().parts.keys()]}>
+                    {(itemId) => (
+                      <div class="turn message-turn assistant">
+                        <div class="bubble streaming"><Markdown text={r().parts.get(itemId) ?? ""} report={w.report} /></div>
+                      </div>
+                    )}
+                  </For>
+                  <For each={r().surfaces}>
+                    {(s) => (
+                      <div class="turn message-turn assistant">
                         <ConversationCard
                           value={s}
                           runId={r().id}
                           conversationId={w.id()}
                           updated={() => void w.history().catch(w.report)}
                         />
-                      )}
-                    </For>
-                  </div>
-                </Show>
+                      </div>
+                    )}
+                  </For>
+                </>
               )}
             </Show>
             <For each={approvals()}>
@@ -411,7 +436,9 @@ export function Chat(p: {
       }>
       <Show when={w.replyTo()}>{(target) => (
         <div class="composer-reply">
-          <ReplyPreview author={author(target())} content={messageText(target())} jump={() => jump(target().id)}
+          <ReplyPreview author={author(target().message)}
+            content={target().partIndex === undefined ? messageText(target().message) : target().partContent ?? ""}
+            jump={() => jump(target().message.id, target().partIndex)}
             cancel={() => { w.writeReply(); editor.focus(); }} />
         </div>
       )}</Show>

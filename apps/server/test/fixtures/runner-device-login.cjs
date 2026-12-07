@@ -213,6 +213,11 @@ if (grok && process.argv[2] === "--version") {
           } });
           break;
         }
+        const quote = lines.lastIndexOf("<reply_context>");
+        if (quote >= 0 && lines.includes("Fixture echo quote")) {
+          complete("收到的引用：\n\n" + JSON.parse(lines[quote + 1]).content);
+          break;
+        }
         const call = async (name, args) => {
           const response = await fetch(codexMcp.url, {
             method: "POST", headers: { ...codexMcp.http_headers,
