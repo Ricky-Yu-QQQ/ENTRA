@@ -1,7 +1,11 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
-import { WorkspaceHostIdentitySchema, WorkspaceInviteSchema, type WorkspaceHost, type WorkspaceInvite } from "@entra/contracts";
-import { ApiError, api } from "./api";
-import { Link2, QrCode } from "./icons";
+import {
+  WorkspaceHostIdentitySchema, WorkspaceInviteSchema, WorkspaceJoinAttemptSchema,
+  type WorkspaceHost, type WorkspaceInvite, type WorkspaceJoinAttempt,
+} from "@entra/contracts";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ApiError, api, native } from "./api";
+import { ExternalLink, Link2, QrCode } from "./icons";
 import { t } from "./preferences";
 import { Modal, textField } from "./ui";
 import type { ManagementProps } from "./workbench";
@@ -50,7 +54,7 @@ function InviteHost(p: { close(): void }) {
       <label class="field">
         {t("工作区地址", "Workspace address")}
         <input value={endpoint()} onInput={(e) => setEndpoint(e.currentTarget.value)}
-          placeholder={t("留空使用已启用的 Tailscale TCP Serve", "Use active Tailscale TCP Serve")} />
+          placeholder={t("留空优先使用 Tailscale 域名", "Leave blank to prefer the Tailscale DNS name")} />
       </label>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
       <div class="form-footer">
@@ -59,6 +63,7 @@ function InviteHost(p: { close(): void }) {
       </div>
     </form>}>{(value) => <div class="pair-result workspace-invitation">
       <img width="256" height="256" src={value().image} alt={t("工作区邀请二维码", "Workspace invitation QR code")} />
+      <span>{value().invite.endpoint}</span>
       <p>{t("在另一台电脑打开「加入工作区」，导入这张图片。", "Open Join workspace on the other computer and import this image.")}</p>
       <small>{t("剩余有效时间", "Expires in")} {remaining()} {t("秒", "s")}</small>
       <a class="artifact-save" href={value().image} download="entra-workspace-invite.png">{t("保存二维码图片", "Save QR image")}</a>
@@ -110,8 +115,17 @@ function parseInvitation(value: string): WorkspaceInvite {
   throw new Error(t("需要 ENTRA 的工作区邀请。", "An ENTRA workspace invitation is required."));
 }
 
-function joinError(error: unknown): string {
+function joinError(error: unknown, viaEmbeddedTailnet = false): string {
   if (!(error instanceof ApiError)) return error instanceof Error ? error.message : String(error);
+  if (error.code === "WORKSPACE_JOIN_EXPIRED") {
+    return t("邀请码无效或已过期，请让工作区主机重新生成。", "The invitation is invalid or expired. Generate a new one on the workspace host.");
+  }
+  if (error.code === "WORKSPACE_TAILNET_DOWNLOAD") {
+    return t("无法下载或验证 Tailscale 组件。请检查网络后重试。", "Could not download or verify the Tailscale component. Check the connection and retry.");
+  }
+  if (error.code === "WORKSPACE_TAILNET_START" || error.code === "WORKSPACE_TAILNET_LOGIN") {
+    return t("ENTRA 内置 Tailscale 暂未就绪，请重试加入。", "Tailscale inside ENTRA could not start or sign in. Retry joining.");
+  }
   const code = /^WORKSPACE_JOIN_(IDENTITY|REDEEM)_([A-Z_]+)$/u.exec(error.code ?? "");
   if (!code) return error.message;
   const stage = code[1] === "IDENTITY" ? t("主机身份校验失败。", "Host identity check failed.")
@@ -124,7 +138,10 @@ function joinError(error: unknown): string {
   };
   const connectionError = connection[code[2] as keyof typeof connection];
   if (connectionError) {
-    const guidance = t(
+    const guidance = viaEmbeddedTailnet ? t(
+      "请确认 Tailscale 登录时选中了邀请主机所在的 Tailnet，再检查邀请主机的 TCP Serve 端口。",
+      "Check that you selected the invitation host’s Tailnet during sign-in, then check its TCP Serve port.",
+    ) : t(
       "请先在加入端（运行 ENTRA 守护进程的电脑）确认邀请地址可达。若使用 Tailscale，请确认加入端已接入同一 Tailnet，再检查邀请主机的 TCP Serve 端口。",
       "Check that the invitation address is reachable from the computer running the joining ENTRA daemon. If using Tailscale, check that it is on the same Tailnet, then check the invitation host’s TCP Serve port.",
     );
@@ -140,18 +157,46 @@ function joinError(error: unknown): string {
   return reason ? `${stage} ${reason}` : error.message;
 }
 
+function joinProgressLabel(phase: WorkspaceJoinAttempt["phase"] | undefined) {
+  switch (phase) {
+    case "preparing_tailnet": return t("正在准备 ENTRA 内置 Tailscale…", "Preparing Tailscale inside ENTRA…");
+    case "login": return t("在浏览器登录 Tailscale 并选择邀请主机所在的 Tailnet。入网后会自动继续。",
+      "Sign in to Tailscale in the browser and select the invitation host’s Tailnet. Pairing continues automatically.");
+    case "approval": return t("正在等待 Tailnet 管理员批准这台电脑。批准后会自动继续。",
+      "Waiting for the Tailnet administrator to approve this computer. Pairing continues after approval.");
+    case "redeeming": return t("正在完成工作区配对…", "Completing workspace pairing…");
+    default: return t("正在连接并校验邀请主机…", "Connecting to the invitation host and checking its identity…");
+  }
+}
+
+const joinAttemptsPath = "workspace/join/attempts";
+const joinFinished = (state: WorkspaceJoinAttempt) => ["joined", "failed", "cancelled"].includes(state.phase);
+
 function JoinWorkspace(p: { close(): void; joined(): void }) {
   const [text, setText] = createSignal("");
   const [invite, setInvite] = createSignal<WorkspaceInvite>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [progress, setProgress] = createSignal<WorkspaceJoinAttempt>();
+  const [cancelling, setCancelling] = createSignal(false);
   let reading = 0;
-  onCleanup(() => { reading++; });
+  const activeAttempt = () => {
+    const current = progress();
+    return current && !joinFinished(current) ? current : undefined;
+  };
+  onCleanup(() => {
+    reading++;
+    const current = activeAttempt();
+    if (current && current.phase !== "redeeming") {
+      void api(joinAttemptsPath + "/" + current.id, "DELETE").catch(() => undefined);
+    }
+  });
   async function scan(file: File | undefined) {
-    if (!file || busy()) return;
+    if (!file || busy() || activeAttempt()) return;
     const attempt = ++reading;
     setBusy(true);
     setError("");
+    setProgress(undefined);
     setInvite(undefined);
     try {
       const decoded = await readQr(file);
@@ -164,10 +209,29 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
       if (attempt === reading) setBusy(false);
     }
   }
-  async function join(event: SubmitEvent) {
-    event.preventDefault();
+  async function openLogin(url: string) {
+    try { await openUrl(url); }
+    catch { setError(t("无法打开浏览器，请点击 Tailscale 登录重试。", "Could not open the browser. Select Tailscale sign-in to retry.")); }
+  }
+  async function close() {
+    const current = activeAttempt();
+    if (cancelling() || current?.phase === "redeeming") return;
+    if (current) {
+      setCancelling(true);
+      try {
+        await api(joinAttemptsPath + "/" + current.id, "DELETE");
+        setProgress(undefined);
+      } catch (reason) {
+        setError(joinError(reason));
+        return;
+      } finally { setCancelling(false); }
+    }
+    p.close();
+  }
+  async function join(switchTailnet = false) {
     if (busy()) return;
     setError("");
+    const attempt = ++reading;
     try {
       const candidate = invite() ?? parseInvitation(text());
       if (Date.parse(candidate.expiresAt) <= Date.now()) {
@@ -178,18 +242,47 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
         setText("");
         return;
       }
-      const attempt = ++reading;
       setBusy(true);
-      await api("workspace/join", "POST", candidate);
-      if (attempt === reading) p.joined();
+      let current = activeAttempt();
+      if (!current) {
+        setProgress(undefined);
+        try {
+          current = WorkspaceJoinAttemptSchema.parse(await api(joinAttemptsPath, "POST", { invite: candidate, switchTailnet }));
+        } catch (reason) {
+          if (!(reason instanceof ApiError) || reason.status !== 404 || switchTailnet) throw reason;
+          await api("workspace/join", "POST", candidate);
+          if (attempt === reading) p.joined();
+          return;
+        }
+      }
+      const resource = joinAttemptsPath + "/" + current.id;
+      if (attempt !== reading) {
+        if (!joinFinished(current)) void api(resource, "DELETE").catch(() => undefined);
+        return;
+      }
+      let offered: string | undefined;
+      while (attempt === reading) {
+        setProgress(current);
+        if (current.phase === "joined") { p.joined(); return; }
+        if (current.phase === "cancelled") return;
+        if (current.failure) throw new ApiError(current.failure.status, current.failure.message, current.failure.code);
+        if (current.phase === "failed") throw new Error(t("工作区配对失败，请重试。", "Workspace pairing failed. Retry the invitation."));
+        if (native && current.loginUrl && current.loginUrl !== offered) {
+          offered = current.loginUrl;
+          void openLogin(offered);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        if (attempt !== reading) return;
+        current = WorkspaceJoinAttemptSchema.parse(await api(resource));
+      }
     } catch (reason) {
-      setError(joinError(reason));
+      if (attempt === reading) setError(joinError(reason, progress()?.canSwitchTailnet));
     } finally {
-      setBusy(false);
+      if (attempt === reading) setBusy(false);
     }
   }
-  return <Modal title={t("加入工作区", "Join workspace")} close={p.close}>
-    <form onSubmit={join} onPaste={(event) => {
+  return <Modal title={t("加入工作区", "Join workspace")} close={() => void close()}>
+    <form onSubmit={(event) => { event.preventDefault(); void join(); }} onPaste={(event) => {
       const image = [...(event.clipboardData?.items ?? [])].find((item) => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
       if (image) { event.preventDefault(); void scan(image); }
     }}>
@@ -214,15 +307,33 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
         <div class="workspace-join-review">
           <strong>{value().name}</strong><span>{value().endpoint}</span>
           <p>{t("加入后，可从工作区打开此电脑的 Bot 对话，也可以向这些 Bot 委派任务。", "After joining, workspace clients can open this computer’s Bot chats and delegate tasks to its Bots.")}</p>
-          <button type="button" disabled={busy()} onClick={() => { setInvite(undefined); setError(""); }}>{t("换一个邀请", "Use another invitation")}</button>
+          <button type="button" disabled={busy() || !!activeAttempt()}
+            onClick={() => { setInvite(undefined); setProgress(undefined); setError(""); }}>{t("换一个邀请", "Use another invitation")}</button>
         </div>
       }</Show>
+      <Show when={busy() && invite()}><p role="status">{joinProgressLabel(progress()?.phase)}</p></Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
       <div class="form-footer">
-        <button type="button" onClick={p.close}>{t("关闭", "Close")}</button>
-        <button class="primary" disabled={busy() || !invite() && !text().trim()}>
-          {invite() ? t("确认加入", "Confirm and join") : t("读取邀请", "Read invitation")}
+        <button type="button" disabled={cancelling() || progress()?.phase === "redeeming"} onClick={() => void close()}>
+          {busy() && invite() ? t("取消加入", "Cancel join") : t("关闭", "Close")}
         </button>
+        <Show when={!busy()}>
+          <Show when={progress()?.canSwitchTailnet}>
+            <button type="button" onClick={() => void join(true)}>{t("重新登录 Tailscale", "Sign in to Tailscale again")}</button>
+          </Show>
+          <button class="primary" disabled={cancelling() || !invite() && !text().trim()}>
+            {invite() ? t("确认加入", "Confirm and join") : t("读取邀请", "Read invitation")}
+          </button>
+        </Show>
+        <Show when={progress()?.loginUrl}>{(url) => <a class="primary runner-browser-link" href={url()} target="_blank"
+          rel="noopener noreferrer" onClick={(event) => {
+            if (native) {
+              event.preventDefault();
+              void openLogin(url());
+            }
+          }}>
+          {t("打开 Tailscale 登录", "Open Tailscale sign-in")} <ExternalLink size={13} />
+        </a>}</Show>
       </div>
     </form>
   </Modal>;

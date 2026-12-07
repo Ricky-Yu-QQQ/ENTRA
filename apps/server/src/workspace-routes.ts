@@ -11,6 +11,7 @@ import { redeemWorkspacePath, workspaceSocketPath, type WorkspaceCall } from "./
 const id = z.string().uuid();
 const hostParams = z.object({ id: WorkspaceHostIdSchema });
 const delegationParams = z.object({ id });
+const joinAttemptInput = z.object({ invite: WorkspaceInviteSchema, switchTailnet: z.boolean().default(false) }).strict();
 const brief = z.string().trim().min(1).max(4000);
 const attachmentIds = z.array(id).max(4).default([]);
 const cursor = z.object({
@@ -47,6 +48,10 @@ function parse<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> {
   const result = schema.safeParse(input);
   if (!result.success) throw new ServiceError(400, "Invalid workspace request");
   return result.data;
+}
+
+function logJoinFailure(request: FastifyRequest, { stage, code, transportCode }: WorkspaceJoinError): void {
+  request.log.warn({ stage, code, transportCode }, "Workspace join failed");
 }
 
 export function runWorkspaceRequest(call: WorkspaceCall, app: FastifyInstance, journal: EventJournal, delegations: WorkspaceDelegations,
@@ -118,12 +123,25 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
     try {
       await hosts().join(invite);
     } catch (error) {
-      if (error instanceof WorkspaceJoinError) {
-        const { stage, code, transportCode } = error;
-        request.log.warn({ stage, code, transportCode }, "Workspace join failed");
-      }
+      if (error instanceof WorkspaceJoinError) logJoinFailure(request, error);
       throw error;
     }
+    return reply.code(204).send();
+  });
+  routes.post("/api/workspace/join/attempts", { bodyLimit: 4096 }, (request, reply) => {
+    requireAdmin(request);
+    requireAuthenticatedMode();
+    const { invite, switchTailnet } = parse(joinAttemptInput, request.body);
+    const attempt = hosts().beginJoin(invite, switchTailnet, (error) => logJoinFailure(request, error));
+    return reply.header("Cache-Control", "no-store").code(202).send(attempt);
+  });
+  routes.get("/api/workspace/join/attempts/:id", (request, reply) => {
+    requireAdmin(request);
+    return reply.header("Cache-Control", "no-store").send(hosts().joinProgress(parse(delegationParams, request.params).id));
+  });
+  routes.delete("/api/workspace/join/attempts/:id", async (request, reply) => {
+    requireAdmin(request);
+    await hosts().cancelJoin(parse(delegationParams, request.params).id);
     return reply.code(204).send();
   });
   routes.delete("/api/workspace/membership", async (request, reply) => {

@@ -26,12 +26,12 @@ const tarEnv = { PATH: "/usr/bin:/bin", LANG: "C" };
 const execute = promisify(execFile);
 const githubAssets = new Set(["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
 
-function byteLimit(max: number, receive: (chunk: Buffer) => void) {
+export function archiveByteLimit(max: number, receive: (chunk: Buffer) => void) {
   let size = 0;
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       size += chunk.length;
-      if (size > max) return callback(new ServiceError(502, "The runner download exceeded its expected size."));
+    if (size > max) return callback(new ServiceError(502, "The download exceeded its expected size."));
       receive(chunk);
       callback(null, chunk);
     },
@@ -53,7 +53,7 @@ async function fetchArchive(release: RunnerRelease, request: typeof fetch, signa
   throw new ServiceError(502, "The official runner download is unavailable.");
 }
 
-async function extract(archive: string, member: string, output: string, signal: AbortSignal, compressed = false) {
+export async function extractArchiveMember(archive: string, member: string, output: string, signal: AbortSignal, compressed = false) {
   await mkdir(dirname(output), { recursive: true, mode: 0o700 });
   const child = spawn(tar, ["-xOf", archive, member], { env: tarEnv, signal, stdio: ["ignore", "pipe", "ignore"] });
   const exited = new Promise<void>((resolve, reject) => {
@@ -61,7 +61,7 @@ async function extract(archive: string, member: string, output: string, signal: 
     child.once("close", (code) => code === 0 ? resolve() : reject(new Error("Invalid runner archive member")));
   });
   let bytes = 0;
-  const bound = byteLimit(maxRunnerFileBytes, (chunk) => { bytes += chunk.length; });
+  const bound = archiveByteLimit(maxRunnerFileBytes, (chunk) => { bytes += chunk.length; });
   const file = createWriteStream(output, { flags: "wx", mode: 0o700 });
   try {
     await Promise.all([exited, compressed ? pipeline(child.stdout, createBrotliDecompress(), bound, file, { signal })
@@ -92,7 +92,7 @@ async function stageRunner(release: RunnerRelease, archive: string, destination:
     const name = executableName(release.id);
     const member = entries.get(`package/bin/${name}.br`) ?? entries.get(`package/bin/${name}`);
     if (!member) throw new Error("Missing runner executable");
-    await extract(archive, member, join(destination, "bin", name), signal, member.endsWith(".br"));
+    await extractArchiveMember(archive, member, join(destination, "bin", name), signal, member.endsWith(".br"));
     return;
   }
   const roots = new Set(["bin", "codex-package.json", "codex-path", "codex-resources"]);
@@ -134,7 +134,7 @@ export async function installRunner(directory: string, release: RunnerRelease, r
     const total = release.size ?? (declared > 0 && declared <= maxRunnerArchiveBytes ? declared : undefined);
     const archive = join(staging, "release.tgz");
     let bytes = 0;
-    await pipeline(response.body!, byteLimit(release.size ?? maxRunnerArchiveBytes, (chunk) => {
+    await pipeline(response.body!, archiveByteLimit(release.size ?? maxRunnerArchiveBytes, (chunk) => {
       bytes += chunk.length;
       hash.update(chunk);
       progress(bytes, total);

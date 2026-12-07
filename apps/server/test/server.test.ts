@@ -8,7 +8,7 @@ import {
   A2uiSurfaceSchema, AgentSchema, ApprovalSchema, ConversationSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema,
   MessageSchema, PairingPayloadSchema,
   OutcomeSchema, ProviderProfileSchema, RoutineSchema, SkillSchema, TaskEventSchema, TaskRunSchema, TaskSchema,
-  TraceMetricsSchema, TraceStepSchema, type Task, type TaskEvent,
+  TraceMetricsSchema, TraceStepSchema, WorkspaceInviteSchema, type Task, type TaskEvent,
 } from "@entra/contracts";
 import { ConversationService, TailscaleService } from "@entra/core";
 import { AcpDriver, DockerSandboxExecutor, SimulatedProviderDriver } from "@entra/providers";
@@ -1791,12 +1791,15 @@ describe("Entra server", () => {
 
   it("registers discovered Tailnet hosts and exposes only raw TCP Serve", async () => {
     let active = false;
+    let magicDnsEnabled = true;
+    let dnsName = "desktop.example.ts.net.";
     const port = 4321;
     const args = ["serve", `--tcp=${port}`, `tcp://127.0.0.1:${port}`];
     const command = ["tailscale", ...args].join(" ");
     const exec = vi.fn(async (_file: string, cliArgs: string[]) => {
       if (cliArgs[0] === "status") return { stdout: JSON.stringify({
-        BackendState: "Running", TailscaleIPs: ["100.64.0.1"], Self: { DNSName: "desktop.example.ts.net." },
+        BackendState: "Running", TailscaleIPs: ["100.64.0.1"], Self: { DNSName: dnsName },
+        CurrentTailnet: { MagicDNSEnabled: magicDnsEnabled },
       }) };
       if (cliArgs[1] === "status") return { stdout: JSON.stringify(
         active ? { TCP: { [port]: { TCPForward: `127.0.0.1:${port}` } } } : {},
@@ -1819,8 +1822,14 @@ describe("Entra server", () => {
     });
     const createSession = (payload?: { tailnetEndpoint: string }) =>
       app.inject({ method: "POST", url: "/api/pairing/sessions", headers, payload });
+    const inviteHost = (payload?: { endpoint: string }) =>
+      app.inject({ method: "POST", url: "/api/workspace/invites", headers, payload });
     expect((await createSession()).statusCode).toBe(409);
     expect((await createSession({ tailnetEndpoint: `100.64.0.1:${port}` })).statusCode).toBe(201);
+    expect((await inviteHost()).statusCode).toBe(409);
+    const manual = await inviteHost({ endpoint: "https://workspace.example.test" });
+    expect(manual.statusCode).toBe(201);
+    expect(WorkspaceInviteSchema.parse(manual.json().invite).endpoint).toBe("https://workspace.example.test");
     const url = "/api/network/tailscale/serve";
     expect((await app.inject({ method: "POST", url })).statusCode).toBe(401);
     expect((await app.inject("/")).headers["set-cookie"]).toBeUndefined();
@@ -1832,6 +1841,16 @@ describe("Entra server", () => {
     const session = await createSession();
     expect(session.statusCode).toBe(201);
     expect(PairingPayloadSchema.parse(session.json().pairing).tailnetEndpoint).toBe(`100.64.0.1:${port}`);
+    const invitation = await inviteHost();
+    expect(invitation.statusCode).toBe(201);
+    const { endpoint } = WorkspaceInviteSchema.parse(invitation.json().invite);
+    expect(endpoint).toBe(`http://desktop.example.ts.net:${port}`);
+    expect((await app.inject({ url: "/api/pairing/identity?nonce=workspace-verify:dns-fixture", headers: { host: new URL(endpoint).host } })).statusCode).toBe(200);
+    magicDnsEnabled = false;
+    expect(WorkspaceInviteSchema.parse((await inviteHost()).json().invite).endpoint).toBe(`http://100.64.0.1:${port}`);
+    magicDnsEnabled = true;
+    dnsName = "desktop.example.test.";
+    expect(WorkspaceInviteSchema.parse((await inviteHost()).json().invite).endpoint).toBe(`http://100.64.0.1:${port}`);
     expect((await app.inject("/")).headers["set-cookie"]).toBeUndefined();
     expect((await app.inject({ url: "/", headers })).headers["set-cookie"]).toBeUndefined();
     expect((await app.inject({

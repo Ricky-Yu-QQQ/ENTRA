@@ -1,15 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
-  WorkspaceSelectionSchema, type Agent, type WorkspaceHost, type WorkspaceInvite, type WorkspaceSelection,
+  WorkspaceSelectionSchema, type Agent, type WorkspaceHost, type WorkspaceInvite, type WorkspaceJoinAttempt, type WorkspaceSelection,
 } from "@entra/contracts";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import type { WebSocket as ServerSocket } from "@fastify/websocket";
+import type { Dispatcher } from "undici";
 import { z } from "zod";
+import { WorkspaceTailnetError, type WorkspaceTailnet } from "./workspace-tailnet.js";
 import {
-  hostId, identityProof, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
+  hostId, identityProof, isTailnetHost, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
   workspaceSocketPath, WorkspaceWire, type WorkspaceCall, type IdentityProof,
 } from "./workspace-wire.js";
 
@@ -20,13 +23,15 @@ const directorySchema = z.object({
 });
 type Directory = z.infer<typeof directorySchema>;
 type HostIdentity = z.infer<typeof WorkspaceHostIdentitySchema>;
-type Membership = { endpoint: string; public_key: string; name: string };
+type Membership = { endpoint: string; public_key: string; name: string; embedded_tailnet: 0 | 1 };
 type HostRow = {
   id: string; public_key: string; name: string; platform: WorkspaceHost["platform"];
   revoked: number; snapshot: string | null; display_name: string | null;
 };
 type Peer = { socket: ServerSocket; wire: WorkspaceWire };
 type Coordinator = { socket: WebSocket; wire?: WorkspaceWire };
+type GuidedJoin = { signal: AbortSignal; switchTailnet: boolean; publish(progress: Omit<WorkspaceJoinAttempt, "id">): void };
+type JoinAttempt = { state: WorkspaceJoinAttempt; abort: AbortController; completion: Promise<void> };
 
 export const redeemWorkspaceBody = z.object({
   pairCode: WorkspaceInviteSchema.shape.pairCode,
@@ -44,6 +49,7 @@ const authenticateFrame = z.object({ type: z.literal("authenticate"), proof: ide
 type JoinStep = "identity" | "redeem";
 type JoinFailure = "timeout" | "connection" | "refused" | "no_response" | "invalid_response" | "declined" | "invalid_code" | "identity_mismatch";
 const joinTimeoutCodes = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+const unreachable = new Set<JoinFailure>(["connection", "refused", "timeout", "no_response"]);
 // Native error messages and causes can contain request details. Keep only known transport codes for logging.
 const joinTransportCodes = new Set([
   ...joinTimeoutCodes, "UND_ERR_SOCKET", "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN",
@@ -52,7 +58,7 @@ const joinTransportCodes = new Set([
 export class WorkspaceJoinError extends ServiceError {
   readonly code: string;
 
-  constructor(readonly stage: JoinStep, reason: JoinFailure, status: number, message: string, readonly transportCode?: string) {
+  constructor(readonly stage: JoinStep, readonly reason: JoinFailure, status: number, message: string, readonly transportCode?: string) {
     super(status, `${stage === "identity" ? "Host identity check" : "Invitation redemption"} failed. ${message}`);
     this.code = `WORKSPACE_JOIN_${stage.toUpperCase()}_${reason.toUpperCase()}`;
   }
@@ -73,12 +79,14 @@ export class WorkspaceHosts {
   private knownDirectory?: Directory;
   private readingDirectory?: Promise<Directory>;
   private joining = false;
+  private attempt?: JoinAttempt;
 
   constructor(
     private readonly database: EntraDatabase,
     private readonly pairing: PairingService,
     private readonly options: {
       name?: string;
+      tailnet?: WorkspaceTailnet;
       listAgents(): Agent[];
       handle(call: WorkspaceCall, originHostId: string): unknown | Promise<unknown>;
       changed(): void;
@@ -90,7 +98,7 @@ export class WorkspaceHosts {
       id: this.id, name: typeof profile?.display_name === "string" ? profile.display_name : (options.name?.trim() || hostname()).slice(0, 128),
       platform: process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : "other",
     };
-    const saved = database.sqlite.prepare("SELECT endpoint, public_key, name, snapshot FROM workspace_membership WHERE singleton = 1")
+    const saved = database.sqlite.prepare("SELECT endpoint, public_key, name, snapshot, embedded_tailnet FROM workspace_membership WHERE singleton = 1")
       .get() as (Membership & { snapshot: string | null }) | undefined;
     this.membership = saved;
     if (saved?.snapshot) this.knownDirectory = directorySchema.parse(JSON.parse(saved.snapshot));
@@ -112,12 +120,15 @@ export class WorkspaceHosts {
     this.connect();
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.stopped = true;
+    this.attempt?.abort.abort();
     clearTimeout(this.reconnect);
     this.coordinator?.wire?.close();
     this.coordinator?.socket.close();
     for (const socket of this.sockets) socket.terminate();
+    await this.attempt?.completion;
+    await this.options.tailnet?.close();
   }
 
   invite(endpoint: string): WorkspaceInvite {
@@ -160,7 +171,53 @@ export class WorkspaceHosts {
     return this.self;
   }
 
-  async join(invite: WorkspaceInvite): Promise<void> {
+  beginJoin(invite: WorkspaceInvite, switchTailnet: boolean, logFailure: (error: WorkspaceJoinError) => void): WorkspaceJoinAttempt {
+    if (this.stopped) throw new ServiceError(503, "The workspace daemon is shutting down");
+    if (this.joining) throw new ServiceError(409, "A workspace join is already in progress");
+    const abort = new AbortController();
+    const remaining = Math.max(0, Math.min(maxPairingTtlSeconds * 1000, Date.parse(invite.expiresAt) - Date.now()));
+    const expiry = AbortSignal.timeout(remaining);
+    const signal = AbortSignal.any([abort.signal, expiry]);
+    const id = crypto.randomUUID();
+    const attempt: JoinAttempt = { state: { id, phase: "checking" }, abort, completion: Promise.resolve() };
+    this.attempt = attempt;
+    let embedded = false;
+    attempt.completion = this.join(invite, { signal, switchTailnet, publish: (progress) => {
+      if (progress.phase === "preparing_tailnet") embedded = true;
+      attempt.state = { id, ...progress };
+    } }).then(() => {
+      attempt.state = { id, phase: "joined" };
+    }, (error: unknown) => {
+      if (abort.signal.aborted) { attempt.state = { id, phase: "cancelled" }; return; }
+      if (error instanceof WorkspaceJoinError) logFailure(error);
+      const expired = expiry.aborted || error instanceof InvalidPairingCodeError;
+      const failure = expired
+        ? { status: 400, code: "WORKSPACE_JOIN_EXPIRED", message: "The invitation is invalid or expired. Generate a new invitation." }
+        : error instanceof ServiceError
+          ? { status: error.statusCode, message: error.message,
+            code: error instanceof WorkspaceJoinError || error instanceof WorkspaceTailnetError ? error.code : undefined }
+          : { status: 502, message: "ENTRA could not finish the workspace join. Retry from Join workspace." };
+      attempt.state = { id, phase: "failed", failure,
+        canSwitchTailnet: embedded && error instanceof WorkspaceJoinError && error.stage === "identity" && unreachable.has(error.reason) };
+    });
+    return attempt.state;
+  }
+
+  joinProgress(id: string): WorkspaceJoinAttempt {
+    if (this.attempt?.state.id !== id) throw new ServiceError(404, "Workspace join attempt not found");
+    return this.attempt.state;
+  }
+
+  async cancelJoin(id: string): Promise<void> {
+    const state = this.joinProgress(id);
+    if (state.phase === "redeeming") throw new ServiceError(409, "Invitation redemption is already in progress");
+    const attempt = this.attempt!;
+    attempt.abort.abort();
+    await attempt.completion;
+  }
+
+  async join(invite: WorkspaceInvite, guided?: GuidedJoin): Promise<void> {
+    if (this.stopped) throw new ServiceError(503, "The workspace daemon is shutting down");
     if (this.joining || (this.membership && this.membership.public_key !== invite.serverPubKey)) {
       throw new ServiceError(409, "Leave the current workspace before joining another");
     }
@@ -170,19 +227,17 @@ export class WorkspaceHosts {
     const endpoint = workspaceEndpoint(invite.endpoint);
     this.joining = true;
     try {
-      const nonce = "workspace-verify:" + crypto.randomUUID();
-      const identity = await this.fetchJson("identity", `${endpoint}/api/pairing/identity?nonce=${encodeURIComponent(nonce)}`);
-      const proof = identityProof.safeParse(identity);
-      if (!proof.success || proof.data.serverPubKey !== invite.serverPubKey || !provesIdentity(proof.data, nonce)) {
-        throw new WorkspaceJoinError("identity", "identity_mismatch", 403, "The host identity does not match the invitation.");
-      }
+      const dispatcher = await this.verifyJoinHost(endpoint, invite.serverPubKey, guided);
+      guided?.signal.throwIfAborted();
+      if (Date.parse(invite.expiresAt) <= Date.now()) throw new InvalidPairingCodeError();
+      guided?.publish({ phase: "redeeming" });
       const redeemed = WorkspaceHostIdentitySchema.safeParse(await this.fetchJson("redeem", endpoint + redeemWorkspacePath, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           pairCode: invite.pairCode, name: this.self.name, platform: this.self.platform,
           proof: this.pairing.signChallenge(inviteNonce(invite.pairCode)),
         }),
-      }));
+      }, dispatcher));
       if (!redeemed.success) {
         throw new WorkspaceJoinError("redeem", "invalid_response", 502, "The workspace host returned an invalid response.");
       }
@@ -190,15 +245,56 @@ export class WorkspaceHosts {
       if (host.id !== hostId(invite.serverPubKey)) {
         throw new WorkspaceJoinError("redeem", "identity_mismatch", 403, "The host identity changed during pairing.");
       }
+      const embedded = dispatcher ? 1 : 0;
       this.database.sqlite.prepare(`
-        INSERT OR REPLACE INTO workspace_membership (singleton, endpoint, public_key, name) VALUES (1, ?, ?, ?)
-      `).run(endpoint, invite.serverPubKey, host.name);
-      this.membership = { endpoint, public_key: invite.serverPubKey, name: host.name };
+        INSERT INTO workspace_membership (singleton, endpoint, public_key, name, embedded_tailnet) VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT (singleton) DO UPDATE SET endpoint = excluded.endpoint, name = excluded.name, embedded_tailnet = excluded.embedded_tailnet
+      `).run(endpoint, invite.serverPubKey, host.name, embedded);
+      this.membership = { endpoint, public_key: invite.serverPubKey, name: host.name, embedded_tailnet: embedded };
       this.changed();
       clearTimeout(this.reconnect);
+      const previous = this.coordinator;
+      this.coordinator = undefined;
+      previous?.socket.close();
       this.connect();
     } finally {
       this.joining = false;
+    }
+  }
+
+  private async verifyJoinHost(endpoint: string, publicKey: string, guided?: GuidedJoin): Promise<Dispatcher | undefined> {
+    const tailnet = isTailnetHost(new URL(endpoint).hostname) ? this.options.tailnet : undefined;
+    const verify = async (dispatcher?: Dispatcher) => {
+      const nonce = "workspace-verify:" + crypto.randomUUID();
+      const identity = await this.fetchJson("identity", `${endpoint}/api/pairing/identity?nonce=${encodeURIComponent(nonce)}`,
+        undefined, dispatcher, guided?.signal);
+      const proof = identityProof.safeParse(identity);
+      if (!proof.success || proof.data.serverPubKey !== publicKey || !provesIdentity(proof.data, nonce)) {
+        throw new WorkspaceJoinError("identity", "identity_mismatch", 403, "The host identity does not match the invitation.");
+      }
+      return dispatcher;
+    };
+    const embedded = this.membership?.embedded_tailnet === 1;
+    if (!guided) return verify(embedded ? tailnet?.dispatcher : undefined);
+    if (!guided.switchTailnet && !embedded) {
+      try { return await verify(); }
+      catch (error) {
+        guided.signal.throwIfAborted();
+        if (!tailnet || !(error instanceof WorkspaceJoinError) || !unreachable.has(error.reason)) throw error;
+      }
+    }
+    if (!tailnet) throw new ServiceError(400, "Embedded Tailscale is unavailable for this invitation");
+    await tailnet.authorize(guided.signal, guided.publish, guided.switchTailnet);
+    guided.publish({ phase: "checking" });
+    // Tailnet routing can take a moment to catch up after login. Retry the identity check while the invite is valid.
+    const retryUntil = Date.now() + 16_000;
+    for (;;) {
+      try { return await verify(tailnet.dispatcher); }
+      catch (error) {
+        guided.signal.throwIfAborted();
+        if (Date.now() >= retryUntil || !(error instanceof WorkspaceJoinError) || !unreachable.has(error.reason)) throw error;
+        await delay(800, undefined, { signal: guided.signal });
+      }
     }
   }
 
@@ -347,7 +443,8 @@ export class WorkspaceHosts {
     if (!membership || this.stopped || this.coordinator) return;
     const url = new URL(workspaceSocketPath, membership.endpoint);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(url);
+    const dispatcher = membership.embedded_tailnet ? this.options.tailnet?.dispatcher : undefined;
+    const socket = new WebSocket(url, dispatcher ? { dispatcher } : undefined);
     const connection: Coordinator = { socket };
     this.coordinator = connection;
     let verified = false;
@@ -493,11 +590,12 @@ export class WorkspaceHosts {
     if (!this.stopped) this.options.changed();
   }
 
-  private async fetchJson(step: JoinStep, url: string, init?: RequestInit): Promise<unknown> {
-    const signal = AbortSignal.timeout(8_000);
+  private async fetchJson(step: JoinStep, url: string, init?: RequestInit, dispatcher?: Dispatcher, abort?: AbortSignal): Promise<unknown> {
+    const timeout = AbortSignal.timeout(8_000);
+    const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
     let response: Response | undefined;
     try {
-      response = await fetch(url, { ...init, signal, redirect: "error" });
+      response = await fetch(url, { ...init, signal, redirect: "error", dispatcher });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         if (step === "redeem" && response.status === 400) {
@@ -522,6 +620,7 @@ export class WorkspaceHosts {
       }
       return JSON.parse(Buffer.concat(data).toString("utf8")) as unknown;
     } catch (error) {
+      abort?.throwIfAborted();
       if (error instanceof WorkspaceJoinError) throw error;
       if (error instanceof SyntaxError) {
         throw new WorkspaceJoinError(step, "invalid_response", 502, "The workspace host returned an invalid response.");
@@ -530,7 +629,7 @@ export class WorkspaceHosts {
       const code = cause?.code ?? (error as NodeJS.ErrnoException | undefined)?.code;
       const transportCode = typeof code === "string" && joinTransportCodes.has(code) ? code : undefined;
       const guidance = "Check that the invitation address is reachable from the computer running the joining ENTRA daemon.";
-      if (signal.aborted || (error as Error | undefined)?.name === "TimeoutError" || transportCode && joinTimeoutCodes.has(transportCode)) {
+      if (timeout.aborted || (error as Error | undefined)?.name === "TimeoutError" || transportCode && joinTimeoutCodes.has(transportCode)) {
         throw new WorkspaceJoinError(step, "timeout", 504, `The request timed out. ${guidance}`, transportCode ?? "TimeoutError");
       }
       if (transportCode === "ECONNREFUSED") {

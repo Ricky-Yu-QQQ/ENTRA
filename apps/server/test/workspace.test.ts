@@ -4,10 +4,93 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
+import { WorkspaceJoinAttemptSchema, workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
+import { TailscaleService } from "@entra/core";
 import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
+import { createTailnetFixture, fixtureLoginUrl } from "./fixtures/workspace-tailnet.js";
+
+it("waits for Tailnet login and approval, then pairs and reconnects using the original invitation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-guided-join-"));
+  const fixture = await createTailnetFixture(join(root, "tailnet"));
+  const hostname = "join-fixture.example.ts.net";
+  const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
+  const coordinator = createEntraServer({ ...options, dataDir: join(root, "coordinator"), tailscale: new TailscaleService({
+    exec: async (_command, args) => ({ stdout: args[0] === "status"
+      ? JSON.stringify({ BackendState: "Running", Self: { DNSName: hostname + "." } }) : "{}" }),
+  }) });
+  const newMember = () => createEntraServer({ ...options, dataDir: join(root, "member"), workspaceTailnet: fixture.create() });
+  let member = newMember();
+  const directFetch = globalThis.fetch;
+  const failDirect = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    if (typeof input === "string" && URL.parse(input)?.hostname === hostname && !init?.dispatcher) {
+      return Promise.reject(new TypeError("Direct Tailnet unavailable", { cause: Object.assign(new Error(), { code: "ENOTFOUND" }) }));
+    }
+    return directFetch(input, init);
+  });
+  const inject = (app: FastifyInstance, url: string, method: "GET" | "POST" | "DELETE" = "GET", payload?: unknown) => app.inject({
+    url: "/api/" + url, method, payload, headers: { authorization: "Bearer " + app.authToken },
+  });
+  const attemptPath = "workspace/join/attempts";
+  const phase = async (id: string, expected: string) => vi.waitFor(async () => {
+    const attempt = WorkspaceJoinAttemptSchema.parse((await inject(member, attemptPath + "/" + id)).json());
+    expect(attempt.phase, attempt.failure?.message).toBe(expected);
+    return attempt;
+  }, { timeout: 6_000, interval: 90 });
+  try {
+    const [localOrigin] = await Promise.all([coordinator.listen({ host: "127.0.0.1", port: 0 }), member.ready()]);
+    const endpoint = localOrigin.replace("127.0.0.1", hostname);
+    await fixture.target(endpoint);
+    const invitation = await inject(coordinator, "workspace/invites", "POST", { endpoint });
+    expect(invitation.statusCode).toBe(201);
+    const { invite } = invitation.json<{ invite: WorkspaceInvite }>();
+    const begin = async () => {
+      const result = await inject(member, attemptPath, "POST", { invite });
+      expect(result.statusCode, result.body).toBe(202);
+      return WorkspaceJoinAttemptSchema.parse(result.json()).id;
+    };
+
+    const cancelled = await begin();
+    expect((await phase(cancelled, "login")).loginUrl).toBe(fixtureLoginUrl);
+    expect((await member.inject("/api/" + attemptPath + "/" + cancelled)).statusCode).toBe(401);
+    expect((await inject(member, attemptPath, "POST", { invite })).statusCode).toBe(409);
+    expect((await inject(member, attemptPath + "/" + cancelled, "DELETE")).statusCode).toBe(204);
+    expect((await phase(cancelled, "cancelled")).loginUrl).toBeUndefined();
+
+    const expiring = await inject(member, attemptPath, "POST", {
+      invite: { ...invite, expiresAt: new Date(Date.now() + 500).toISOString() },
+    });
+    expect(expiring.statusCode).toBe(202);
+    expect((await phase(WorkspaceJoinAttemptSchema.parse(expiring.json()).id, "failed")).failure?.code).toBe("WORKSPACE_JOIN_EXPIRED");
+
+    const joining = await begin();
+    await phase(joining, "login");
+    await fixture.setStatus("NeedsMachineAuth");
+    expect((await phase(joining, "approval")).loginUrl).toBeUndefined();
+    expect((await inject(coordinator, "workspace")).json().hosts).toHaveLength(1);
+    await fixture.failNextDial();
+    await fixture.login();
+    await phase(joining, "joined");
+
+    const memberId = (await inject(member, "workspace")).json().hostId;
+    const online = () => vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
+      .toContainEqual(expect.objectContaining({ id: memberId, online: true })), { timeout: 6_000, interval: 100 });
+    await online();
+    await member.close();
+    await vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
+      .toContainEqual(expect.objectContaining({ id: memberId, online: false })));
+    member = newMember();
+    await member.ready();
+    await online();
+    expect((await inject(member, "workspace/membership", "DELETE")).statusCode).toBe(204);
+    expect((await inject(coordinator, "workspace")).json().hosts).toHaveLength(1);
+  } finally {
+    failDirect.mockRestore();
+    await Promise.allSettled([coordinator.close(), member.close()]);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 25_000);
 
 it("distinguishes workspace connection failures and logs only safe diagnostics", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "entra-workspace-errors-"));

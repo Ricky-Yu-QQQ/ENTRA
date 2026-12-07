@@ -28,6 +28,16 @@ export function hostId(publicKey: string): string {
   return createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex");
 }
 
+export function isTailscaleHostname(name: string): boolean {
+  return name.toLowerCase().endsWith(".ts.net");
+}
+
+export function isTailnetHost(name: string): boolean {
+  const octets = name.split(".").map(Number);
+  return (isIP(name) === 4 && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127)
+    || /^\[?fd7a:115c:a1e0:/iu.test(name) || isTailscaleHostname(name);
+}
+
 export function workspaceEndpoint(input: string): string {
   const value = unwrapWorkspaceAddress(input);
   const url = URL.parse(value.includes("://") ? value : `http://${value}`);
@@ -36,10 +46,7 @@ export function workspaceEndpoint(input: string): string {
     throw new ServiceError(400, "Enter an ENTRA HTTPS or Tailnet address");
   }
   const name = url.hostname;
-  const octets = name.split(".").map(Number);
-  const tailnet = (isIP(name) === 4 && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127)
-    || /^\[fd7a:115c:a1e0:/u.test(name) || name.endsWith(".ts.net");
-  if (url.protocol === "http:" && !tailnet && name !== "127.0.0.1" && name !== "[::1]" && name !== "localhost") {
+  if (url.protocol === "http:" && !isTailnetHost(name) && name !== "127.0.0.1" && name !== "[::1]" && name !== "localhost") {
     throw new ServiceError(400, "Workspace pairing over HTTP requires a Tailnet or loopback address");
   }
   return url.origin;

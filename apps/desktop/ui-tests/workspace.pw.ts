@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { fixtureLoginUrl } from "../../server/test/fixtures/workspace-tailnet.js";
 
 type Host = { url: string; token: string; conversationId: string };
 
@@ -20,10 +22,10 @@ async function openHost(browser: Browser, host: Host, page = "chat") {
   }
 }
 
-test("imports and pastes an invitation image and shares Bot chats and tasks across two workspaces", async ({ browser }, info) => {
+test("signs in after importing an invitation and shares Bot chats and tasks across two workspaces", async ({ browser }, info) => {
   test.setTimeout(50_000);
   const service = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./workspace-server.mts", import.meta.url))],
-    { stdio: ["ignore", "pipe", "inherit"] });
+    { stdio: ["ignore", "pipe", "inherit", "ipc"] });
   const exited = once(service, "exit");
   const output = createInterface({ input: service.stdout });
   const read = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -56,8 +58,12 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       await expect(read(left.tab, "改名 Mac 开发台")).toBeVisible();
 
       await read(left.tab, "邀请主机").click();
-      await left.tab.getByRole("textbox", { name: "工作区地址" }).fill(mac.url);
       await read(left.tab, "生成邀请二维码").click();
+      const inviteDialog = left.tab.getByRole("dialog", { name: "邀请主机" });
+      const magicDnsEndpoint = `http://workspace-fixture-0.example.ts.net:${new URL(mac.url).port}`;
+      await expect(inviteDialog.getByText(magicDnsEndpoint, { exact: true })).toBeVisible();
+      const invitation = JSON.parse(await inviteDialog.getByRole("textbox", { name: "邀请内容" }).inputValue());
+      expect(invitation.endpoint).toBe(magicDnsEndpoint);
       const qr = left.tab.getByRole("img", { name: "工作区邀请二维码" });
       const url = await qr.getAttribute("src");
       expect(url).toMatch(/^data:image\/png;base64,/u);
@@ -70,9 +76,14 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       await expect(join.getByRole("alert")).toBeVisible();
       await picker.setInputFiles({ name: "workspace-invite.png", mimeType: "image/png", buffer: image });
       await expect(join).toContainText("Mac 开发台");
-      await expect(join).toContainText(mac.url);
+      await expect(join.getByText(magicDnsEndpoint, { exact: true })).toBeVisible();
       await right.tab.screenshot({ path: info.outputPath("workspace-join-image.png") });
-      await read(right.tab, "换一个邀请").click();
+      await read(right.tab, "确认加入").click();
+      const login = join.getByRole("link", { name: "打开 Tailscale 登录" });
+      await expect(login).toHaveAttribute("href", fixtureLoginUrl);
+      await read(right.tab, "取消加入").click();
+      await expect(join).toBeHidden();
+      await read(right.tab, "加入工作区").click();
       await right.tab.setViewportSize({ width: 390, height: 844 });
       await right.tab.getByRole("textbox", { name: "邀请内容" }).evaluate((element, data) => {
         const transfer = new DataTransfer();
@@ -81,26 +92,40 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       }, image.toString("base64"));
       await expect(join).toContainText("Mac 开发台");
       await right.tab.screenshot({ path: info.outputPath("workspace-join-paste-narrow.png") });
-      const invitation = JSON.parse(await left.tab.getByRole("textbox", { name: "邀请内容" }).inputValue());
       await read(right.tab, "换一个邀请").click();
       await join.getByRole("textbox", { name: "邀请内容" }).fill(`\`\`\`json\n${JSON.stringify({
-        ...invitation, endpoint: `[${mac.url}](${mac.url})`,
+        ...invitation, endpoint: `[${magicDnsEndpoint}](${magicDnsEndpoint})`,
       })}\n\`\`\``);
       await read(right.tab, "读取邀请").click();
-      await expect(join.getByText(mac.url, { exact: true })).toBeVisible();
-      await right.tab.route("**/api/workspace/join", (route) => route.fulfill({
-        status: 503, json: { code: "WORKSPACE_JOIN_IDENTITY_NO_RESPONSE", message: "Connection closed before an HTTP response" },
+      await expect(join.getByText(magicDnsEndpoint, { exact: true })).toBeVisible();
+      await right.tab.route("**/api/workspace/join/attempts", (route) => route.fulfill({
+        status: 202, json: { id: randomUUID(), phase: "failed", failure: {
+          status: 503, code: "WORKSPACE_JOIN_IDENTITY_NO_RESPONSE", message: "Connection closed before an HTTP response",
+        } },
       }), { times: 1 });
       await read(right.tab, "确认加入").click();
       await expect(join.getByRole("alert")).toContainText("主机身份校验失败。 连接在收到 HTTP 响应前关闭。");
       await expect(join.getByRole("alert")).toContainText("请先在加入端");
       await right.tab.screenshot({ path: info.outputPath("workspace-join-no-response.png") });
-      await right.tab.route("**/api/workspace/join", (route) => route.fulfill({
-        status: 504, json: { code: "WORKSPACE_JOIN_IDENTITY_TIMEOUT", message: "Host identity check timed out" },
+      await right.tab.route("**/api/workspace/join/attempts", (route) => route.fulfill({
+        status: 202, json: { id: randomUUID(), phase: "failed", failure: {
+          status: 504, code: "WORKSPACE_JOIN_IDENTITY_TIMEOUT", message: "Host identity check timed out",
+        } },
       }), { times: 1 });
       await read(right.tab, "确认加入").click();
       await expect(join.getByRole("alert")).toContainText("主机身份校验失败。 等待响应超时");
       await read(right.tab, "确认加入").click();
+      await expect(login).toHaveAttribute("href", fixtureLoginUrl);
+      await expect(join.getByRole("status")).toContainText("入网后会自动继续");
+      await right.tab.screenshot({ path: info.outputPath("workspace-join-tailnet-login.png") });
+      await right.context.route(fixtureLoginUrl, async (route) => {
+        service.send("signed-in");
+        await route.fulfill({ contentType: "text/html", body: "<title>Tailscale sign-in fixture</title>" });
+      });
+      const loginPage = right.tab.waitForEvent("popup");
+      await login.click();
+      await expect(await loginPage).toHaveTitle("Tailscale sign-in fixture");
+      await expect(join).toBeHidden();
       await expect(right.tab.getByRole("heading", { name: "工作区主机" })).toBeVisible();
       await expect(right.tab.locator(".workspace-host-list")).toContainText("Mac 开发台");
       await left.tab.getByRole("dialog", { name: "邀请主机" }).getByRole("button", { name: "关闭", exact: true }).click();

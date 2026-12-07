@@ -33,7 +33,8 @@ import { RunnerUpdates } from "./runner-updates.js";
 import { WorkspaceDelegations } from "./workspace-delegations.js";
 import { WorkspaceHosts } from "./workspace-hosts.js";
 import { registerWorkspaceRoutes, runWorkspaceRequest } from "./workspace-routes.js";
-import { redeemWorkspacePath, workspacePayloadLimit, workspaceSocketPath } from "./workspace-wire.js";
+import { createWorkspaceTailnet, type WorkspaceTailnet } from "./workspace-tailnet.js";
+import { isTailscaleHostname, redeemWorkspacePath, workspacePayloadLimit, workspaceSocketPath } from "./workspace-wire.js";
 
 export interface EntraServerOptions {
   dataDir?: string;
@@ -55,6 +56,7 @@ export interface EntraServerOptions {
   edgeRelay?: EdgeRelayAdapterOptions;
   edgeRelayTaskMap?: EdgeRelayTaskMap;
   workspaceName?: string;
+  workspaceTailnet?: WorkspaceTailnet;
   runnerFetch?: typeof fetch;
 }
 
@@ -346,6 +348,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       assistantMessaging = new AssistantMessaging(database, journal, files);
       workspaceHosts = new WorkspaceHosts(database, pairing, {
         name: options.workspaceName ?? process.env.ENTRA_WORKSPACE_HOST_NAME,
+        tailnet: options.workspaceTailnet ?? createWorkspaceTailnet(files),
         listAgents: () => agents.listAgents(),
         handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
@@ -407,7 +410,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
     } catch (error) {
-      workspaceHosts?.stop();
+      await workspaceHosts?.stop();
       await workspaceDelegations?.stop();
       tasks?.stop();
       skills?.stop();
@@ -422,7 +425,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   });
   app.addHook("preClose", async () => {
-    workspaceHosts?.stop();
+    await workspaceHosts?.stop();
     await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
@@ -522,7 +525,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       },
       async endpoint() {
         const { tailnetIp, magicDns, port, serveTcpActive } = await refreshTailscale();
-        const host = tailnetIp ?? magicDns;
+        const host = magicDns && isTailscaleHostname(magicDns) ? magicDns : tailnetIp;
         if (!host || serveTcpActive !== true) throw new ServiceError(409, "Enable Tailscale TCP Serve or enter the host address");
         return formatAuthority(host, port);
       },

@@ -28,6 +28,17 @@ export const WorkspaceInviteSchema = z.object({
 }).strict();
 export type WorkspaceInvite = z.infer<typeof WorkspaceInviteSchema>;
 
+export const WorkspaceTailnetLoginUrlSchema = z.string().max(2048)
+  .regex(/^https:\/\/login\.tailscale\.com\/a\/[A-Za-z0-9_-]+$/u);
+export const WorkspaceJoinAttemptSchema = z.object({
+  id: z.string().uuid(),
+  phase: z.enum(["checking", "preparing_tailnet", "login", "approval", "redeeming", "joined", "failed", "cancelled"]),
+  loginUrl: WorkspaceTailnetLoginUrlSchema.optional(),
+  failure: z.object({ status: z.number().int(), message: z.string(), code: z.string().optional() }).optional(),
+  canSwitchTailnet: z.boolean().optional(),
+});
+export type WorkspaceJoinAttempt = z.infer<typeof WorkspaceJoinAttemptSchema>;
+
 export const WorkspaceSelectionSchema = z.object({
   hostId: WorkspaceHostIdSchema,
   conversationId: WorkspaceItemIdSchema,

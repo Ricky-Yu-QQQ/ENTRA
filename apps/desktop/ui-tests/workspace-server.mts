@@ -4,15 +4,36 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TailscaleService } from "@entra/core";
 import { createEntraServer } from "../../server/src/app.js";
+import { createTailnetFixture } from "../../server/test/fixtures/workspace-tailnet.js";
 
 const root = await mkdtemp(join(tmpdir(), "entra-paired-workspaces-ui-"));
+const tailnet = await createTailnetFixture(join(root, "tailnet"));
 const webDir = fileURLToPath(new URL("../dist/", import.meta.url));
-const hosts = ["Mac fixture", "Linux fixture"].map((name, index) => createEntraServer({
-  dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: true, webDir,
-  worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
-  tailscale: new TailscaleService({ exec: async (_command, args) => ({ stdout: args[0] === "status"
-    ? JSON.stringify({ BackendState: "Running", Self: { DNSName: "workspace-fixture.example.ts.net." } }) : "{}" }) }),
-}));
+const macDns = "workspace-fixture-0.example.ts.net";
+const send = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  if (typeof input === "string" && URL.parse(input)?.hostname === macDns && !init?.dispatcher) {
+    return Promise.reject(new TypeError("Direct Tailnet unavailable", { cause: Object.assign(new Error(), { code: "ENOTFOUND" }) }));
+  }
+  return send(input, init);
+};
+const hosts = ["Mac fixture", "Linux fixture"].map((name, index) => {
+  const host: ReturnType<typeof createEntraServer> = createEntraServer({
+    dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: true, webDir,
+    worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
+    workspaceTailnet: index === 1 ? tailnet.create() : undefined,
+    tailscale: new TailscaleService({ exec: async (_command, args) => {
+      if (args[0] === "status") return { stdout: JSON.stringify({
+        BackendState: "Running", TailscaleIPs: [`100.64.0.${index + 1}`],
+        Self: { DNSName: `workspace-fixture-${index}.example.ts.net.` }, CurrentTailnet: { MagicDNSEnabled: true },
+      }) };
+      const address = host.server.address();
+      if (!address || typeof address === "string") return { stdout: "{}" };
+      return { stdout: JSON.stringify({ TCP: { [address.port]: { TCPForward: `127.0.0.1:${address.port}` } } }) };
+    } }),
+  });
+  return host;
+});
 try {
   const endpoints = await Promise.all(hosts.map(async (host, index) => {
     const url = await host.listen({ host: "127.0.0.1", port: 0 });
@@ -23,6 +44,8 @@ try {
     if (response.statusCode !== 201) throw new Error("Could not prepare the workspace Bot");
     return { url, token: host.authToken, conversationId: response.json().conversation.id };
   }));
+  await tailnet.target(endpoints[0].url.replace("127.0.0.1", macDns));
+  process.on("message", (message) => { if (message === "signed-in") void tailnet.login(); });
   process.stdout.write(JSON.stringify(endpoints) + "\n");
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);
@@ -31,4 +54,5 @@ try {
 } finally {
   await Promise.allSettled(hosts.map((host) => host.close()));
   await rm(root, { recursive: true, force: true });
+  if (process.connected) process.disconnect();
 }
