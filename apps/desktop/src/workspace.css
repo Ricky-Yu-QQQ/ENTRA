@@ -676,13 +676,14 @@ table {
   background: var(--inverse);
   color: var(--on-inverse);
 }
-.send:disabled {
+.send:disabled:not([aria-busy="true"]),
+.stop:disabled {
   opacity: 0.65;
 }
 .send:not(:disabled):hover {
   background: var(--action-hover);
 }
-.stop:hover {
+.stop:not(:disabled):hover {
   background: var(--inverse);
   filter: brightness(0.9);
 }

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -143,11 +144,18 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val sides = model.threads.filter { it.kind == "side" && it.parent == main?.id && !it.archived }
     val title = thread?.takeIf { it.kind == "side" }?.title ?: model.title(chat)
     val requests = model.pending.values.filter { model.source(it.conversationId) == chat }
-    val sendEnabled = running || (model.connected && (input.text.isNotBlank() || attachment != null) &&
-        input.composition == null && !model.sending(chat))
+    val sending = model.sending(chat)
+    val sendEnabled = model.connected && (input.text.isNotBlank() || attachment != null) &&
+        input.composition == null && !sending && !running
+    var canStop by remember(chat, running) { mutableStateOf(false) }
+    LaunchedEffect(chat, running) {
+        if (running) {
+            delay(500)
+            canStop = true
+        }
+    }
     val submit: () -> Unit = {
-        if (running) model.stop(chat)
-        else {
+        if (sendEnabled) {
             val text = input.text
             val file = attachment
             val reply = replyId
@@ -267,7 +275,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, lineHeight = 21.sp),
                                 cursorBrush = SolidColor(colors.primary),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { if (sendEnabled && !running) submit() }),
+                                keyboardActions = KeyboardActions(onSend = { submit() }),
                                 decorationBox = { field ->
                                     if (input.text.isEmpty()) Text(
                                         if (model.connected) "给 ${model.title(chat)} 发消息..." else "等待连接",
@@ -277,10 +285,22 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     field()
                                 }
                             )
-                            ComposerButton(if (running) "停止生成" else "发送消息", sendEnabled, sendEnabled, submit) {
-                                if (running) Box(Modifier.size(10.dp).background(Color.White, RoundedCornerShape(2.dp)))
-                                else Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(17.dp).rotate(90f),
-                                    tint = if (sendEnabled) Color.White else colors.onSurfaceVariant)
+                            val label = when {
+                                running -> "停止生成"
+                                sending -> "正在发送"
+                                else -> "发送消息"
+                            }
+                            ComposerButton(label, if (running) canStop else sendEnabled, running || sending || sendEnabled, {
+                                if (running) {
+                                    if (canStop) model.stop(chat)
+                                } else submit()
+                            }) {
+                                when {
+                                    running -> Box(Modifier.size(10.dp).background(Color.White, RoundedCornerShape(2.dp)))
+                                    sending -> CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                                    else -> Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(17.dp).rotate(90f),
+                                        tint = if (sendEnabled) Color.White else colors.onSurfaceVariant)
+                                }
                             }
                         }
                     }

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
 import {
   ArrowUp,
   BookOpen,
@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ChevronRight,
   FileText,
+  LoaderCircle,
   Plus,
   Square,
 } from "./icons";
@@ -95,6 +96,17 @@ export function Chat(p: {
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
   const [trace, setTrace] = createSignal<string>();
   const [assistantChat, setAssistantChat] = createSignal<{ conversationId: string; messageId: string; trigger: HTMLButtonElement }>();
+  const [canStop, setCanStop] = createSignal(false);
+  const sending = () => w.sending() && !w.running();
+  const composerAction = () => w.running() ? t("停止生成", "Stop generating")
+    : sending() ? t("正在发送", "Sending") : t("发送", "Send");
+  createEffect(on(() => w.run()?.id ?? w.chat()?.activeRunId, (runId) => {
+    setCanStop(false);
+    if (!runId) return;
+    // Give the new stop control time to appear before accepting a repeated click in the same spot.
+    const timer = setTimeout(() => setCanStop(true), 500);
+    onCleanup(() => clearTimeout(timer));
+  }));
   const pins = () => w.messageMarks.pins(w.id());
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
@@ -441,26 +453,24 @@ export function Chat(p: {
             }
           }}
         />
-        <Show
-          when={w.running()}
-          fallback={
-            <button
-              class="send"
-              aria-label={t("发送", "Send")}
-              title={t("发送", "Send")}
-              disabled={!w.draft().trim() || w.sending() || !w.agent()}
-            >
-              <ArrowUp size={17} />
-            </button>
-          }
+        <button
+          type={w.running() ? "button" : "submit"}
+          classList={{ send: !w.running(), stop: w.running() }}
+          aria-label={composerAction()}
+          title={composerAction()}
+          aria-busy={sending() || undefined}
+          disabled={w.running() ? !canStop() : !w.draft().trim() || w.sending() || !w.agent()}
+          onClick={(event) => {
+            if (!w.running()) return;
+            event.preventDefault();
+            if (canStop() && event.detail <= 1) void w.cancel().catch(w.report);
+          }}
         >
-          <IconButton
-            class="stop"
-            icon={Square}
-            label={t("停止生成", "Stop generating")}
-            onClick={() => void w.cancel().catch(w.report)}
-          />
-        </Show>
+          <Switch fallback={<ArrowUp size={17} aria-hidden="true" />}>
+            <Match when={w.running()}><Square size={17} aria-hidden="true" /></Match>
+            <Match when={sending()}><LoaderCircle size={17} class="run-spinner" aria-hidden="true" /></Match>
+          </Switch>
+        </button>
       </form>
       </Show>
       <Show when={artifact()} keyed>

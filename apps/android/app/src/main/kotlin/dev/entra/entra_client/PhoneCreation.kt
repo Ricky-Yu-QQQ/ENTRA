@@ -69,9 +69,10 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
             issue = null
             model.mutate("api/agents", json("name" to name.trim(), "description" to description.trim(),
                 "providerId" to runtime.provider, "modelName" to runtime.model, "reasoningEffort" to runtime.reasoning,
-                "avatarId" to look.color, "avatarDesign" to look.design()), done = { sending = false }, onError = { issue = it }) {
+                "avatarId" to look.color, "avatarDesign" to look.design(), "greetingLanguage" to "zh-CN"),
+                done = { sending = false }, onError = { issue = it }) {
                 close()
-                model.open(Bot(it.getJSONObject("agent")))
+                model.openCreatedBot(it)
             }
         }, enabled = canCreate)
     }) {

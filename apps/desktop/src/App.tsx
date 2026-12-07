@@ -28,7 +28,7 @@ import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel, type RuntimeSelection } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
-import { createWorkspace } from "./workspace";
+import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { isAgentSection, type AgentSection } from "./workbench";
 
@@ -109,9 +109,9 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
     showCreateAgent(true);
     route("chat");
   }
-  function createdAgent(agent: Agent) {
-    w.selectNewAgent(agent);
-    openChat("", agent.id);
+  function createdAgent(result: AgentCreation) {
+    w.selectNewAgent(result);
+    openChat(result.conversation?.id ?? "", result.agent.id);
     void w.refresh().catch(w.report);
   }
   function goHash(hash: string) {

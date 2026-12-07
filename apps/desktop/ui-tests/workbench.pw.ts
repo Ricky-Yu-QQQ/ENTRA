@@ -156,7 +156,12 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await expect(editor).toBeVisible();
   await expect(composer(page)).toHaveCSS("height", "44px");
   await expect(composer(page)).toHaveCSS("border-top-left-radius", "22px");
-  await expect(page.getByRole("tab", { name: "新对话", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "值班助手", exact: true })).toHaveAttribute("aria-selected", "true");
+  const transcript = page.locator(".transcript");
+  const greeting = transcript.locator(".message-turn.assistant .bubble").getByText("你好！有什么我可以帮你的吗？");
+  await expect(greeting).toBeVisible();
+  const mainChat = page.url();
+  await screenshot(page, info, "new-agent-greeting");
   const { agents } = await (await request.get("/api/agents")).json();
   expect(agents).toEqual(expect.arrayContaining([expect.objectContaining({
     name: "值班助手", description: "汇总团队计划与未决事项。", providerId: "grok-acp", modelName: "grok-deep",
@@ -164,14 +169,15 @@ test("creates an agent inline and preserves drafts and chat state across navigat
     avatarDesign: { shape: "cat", accessory: "headphones", brows: "focused", eyes: "sparkle", glasses: "round", material: "flat" },
   })]));
   await expect(page.locator(".sidebar-agent .avatar-studio")).toHaveAttribute("data-shape", "cat");
-  await expect(page.locator(".chat-empty .avatar-studio")).toHaveAttribute("data-accessory", "headphones");
+  await expect(detailsButton(page).locator(".avatar-studio")).toHaveAttribute("data-accessory", "headphones");
   const longLine = "这是一段用于检查滚动位置的本地测试文本。";
   await editor.fill(`验证真实桌面消息链路。${longLine.repeat(4)}\n${`${longLine}\n`.repeat(35)}`);
   await expect(editor).toHaveCSS("height", "120px");
   await expect(composer(page)).toHaveCSS("border-top-left-radius", "18px");
   await editor.press("Enter");
-  const transcript = page.locator(".transcript");
   await expect(transcript.getByText("grok-deep:high")).toBeVisible();
+  await expect(page).toHaveURL(mainChat);
+  await expect(greeting).toHaveCount(1);
   const { bubbleWidth, rowWidth } = await transcript.locator(".message-turn.user .bubble").evaluate((bubble) => ({
     bubbleWidth: bubble.getBoundingClientRect().width,
     rowWidth: bubble.closest(".message-turn")!.getBoundingClientRect().width,
@@ -208,6 +214,76 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await switcher.getByRole("button", { name: "取消" }).click();
   expect(modelReads.toSorted()).toEqual(["codex-app-server", "grok-acp", "opencode-acp"]);
   expect(pageErrors).toEqual([]);
+});
+
+test("shows sending and protects the Stop square from repeated Send clicks", async ({ page, request }, info) => {
+  const created = await request.post("/api/agents", {
+    data: { name: "发送测试助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "en" },
+  });
+  await expect(created).toBeOK();
+  const { conversation, thread } = await created.json();
+  expect(thread).toMatchObject({ id: conversation.id, kind: "main" });
+  const replies = page.locator(".transcript article.message-turn.assistant .bubble");
+  const greeting = replies.getByText("Hi! What can I help you with?", { exact: true });
+  await page.goto(`/#chat/${conversation.id}`);
+  await expect(greeting).toBeVisible();
+  await page.reload();
+  await expect(greeting).toHaveCount(1);
+
+  const editor = composer(page).getByRole("textbox");
+  const action = composer(page).locator("button.send, button.stop");
+  const promptPath = `**/api/conversations/${conversation.id}/prompt`;
+  const hold = Promise.withResolvers<void>();
+  await page.route(promptPath, async (route) => {
+    await hold.promise;
+    await route.continue();
+  }, { times: 1 });
+  await editor.fill("Fixture approval: 验证连续点击发送");
+  const box = (await action.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  try {
+    await page.mouse.click(x, y);
+    await expect(action).toHaveAccessibleName("正在发送");
+    await expect(action).toBeDisabled();
+    await expect(action.locator(".run-spinner")).toBeVisible();
+    await page.mouse.click(x, y);
+    await screenshot(page, info, "send-pending");
+  } finally { hold.resolve(); }
+  await expect(action).toHaveAccessibleName("停止生成");
+  await expect(action).toBeDisabled();
+  await page.mouse.click(x, y);
+  await expect(action).toBeEnabled();
+  await screenshot(page, info, "send-stop-square");
+  const approve = page.getByRole("button", { name: "批准", exact: true });
+  await approve.click();
+  await expect(replies.getByText("测试操作已批准。", { exact: true })).toBeVisible();
+  await expect(action).toHaveAccessibleName("发送");
+
+  await editor.fill("Fixture approval: 验证主动停止");
+  const prompt = page.waitForResponse(promptPath);
+  await action.click();
+  const { runId } = await (await prompt).json();
+  await expect(approve).toBeVisible();
+  await expect(action).toHaveAccessibleName("停止生成");
+  const cancelled = page.waitForResponse(`**/api/conversations/${conversation.id}/cancel`);
+  await action.click();
+  expect(await (await cancelled).json()).toEqual({ cancelled: true });
+  expect((await (await request.get(`/api/runs/${runId}/trace`)).json()).run.status).toBe("CANCELLED");
+  await expect(action).toHaveAccessibleName("发送");
+
+  await page.route(promptPath, (route) => route.fulfill({ status: 503, json: { message: "暂时无法发送消息" } }), { times: 1 });
+  const retry = "Fixture reply: 发送重试成功。";
+  await editor.fill(retry);
+  await action.click();
+  await expect(page.getByText("暂时无法发送消息", { exact: true })).toBeVisible();
+  await expect(editor).toHaveValue(retry);
+  await action.click();
+  await expect(replies.getByText("发送重试成功。", { exact: true })).toBeVisible();
+  const { messages } = await (await request.get(`/api/conversations/${conversation.id}/messages`)).json();
+  expect(messages.map(({ role }: { role: string }) => role)).toEqual([
+    "assistant", "user", "assistant", "user", "assistant", "user", "assistant",
+  ]);
 });
 
 test("lists bots in the sidebar and keeps their chats, drafts, and history in the top tabs", async ({ page, request }, info) => {

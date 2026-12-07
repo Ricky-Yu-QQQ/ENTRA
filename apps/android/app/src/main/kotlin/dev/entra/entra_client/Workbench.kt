@@ -515,6 +515,19 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
 
     fun leave() { activeChat = null }
 
+    fun openCreatedBot(result: JSONObject) {
+        val bot = Bot(result.getJSONObject("agent"))
+        bots = bots.filterNot { it.id == bot.id } + bot
+        val conversation = result.optJSONObject("conversation")
+        if (conversation == null) {
+            open(bot)
+            return
+        }
+        val thread = Thread(conversation, result.optJSONObject("thread"))
+        threads = threads.filterNot { it.id == thread.id } + thread
+        open(ChatKey(thread.id))
+    }
+
     fun open(bot: Bot) {
         val existing = main(bot.id)
         if (existing != null) {

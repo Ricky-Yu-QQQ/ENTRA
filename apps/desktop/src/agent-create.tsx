@@ -1,6 +1,6 @@
 import { Show, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { AgentAvatarDesignSchema, AgentAvatarSchema, type Agent, type AgentAvatar } from "@entra/contracts";
+import { AgentAvatarDesignSchema, AgentAvatarSchema, type AgentAvatar } from "@entra/contracts";
 import { api } from "./api";
 import { X } from "./icons";
 import { read, save, t } from "./preferences";
@@ -8,7 +8,7 @@ import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picke
 import { IconButton } from "./ui";
 import { defaultAvatarDesign, studioDesign, type StudioDesign } from "./avatar";
 import { AvatarPicker } from "./avatar-picker";
-import type { Workspace } from "./workspace";
+import type { AgentCreation, Workspace } from "./workspace";
 
 type Draft = { name: string; responsibility: string; color: AgentAvatar; design: StudioDesign; runtime: RuntimeSelection };
 
@@ -34,7 +34,7 @@ export function CreateAgentPane(p: {
   scope: string;
   visible: boolean;
   close(): void;
-  created(agent: Agent): void;
+  created(result: AgentCreation): void;
   manage(id?: string): void;
 }) {
   const key = p.scope + ".newAgentDraft";
@@ -59,12 +59,12 @@ export function CreateAgentPane(p: {
     setBusy(true);
     setError("");
     try {
-      const { agent } = await api<{ agent: Agent }>("agents", "POST", {
+      const result = await api<AgentCreation>("agents", "POST", {
         name, description, providerId, modelName, avatarId: draft.color, avatarDesign: draft.design,
-        reasoningEffort: reasoningEffort || undefined,
+        reasoningEffort: reasoningEffort || undefined, greetingLanguage: t("zh-CN", "en"),
       });
       save(key, null);
-      p.created(agent);
+      p.created(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

@@ -32,6 +32,7 @@ export type LiveRun = {
 
 const noChats: readonly Conversation[] = [];
 type ChatPreview = { content: string; attachmentCount: number };
+export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
 
 function readReplyMarks(key: string): Record<string, number> | undefined {
   try {
@@ -165,10 +166,17 @@ export function createWorkspace(scope: string) {
     save(`${scope}.conversation`, value);
     void history().catch(report);
   }
-  function selectNewAgent(agent: Agent) {
+  function addConversation(conversation: Conversation, thread?: ConversationThread) {
+    batch(() => {
+      setChats((rows) => [conversation, ...rows.filter(({ id }) => id !== conversation.id)]);
+      if (thread) setThreads((rows) => ({ ...rows, [thread.id]: thread }));
+    });
+  }
+  function selectNewAgent({ agent, conversation, thread }: AgentCreation) {
     batch(() => {
       setAgents((rows) => [agent, ...rows.filter(({ id }) => id !== agent.id)]);
-      select("", agent.id);
+      if (conversation) addConversation(conversation, thread);
+      select(conversation?.id ?? "", agent.id);
     });
   }
   async function refresh(withCursor = false) {
@@ -328,18 +336,14 @@ export function createWorkspace(scope: string) {
       agentId,
       title,
     });
-    setChats((rows) => [conversation, ...rows.filter((c) => c.id !== conversation.id)]);
-    if (thread) setThreads((rows) => ({ ...rows, [thread.id]: thread }));
+    addConversation(conversation, thread);
     return conversation.id;
   }
   async function createSideThread(parentId: string, title: string, branchMessageId?: string) {
     const { conversation, thread } = await api<{ conversation: Conversation; thread: ConversationThread }>(
       `conversations/${encodeURIComponent(parentId)}/side-threads`, "POST", { title, branchMessageId },
     );
-    batch(() => {
-      setChats((rows) => [conversation, ...rows.filter(({ id }) => id !== conversation.id)]);
-      setThreads((rows) => ({ ...rows, [thread.id]: thread }));
-    });
+    addConversation(conversation, thread);
     return conversation.id;
   }
   async function archiveConversation(id: string, archived: boolean) {

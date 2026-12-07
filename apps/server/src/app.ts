@@ -73,6 +73,7 @@ const createAgentBody = z.object({
   workspacePath: z.string().trim().min(1).optional(),
   projectId: z.string().trim().min(1).nullish(),
   memoryScopes: AgentSchema.shape.memoryScopes.optional(),
+  greetingLanguage: z.enum(["zh-CN", "en"]).optional(),
 });
 const updateAgentProfileBody = createAgentBody.pick({ name: true, description: true, avatarId: true, avatarDesign: true })
   .partial().strict()
@@ -625,12 +626,24 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { agentId: owner };
     });
     routes.post("/api/agents", async (request, reply) => {
-      const input = parseBody(createAgentBody, request.body);
+      const { greetingLanguage, ...input } = parseBody(createAgentBody, request.body);
       if (input.avatarDesign && (!input.description?.trim() || !input.modelName)) {
         throw new ServiceError(400, "An agent responsibility and an explicit model are required");
       }
       await validateRuntimeModel(agents, input);
-      return reply.code(201).send({ agent: agents.createAgent(input) });
+      const created = journal.commit((append) => {
+        const agent = agents.createAgent(input);
+        if (!greetingLanguage) return { agent };
+        const conversation = conversations.createConversation(agent.id, agent.name);
+        const message = database!.upsertMessage({
+          id: randomUUID(), conversationId: conversation.id, role: "assistant", createdAt: conversation.createdAt,
+          content: greetingLanguage === "en" ? "Hi! What can I help you with?" : "你好！有什么我可以帮你的吗？",
+        });
+        append({ id: randomUUID(), conversationId: conversation.id, type: "message_added", payload: { message },
+          createdAt: message.createdAt });
+        return { agent, conversation, thread: database!.getThread(conversation.id) };
+      });
+      return reply.code(201).send(created);
     });
 
     routes.patch("/api/agents/:id", (request) => {
