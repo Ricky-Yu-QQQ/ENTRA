@@ -13,7 +13,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
   const first = createEntraServer({ ...options, dataDir: join(root, "first"), workspaceName: "Mac fixture" });
   const secondOptions = { ...options, dataDir: join(root, "second"), workspaceName: "Linux fixture" };
   let second = createEntraServer(secondOptions);
-  async function api(app: FastifyInstance, url: string, method: "GET" | "POST" | "DELETE" = "GET", payload?: object, status = 200) {
+  async function api(app: FastifyInstance, url: string, method: "GET" | "POST" | "PATCH" | "DELETE" = "GET", payload?: object, status = 200) {
     const response = await app.inject({ method, url: "/api/" + url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
     expect(response.statusCode, response.body).toBe(status);
     return response.body && response.statusCode !== 204 && response.headers["content-type"]?.includes("json") ? response.json() : response.body;
@@ -30,13 +30,27 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     ]);
     const original = a.conversation.id;
     const receiptUrl = "workspace/delegations?conversationId=" + original;
+    const firstId = (await api(first, "workspace")).hostId;
+    const firstHost = `workspace/hosts/${firstId}`;
+    const denied = await first.inject({ method: "PATCH", url: "/api/" + firstHost, payload: { name: "Unauthenticated" } });
+    expect(denied.statusCode).toBe(401);
+    await api(first, firstHost, "PATCH", { name: "  " }, 400);
+    await api(first, firstHost, "PATCH", { name: "Test\u0000host" }, 400);
+    await api(first, firstHost, "PATCH", { name: "  Mac 开发台  " }, 204);
+    expect((await api(first, "workspace")).hosts).toEqual([expect.objectContaining({ id: firstId, name: "Mac 开发台" })]);
     const { invite } = await api(first, "workspace/invites", "POST", { endpoint }, 201) as { invite: WorkspaceInvite };
+    expect(invite.name).toBe("Mac 开发台");
     await api(second, "workspace/join", "POST", { ...invite, serverPubKey: "A".repeat(59) }, 403);
     await api(second, "workspace/join", "POST", invite, 204);
-    const firstId = (await api(first, "workspace")).hostId;
     const secondId = (await api(second, "workspace")).hostId;
+    const secondHost = `workspace/hosts/${secondId}`;
     await linked(first, secondId);
     await linked(second, firstId);
+    await api(second, firstHost, "PATCH", { name: "Forbidden" }, 403);
+    await api(first, secondHost, "PATCH", { name: "Linux 测试机" }, 204);
+    expect((await api(second, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试机" }));
+    await api(second, secondHost, "PATCH", { name: "Linux 回归机" }, 204);
+    expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 回归机" }));
     expect((await api(first, "workspace")).hosts.flatMap((host: { agents: { id: string }[] }) => host.agents.map(({ id }) => id)))
       .toEqual(expect.arrayContaining([a.agent.id, b.agent.id]));
     const relay = `workspace/hosts/${secondId}/relay`;
@@ -81,6 +95,8 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       .toBe("COMPLETED"), { timeout: 7_000 });
 
     await second.close();
+    await api(first, secondHost, "PATCH", { name: "Linux 测试台" }, 204);
+    expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试台", online: false }));
     const cancellationId = randomUUID();
     await api(first, "workspace/delegations", "POST", { ...draft, requestId: cancellationId, message: "Do not run after cancellation" }, 202);
     await api(first, `workspace/delegations/${cancellationId}/cancel`, "POST", {});
@@ -90,11 +106,14 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     second = createEntraServer(secondOptions);
     await second.listen({ host: "127.0.0.1", port: 0 });
     await linked(first, secondId);
+    expect((await api(second, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试台", online: true }));
     await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations.find(({ id }: { id: string }) => id === cancellationId))
       .toMatchObject({ status: "CANCELLED", attemptCount: 0 }), { timeout: 6_000 });
-    await api(first, `workspace/hosts/${secondId}`, "DELETE", undefined, 204);
-    await vi.waitFor(async () => expect((await api(second, "workspace")).hosts).toHaveLength(1), { timeout: 6_000 });
+    await api(first, secondHost, "DELETE", undefined, 204);
+    await vi.waitFor(async () => expect((await api(second, "workspace")).hosts)
+      .toEqual([expect.objectContaining({ id: secondId, name: "Linux 回归机" })]), { timeout: 6_000 });
     await api(first, relay, "POST", { method: "GET", resource: "conversations" }, 404);
+    await api(first, secondHost, "PATCH", { name: "Revoked" }, 404);
     await api(second, "workspace/join", "POST", invite, 400);
     expect((await api(second, "agents")).agents[0].id).toBe(b.agent.id);
   } finally {

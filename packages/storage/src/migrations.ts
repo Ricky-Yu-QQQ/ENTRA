@@ -551,6 +551,16 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 15,
+    sql: `
+      ALTER TABLE workspace_hosts ADD COLUMN display_name TEXT;
+      CREATE TABLE workspace_host_profile (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        display_name TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

@@ -33,8 +33,28 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       exited.then(() => { throw new Error("Workspace test service stopped before it accepted connections"); }),
     ]);
     const [mac, linux] = hostList;
-    const left = await openHost(browser, mac, "devices"), right = await openHost(browser, linux, "devices");
+    const left = await openHost(browser, mac), right = await openHost(browser, linux, "devices");
     try {
+      const macBot = read(left.tab, "Mac 开发 Bot");
+      await expect(macBot.locator(".sidebar-agent-host")).toHaveText("Mac fixture");
+      await read(left.tab, "查看助手资料：Mac 开发 Bot").click();
+      const details = left.tab.getByRole("complementary", { name: "助手资料" });
+      await expect(details.locator(".context-host")).toHaveText(/Mac fixture.*此电脑/u);
+      await left.tab.screenshot({ path: info.outputPath("workspace-bot-host.png") });
+      await left.tab.goto(mac.url + "/#devices");
+      await read(left.tab, "改名 Mac fixture").click();
+      const rename = left.tab.getByRole("dialog", { name: "重命名主机" });
+      const name = rename.getByRole("textbox", { name: "主机名称" });
+      await expect(name).toHaveValue("Mac fixture");
+      await left.tab.screenshot({ path: info.outputPath("workspace-host-rename.png") });
+      await name.fill("  ");
+      await read(left.tab, "保存").click();
+      await expect(rename.getByRole("alert")).toBeVisible();
+      await name.fill("Mac 开发台");
+      await read(left.tab, "保存").click();
+      await expect(rename).toBeHidden();
+      await expect(read(left.tab, "改名 Mac 开发台")).toBeVisible();
+
       await read(left.tab, "邀请主机").click();
       await left.tab.getByRole("textbox", { name: "工作区地址" }).fill(mac.url);
       await read(left.tab, "生成邀请二维码").click();
@@ -49,7 +69,7 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       await picker.setInputFiles({ name: "invalid.png", mimeType: "image/png", buffer: Buffer.from("not a PNG") });
       await expect(join.getByRole("alert")).toBeVisible();
       await picker.setInputFiles({ name: "workspace-invite.png", mimeType: "image/png", buffer: image });
-      await expect(join).toContainText("Mac fixture");
+      await expect(join).toContainText("Mac 开发台");
       await expect(join).toContainText(mac.url);
       await right.tab.screenshot({ path: info.outputPath("workspace-join-image.png") });
       await read(right.tab, "换一个邀请").click();
@@ -59,16 +79,23 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
         transfer.items.add(new File([Uint8Array.from(atob(data), (value) => value.charCodeAt(0))], "screenshot.png", { type: "image/png" }));
         element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
       }, image.toString("base64"));
-      await expect(join).toContainText("Mac fixture");
+      await expect(join).toContainText("Mac 开发台");
       await right.tab.screenshot({ path: info.outputPath("workspace-join-paste-narrow.png") });
       await read(right.tab, "确认加入").click();
       await expect(right.tab.getByRole("heading", { name: "工作区主机" })).toBeVisible();
-      await expect(right.tab.locator(".workspace-host-list")).toContainText("Mac fixture");
+      await expect(right.tab.locator(".workspace-host-list")).toContainText("Mac 开发台");
+      await left.tab.getByRole("dialog", { name: "邀请主机" }).getByRole("button", { name: "关闭", exact: true }).click();
+      await read(left.tab, "改名 Linux fixture").click();
+      await name.fill("Linux 回归机");
+      await read(left.tab, "保存").click();
+      await expect(read(right.tab, "改名 Linux 回归机")).toBeVisible();
+      await right.tab.screenshot({ path: info.outputPath("workspace-renamed-hosts-narrow.png") });
       await right.tab.setViewportSize({ width: 1100, height: 880 });
       await left.tab.goto(mac.url + "/#chat/" + mac.conversationId);
-      await expect(read(left.tab, "Mac 开发 Bot")).toBeVisible();
-      await expect(read(left.tab, "Linux 测试 Bot")).toBeVisible();
-      await read(left.tab, "Linux 测试 Bot").click();
+      await expect(macBot.locator(".sidebar-agent-host")).toHaveText("Mac 开发台");
+      const linuxBot = read(left.tab, "Linux 测试 Bot");
+      await expect(linuxBot.locator(".sidebar-agent-host")).toHaveText("Linux 回归机");
+      await linuxBot.click();
       await left.tab.getByRole("textbox", { name: "消息", exact: true }).fill("Check the Linux conversation");
       await read(left.tab, "发送").click();
       await expect(left.tab.getByRole("tabpanel", { name: "Linux 测试 Bot" }).getByText("Check the Linux conversation", { exact: true })).toBeVisible();

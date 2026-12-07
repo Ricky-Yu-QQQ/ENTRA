@@ -945,6 +945,13 @@ table {
   text-align: right;
   overflow-wrap: anywhere;
 }
+.context-host {
+  display: grid;
+  gap: 2px;
+}
+.context-host small {
+  color: var(--muted);
+}
 .context-directories {
   margin: 0 0 7px;
   padding: 0 0 6px;

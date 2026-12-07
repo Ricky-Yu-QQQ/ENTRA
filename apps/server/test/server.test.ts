@@ -1302,6 +1302,7 @@ describe("Entra server", () => {
             payload: { itemId: `item-${index}`, delta }, createdAt });
         }
         db.sqlite.exec(`
+          DROP TABLE workspace_host_profile;
           DROP TABLE workspace_follow_ups;
           DROP TABLE workspace_incoming;
           DROP TABLE workspace_outgoing;

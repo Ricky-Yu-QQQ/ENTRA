@@ -5,7 +5,7 @@ import { ServiceError, type EventJournal } from "@entra/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { WorkspaceDelegations } from "./workspace-delegations.js";
-import { redeemWorkspaceBody, type WorkspaceHosts } from "./workspace-hosts.js";
+import { redeemWorkspaceBody, renameWorkspaceHostBody, type WorkspaceHosts } from "./workspace-hosts.js";
 import { redeemWorkspacePath, workspaceSocketPath, type WorkspaceCall } from "./workspace-wire.js";
 
 const id = z.string().uuid();
@@ -125,6 +125,13 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
   routes.delete("/api/workspace/hosts/:id", (request, reply) => {
     requireAdmin(request);
     hosts().revoke(parse(hostParams, request.params).id);
+    return reply.code(204).send();
+  });
+  routes.patch("/api/workspace/hosts/:id", async (request, reply) => {
+    requireAdmin(request);
+    const { id } = parse(hostParams, request.params);
+    const { name } = parse(renameWorkspaceHostBody, request.body);
+    await hosts().rename(id, name);
     return reply.code(204).send();
   });
   routes.post("/api/workspace/selection", async (request, reply) => {

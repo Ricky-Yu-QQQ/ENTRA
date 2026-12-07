@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import {
-  AgentSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
+  AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
   WorkspaceSelectionSchema, type Agent, type WorkspaceHost, type WorkspaceInvite, type WorkspaceSelection,
 } from "@entra/contracts";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
@@ -21,7 +21,10 @@ const directorySchema = z.object({
 type Directory = z.infer<typeof directorySchema>;
 type HostIdentity = z.infer<typeof WorkspaceHostIdentitySchema>;
 type Membership = { endpoint: string; public_key: string; name: string };
-type HostRow = { id: string; public_key: string; name: string; platform: WorkspaceHost["platform"]; revoked: number; snapshot: string | null };
+type HostRow = {
+  id: string; public_key: string; name: string; platform: WorkspaceHost["platform"];
+  revoked: number; snapshot: string | null; display_name: string | null;
+};
 type Peer = { socket: ServerSocket; wire: WorkspaceWire };
 type Coordinator = { socket: WebSocket; wire?: WorkspaceWire };
 
@@ -31,6 +34,11 @@ export const redeemWorkspaceBody = z.object({
   platform: WorkspaceHostIdentitySchema.shape.platform,
   proof: identityProof,
 }).strict();
+const workspaceHostRename = z.object({
+  id: WorkspaceHostIdSchema,
+  name: WorkspaceHostIdentitySchema.shape.name.regex(/^[^\p{Cc}]+$/u),
+}).strict();
+export const renameWorkspaceHostBody = workspaceHostRename.pick({ name: true });
 const challengeFrame = z.object({ type: z.literal("challenge"), nonce: z.string().uuid(), proof: identityProof });
 const authenticateFrame = z.object({ type: z.literal("authenticate"), proof: identityProof });
 const inviteNonce = (code: string) => "workspace-invite:" + codeHash(code);
@@ -61,8 +69,9 @@ export class WorkspaceHosts {
     },
   ) {
     this.id = pairing.fingerprint;
+    const profile = database.sqlite.prepare("SELECT display_name FROM workspace_host_profile WHERE singleton = 1").get();
     this.self = {
-      id: this.id, name: (options.name?.trim() || hostname()).slice(0, 128),
+      id: this.id, name: typeof profile?.display_name === "string" ? profile.display_name : (options.name?.trim() || hostname()).slice(0, 128),
       platform: process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : "other",
     };
     const saved = database.sqlite.prepare("SELECT endpoint, public_key, name, snapshot FROM workspace_membership WHERE singleton = 1")
@@ -187,6 +196,33 @@ export class WorkspaceHosts {
     this.changed();
   }
 
+  async rename(id: string, name: string): Promise<void> {
+    if (!this.membership) {
+      this.renameOnCoordinator(id, name, this.id);
+      return;
+    }
+    if (id !== this.id) throw new ServiceError(403, "Rename other hosts from the workspace host");
+    await this.call(this.coordinatorId, "rename_host", { id, name });
+    this.saveSelfName(name);
+    this.changed();
+  }
+
+  private renameOnCoordinator(id: string, name: string, originHostId: string): void {
+    if (this.membership || (originHostId !== this.id && originHostId !== id)) {
+      throw new ServiceError(403, "Rename other hosts from the workspace host");
+    }
+    if (id === this.id) this.saveSelfName(name);
+    else if (!this.database.sqlite.prepare("UPDATE workspace_hosts SET display_name = ? WHERE id = ? AND revoked = 0").run(name, id).changes) {
+      throw new ServiceError(404, "Workspace host not found");
+    }
+    this.changed();
+  }
+
+  private saveSelfName(name: string): void {
+    this.database.sqlite.prepare("INSERT OR REPLACE INTO workspace_host_profile (singleton, display_name) VALUES (1, ?)").run(name);
+    this.self.name = name;
+  }
+
   async overview() {
     let directory: Directory;
     if (!this.membership) directory = await this.directory();
@@ -206,9 +242,10 @@ export class WorkspaceHosts {
         const previous = this.knownDirectory;
         const offline = previous?.hosts ?? [{ id: this.coordinatorId, name: this.membership?.name || "Workspace",
           platform: "other" as const, online: false, agents: [] }];
+        const selfName = previous?.hosts.find(({ id }) => id === this.id)?.name ?? this.self.name;
         directory = { selection: previous?.selection ?? null,
           hosts: [...offline.filter(({ id }) => id !== this.id).map((host) => ({ ...host, online: false })),
-            { ...this.self, online: true, agents: this.options.listAgents() }] };
+            { ...this.self, name: selfName, online: true, agents: this.options.listAgents() }] };
       }
     }
     return { ...directory, hostId: this.id, workspaceId: this.coordinatorId };
@@ -371,6 +408,12 @@ export class WorkspaceHosts {
         `).run(selection.hostId, selection.conversationId);
         return true;
       }
+      case "rename_host": {
+        const rename = workspaceHostRename.safeParse(call.data);
+        if (!rename.success) throw new ServiceError(400, "Invalid workspace host name");
+        this.renameOnCoordinator(rename.data.id, rename.data.name, originHostId);
+        return true;
+      }
       case "leave":
         if (originHostId === this.id) throw new ServiceError(403, "A joined host must request to leave");
         // Reply on the existing link before closing it.
@@ -410,7 +453,10 @@ export class WorkspaceHosts {
     const row = this.database.sqlite.prepare("SELECT host_id AS hostId, conversation_id AS conversationId FROM workspace_selection WHERE singleton = 1").get();
     const selection = row ? WorkspaceSelectionSchema.parse(row) : null;
     return { hosts: [{ ...this.self, online: true, agents: this.options.listAgents() },
-      ...remote.filter(({ id }) => this.host(id)?.revoked === 0)], selection };
+      ...remote.flatMap((host) => {
+        const current = this.host(host.id);
+        return current?.revoked === 0 ? [{ ...host, name: current.display_name ?? current.name }] : [];
+      })], selection };
   }
 
   private host(id: string): HostRow | undefined {

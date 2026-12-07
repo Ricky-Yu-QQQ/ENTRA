@@ -71,7 +71,7 @@ export function createWorkspace(scope: string) {
   const remoteCursors = new Map<string, Cursor>();
   const hostFor = (id: string) => {
     const data = directory();
-    if (!data || data.hosts.length < 2) return;
+    if (!data) return;
     const address = parseWorkspaceItemId(id);
     return data.hosts.find((host) => host.id === (address?.hostId ?? data.hostId));
   };

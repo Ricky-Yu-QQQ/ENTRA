@@ -30,7 +30,7 @@ import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
-import { hostPlatform } from "./workspace-hosts";
+import { hostStatusLabel } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
 
 type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
@@ -482,6 +482,11 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
               <For each={w.agents()} fallback={w.loaded() && !channels().length && <p class="empty-list">{t("暂无助手", "No agents")}</p>}>
                   {(agent) => {
                     const chosen = () => chatActive() && w.agent()?.id === agent.id;
+                    const host = () => w.hostFor(agent.id);
+                    const hostLabel = () => {
+                      const device = host();
+                      return device ? `${device.name} · ${hostStatusLabel(device, w.directory()?.hostId)}` : "";
+                    };
                     const running = () => agentRunning(agent.id);
                     const unread = () => w.chatsFor(agent.id).some((chat) => w.unread(chat.id));
                     const target = createMemo(() => sidebarChat(agent));
@@ -497,6 +502,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                       <button type="button" class="nav-row sidebar-agent" classList={{ chosen: chosen() }}
                         aria-label={agent.name} aria-current={chosen() ? "true" : undefined}
                         aria-description={[
+                          hostLabel(),
                           preview(),
                           running() ? t("有会话运行中", "Has running chats") : unread() ? t("有未读会话", "Has unread chats") : "",
                         ].filter(Boolean).join(t("。", ". "))}
@@ -505,9 +511,9 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                         <span class="sidebar-agent-content">
                           <span class="sidebar-agent-title">
                             <span class="sidebar-agent-name">{agent.name}</span>
-                            <Show when={w.hostFor(agent.id)}>{(host) => (
-                              <span class="sidebar-agent-host" title={[host().name, hostPlatform(host().platform)].filter(Boolean).join(" · ")}>
-                                {host().name}{!host().online ? " · " + t("离线", "Offline") : ""}
+                            <Show when={host()}>{(device) => (
+                              <span class="sidebar-agent-host" title={hostLabel()}>
+                                {device().name}{!device().online ? " · " + t("离线", "Offline") : ""}
                               </span>
                             )}</Show>
                           </span>

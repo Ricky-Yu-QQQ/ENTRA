@@ -16,6 +16,7 @@ import { Avatar, EditDialog, IconButton } from "./ui";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { agentSectionOrder, agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
 import type { Workspace } from "./workspace";
+import { hostStatusLabel } from "./workspace-hosts";
 
 export const agentDetailsId = "bot-details";
 export type DetailSelection = { section: AgentSection; recordId?: string };
@@ -183,6 +184,15 @@ function AgentSummary(p: {
           {(_id) => <AgentProfileText agent={p.agent} field="description" refresh={p.w.refresh} report={p.w.report} />}
         </Show>
         <dl class="context-facts">
+          <Show when={p.w.hostFor(p.agent.id)}>{(host) => (
+            <div>
+              <dt>{t("所在主机", "Host")}</dt>
+              <dd class="context-host">
+                <span>{host().name}</span>
+                <small>{hostStatusLabel(host(), p.w.directory()?.hostId)}</small>
+              </dd>
+            </div>
+          )}</Show>
           <div>
             <dt>{t("运行时与模型", "Runtime and model")}</dt>
             <dd>

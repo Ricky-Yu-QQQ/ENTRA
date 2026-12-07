@@ -1,9 +1,9 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
-import { WorkspaceInviteSchema, type WorkspaceInvite } from "@entra/contracts";
+import { WorkspaceHostIdentitySchema, WorkspaceInviteSchema, type WorkspaceHost, type WorkspaceInvite } from "@entra/contracts";
 import { api } from "./api";
 import { Link2, QrCode } from "./icons";
 import { t } from "./preferences";
-import { Modal } from "./ui";
+import { Modal, textField } from "./ui";
 import type { ManagementProps } from "./workbench";
 
 function InviteHost(p: { close(): void }) {
@@ -196,7 +196,11 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
   </Modal>;
 }
 
-export const hostPlatform = (platform: string) => platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "";
+export function hostStatusLabel(host: WorkspaceHost, localHostId?: string): string {
+  const platform = host.platform === "macos" ? "macOS" : host.platform === "linux" ? "Linux" : "";
+  const status = host.id === localHostId ? t("此电脑", "This computer") : host.online ? t("在线", "Online") : t("离线", "Offline");
+  return [platform, status].filter(Boolean).join(" · ");
+}
 
 export function WorkspaceHostsPanel(p: ManagementProps) {
   const [dialog, setDialog] = createSignal<"invite" | "join">();
@@ -204,6 +208,20 @@ export function WorkspaceHostsPanel(p: ManagementProps) {
   async function changed() {
     await p.w.refresh();
     p.w.changed();
+  }
+  function rename(host: WorkspaceHost) {
+    p.show({
+      title: t("重命名主机", "Rename host"),
+      fields: [textField("name", t("主机名称", "Host name"), host.name)],
+      submit: async (values) => {
+        const name = WorkspaceHostIdentitySchema.shape.name.safeParse(values.name);
+        if (!name.success || /\p{Cc}/u.test(name.data)) {
+          throw new Error(t("请输入 1 到 128 字符的单行主机名称。", "Enter a single-line host name of 1 to 128 characters."));
+        }
+        await api(`workspace/hosts/${host.id}`, "PATCH", { name: name.data });
+        await changed();
+      },
+    });
   }
   return <Show when={directory()}>{(info) => {
     const member = () => info().workspaceId !== info().hostId;
@@ -227,15 +245,20 @@ export function WorkspaceHostsPanel(p: ManagementProps) {
           <li>
             <span>
               <strong>{host.name}</strong>
-              <small>{[hostPlatform(host.platform), host.id === info().hostId ? t("此电脑", "This computer") :
-                host.online ? t("在线", "Online") : t("离线", "Offline")].filter(Boolean).join(" · ")}</small>
+              <small>{hostStatusLabel(host, info().hostId)}</small>
             </span>
-            <Show when={!member() && host.id !== info().hostId}>
-              <button type="button" class="danger-text" onClick={() => p.show({
-                title: t("移除工作区主机", "Remove workspace host") + " · " + host.name, fields: [],
-                confirm: t("移除", "Remove"),
-                submit: async () => { await api(`workspace/hosts/${host.id}`, "DELETE"); await changed(); },
-              })}>{t("移除", "Remove")}</button>
+            <Show when={!member() || host.id === info().hostId}>
+              <div class="workspace-host-actions">
+                <button type="button" aria-label={t(`改名 ${host.name}`, `Rename ${host.name}`)}
+                  onClick={() => rename(host)}>{t("改名", "Rename")}</button>
+                <Show when={host.id !== info().hostId}>
+                  <button type="button" class="danger-text" onClick={() => p.show({
+                    title: t("移除工作区主机", "Remove workspace host") + " · " + host.name, fields: [],
+                    confirm: t("移除", "Remove"),
+                    submit: async () => { await api(`workspace/hosts/${host.id}`, "DELETE"); await changed(); },
+                  })}>{t("移除", "Remove")}</button>
+                </Show>
+              </div>
             </Show>
           </li>
         )}</For>

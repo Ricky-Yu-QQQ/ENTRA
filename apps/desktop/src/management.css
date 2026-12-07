@@ -783,6 +783,11 @@ button.danger-text {
   gap: 2px;
   overflow-wrap: anywhere;
 }
+.workspace-host-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
 .workspace-host-list small,
 .workspace-join-review span {
   color: var(--muted);
