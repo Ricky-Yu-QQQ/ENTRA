@@ -259,6 +259,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const path = `/api/conversations/${conversation.id}`;
       await submit(conversation.id, "Opening message.");
       const parentServer = fresh.mock.lastCall?.[0].mcpServers?.[0];
+      const parentPrefix = fresh.mock.lastCall?.[0].systemPrompt;
       const anchorRun = await submit(conversation.id, "Earlier agreement.");
       await submit(conversation.id, "Later details in the main conversation.");
       const { messages } = await api("GET", `${path}/messages`);
@@ -284,16 +285,21 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         ? ["thread/fork", expect.objectContaining({ threadId: source.externalSessionId, lastTurnId: anchor.turnId })]
         : ["_x.ai/session/fork", expect.objectContaining({ sourceSessionId: source.externalSessionId, targetPromptIndex: 1 })]));
       const branchServer = fork.mock.lastCall?.[1].mcpServers?.[0];
+      expect(fork.mock.lastCall?.[1].systemPrompt).toBe(parentPrefix);
+      expect(parentPrefix).not.toContain("<side_context>");
       expect(branchServer).toBeDefined();
       expect(parentServer).toBeDefined();
       expect(branchServer).not.toEqual(parentServer);
       const resume = await submit(exact.id, "Continue this native branch.");
       expect(resume.sessionId).toBe(first.sessionId);
-      expect(prompts.mock.calls.find(([, input]) => input.runId === first.id)?.[1].text).not.toContain("<conversation_recovery>");
+      const forkInput = prompts.mock.calls.find(([, input]) => input.runId === first.id)?.[1].text;
+      expect(forkInput).toContain("<side_context>");
+      expect(forkInput).not.toContain("<conversation_recovery>");
 
       await submit(partial.id, "Use the user message only.");
       expect(fork).toHaveBeenCalledTimes(1);
       expect(prompts.mock.lastCall?.[1].text).toContain("<conversation_recovery>");
+      expect(prompts.mock.lastCall?.[1].text).toContain("<side_context>");
       expect(prompts.mock.lastCall?.[1].text).toContain("Earlier agreement.");
       expect(prompts.mock.lastCall?.[1].text).not.toContain("Later details");
 
@@ -446,6 +452,7 @@ it.each([
     expect(await task(request.taskId)).toMatchObject({ status: "RUNNING" });
     hold.get("Hold recipient")!.resolve();
     const requestText = inputs.get(recipientRunId)!;
+    expect(requestText).toContain("Use the supplied brief and attachments");
     expect(requestText).not.toContain("Sender-only detail");
     expect(requestText).not.toContain("Background progress");
     const inbox = JSON.parse(/<assistant_inbox>\n([^\n]+)\n<\/assistant_inbox>/u.exec(requestText)![1]);
@@ -455,7 +462,7 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
-      "assistant_search", "send_to_agent", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
+      "assistant_search", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     hold.get("Signature work")!.resolve();
@@ -719,6 +726,18 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       };
 
       const first = await begin("History fixture alder");
+      const firstPrefix = open.mock.lastCall?.[0].systemPrompt;
+      for (const text of ["## Conversation history", "history_search", "history_read", "history_threads",
+        "## Private and shared memory", "agent.private", "project.shared", "user.public", "remember", "forget_memory",
+        "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
+        "send_message", "## Tasks and results", "delegate_task", "start_task", "list_tasks", "task_status"]) {
+        expect(firstPrefix).toContain(text);
+      }
+      expect(rpc.mock.calls).toContainEqual(expect.arrayContaining(providerId === "codex-app-server"
+        ? ["thread/start", expect.objectContaining({ developerInstructions: firstPrefix,
+          config: expect.objectContaining({ project_doc_max_bytes: 0 }) })]
+        : ["session/new", expect.objectContaining({ _meta: expect.objectContaining({ rules: firstPrefix,
+          agentProfile: expect.objectContaining({ agentsMd: false }) }) })]));
       const firstPrompt = prompt.mock.lastCall![1].text;
       expect(firstPrompt).toContain(`"skillId":"${skill.id}"`);
       expect(firstPrompt).not.toContain("SKILL.md");
@@ -726,7 +745,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const inventory = await (await mcp(first, "tools/list")).json();
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "assistant_search", "send_to_agent", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
+        "assistant_search", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });
@@ -749,6 +768,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(secondPrompt).not.toContain("SKILL.md");
       expect(second.headers).not.toEqual(first.headers);
       expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume.mock.lastCall?.[1]?.systemPrompt).toBe(firstPrefix);
       const wireMethod = providerId === "codex-app-server" ? "thread/resume" : "session/load";
       const wireParams = rpc.mock.calls.find(([method]) => method === wireMethod)?.[1];
       const [header] = second.headers;

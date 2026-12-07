@@ -197,15 +197,6 @@ export function createRunToolServer(
       return agents ? { agents } : assistantTools.search(query, limit);
     }));
 
-    mcp.registerTool("send_to_agent", {
-      description: "Compatibility tool for the original ENTRA private delivery. For new requests, use send_message for a conversation message or delegate_task for an independent task. The tool returns an acknowledgement immediately.",
-      inputSchema: z.object({
-        targetAgentId: id, message: z.string().trim().min(1).max(4000), priority: z.boolean(),
-        artifactIds: z.array(z.string().uuid()).max(4).optional(),
-      }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, (input) => reply(() => assistantTools.send(input)));
-
     const envelope = z.object({
       targetAgentId: z.string().trim().min(1).max(193), message: z.string().trim().min(1).max(4000), artifactIds: z.array(z.string().uuid()).max(4).optional(),
     });
@@ -222,10 +213,11 @@ export function createRunToolServer(
     }, (input) => reply(() => send({ ...input, priority: true, route: "task" })));
 
     mcp.registerTool("start_task", {
-      description: "Open an independent task thread for work assigned to this assistant. Its progress appears in the task list.",
+      description: "Open an independent task thread for work assigned to this assistant. Its progress appears in the task list and ENTRA returns the outcome to this thread.",
       inputSchema: z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().min(1).max(4000) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     }, ({ title, description }) => reply(() => assistantTools.startTask(title, description)));
+
     mcp.registerTool("list_tasks", {
       description: "List tasks started or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",
       inputSchema: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),

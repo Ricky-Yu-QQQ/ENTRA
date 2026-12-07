@@ -250,7 +250,7 @@ if (grok && process.argv[2] === "--version") {
         const peer = lines.map((line) => /^请让「(.+?)」(.+)$/u.exec(line)).find(Boolean);
         if (peer && codexMcp) {
           void call("assistant_search", { query: peer[1] })
-            .then(({ agents }) => call("send_to_agent", {
+            .then(({ agents }) => call("send_message", {
               targetAgentId: agents[0].id, message: peer[2], priority: true,
             })).then(() => complete("已发送给验收助手。"))
             .catch(() => complete("助手私聊发送失败。"));

@@ -265,9 +265,10 @@ export class SkillEngine {
       const corrected = correction.test(prompt.content);
       const guidance = corrected || standingGuidance.test(prompt.content);
       if (!corrected && (run.status !== "COMPLETED" || (!guidance && !repeatableWorkflow.test(prompt.content)))) return [];
-      const answer = messages.find((message) => message.runId === runId && message.role === "assistant");
       const steps = workflowSteps(prompt.content);
-      const assistantEvidence = !steps.length && !guidance ? answer?.id : undefined;
+      const answer = !steps.length && !guidance ? messages.findLast((message) =>
+        message.runId === runId && message.role === "assistant" && workflowSteps(message.content).length > 0) : undefined;
+      const assistantEvidence = answer?.id;
       if (!steps.length) {
         steps.push(...(guidance ? [prompt.content.trim().slice(0, 600)] : workflowSteps(answer?.content ?? "")));
       }

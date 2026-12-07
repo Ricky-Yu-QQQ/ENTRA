@@ -823,7 +823,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     case "session/prompt":
       assert.equal(params.sessionId, "external-session");
-      assert.match(params.prompt[0].text, /Follow project rules and the current request/);
+      assert.match(params.prompt[0].text, /## Workspace rules and Bot profile/);
+      assert.match(params.prompt[0].text, /Use the versioned project rules ENTRA supplies/);
       assert.match(params.prompt.at(-1).text, /Review the workspace/);
       const update = (value) => send({ method: "session/update", params: { sessionId: "external-session", update: value } });
       const a2ui = (envelope) => update({ sessionUpdate: "_a2ui", message: { version: "v0.9.1", ...envelope } });

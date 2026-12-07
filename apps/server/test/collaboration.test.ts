@@ -43,6 +43,10 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
     const blank = await api("POST", `${root}/side-threads`, { title: "Start another topic" }, 201);
     expect(blank.thread).toMatchObject({ kind: "side", parentThreadId: first.thread.id, branchMessageId: null });
     expect((await api("GET", `/api/conversations/${blank.thread.id}/messages`)).messages).toEqual([]);
+    await api("POST", `/api/conversations/${blank.thread.id}/prompt`, { content: "Investigate a separate question." }, 202);
+    await finish(blank.thread.id, 2);
+    expect(prompts.mock.lastCall?.[1].text).toContain("This side conversation started without inherited messages.");
+    expect(prompts.mock.lastCall?.[1].text).not.toContain("Agreement before branch.");
 
     const branch = await api("POST", `${root}/side-threads`, { title: "Alternative", branchMessageId: original[1].id }, 201);
     expect(branch.thread).toMatchObject({
@@ -62,6 +66,8 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
       content: "Explore the alternative.", replyToMessageId: snapshot[1].id,
     });
     expect(prompts.mock.lastCall?.[1].text).toContain(`"messageId":"${snapshot[1].id}"`);
+    expect(prompts.mock.lastCall?.[1].text).toContain("This side conversation inherited the parent history");
+    expect(prompts.mock.lastCall?.[1].text).toContain("use history_read with its messageId");
     expect(prompts.mock.lastCall?.[1].text).toContain("Agreement before branch.");
     expect(prompts.mock.lastCall?.[1].text).not.toContain("Later plan for the main thread only.");
     expect((await api("GET", `${root}/messages`)).messages).toHaveLength(4);

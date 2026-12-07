@@ -18,7 +18,7 @@ import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { RunHistory } from "./run-history.js";
 import { loadProjectPromptRules, prepareRunPromptSkills, promptAgentProfile, sessionPromptBudget, sessionPromptSections,
-  type RunPromptSkills } from "./run-prompt.js";
+  withSideConversationContext, type RunPromptSkills } from "./run-prompt.js";
 import { openWorktree, RunArtifacts, type RunWorktree } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
 import { ThreadCompactions, type ThreadSummarizer, type ThreadSummary } from "./thread-compactions.js";
@@ -598,12 +598,16 @@ export class ExecutionCoordinator {
       }
       if (!this.isActive(execution) || execution.cancellation) return;
       if (!this.hasCurrentAccess(execution, accessKey)) throw new ServiceError(409, "The run's access changed during startup");
+      const profile = this.database.getProvider(provider.id);
+      const localNative = profile?.isolationMode !== "l3-docker" &&
+        (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
+      const bindLocalTools = localNative && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
       const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
       const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
       const composeInput = {
         conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
-        sessionSections: sessionPromptSections(agent), maxSessionBytes: sessionPromptBudget,
+        sessionSections: sessionPromptSections(agent, !!bindLocalTools), maxSessionBytes: sessionPromptBudget,
         agentIdentity: promptAgentProfile(agent),
         authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
           ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
@@ -635,12 +639,9 @@ export class ExecutionCoordinator {
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
       };
-      const profile = this.database.getProvider(provider.id);
-      const localNative = profile?.isolationMode !== "l3-docker" &&
-        (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
       const mountMcp = () => {
         execution.mcp?.revoke();
-        execution.mcp = localNative && profile.capabilities.supportsMcp ? this.options.mountMcp?.({
+        execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
           fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
           ...(!execution.channelDelivery && !execution.assistantRequest && {
@@ -659,7 +660,7 @@ export class ExecutionCoordinator {
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
           },
-        }) : undefined;
+        });
         return execution.mcp ? [execution.mcp.server] : undefined;
       };
       let handle: AgentSessionHandle | undefined;
@@ -750,7 +751,7 @@ export class ExecutionCoordinator {
         input, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, userInput: inbox?.text ?? input, compactionEpoch: epoch, memories,
+        ...composeInput, userInput: withSideConversationContext(thread, inbox?.text ?? input), compactionEpoch: epoch, memories,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
