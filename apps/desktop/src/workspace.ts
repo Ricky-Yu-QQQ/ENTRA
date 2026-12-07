@@ -24,7 +24,7 @@ import { read, save } from "./preferences";
 export type LiveRun = {
   id: string;
   startedAt: string;
-  content: string;
+  parts: ReadonlyMap<string, string>;
   steps: TraceStep[];
   surfaces: A2uiSurface[];
   metrics?: TraceMetrics;
@@ -32,6 +32,7 @@ export type LiveRun = {
 
 const noChats: readonly Conversation[] = [];
 type ChatPreview = { content: string; attachmentCount: number };
+type ChatHistory = { messages: Message[]; replyParts?: Record<string, string[]> };
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
 
 function readReplyMarks(key: string): Record<string, number> | undefined {
@@ -90,9 +91,10 @@ export function createWorkspace(scope: string) {
   const unread = (conversationId: string) => Boolean(messageMarks.unread(conversationId))
     || (replySeqs()[conversationId] ?? 0) > (readReplies()?.[conversationId] ?? 0);
   const [id, setId] = createSignal(read(`${scope}.conversation`) || "");
-  const [historyState, setHistoryState] = createStore<{ messages: Message[] }>({ messages: [] });
+  const [historyState, setHistoryState] = createStore<ChatHistory>({ messages: [], replyParts: {} });
   const messages = () => historyState.messages;
-  const setMessages = (items: Message[]) => setHistoryState("messages", reconcile(items));
+  const replyParts = (messageId: string) => historyState.replyParts?.[messageId];
+  const setHistory = ({ messages, replyParts = {} }: ChatHistory) => setHistoryState(reconcile({ messages, replyParts }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [error, setError] = createSignal("");
@@ -144,11 +146,11 @@ export function createWorkspace(scope: string) {
     const current = id(),
       request = ++historyRequest;
     if (!current) {
-      setMessages([]);
+      setHistory({ messages: [] });
       return;
     }
-    const result = await api<{ messages: Message[] }>(`conversations/${encodeURIComponent(current)}/messages`);
-    if (!disposed && request === historyRequest && current === id()) setMessages(result.messages);
+    const result = await api<ChatHistory>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1`);
+    if (!disposed && request === historyRequest && current === id()) setHistory(result);
   }
   function select(value: string, forAgent?: string) {
     const owner = value ? chats().find(({ id }) => id === value)?.agentId : forAgent ?? agent()?.id;
@@ -159,7 +161,7 @@ export function createWorkspace(scope: string) {
         save(`${scope}.draftAgent`, owner);
         save(lastChatKey(owner), value);
       }
-      setMessages([]);
+      setHistory({ messages: [] });
       setDraft(read(draftKey()) || "");
       setReplyToId(read(`${draftKey()}.reply`) ?? undefined);
     });
@@ -250,13 +252,18 @@ export function createWorkspace(scope: string) {
     const current = live()[conversationId];
     if (type !== "run_started" && current?.id !== runId) return;
     const next: LiveRun =
-      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, content: "", steps: [], surfaces: [] };
+      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), steps: [], surfaces: [] };
     switch (type) {
       case "run_started":
         break;
-      case "message_delta":
-        if (typeof payload.delta === "string") next.content += payload.delta;
+      case "message_delta": {
+        if (typeof payload.delta !== "string" || !payload.delta) return;
+        const itemId = typeof payload.itemId === "string" ? payload.itemId : "";
+        const parts = new Map(next.parts);
+        parts.set(itemId, (parts.get(itemId) ?? "") + payload.delta);
+        next.parts = parts;
         break;
+      }
       case "trace_metrics": {
         const m = TraceMetricsSchema.safeParse(payload.metrics);
         if (m.success) next.metrics = m.data;
@@ -425,6 +432,7 @@ export function createWorkspace(scope: string) {
     chat,
     agent,
     messages,
+    replyParts,
     run,
     running,
     approvals,

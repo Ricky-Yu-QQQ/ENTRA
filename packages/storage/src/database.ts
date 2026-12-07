@@ -359,6 +359,34 @@ export class EntraDatabase {
   listMessages = (conversationId: string): MessageRecord[] => this.messages.list(
     eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
   );
+
+  listReplyParts(conversationId: string): Record<string, string[]> {
+    // Recover the original message boundaries only when the journal still matches the saved reply.
+    const rows = this.sqlite.prepare(`
+      WITH streams AS (
+        SELECT run_id, group_concat(json_extract(payload, '$.delta'), '' ORDER BY seq) AS content
+        FROM task_events
+        WHERE conversation_id = ? AND type = 'message_delta' AND run_id IS NOT NULL
+        GROUP BY run_id
+        HAVING count(DISTINCT coalesce(json_extract(payload, '$.itemId'), '')) > 1
+      )
+      SELECT m.id AS messageId, group_concat(json_extract(e.payload, '$.delta'), '' ORDER BY e.seq) AS content
+      FROM streams
+      JOIN messages AS m ON m.run_id = streams.run_id AND m.conversation_id = ?
+        AND m.role = 'assistant' AND m.content = streams.content
+      JOIN task_events AS e ON e.run_id = streams.run_id AND e.conversation_id = ? AND e.type = 'message_delta'
+      GROUP BY m.id, coalesce(json_extract(e.payload, '$.itemId'), '')
+      ORDER BY min(e.seq)
+    `).all(conversationId, conversationId, conversationId) as { messageId: string; content: string }[];
+    const parts = new Map<string, string[]>();
+    for (const { messageId, content } of rows) {
+      const reply = parts.get(messageId);
+      if (reply) reply.push(content);
+      else parts.set(messageId, [content]);
+    }
+    return Object.fromEntries(parts);
+  }
+
   deleteMessage = (id: string): boolean => this.messages.deleteById(id);
 
   createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord =>

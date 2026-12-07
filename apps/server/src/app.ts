@@ -924,8 +924,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", (request, reply) =>
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
-    routes.get<{ Params: { id: string } }>("/api/conversations/:id/messages", ({ params }) =>
-      ({ messages: conversations.listMessages(params.id), ...journal.snapshot() }));
+    routes.get<{ Params: { id: string }; Querystring: { replyParts?: string } }>(
+      "/api/conversations/:id/messages", ({ params, query }) => ({
+        messages: conversations.listMessages(params.id),
+        ...(query.replyParts === "1" ? { replyParts: database!.listReplyParts(params.id) } : {}),
+        ...journal.snapshot(),
+      }),
+    );
     routes.get("/api/conversations/:id/messages/:messageId/assistant-chat", (request) => {
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
       return assistantMessaging.readChat(id, messageId);

@@ -254,7 +254,7 @@ let authenticated = false;
 const authMethods = [{ id: "grok.com", name: "Grok", description: "Sign in with Grok" }];
 if (process.env.ACP_CACHED_AUTH) authMethods.unshift({ id: "cached_token", name: "Cached login" });
 const update = (sessionUpdate, extra) => notify("session/update", { sessionId, update: { sessionUpdate, ...extra } });
-const text = (text) => update("agent_message_chunk", { content: { type: "text", text } });
+const text = (text, messageId) => update("agent_message_chunk", { content: { type: "text", text }, messageId });
 const usage = { input_tokens: 60, input_tokens_details: { cached_tokens: 30 }, output_tokens: 12 };
 lines.on("line", report(({ id, method, params, result, error: clientError }) => {
   if (id === 700 && !method) {
@@ -264,7 +264,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
     } else {
       assert.deepEqual(result, { outcome: { outcome: "selected", optionId: process.env.ACP_DENY ? "deny" : "once" } });
       update("tool_call_update", { toolCallId: "review", status: "completed", rawOutput: { files: 2 } });
-      text("done.");
+      text("done.", "result");
       reply(promptId, { stopReason: "end_turn", _meta: { usage } });
     }
     return;
@@ -340,7 +340,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       if (input === "invalid") { error(id, "Grok rejected prompt"); return; }
       promptId = id;
       cancelling = false;
-      text("Review ");
+      text("Review ", input === "approval" ? "review" : undefined);
       notify("session/update", { sessionId: "other", update: { sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "wrong" } } });
       if (input === "context-only") {
@@ -902,6 +902,9 @@ describe("Grok ACP", () => {
     expect(stream.latestMetrics("run")).toMatchObject({ inputTokens: 10, cachedInputTokens: 4, cacheHitRate: 0.4, outputTokens: 1 });
     await driver.resolveApproval(session.id, approval.approvalId, "approved");
     expect(await stream.next("run_finished", "run")).toMatchObject({ stopReason: "end_turn" });
+    expect(stream.events.filter((event) => event.runId === "run" && event.type === "message_delta")).toMatchObject([
+      { delta: "Review ", itemId: "review" }, { delta: "done.", itemId: "result" },
+    ]);
     expect(stream.text("run")).toBe("Review done.");
     expect(await stream.next("tool_update", "run")).toMatchObject({ status: "completed", output: { files: 2 } });
     expect(stream.metrics("run")).toMatchObject({ inputTokens: 60, outputTokens: 12, cachedInputTokens: 30, cacheHitRate: 0.5 });

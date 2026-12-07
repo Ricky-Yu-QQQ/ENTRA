@@ -288,7 +288,9 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
         const content = record(update.content);
-        if (content.type === "text" && typeof content.text === "string") this.text(session, run, content.text);
+        if (content.type === "text" && typeof content.text === "string") {
+          this.text(session, run, content.text, asString(update.messageId));
+        }
         break;
       }
       case "tool_call":

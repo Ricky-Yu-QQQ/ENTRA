@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
 import {
   ArrowUp,
   BookOpen,
@@ -157,7 +157,7 @@ export function Chat(p: {
   }
   createEffect(
     on(
-      () => [p.active, w.id(), w.messages(), w.run()?.content] as const,
+      () => [p.active, w.id(), w.messages(), w.run()?.parts] as const,
       ([active], previous) => {
         if (lastId !== w.id()) {
           lastId = w.id();
@@ -215,6 +215,7 @@ export function Chat(p: {
               {(m, i) => {
                 const peer = () => m.assistantInteraction;
                 const body = () => messageText(m);
+                const parts = () => w.replyParts(m.id);
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
                 const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
@@ -226,7 +227,7 @@ export function Chat(p: {
                 });
                 const actions = () => (
                   <Show when={p.active}>
-                    <MessageActions content={body()} requestId={peer()?.requestId} runId={runId()}
+                    <MessageActions content={parts()?.join("\n\n") ?? body()} requestId={peer()?.requestId} runId={runId()}
                       createdAt={m.createdAt} durationMs={!peer() && !hasTrace() ? elapsed() : undefined}
                       pinned={pinned()} unread={unread() === m.id} togglePin={togglePin} report={w.report}
                       toggleUnread={() => w.messageMarks.markUnread(w.id(), unread() === m.id ? undefined : m.id)}
@@ -243,9 +244,11 @@ export function Chat(p: {
                         jump={original() ? () => jump(m.replyToMessageId!) : undefined} />
                     </Show>
                     <Show when={body()}>
-                      <div class="bubble">
-                        {m.role === "assistant" || peer() ? <Markdown text={body()} report={w.report} /> : body()}
-                      </div>
+                      <Show when={m.role === "assistant" || peer()} fallback={<div class="bubble">{body()}</div>}>
+                        <For each={parts() ?? [body()]}>
+                          {(part) => <div class="bubble"><Markdown text={part} report={w.report} /></div>}
+                        </For>
+                      </Show>
                     </Show>
                     <Show when={m.artifacts?.length}>
                       <div class="message-artifacts">
@@ -287,13 +290,13 @@ export function Chat(p: {
                   </Show>
                   <Show when={peer()} fallback={
                     <article class={`turn message-turn ${m.role}`} tabIndex={-1} data-message-id={m.id}>
-                      <Show when={hasTrace()}>
-                        <RunProcess steps={m.traceSteps ?? []} metrics={m.traceMetrics} durationMs={elapsed()} />
-                      </Show>
                       <div class="message-line">
                         {content()}
                         {actions()}
                       </div>
+                      <Show when={hasTrace()}>
+                        <RunProcess steps={m.traceSteps ?? []} metrics={m.traceMetrics} durationMs={elapsed()} />
+                      </Show>
                     </article>
                   }>{(interaction) => (
                       <article class="message-activity" tabIndex={-1} data-message-id={m.id} data-peer-kind={interaction().kind}>
@@ -340,22 +343,23 @@ export function Chat(p: {
             </For>
             <Show when={w.run()}>
               {(r) => (
-                <div class="turn message-turn assistant">
-                  <RunProcess steps={r().steps} metrics={r().metrics} startedAt={r().startedAt} active waitingApproval={approvals().length > 0} />
-                  <Show when={r().content}>
-                    <div class="bubble streaming">{r().content}</div>
-                  </Show>
-                  <For each={r().surfaces}>
-                    {(s) => (
-                      <ConversationCard
-                        value={s}
-                        runId={r().id}
-                        conversationId={w.id()}
-                        updated={() => void w.history().catch(w.report)}
-                      />
-                    )}
-                  </For>
-                </div>
+                <Show when={r().parts.size || r().surfaces.length}>
+                  <div class="turn message-turn assistant">
+                    <Index each={[...r().parts.values()]}>
+                      {(part) => <div class="bubble streaming"><Markdown text={part()} report={w.report} /></div>}
+                    </Index>
+                    <For each={r().surfaces}>
+                      {(s) => (
+                        <ConversationCard
+                          value={s}
+                          runId={r().id}
+                          conversationId={w.id()}
+                          updated={() => void w.history().catch(w.report)}
+                        />
+                      )}
+                    </For>
+                  </div>
+                </Show>
               )}
             </Show>
             <For each={approvals()}>
@@ -393,6 +397,9 @@ export function Chat(p: {
                 </div>
               )}
             </For>
+            <Show when={w.run()}>
+              {(r) => <RunProcess steps={r().steps} metrics={r().metrics} startedAt={r().startedAt} active waitingApproval={approvals().length > 0} />}
+            </Show>
           </Show>
         </div>
       </div>

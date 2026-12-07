@@ -1339,19 +1339,32 @@ test("keeps live approvals and stop controls available in the transcript", async
   await page.goto(`/#chat/${conversation.id}`);
   const editor = composer(page).getByRole("textbox");
   const approval = page.locator(".chat-approval");
-  async function prompt(reason: string) {
+  async function prompt(reason: string, split = false) {
     await expect(composer(page).getByRole("button", { name: "发送", exact: true })).toBeVisible();
-    await editor.fill(`Fixture approval: ${reason}`);
+    await editor.fill(`${split ? "Fixture streaming replies\n" : ""}Fixture approval: ${reason}`);
     await editor.press("Enter");
     await expect(approval).toContainText(reason);
     await expect(page.locator(".run-process-summary").getByText("等待批准", { exact: true })).toBeVisible();
   }
-  await prompt("检查待批准步骤");
+  await prompt("检查待批准步骤", true);
+  const streamed = page.locator(".transcript .bubble.streaming");
+  await expect(streamed).toHaveCount(2);
+  await expect(streamed.nth(0).locator("strong")).toHaveText("正在检查");
+  await expect(streamed.nth(1).getByRole("heading", { name: "检查清单" })).toBeVisible();
+  await expect(streamed.nth(1).getByRole("listitem")).toHaveText(["验证分段", "验证 Markdown"]);
+  expect((await streamed.last().boundingBox())!.y).toBeLessThan((await page.locator(".run-process").boundingBox())!.y);
   await page.reload();
   await expect(approval).toContainText("检查待批准步骤");
+  await expect(streamed).toHaveCount(2);
+  await expect(streamed.nth(0).locator("strong")).toHaveText("正在检查");
   await screenshot(page, info, "run-approval");
   await approval.getByRole("button", { name: "拒绝", exact: true }).click();
-  await expect(page.locator(".transcript")).toContainText("测试操作已拒绝。");
+  const saved = page.locator(".transcript article.message-turn.assistant .bubble");
+  await expect(saved).toHaveCount(3);
+  await expect(saved.last()).toHaveText("测试操作已拒绝。");
+  await page.reload();
+  await expect(saved).toHaveCount(3);
+  await expect(saved.nth(1).getByRole("listitem")).toHaveText(["验证分段", "验证 Markdown"]);
   await prompt("检查批准后继续");
   await approval.getByRole("button", { name: "批准", exact: true }).click();
   await expect(page.locator(".transcript")).toContainText("测试操作已批准。");

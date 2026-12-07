@@ -191,13 +191,22 @@ if (grok && process.argv[2] === "--version") {
         if (nativeForks) writeTurns(params.threadId, [...readTurns(params.threadId), turn]);
         reply({ turn });
         const lines = params.input?.flatMap((item) => item.type === "text" ? item.text.split("\n") : []) ?? [];
-        const complete = (delta) => {
-          notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta });
+        const emitDelta = (delta, itemId) =>
+          notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta, itemId });
+        const complete = (delta, itemId) => {
+          emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
         const approval = lines.findLast((line) => line.startsWith("Fixture approval: "));
         if (approval) {
-          pendingApproval = { id: randomUUID(), complete };
+          const split = lines.includes("Fixture streaming replies");
+          if (split) {
+            emitDelta("**正在", "intro");
+            emitDelta("### 检查清单\n\n- 验证", "checklist");
+            emitDelta("检查**", "intro");
+            emitDelta("分段\n- 验证 Markdown", "checklist");
+          }
+          pendingApproval = { id: randomUUID(), complete: (text) => complete(text, split ? "result" : undefined) };
           send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
             threadId: params.threadId, turnId: turn.id, reason: approval.slice("Fixture approval: ".length),
             command: "fixture approval",
