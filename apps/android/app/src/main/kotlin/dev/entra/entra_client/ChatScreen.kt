@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -56,6 +58,8 @@ import org.json.JSONObject
 @Composable
 internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostState) {
     val transcript = model.transcript(chat)
+    val rows = transcript.messages
+    val rowsById = remember(rows) { rows.associateBy(Message::rowId) }
     val lazy = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val live = model.live(chat)?.takeUnless { reply -> transcript.messages.any { !it.mine && it.run == reply.id } }
@@ -67,18 +71,18 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val latest = when {
         live != null || running -> "live"
         groupLive.isNotEmpty() -> "live:${groupLive.first().second.id}"
-        else -> transcript.messages.lastOrNull()?.id
+        else -> rows.lastOrNull()?.rowId
     }
     val atTail = remember { derivedStateOf { lazy.firstVisibleItemIndex == 0 && lazy.firstVisibleItemScrollOffset == 0 } }
     if (atTail.value) {
-        LaunchedEffect(latest, live?.text?.length, groupLive.firstOrNull()?.second?.text?.length) {
+        LaunchedEffect(latest, live, groupLive) {
             if (latest != null) lazy.requestScrollToItem(0)
         }
     }
     LaunchedEffect(transcript.loaded) {
         if (transcript.loaded) {
             model.anchor(chat)?.let { (id, offset) ->
-                val index = transcript.messages.asReversed().indexOfFirst { it.id == id }
+                val index = rows.asReversed().indexOfFirst { it.matchesRow(id) }
                 if (index >= 0) lazy.scrollToItem(index + liveCount, offset)
             }
             snapshotFlow {
@@ -96,12 +100,14 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var attachment by remember { mutableStateOf(model.attachment(chat)) }
     var replyId by rememberSaveable { mutableStateOf<String?>(null) }
+    val reply = replyId?.let(rowsById::get)
+    var selectedRowId by remember { mutableStateOf<String?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     var chatMenu by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     var selectedPending by rememberSaveable { mutableStateOf<String?>(null) }
     var artifactId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pinTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var jumpTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val download = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val id = artifactId
         if (uri != null && id != null) model.saveArtifact(id, uri)
@@ -114,25 +120,26 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
 
     if (sheet == "profile") {
         ProfilePage(model, chat, snackbar, openArtifact, jump = {
-            pinTarget = it
+            jumpTarget = it
             sheet = null
         }) { sheet = null }
         return
     }
 
-    LaunchedEffect(pinTarget, transcript.messages, transcript.before, transcript.working, transcript.error) {
-        val target = pinTarget ?: return@LaunchedEffect
-        val index = transcript.messages.asReversed().indexOfFirst { it.id == target }
+    LaunchedEffect(jumpTarget, rows, liveCount, transcript.before, transcript.working, transcript.error) {
+        val target = jumpTarget ?: return@LaunchedEffect
+        val index = rows.asReversed().indexOfFirst { it.matchesRow(target) }
         when {
             index >= 0 -> {
                 lazy.scrollToItem(index + liveCount)
-                pinTarget = null
+                selectedRowId = rows[rows.lastIndex - index].rowId
+                jumpTarget = null
             }
             transcript.working -> Unit
             transcript.error == null && transcript.before != null -> model.load(chat, earlier = true)
             else -> {
                 snackbar.showSnackbar("暂时无法定位这条消息")
-                pinTarget = null
+                jumpTarget = null
             }
         }
     }
@@ -145,8 +152,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val title = thread?.takeIf { it.kind == "side" }?.title ?: model.title(chat)
     val requests = model.pending.values.filter { model.source(it.conversationId) == chat }
     val sending = model.sending(chat)
+    val replyReady = replyId == null || (reply != null && (reply.partIndex == null || transcript.canReplyToParts))
     val sendEnabled = model.connected && (input.text.isNotBlank() || attachment != null) &&
-        input.composition == null && !sending && !running
+        input.composition == null && !sending && !running && replyReady
     var canStop by remember(chat, running) { mutableStateOf(false) }
     LaunchedEffect(chat, running) {
         if (running) {
@@ -158,13 +166,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (sendEnabled) {
             val text = input.text
             val file = attachment
-            val reply = replyId
-            model.send(chat, text, file, reply) {
+            val acceptedReplyId = replyId
+            model.send(chat, text, file, reply?.reference) {
                 if (input.text == text && attachment == file) {
                     input = TextFieldValue("")
                     attachment = null
                 }
-                if (replyId == reply) replyId = null
+                if (replyId == acceptedReplyId) replyId = null
             }
             scope.launch { lazy.scrollToItem(0) }
         }
@@ -244,8 +252,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     val border = if (focused) colors.primary else if (LocalDarkAppearance.current) Color(0xFF303030) else colors.outline
                     Column(Modifier.fillMaxWidth().border(1.dp, border, shape)
                         .background(colors.surfaceContainer, shape).padding(horizontal = 8.dp, vertical = 8.dp)) {
-                        replyId?.let { id ->
-                            val quoted = transcript.messages.find { it.id == id }?.content.orEmpty()
+                        if (replyId != null) {
+                            val quoted = reply?.content.orEmpty()
                             ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
                         }
                         attachment?.let { file -> ComposerTag(file.name) {
@@ -331,19 +339,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (live != null || running) item("live") {
-                        MessageBubble(Message("live", live?.text.orEmpty().ifBlank { "正在处理…" }, false,
-                            run = live?.id, surfaces = live?.surfaces?.values?.toList().orEmpty()), model, chat, openArtifact, transient = true)
+                        LiveMessages(live, model, chat, openArtifact)
                     }
                     items(groupLive, key = { (_, reply) -> "live:${reply.id}" }) { (member, reply) ->
-                        Column {
-                            MessageBubble(Message("live:${reply.id}", reply.text.ifBlank { "正在处理…" },
-                                mine = false, author = member.botId, run = reply.id,
-                                surfaces = reply.surfaces.values.toList()), model, ChatKey(member.id), openArtifact,
-                                transient = true, showAuthor = true)
-                            TextButton({ model.stop(ChatKey(member.id)) }) { Text("停止此助手") }
-                        }
+                        val source = ChatKey(member.id)
+                        LiveMessages(reply, model, source, openArtifact, author = member.botId, stop = { model.stop(source) })
                     }
-                    val rows = transcript.messages
                     for (index in rows.indices.reversed()) {
                         val row = rows[index]
                         val day = messageDay(row.createdAt)
@@ -353,7 +354,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             chat.group && !row.mine && other != null && !other.mine &&
                                 row.author == other.author && day == messageDay(other.createdAt)
                         }
-                        item(row.id) {
+                        item(row.rowId) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (day != null && day != messageDay(previous?.createdAt.orEmpty())) {
                                     val today = LocalDate.now()
@@ -366,8 +367,24 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                     }
                                 }
+                                row.quote?.let { quote ->
+                                    val quoted = quote.content ?: rowsById[quote.target.rowId]?.content
+                                        ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }?.content
+                                    Row(Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
+                                        Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
+                                            Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) { jumpTarget = quote.target.rowId }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                    }
+                                }
                                 MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
-                                    continues = sameGroup(previous), followed = sameGroup(next), reply = { replyId = row.id })
+                                    continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
+                                    select = { selectedRowId = row.rowId },
+                                    reply = if (row.partIndex == null || transcript.canReplyToParts) {
+                                        { replyId = row.rowId }
+                                    } else null)
                             }
                         }
                     }
@@ -409,11 +426,41 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
 }
 
 @Composable
+private fun LiveMessages(
+    reply: LiveReply?, model: Workbench, chat: ChatKey, download: (JSONObject) -> Unit,
+    author: String? = null, stop: (() -> Unit)? = null,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (reply != null) {
+            reply.parts.entries.forEachIndexed { index, (itemId, text) ->
+                key(itemId) {
+                    MessageBubble(Message(reply.id, text, mine = false, author = author, run = reply.id),
+                        model, chat, download, transient = true, showAuthor = author != null && index == 0)
+                }
+            }
+            if (reply.surfaces.isNotEmpty()) {
+                MessageBubble(Message(reply.id, "", mine = false, run = reply.id, surfaces = reply.surfaces.values.toList()),
+                    model, chat, download, transient = true)
+            }
+        }
+        val bot = model.bots.find { it.id == author }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (bot != null) "${bot.name} · 运行中…" else "运行中…",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (stop != null) TextButton(stop) { Text("停止此助手") }
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     message: Message, model: Workbench, chat: ChatKey, download: (JSONObject) -> Unit, transient: Boolean = false,
     showAuthor: Boolean = chat.group,
     continues: Boolean = false,
     followed: Boolean = false,
+    selected: Boolean = false,
+    select: (() -> Unit)? = null,
     reply: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -422,7 +469,7 @@ private fun MessageBubble(
         val base = colors.primaryContainer
         Color((base.red + botColor.red) / 2, (base.green + botColor.green) / 2, (base.blue + botColor.blue) / 2)
     } else colors.primaryContainer
-    val pin = if (chat.group && !transient) {
+    val pin = if (chat.group && selected) {
         val pinned = model.messagePins(chat).any { it.id == message.id }
         val excerpt = message.content.lineSequence().firstOrNull(String::isNotBlank).orEmpty().ifBlank {
             message.artifacts.firstOrNull()?.text("name").orEmpty().ifBlank { "消息附件" }
@@ -440,11 +487,14 @@ private fun MessageBubble(
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
-            val cap = (maxWidth * .8f).coerceAtMost((maxWidth - 82.dp).coerceAtLeast(80.dp)).coerceAtMost(560.dp)
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (message.mine && !transient) MessageActions(message.content, reply, pin)
+            val actionSpace = 46.dp + with(LocalDensity.current) { 36.sp.toDp() }
+            val cap = (maxWidth * .8f).coerceAtMost((maxWidth - actionSpace).coerceAtLeast(0.dp)).coerceAtMost(560.dp)
+            val bubble = Modifier.widthIn(max = cap)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (message.mine && selected) MessageActions(message, reply, pin)
                 Surface(
-                    modifier = Modifier.widthIn(max = cap),
+                    modifier = if (select == null) bubble else
+                        bubble.clickable(interactionSource = null, indication = null, onClick = select),
                     color = if (message.mine) userColor else colors.surfaceContainer,
                     contentColor = if (message.mine) colors.onPrimaryContainer else colors.onSurface,
                     shape = RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
@@ -458,7 +508,7 @@ private fun MessageBubble(
                         }
                     }
                 }
-                if (!message.mine && !transient) MessageActions(message.content, reply, pin)
+                if (!message.mine && selected) MessageActions(message, reply, pin)
             }
         }
 
@@ -487,23 +537,36 @@ private fun MessageText(text: String) {
 private fun messageDay(value: String) =
     runCatching { Instant.parse(value).atZone(ZoneId.systemDefault()).toLocalDate() }.getOrNull()
 
+private val messageTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
+
 @Composable
-private fun MessageActions(content: String, reply: (() -> Unit)?, pin: Pair<String, () -> Unit>?) {
+private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<String, () -> Unit>?) {
     var menu by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
-    Box {
-        Box(Modifier.size(32.dp).clip(CircleShape).clickable(role = Role.Button) { menu = true }
-            .semantics { contentDescription = "消息操作" }, contentAlignment = Alignment.Center) {
-            OverflowGlyph()
+    val time = remember(message.createdAt) {
+        runCatching { Instant.parse(message.createdAt).atZone(ZoneId.systemDefault()).format(messageTimeFormat) }.getOrNull()
+    }
+    val clock: @Composable () -> Unit = {
+        if (time != null) Text(time, style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (message.mine) clock()
+        Box {
+            Box(Modifier.size(36.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { menu = true }
+                .semantics { contentDescription = "消息操作" }, contentAlignment = Alignment.Center) {
+                OverflowGlyph()
+            }
+            DropdownMenu(menu, { menu = false }) {
+                if (message.content.isNotBlank()) DropdownMenuItem(text = { Text("复制") }, onClick = {
+                    clipboard.setText(AnnotatedString(message.content))
+                    menu = false
+                })
+                if (reply != null) DropdownMenuItem(text = { Text("回复") }, onClick = { reply(); menu = false })
+                if (pin != null) DropdownMenuItem(text = { Text(pin.first) }, onClick = { pin.second(); menu = false })
+            }
         }
-        DropdownMenu(menu, { menu = false }) {
-            if (content.isNotBlank()) DropdownMenuItem(text = { Text("复制") }, onClick = {
-                clipboard.setText(AnnotatedString(content))
-                menu = false
-            })
-            if (reply != null) DropdownMenuItem(text = { Text("回复") }, onClick = { reply(); menu = false })
-            if (pin != null) DropdownMenuItem(text = { Text(pin.first) }, onClick = { pin.second(); menu = false })
-        }
+        if (!message.mine) clock()
     }
 }
 

@@ -67,6 +67,17 @@ internal data class Group(
 
 internal data class MessagePin(val id: String, val excerpt: String)
 
+internal data class MessageReference(val id: String, val partIndex: Int? = null) {
+    val rowId get() = partIndex?.let { "$id:part:$it" } ?: id
+
+    fun writeTo(request: JSONObject) {
+        request.put("replyToMessageId", id)
+        partIndex?.let { request.put("replyToPartIndex", it) }
+    }
+}
+
+internal data class MessageQuote(val target: MessageReference, val content: String?)
+
 internal data class Message(
     val id: String,
     val content: String,
@@ -76,13 +87,46 @@ internal data class Message(
     val artifacts: List<JSONObject> = emptyList(),
     val surfaces: List<JSONObject> = emptyList(),
     val createdAt: String = "",
+    val partIndex: Int? = null,
+    val quote: MessageQuote? = null,
 ) {
+    val reference = MessageReference(id, partIndex)
+    val rowId get() = reference.rowId
+
+    // Whole-message references from old history land on the first recovered bubble.
+    fun matchesRow(target: String) = rowId == target || (partIndex == 0 && id == target)
+
     constructor(row: JSONObject, group: Boolean) : this(
         row.getString("id"), row.text("content"),
         if (group) row.string("authorAgentId") == null else row.text("role") == "user",
         row.string("authorAgentId"), row.string("runId"),
-        row.objects("artifacts"), row.objects("a2uiSurfaces"), row.text("createdAt"),
+        row.objects("artifacts"), row.objects("a2uiSurfaces"), row.text("createdAt"), quote = readQuote(row),
     )
+
+    companion object {
+        private fun readQuote(row: JSONObject): MessageQuote? {
+            val id = row.string("replyToMessageId") ?: return null
+            val part = row.optJSONObject("replyToPart")
+            val index = (part?.opt("index") as? Int)?.takeIf { it >= 0 }
+            return MessageQuote(MessageReference(id, index), part?.string("content")?.takeIf { index != null })
+        }
+    }
+}
+
+internal fun transcriptMessages(history: JSONObject, group: Boolean): List<Message> {
+    val replies = if (group) null else history.optJSONObject("replyParts")
+    return history.objects("messages").flatMap { row ->
+        val message = Message(row, group)
+        val parts = replies?.optJSONArray(message.id) ?: return@flatMap listOf(message)
+        val texts = List(parts.length()) { parts.opt(it) as? String }
+        if (texts.size < 2 || texts.any { it == null }) return@flatMap listOf(message)
+        texts.mapIndexed { index, text ->
+            val last = index == texts.lastIndex
+            message.copy(content = text.orEmpty(), partIndex = index,
+                artifacts = if (last) message.artifacts else emptyList(),
+                surfaces = if (last) message.surfaces else emptyList())
+        }
+    }
 }
 
 internal data class Pending(

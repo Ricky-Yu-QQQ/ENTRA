@@ -31,13 +31,20 @@ internal data class Transcript(
     val loaded: Boolean = false,
     val working: Boolean = false,
     val error: String? = null,
+    val canReplyToParts: Boolean = false,
 )
 
 internal data class LiveReply(
     val id: String,
-    val text: String = "",
+    val parts: Map<String, String> = emptyMap(),
     val surfaces: Map<String, JSONObject> = emptyMap(),
-)
+) {
+    fun append(itemId: String?, delta: String): LiveReply {
+        if (delta.isEmpty()) return this
+        val key = itemId.orEmpty()
+        return copy(parts = parts + (key to (parts[key].orEmpty() + delta)))
+    }
+}
 
 internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     private val daemon = Daemon(app)
@@ -340,7 +347,11 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             "approval_resolved" -> (data.string("approvalId") ?: data.optJSONObject("approval")?.string("id"))
                 ?.let(pending::remove)
             "run_started" -> if (conversation != null && run != null) runs[conversation] = LiveReply(run)
-            "message_delta", "a2ui_surface" -> if (conversation != null && run != null) {
+            "message_delta" -> if (conversation != null && run != null) {
+                val current = runs[conversation]?.takeIf { it.id == run } ?: LiveReply(run)
+                runs[conversation] = current.append(data.string("itemId"), data.text("delta"))
+            }
+            "a2ui_surface" -> if (conversation != null && run != null) {
                 val current = runs[conversation]?.takeIf { it.id == run } ?: LiveReply(run)
                 val surface = data.optJSONObject("surface")
                 val surfaces = when {
@@ -348,7 +359,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                     data.optBoolean("deleted") -> current.surfaces - data.text("surfaceId")
                     else -> current.surfaces
                 }
-                runs[conversation] = current.copy(text = current.text + data.text("delta"), surfaces = surfaces)
+                runs[conversation] = current.copy(surfaces = surfaces)
             }
             "run_finished", "run_cancelled", "run_failed" -> {
                 if (runs[conversation]?.id == run) runs.remove(conversation)
@@ -661,10 +672,13 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             try {
                 val result = withContext(Dispatchers.IO) {
                     route.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
-                        query = before?.let { mapOf("before" to it.toString()) }.orEmpty())
+                        query = buildMap {
+                            if (!chat.group) put("replyParts", "1")
+                            before?.let { put("before", it.toString()) }
+                        })
                 }
                 if (route !== connection) return@launch
-                val messages = result.objects("messages").map { Message(it, chat.group) }
+                val messages = transcriptMessages(result, chat.group)
                 val merged = if (earlier) messages + current.messages
                     else if (chat.group && current.messages.isNotEmpty()) {
                         val first = messages.firstOrNull()?.id
@@ -673,7 +687,8 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                     } else messages
                 val retainedEarlier = !earlier && merged.size > messages.size
                 val next = if (retainedEarlier) current.before else (result.opt("nextBefore") as? Number)?.toLong()
-                transcripts[chat] = Transcript(merged.distinctBy(Message::id), next, loaded = true)
+                transcripts[chat] = Transcript(merged.distinctBy(Message::rowId), next, loaded = true,
+                    canReplyToParts = result.optBoolean("canReplyToParts"))
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (route === connection) {
@@ -689,14 +704,14 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     private val submittingChats = mutableStateMapOf<ChatKey, Boolean>()
     fun sending(chat: ChatKey) = submittingChats[chat] == true
 
-    fun send(chat: ChatKey, value: String, attachment: DraftAttachment?, replyTo: String?, accepted: () -> Unit) {
+    fun send(chat: ChatKey, value: String, attachment: DraftAttachment?, replyTo: MessageReference?, accepted: () -> Unit) {
         if ((value.isBlank() && attachment == null) || sending(chat) || isRunning(chat)) return
         val content = buildList {
             if (value.isNotBlank()) add(value)
             attachment?.let { add("[${it.name}]\n${it.text}") }
         }.joinToString("\n\n")
         val request = json("content" to content)
-        replyTo?.let { request.put("replyToMessageId", it) }
+        replyTo?.writeTo(request)
         submittingChats[chat] = true
         val path = if (chat.group) "api/channels/${chat.id}/messages" else "api/conversations/${chat.id}/prompt"
         mutate(path, request, done = { submittingChats.remove(chat) }) {
