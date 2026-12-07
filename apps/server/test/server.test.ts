@@ -1301,7 +1301,17 @@ describe("Entra server", () => {
           db.appendEvent({ id: randomUUID(), taskId, runId: legacyRun, conversationId: conversation.id, type: "message_delta",
             payload: { itemId: `item-${index}`, delta }, createdAt });
         }
-        db.sqlite.exec("ALTER TABLE messages DROP COLUMN reply_to_part; PRAGMA user_version = 12;");
+        db.sqlite.exec(`
+          DROP TABLE workspace_follow_ups;
+          DROP TABLE workspace_incoming;
+          DROP TABLE workspace_outgoing;
+          DROP TABLE workspace_selection;
+          DROP TABLE workspace_membership;
+          DROP TABLE workspace_invites;
+          DROP TABLE workspace_hosts;
+          ALTER TABLE messages DROP COLUMN reply_to_part;
+          PRAGMA user_version = 12;
+        `);
       });
     } finally { db.close(); }
 

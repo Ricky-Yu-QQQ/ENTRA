@@ -753,6 +753,7 @@ class ChannelMessageModel {
 class AssistantInteractionModel {
   final String requestId;
   final String kind;
+  final String? workspaceDelegationId;
   final String peerAgentId;
   final String peerName;
   final String? peerConversationId;
@@ -762,6 +763,7 @@ class AssistantInteractionModel {
   const AssistantInteractionModel({
     required this.requestId,
     required this.kind,
+    this.workspaceDelegationId,
     required this.peerAgentId,
     required this.peerName,
     this.peerConversationId,
@@ -773,6 +775,7 @@ class AssistantInteractionModel {
     return AssistantInteractionModel(
       requestId: (json['requestId'] as String?) ?? '',
       kind: (json['kind'] as String?) ?? '',
+      workspaceDelegationId: json['workspaceDelegationId'] as String?,
       peerAgentId: (json['peerAgentId'] as String?) ?? '',
       peerName: (json['peerName'] as String?) ?? '',
       peerConversationId: json['peerConversationId'] as String?,
@@ -785,6 +788,7 @@ class AssistantInteractionModel {
     return {
       'requestId': requestId,
       'kind': kind,
+      'workspaceDelegationId': workspaceDelegationId,
       'peerAgentId': peerAgentId,
       'peerName': peerName,
       'peerConversationId': peerConversationId,

@@ -1678,3 +1678,20 @@ dialog::backdrop {
 @keyframes workspace-drawer-in {
   from { transform: translateX(-6px); opacity: 0; }
 }
+
+.sidebar-agent-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.sidebar-agent-host {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48%;
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -1,5 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { TaskEventSchema, type TaskEvent } from "@entra/contracts";
+import { addressWorkspaceData, isLocalWorkspaceHost, routedRequest } from "./workspace-address";
 
 export const native = isTauri();
 export const connectionInfo = () =>
@@ -19,6 +20,17 @@ export class ApiError extends Error {
   }
 }
 export async function api<T = unknown>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
+  const route = routedRequest(resource, body);
+  return route.hostId ? apiAt<T>(route.hostId, route.resource, method, route.body, raw) : localApi<T>(resource, method, body, raw);
+}
+
+export async function apiAt<T = unknown>(hostId: string, resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
+  if (isLocalWorkspaceHost(hostId)) return localApi<T>(resource, method, body, raw);
+  const value = await localApi<T>(`workspace/hosts/${hostId}/relay`, "POST", { method, resource, body });
+  return addressWorkspaceData(hostId, value);
+}
+
+async function localApi<T>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
   const path = `/api/${resource}`;
   let response: { status: number; body: string };
   if (native) response = await invoke("api_request", { method, path, body: body ?? null });

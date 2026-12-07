@@ -12,6 +12,7 @@ import type { Device, PairingPayload } from "@entra/contracts";
 import { api } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
+import { WorkspaceHostsPanel } from "./workspace-hosts";
 import {
   Collection,
   Facts,
@@ -194,6 +195,7 @@ export function DevicesPage(p: ManagementProps) {
           </section>
         )}
       </Read>
+      <WorkspaceHostsPanel {...p} />
       <Read source={p.w.revision} load={async () => (await api<{ devices: Device[] }>("devices")).devices}>
         {(rows) => (
           <>

@@ -742,3 +742,60 @@ button.danger-text {
   font-size: 13px;
   white-space: nowrap;
 }
+
+.workspace-hosts {
+  display: grid;
+  gap: 8px;
+  margin-block: 18px;
+}
+.workspace-host-heading,
+.workspace-host-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.workspace-host-heading {
+  flex-wrap: wrap;
+}
+.workspace-host-heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.workspace-host-heading button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.workspace-host-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.workspace-host-list li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.workspace-host-list li > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.workspace-host-list small,
+.workspace-join-review span {
+  color: var(--muted);
+}
+.workspace-join-review {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.workspace-invitation .field {
+  width: 100%;
+}
+.workspace-invitation p {
+  text-align: center;
+}

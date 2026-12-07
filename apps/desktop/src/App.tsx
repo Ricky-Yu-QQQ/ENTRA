@@ -30,6 +30,7 @@ import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
+import { hostPlatform } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
 
 type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
@@ -502,7 +503,14 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                         onClick={() => openChat(target()?.id || "", agent.id)}>
                         <Avatar agent={agent} size="compact" gaze="row" />
                         <span class="sidebar-agent-content">
-                          <span class="sidebar-agent-name">{agent.name}</span>
+                          <span class="sidebar-agent-title">
+                            <span class="sidebar-agent-name">{agent.name}</span>
+                            <Show when={w.hostFor(agent.id)}>{(host) => (
+                              <span class="sidebar-agent-host" title={[host().name, hostPlatform(host().platform)].filter(Boolean).join(" · ")}>
+                                {host().name}{!host().online ? " · " + t("离线", "Offline") : ""}
+                              </span>
+                            )}</Show>
+                          </span>
                           <span class="sidebar-agent-preview">{preview()}</span>
                         </span>
                         <Show when={mobileList() && target()}>{(chat) => (
@@ -594,7 +602,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
         <ChannelsPage w={w} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
           create={newChannel} changed={updateChannel} />
         <Show when={creatingChannel()}>
-          <ChannelEditor agents={w.agents()} close={() => setCreatingChannel(false)} saved={(channel) => {
+          <ChannelEditor agents={w.agents().filter((agent) => !agent.id.includes("~"))} close={() => setCreatingChannel(false)} saved={(channel) => {
             updateChannel(channel);
             route("channels", channel.id);
           }} />

@@ -1,0 +1,104 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
+import type { FastifyInstance } from "fastify";
+import { expect, it, vi } from "vitest";
+import { createEntraServer } from "../src/app.js";
+
+it("pairs two daemons, routes their chats, and settles delegations on the owning host", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-workspace-test-"));
+  const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
+  const first = createEntraServer({ ...options, dataDir: join(root, "first"), workspaceName: "Mac fixture" });
+  const secondOptions = { ...options, dataDir: join(root, "second"), workspaceName: "Linux fixture" };
+  let second = createEntraServer(secondOptions);
+  async function api(app: FastifyInstance, url: string, method: "GET" | "POST" | "DELETE" = "GET", payload?: object, status = 200) {
+    const response = await app.inject({ method, url: "/api/" + url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body && response.statusCode !== 204 && response.headers["content-type"]?.includes("json") ? response.json() : response.body;
+  }
+  const linked = async (app: FastifyInstance, id: string) => vi.waitFor(async () => {
+    expect((await api(app, "workspace")).hosts).toContainEqual(expect.objectContaining({ id, online: true }));
+  }, { timeout: 7_000, interval: 100 });
+
+  try {
+    const [endpoint] = await Promise.all([first.listen({ host: "127.0.0.1", port: 0 }), second.listen({ host: "127.0.0.1", port: 0 })]);
+    const [a, b] = await Promise.all([
+      api(first, "agents", "POST", { name: "Mac Bot", providerId: "simulated", greetingLanguage: "en" }, 201),
+      api(second, "agents", "POST", { name: "Linux Bot", providerId: "simulated", greetingLanguage: "en" }, 201),
+    ]);
+    const original = a.conversation.id;
+    const receiptUrl = "workspace/delegations?conversationId=" + original;
+    const { invite } = await api(first, "workspace/invites", "POST", { endpoint }, 201) as { invite: WorkspaceInvite };
+    await api(second, "workspace/join", "POST", { ...invite, serverPubKey: "A".repeat(59) }, 403);
+    await api(second, "workspace/join", "POST", invite, 204);
+    const firstId = (await api(first, "workspace")).hostId;
+    const secondId = (await api(second, "workspace")).hostId;
+    await linked(first, secondId);
+    await linked(second, firstId);
+    expect((await api(first, "workspace")).hosts.flatMap((host: { agents: { id: string }[] }) => host.agents.map(({ id }) => id)))
+      .toEqual(expect.arrayContaining([a.agent.id, b.agent.id]));
+    const relay = `workspace/hosts/${secondId}/relay`;
+    expect(await api(first, relay, "POST", { method: "GET", resource: "conversations" })).toMatchObject({
+      conversations: expect.arrayContaining([expect.objectContaining({ id: b.conversation.id, agentId: b.agent.id })]),
+    });
+    await api(first, relay, "POST", { method: "POST", resource: "network/tailscale/serve" }, 403);
+    await api(first, "workspace/selection", "POST", { hostId: secondId, conversationId: b.conversation.id }, 204);
+    expect((await api(second, "workspace")).selection).toEqual({ hostId: secondId, conversationId: b.conversation.id });
+
+    const requestId = randomUUID();
+    const target = workspaceItemId(secondId, b.agent.id);
+    const draft = { requestId, target, conversationId: original, message: "Run release regression with approval and diff" };
+    await api(first, "workspace/delegations", "POST", draft, 202);
+    await api(first, "workspace/delegations", "POST", draft, 202);
+    await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("WAITING_APPROVAL"), { timeout: 6_000 });
+    const [task] = (await api(second, "tasks")).tasks;
+    expect(task.agentId).toBe(b.agent.id);
+    expect((await api(second, "tasks")).tasks).toHaveLength(1);
+    const { events } = await api(second, `tasks/${task.id}/events`);
+    const approval = events.find(({ type }: { type: string }) => type === "approval_requested").payload.approval;
+    await api(first, relay, "POST", { method: "POST", resource: `approvals/${approval.id}/resolve`, body: { approved: true } });
+    await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("COMPLETED"), { timeout: 7_000 });
+    const replies = (await api(first, `conversations/${original}/messages`)).messages.filter(({ assistantInteraction }: any) =>
+      assistantInteraction?.requestId === requestId && assistantInteraction.kind === "reply");
+    expect(replies).toHaveLength(1);
+    const assetId = replies[0].artifacts[0].id.split("~")[1];
+    expect(await api(first, `workspace/hosts/${secondId}/artifacts/${assetId}`)).toContain("diff --git");
+    expect((await api(first, "tasks")).tasks).toHaveLength(0);
+    const followUp = { requestId: randomUUID(), message: "Check the regression summary again" };
+    await api(first, `workspace/delegations/${requestId}/follow-up`, "POST", followUp);
+    await api(first, `workspace/delegations/${requestId}/follow-up`, "POST", followUp);
+    await vi.waitFor(async () => expect((await api(first, `conversations/${original}/messages`)).messages
+      .filter(({ assistantInteraction }: any) => assistantInteraction?.requestId === requestId && assistantInteraction.kind === "reply"))
+      .toHaveLength(2), { timeout: 6_000 });
+    expect((await api(second, "tasks")).tasks).toHaveLength(2);
+
+    await api(second, "workspace/delegations", "POST", {
+      requestId: randomUUID(), target: workspaceItemId(firstId, a.agent.id), conversationId: b.conversation.id, message: "Run the Mac checks",
+    }, 202);
+    await vi.waitFor(async () => expect((await api(second, "workspace/delegations?conversationId=" + b.conversation.id)).delegations[0].status)
+      .toBe("COMPLETED"), { timeout: 7_000 });
+
+    await second.close();
+    const cancellationId = randomUUID();
+    await api(first, "workspace/delegations", "POST", { ...draft, requestId: cancellationId, message: "Do not run after cancellation" }, 202);
+    await api(first, `workspace/delegations/${cancellationId}/cancel`, "POST", {});
+    expect((await api(first, receiptUrl)).delegations.find(({ id }: { id: string }) => id === cancellationId)).toMatchObject({
+      status: "PENDING_DELIVERY", cancellationPending: true,
+    });
+    second = createEntraServer(secondOptions);
+    await second.listen({ host: "127.0.0.1", port: 0 });
+    await linked(first, secondId);
+    await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations.find(({ id }: { id: string }) => id === cancellationId))
+      .toMatchObject({ status: "CANCELLED", attemptCount: 0 }), { timeout: 6_000 });
+    await api(first, `workspace/hosts/${secondId}`, "DELETE", undefined, 204);
+    await vi.waitFor(async () => expect((await api(second, "workspace")).hosts).toHaveLength(1), { timeout: 6_000 });
+    await api(first, relay, "POST", { method: "GET", resource: "conversations" }, 404);
+    await api(second, "workspace/join", "POST", invite, 400);
+    expect((await api(second, "agents")).agents[0].id).toBe(b.agent.id);
+  } finally {
+    await Promise.allSettled([second.close(), first.close()]);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

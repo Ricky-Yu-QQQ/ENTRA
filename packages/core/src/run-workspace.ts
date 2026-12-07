@@ -106,6 +106,11 @@ export class RunArtifacts {
     throw new ServiceError(404, "Artifact was not found");
   }
 
+  importArtifact(name: string, kind: ArtifactRef["kind"], content: Buffer, mimeType: string): ArtifactRef {
+    if (content.length > maxArtifactBytes) throw new ServiceError(413, "The attachment is too large");
+    return this.write(name, kind, content, mimeType);
+  }
+
   async collect(
     provided: readonly ArtifactRef[],
     workspacePath: string,

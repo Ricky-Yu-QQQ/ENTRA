@@ -1088,3 +1088,76 @@ it.each(["codex-app-server", "grok-acp"] as const)(
   },
   20_000,
 );
+
+it("lets a running Bot find and delegate to a Bot owned by another daemon", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-cross-host-mcp-"));
+  const fixture = await nativeRunnerFixture(root);
+  const mac = createEntraServer({ ...fixture.options, workspaceName: "Mac fixture" });
+  const linux = createEntraServer({
+    ...fixture.options, dataDir: join(root, "linux"), workspaceName: "Linux fixture", simulatedProviders: true,
+  });
+  const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
+  const submitted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const prompt = CodexAppServerDriver.prototype.prompt;
+  const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
+    submitted.resolve();
+    await finish.promise;
+    await Reflect.apply(prompt, this, [id, input]);
+  });
+  async function api(app: typeof mac, path: string, payload?: object, status = 200) {
+    const response = await app.inject({ method: payload ? "POST" : "GET", url: "/api/" + path, payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  }
+  try {
+    await fixture.install("codex");
+    const home = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    const [endpoint] = await Promise.all([mac.listen({ host: "127.0.0.1", port: 0 }), linux.listen({ host: "127.0.0.1", port: 0 })]);
+    const [source, destination] = await Promise.all([
+      api(mac, "agents", { name: "Release owner", providerId: "codex-app-server", greetingLanguage: "en" }, 201),
+      api(linux, "agents", { name: "Linux regression", providerId: "simulated" }, 201),
+    ]);
+    const { invite } = await api(mac, "workspace/invites", { endpoint }, 201);
+    await api(linux, "workspace/join", invite, 204);
+    const hostId = (await api(linux, "workspace")).hostId;
+    await vi.waitFor(async () => expect((await api(mac, "workspace")).hosts).toContainEqual(
+      expect.objectContaining({ id: hostId, online: true })), { timeout: 5_000 });
+    const { runId } = await api(mac, `conversations/${source.conversation.id}/prompt`, { content: "Prepare cross-host regression" }, 202);
+    await submitted.promise;
+    const at = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
+    const server = mounts.mock.results[at]?.value?.server;
+    if (!server || !("url" in server)) throw new Error("The source Bot did not mount ENTRA tools");
+    async function tool(name: string, args: object) {
+      if (!server || !("url" in server)) throw new Error("The source Bot did not mount ENTRA tools");
+      const response = await fetch(server.url, { method: "POST", headers: {
+        ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+        "content-type": "application/json", accept: "application/json, text/event-stream",
+      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      expect(result.isError).not.toBe(true);
+      return JSON.parse(result.content[0].text);
+    }
+    const { agents } = await tool("assistant_search", { query: "Linux regression" });
+    expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
+    const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression" };
+    const receipt = await tool("delegate_task", args);
+    expect(await tool("delegate_task", args)).toMatchObject({ taskId: receipt.taskId });
+    await vi.waitFor(async () => expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({
+      task: { status: "COMPLETED", attemptCount: 1 },
+      result: expect.stringContaining("The simulated review is complete"),
+    }), { timeout: 7_000 });
+    expect((await api(linux, "tasks")).tasks).toEqual([expect.objectContaining({ agentId: destination.agent.id, status: "COMPLETED" })]);
+  } finally {
+    finish.resolve();
+    await Promise.allSettled([linux.close(), mac.close()]);
+    hold.mockRestore();
+    mounts.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);

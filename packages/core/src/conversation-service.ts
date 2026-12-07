@@ -5,14 +5,14 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type Conversation,
+  maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
   type ConversationThread, type Message, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, NativeForkPoint, NativeTurnPosition, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
 import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
-import type { AssistantMessaging, AssistantMessageTools } from "./assistant-messaging.js";
+import type { AssistantInboxItem, AssistantMessaging, AssistantMessageTools } from "./assistant-messaging.js";
 import type { ChannelService, ChannelToolset } from "./channel-service.js";
 import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
@@ -68,6 +68,8 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
+  workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
+  workspaceInteraction?: (run: TaskRun) => AssistantInteraction | undefined;
   onConversationReleased?: (conversationId: string) => void;
 }
 
@@ -486,14 +488,17 @@ export class ExecutionCoordinator {
   }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext } = {}): void {
     const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
     const sender = source && this.database.getAgent(source.agentId);
+    const workspaceInteraction = this.options.workspaceInteraction?.(run);
     this.database.upsertMessage({
-      id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: assistantRequest || channel ? "system" : "user",
-      content: assistantRequest ? `← ${sender?.name ?? "Assistant"}\n${content}` : content, createdAt: run.startedAt,
+      id: randomUUID(), conversationId: run.conversationId, runId: run.id,
+      role: assistantRequest || channel || workspaceInteraction ? "system" : "user",
+      content: assistantRequest || workspaceInteraction ? `← ${workspaceInteraction?.peerName ?? sender?.name ?? "Assistant"}\n${content}` : content,
+      createdAt: run.startedAt,
       replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
-      assistantInteraction: assistantRequest && source ? {
+      assistantInteraction: workspaceInteraction ?? (assistantRequest && source ? {
         requestId: assistantRequest.id, kind: "received", peerAgentId: source.agentId,
         peerName: sender?.name ?? "Assistant", peerConversationId: source.conversationId,
-      } : undefined,
+      } : undefined),
     });
   }
 
@@ -574,6 +579,7 @@ export class ExecutionCoordinator {
       const thread = this.database.getThread(conversation.id);
       const initialBranch = !baseline && !!thread?.branchMessageId;
       const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
+      const workspaceInbox = this.options.workspaceInbox?.(run, historyAfterSeq);
       execution.historyScope = { key: accessKey, floor: historyAfterSeq };
       const knownSession = sameAccess && baseline.epoch === conversation.compactionEpoch
         && saved && baseline.session_id === saved.id && baseline.prefix_hash === saved.lastPromptHash
@@ -636,7 +642,7 @@ export class ExecutionCoordinator {
         execution.mcp?.revoke();
         execution.mcp = localNative && profile.capabilities.supportsMcp ? this.options.mountMcp?.({
           run, userId: this.userId, historyAfterSeq,
-          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery,
+          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
           ...(!execution.channelDelivery && !execution.assistantRequest && {
             readThreadHistory: (id: string) => this.checkHistoryThread(agent, conversation, id),
             historyThreads: () => this.database.listConversations(agent.id).flatMap((thread) => {
@@ -741,7 +747,7 @@ export class ExecutionCoordinator {
         "", content,
       ].join("\n") : content);
       const inbox = this.options.assistantMessaging?.preparePrompt(run, conversation, historyAfterSeq, home,
-        input, execution.assistantRequest);
+        input, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
         ...composeInput, userInput: inbox?.text ?? input, compactionEpoch: epoch, memories,

@@ -223,6 +223,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     fields: [
       { name: "requestId", type: "String" },
       { name: "kind", type: "String" },
+      { name: "workspaceDelegationId", type: "String", nullable: true },
       { name: "peerAgentId", type: "String" },
       { name: "peerName", type: "String" },
       { name: "peerConversationId", type: "String", nullable: true },

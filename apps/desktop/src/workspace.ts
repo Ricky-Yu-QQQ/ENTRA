@@ -3,6 +3,8 @@ import { createRuntimeCatalog } from "./runtime-catalog";
 import {
   A2uiSurfaceSchema,
   ApprovalSchema,
+  parseWorkspaceItemId,
+  TaskEventSchema,
   TraceMetricsSchema,
   TraceStepSchema,
   type A2uiSurface,
@@ -17,9 +19,10 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { api, followJournal, type Cursor } from "./api";
+import { api, apiAt, followJournal, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
+import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type WorkspaceDirectory } from "./workspace-address";
 
 export type LiveRun = {
   id: string;
@@ -32,6 +35,10 @@ export type LiveRun = {
 
 const noChats: readonly Conversation[] = [];
 type ChatPreview = { content: string; attachmentCount: number };
+type ChatIndex = {
+  conversations: Conversation[]; threads?: ConversationThread[]; replySeqs?: Record<string, number>;
+  previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
+};
 type ChatHistory = { messages: Message[]; replyParts?: Record<string, string[]>; canReplyToParts?: boolean };
 type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
@@ -59,6 +66,15 @@ function readReplyMarks(key: string): Record<string, number> | undefined {
 }
 
 export function createWorkspace(scope: string) {
+  const [directory, setDirectory] = createSignal<WorkspaceDirectory>();
+  const remoteIndexes = new Map<string, ChatIndex>();
+  const remoteCursors = new Map<string, Cursor>();
+  const hostFor = (id: string) => {
+    const data = directory();
+    if (!data || data.hosts.length < 2) return;
+    const address = parseWorkspaceItemId(id);
+    return data.hosts.find((host) => host.id === (address?.hostId ?? data.hostId));
+  };
   const [agents, setAgents] = createSignal<Agent[]>([]);
   const [providers, setProviders] = createSignal<ProviderProfile[]>([]);
   const runtimeCatalog = createRuntimeCatalog(providers);
@@ -144,6 +160,9 @@ export function createWorkspace(scope: string) {
     disposed = false;
   let stopJournal: (() => void) | undefined;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let remoteTimer: ReturnType<typeof setInterval> | undefined;
+  let remotePoll = false;
+  let selectionWrite = Promise.resolve<unknown>(undefined);
   const report = (e: unknown) => {
     if (!disposed) setError(e instanceof Error ? e.message : String(e));
   };
@@ -176,7 +195,7 @@ export function createWorkspace(scope: string) {
     const result = await api<ChatHistory>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1`);
     if (!disposed && request === historyRequest && current === id()) setHistory(result);
   }
-  function select(value: string, forAgent?: string) {
+  function select(value: string, forAgent?: string, remember = true) {
     const owner = value ? chats().find(({ id }) => id === value)?.agentId : forAgent ?? agent()?.id;
     batch(() => {
       setId(value);
@@ -190,6 +209,12 @@ export function createWorkspace(scope: string) {
       setSavedReply(read(`${draftKey()}.reply`) ?? undefined);
     });
     save(`${scope}.conversation`, value);
+    const shared = directory();
+    if (remember && value && shared && shared.hosts.length > 1) {
+      const address = parseWorkspaceItemId(value);
+      const selection = { hostId: address?.hostId ?? shared.hostId, conversationId: address?.id ?? value };
+      selectionWrite = selectionWrite.then(() => api("workspace/selection", "POST", selection)).catch(() => undefined);
+    }
     void history().catch(report);
   }
   function addConversation(conversation: Conversation, thread?: ConversationThread) {
@@ -207,33 +232,105 @@ export function createWorkspace(scope: string) {
   }
   async function refresh(withCursor = false) {
     const request = ++indexRequest;
-    const [c, a, p] = await Promise.all([
-      api<{
-        conversations: Conversation[]; threads?: ConversationThread[]; replySeqs?: Record<string, number>; previews?: Record<string, ChatPreview>;
-        maxSeq?: number; journalGeneration?: string;
-      }>(
+    const [c, a, p, workspace] = await Promise.all([
+      api<ChatIndex>(
         "conversations?replies=1&previews=1&threads=1" + (withCursor ? "&cursor=1" : ""),
       ),
       api<{ agents: Agent[] }>("agents"),
       api<{ providers: ProviderProfile[] }>("providers"),
+      api<WorkspaceDirectory>("workspace").catch(() => directory()),
     ]);
     if (disposed || request !== indexRequest) return;
+    if (workspace) setLocalWorkspaceHost(workspace.hostId);
+    const others = workspace?.hosts.filter((host) => host.id !== workspace.hostId) ?? [];
+    const remote = await Promise.all(others.map(async (host) => {
+      if (!host.online) {
+        remoteCursors.delete(host.id);
+        return { host, index: remoteIndexes.get(host.id) };
+      }
+      const cursor = remoteCursors.get(host.id);
+      try {
+        const index = await apiAt<ChatIndex>(host.id, "conversations?replies=1&previews=1&threads=1" + (!cursor ? "&cursor=1" : ""));
+        return { host, index, initialize: !cursor };
+      } catch {
+        return { host, index: remoteIndexes.get(host.id) };
+      }
+    }));
+    if (disposed || request !== indexRequest) return;
+    const onlineIds = new Set(others.map(({ id }) => id));
+    for (const hostId of remoteIndexes.keys()) if (!onlineIds.has(hostId)) {
+      remoteIndexes.delete(hostId);
+      remoteCursors.delete(hostId);
+    }
+    const indexes = [c, ...remote.flatMap(({ index }) => index ? [index] : [])];
+    const replies = Object.assign({}, ...indexes.map(({ replySeqs }) => replySeqs ?? {})) as Record<string, number>;
     batch(() => {
-      setAgents(a.agents);
+      setDirectory(workspace);
+      setAgents([...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))]);
       setProviders(p.providers);
-      setChats(c.conversations);
-      setThreads(Object.fromEntries((c.threads ?? []).map((thread) => [thread.id, thread])));
-      setPreviews(c.previews ?? {});
+      setChats(indexes.flatMap(({ conversations }) => conversations));
+      setThreads(Object.fromEntries(indexes.flatMap(({ threads }) => threads ?? []).map((thread) => [thread.id, thread])));
+      setPreviews(Object.assign({}, ...indexes.map(({ previews }) => previews ?? {})));
       if (c.replySeqs) {
         if (!readReplies()) {
           // Upgrade existing workspaces without marking their entire conversation history unread.
-          setReadReplies(c.replySeqs);
-          save(replyMarksKey, JSON.stringify(c.replySeqs));
+          setReadReplies(replies);
+          save(replyMarksKey, JSON.stringify(replies));
         }
-        setReplySeqs(c.replySeqs);
+        setReplySeqs(replies);
       }
     });
+    for (const { host, index, initialize } of remote) {
+      if (!index) continue;
+      remoteIndexes.set(host.id, index);
+      if (initialize && index.maxSeq !== undefined && index.journalGeneration) {
+        const through = index.maxSeq;
+        await rebuildActive(index, through);
+        if (!disposed && request === indexRequest) remoteCursors.set(host.id, { lastSeq: through, journalGeneration: index.journalGeneration });
+      }
+    }
     return c;
+  }
+  async function rebuildActive(index: ChatIndex, through: number) {
+    await Promise.allSettled(index.conversations.flatMap((conversation) => !conversation.activeRunId ? [] : [(async () => {
+      const { run } = await api<{ run: { taskId: string } }>(`runs/${encodeURIComponent(conversation.activeRunId!)}/trace`);
+      const { events } = await api<{ events: TaskEvent[] }>(`tasks/${encodeURIComponent(run.taskId)}/events`);
+      if (!disposed) for (const event of events) {
+        if (event.runId === conversation.activeRunId && event.seq <= through) apply(event, true);
+      }
+    })()]));
+  }
+  async function pollHosts() {
+    const peers = directory()?.hosts.filter(({ id }) => id !== directory()?.hostId) ?? [];
+    if (!peers.length || remotePoll || disposed) return;
+    remotePoll = true;
+    try {
+      await Promise.all(peers.map(async ({ id, online }) => {
+        const cursor = remoteCursors.get(id);
+        if (!online || !cursor) return;
+        try {
+          const params = new URLSearchParams({ lastSeq: String(cursor.lastSeq), journalGeneration: cursor.journalGeneration! });
+          if (cursor.lastEventId) params.set("lastEventId", cursor.lastEventId);
+          const page = await api<{ reset: boolean; events: unknown[] }>(`workspace/hosts/${id}/events?${params}`);
+          if (disposed || remoteCursors.get(id) !== cursor) return;
+          if (page.reset) {
+            remoteCursors.delete(id);
+            setLive((records) => Object.fromEntries(Object.entries(records).filter(([key]) => parseWorkspaceItemId(key)?.hostId !== id)));
+            setApprovals((records) => Object.fromEntries(Object.entries(records).filter(([key]) => parseWorkspaceItemId(key)?.hostId !== id)));
+            queueRefresh();
+            return;
+          }
+          for (const item of page.events) {
+            const event = TaskEventSchema.safeParse(item);
+            if (!event.success || event.data.seq <= cursor.lastSeq) continue;
+            cursor.lastSeq = event.data.seq;
+            cursor.lastEventId = event.data.id;
+            apply(addressWorkspaceData(id, event.data), false);
+          }
+        } catch { queueRefresh(); }
+      }));
+      if (peers.some(({ id }) => !remoteCursors.has(id))) queueRefresh();
+    } finally { remotePoll = false; }
   }
   function queueRefresh() {
     if (refreshTimer) return;
@@ -256,7 +353,7 @@ export function createWorkspace(scope: string) {
         });
     }
     if (type === "device_updated") setRevision((v) => v + 1);
-    if (!replay && ["message_added", "thread_updated", "channel_updated", "task_updated", "outcome_updated", "routine_updated", "skill_updated"].includes(type))
+    if (!replay && ["message_added", "thread_updated", "channel_updated", "task_updated", "outcome_updated", "routine_updated", "skill_updated", "workspace_updated"].includes(type))
       queueRefresh();
     if (!conversationId || !runId) return;
     if (type === "run_finished" || type === "run_failed" || type === "run_cancelled") {
@@ -325,26 +422,17 @@ export function createWorkspace(scope: string) {
     if (typeof snapshot.maxSeq === "number" && snapshot.journalGeneration) {
       cursor = { lastSeq: snapshot.maxSeq, journalGeneration: snapshot.journalGeneration };
       // Rebuild only unfinished replies. All writes after the snapshot are replayed by the journal.
-      await Promise.all(
-        snapshot.conversations.map(async (c) => {
-          if (!c.activeRunId) return;
-          const { run } = await api<{ run: { taskId: string } }>(
-            `runs/${encodeURIComponent(c.activeRunId)}/trace`,
-          );
-          const { events } = await api<{ events: TaskEvent[] }>(`tasks/${encodeURIComponent(run.taskId)}/events`);
-          if (!disposed)
-            for (const event of events)
-              if (event.runId === c.activeRunId && event.seq <= cursor!.lastSeq) apply(event, true);
-        }),
-      );
+      await rebuildActive(snapshot, cursor.lastSeq);
     }
     if (disposed) return;
-    const selection = read(`${scope}.conversation`);
+    const shared = directory()?.selection;
+    const remembered = shared && workspaceAddress(shared.hostId, shared.conversationId);
+    const selection = remembered && chats().some((chat) => chat.id === remembered) ? remembered : read(`${scope}.conversation`);
     select(selection !== null && (selection === "" || chats().some((c) => c.id === selection))
       ? selection : chats().find(({ id }) => {
         const thread = threadFor(id);
         return !thread?.archivedAt && (!thread || thread.kind === "main");
-      })?.id || "");
+      })?.id || "", undefined, false);
     setLoaded(true);
     stopJournal = followJournal(
       {
@@ -361,6 +449,7 @@ export function createWorkspace(scope: string) {
       },
       cursor,
     );
+    remoteTimer = setInterval(() => void pollHosts(), 1_000);
   }
   async function createConversation(agentId: string, title: string) {
     const { conversation, thread } = await api<{ conversation: Conversation; thread?: ConversationThread }>("conversations", "POST", {
@@ -438,10 +527,13 @@ export function createWorkspace(scope: string) {
     disposed = true;
     stopJournal?.();
     clearTimeout(refreshTimer);
+    clearInterval(remoteTimer);
     window.removeEventListener("storage", syncReadReplies);
   });
   return {
     agents,
+    directory,
+    hostFor,
     providers,
     runtimeCatalog,
     chats,

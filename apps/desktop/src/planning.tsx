@@ -44,7 +44,7 @@ const priority = {
   urgent: ["紧急", "Urgent"],
 } as const;
 export const priorityText = (id: Task["priority"]) => t(priority[id][0], priority[id][1]);
-const stateText = (id: TaskStatus) => t(status[id][0], status[id][1]);
+export const stateText = (id: TaskStatus) => t(status[id][0], status[id][1]);
 const taskGroup = (id: TaskStatus) =>
   ["COMPLETED", "FAILED", "CANCELLED"].includes(id)
     ? "closed"

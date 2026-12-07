@@ -312,9 +312,18 @@ pub async fn save_artifact(
     name: String,
 ) -> Result<bool, String> {
     const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
-    let id = Uuid::parse_str(&id).map_err(|_| "附件编号无效")?;
+    let path = if let Some((host, artifact)) = id.split_once('~') {
+        if host.len() != 64 || !host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err("工作区主机编号无效".into());
+        }
+        let artifact = Uuid::parse_str(artifact).map_err(|_| "附件编号无效")?;
+        format!("/api/workspace/hosts/{host}/artifacts/{artifact}")
+    } else {
+        let artifact = Uuid::parse_str(&id).map_err(|_| "附件编号无效")?;
+        format!("/api/artifacts/{artifact}")
+    };
     let mut response = daemon
-        .workspace_request(Method::GET, &format!("/api/artifacts/{id}"))?
+        .workspace_request(Method::GET, &path)?
         .send()
         .await
         .map_err(|_| "守护进程连接中断")?

@@ -9,12 +9,13 @@ import {
   LoaderCircle,
   Plus,
   Square,
+  Waypoints,
 } from "./icons";
 import { Markdown } from "./markdown";
 import { ArtifactPreview } from "./artifact-preview";
 import { AssistantChatPane } from "./assistant-chat";
 import { avatarColors, resolveAvatarColor } from "./avatar";
-import type { ArtifactRef, MemoryItem, Task, Message } from "@entra/contracts";
+import { parseWorkspaceItemId, type ArtifactRef, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
 import { api } from "./api";
 import { t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
@@ -23,6 +24,7 @@ import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
 import { Avatar, IconButton, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
+import { DelegateTaskDialog, DelegationCard, delegationTargets } from "./workspace-tasks";
 
 function messageText(message: Message): string {
   const peer = message.assistantInteraction;
@@ -40,6 +42,19 @@ export function Chat(p: {
   branch(messageId: string): void;
 }) {
   const w = p.w;
+  const [delegating, setDelegating] = createSignal(false);
+  const [delegations, { refetch: refreshDelegations }] = createResource(
+    () => w.id() && w.messages().some((message) => message.assistantInteraction?.workspaceDelegationId
+      && message.assistantInteraction.kind === "sent") && ([w.id(), w.revision()] as const),
+    async ([conversationId]) => {
+      try {
+        const result = await api<{ delegations: WorkspaceDelegation[] }>(`workspace/delegations?conversationId=${encodeURIComponent(conversationId)}`);
+        return { conversationId, records: result.delegations };
+      } catch { return { conversationId, records: [] }; }
+    },
+  );
+  const delegationFor = (id: string | undefined) => delegations.latest?.conversationId === w.id()
+    ? delegations.latest.records.find((entry) => entry.id === id) : undefined;
   const [related] = createResource(
     () => w.id() && w.agent() && ([w.id(), w.agent()!.id, w.revision()] as const),
     async ([chatId, agentId]) => {
@@ -315,6 +330,12 @@ export function Chat(p: {
                       </Show>
                     </>
                   }>{(interaction) => (
+                    <Show when={!interaction().workspaceDelegationId && !parseWorkspaceItemId(interaction().peerAgentId) &&
+                        !parseWorkspaceItemId(interaction().peerConversationId)} fallback={
+                      <Show when={interaction().kind === "sent" && delegationFor(interaction().workspaceDelegationId)} fallback={row()}>
+                        {(entry) => <DelegationCard entry={entry()} w={w} updated={() => void refreshDelegations()} />}
+                      </Show>
+                    }>
                     <>
                       <Show when={isUnread()}>
                         <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
@@ -335,6 +356,7 @@ export function Chat(p: {
                         </div>
                       </article>
                     </>
+                    </Show>
                   )}</Show>
                   <Show when={annotations().memories.get(m.id)}>
                     {(ids) => (
@@ -463,6 +485,9 @@ export function Chat(p: {
           label={t("附加文本文件", "Attach a text file")}
           onClick={() => picker.click()}
         />
+        <Show when={p.active && delegationTargets(w).length}>
+          <IconButton class="plus" icon={Waypoints} label={t("委派任务", "Delegate task")} onClick={() => setDelegating(true)} />
+        </Show>
         <textarea
           ref={(element) => {
             editor = element;
@@ -512,6 +537,12 @@ export function Chat(p: {
       </Show>
       <Show when={trace()} keyed>
         {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}
+      </Show>
+      <Show when={delegating()}>
+        <DelegateTaskDialog w={w} close={() => setDelegating(false)} saved={() => {
+          setDelegating(false);
+          void w.history().catch(w.report);
+        }} />
       </Show>
     </main>
     <Show when={assistantChat()} keyed>{(entry) => (

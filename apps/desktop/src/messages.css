@@ -931,3 +931,30 @@ details[open].timeline-tasks > .timeline-link {
   :root { --message-motion: 0ms ease-out; }
 }
 :root[data-motion="reduced"] { --message-motion: 0ms ease-out; }
+
+.workspace-delegation {
+  display: grid;
+  gap: 7px;
+  align-self: flex-start;
+  width: min(100%, 440px);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bubble);
+}
+.workspace-delegation-heading,
+.workspace-delegation .detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.workspace-delegation-heading span,
+.workspace-delegation-status {
+  color: var(--muted);
+}
+.workspace-delegation p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

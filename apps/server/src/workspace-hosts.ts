@@ -1,0 +1,457 @@
+import { createHash, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
+import {
+  AgentSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
+  WorkspaceSelectionSchema, type Agent, type WorkspaceHost, type WorkspaceInvite, type WorkspaceSelection,
+} from "@entra/contracts";
+import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
+import type { EntraDatabase } from "@entra/storage";
+import type { WebSocket as ServerSocket } from "@fastify/websocket";
+import { z } from "zod";
+import {
+  hostId, identityProof, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
+  workspaceSocketPath, WorkspaceWire, type WorkspaceCall, type IdentityProof,
+} from "./workspace-wire.js";
+
+const agentDirectory = z.array(AgentSchema).max(1000);
+const directorySchema = z.object({
+  hosts: z.array(WorkspaceHostSchema.extend({ agents: agentDirectory })),
+  selection: WorkspaceSelectionSchema.nullable(),
+});
+type Directory = z.infer<typeof directorySchema>;
+type HostIdentity = z.infer<typeof WorkspaceHostIdentitySchema>;
+type Membership = { endpoint: string; public_key: string; name: string };
+type HostRow = { id: string; public_key: string; name: string; platform: WorkspaceHost["platform"]; revoked: number; snapshot: string | null };
+type Peer = { socket: ServerSocket; wire: WorkspaceWire };
+type Coordinator = { socket: WebSocket; wire?: WorkspaceWire };
+
+export const redeemWorkspaceBody = z.object({
+  pairCode: WorkspaceInviteSchema.shape.pairCode,
+  name: WorkspaceHostIdentitySchema.shape.name,
+  platform: WorkspaceHostIdentitySchema.shape.platform,
+  proof: identityProof,
+}).strict();
+const challengeFrame = z.object({ type: z.literal("challenge"), nonce: z.string().uuid(), proof: identityProof });
+const authenticateFrame = z.object({ type: z.literal("authenticate"), proof: identityProof });
+const inviteNonce = (code: string) => "workspace-invite:" + codeHash(code);
+const codeHash = (code: string) => createHash("sha256").update(code).digest("hex");
+const revokedClose = 4003;
+
+export class WorkspaceHosts {
+  readonly id: string;
+  private readonly self: HostIdentity;
+  private readonly peers = new Map<string, Peer>();
+  private readonly sockets = new Set<ServerSocket>();
+  private membership?: Membership;
+  private coordinator?: Coordinator;
+  private reconnect?: ReturnType<typeof setTimeout>;
+  private stopped = false;
+  private knownDirectory?: Directory;
+  private readingDirectory?: Promise<Directory>;
+  private joining = false;
+
+  constructor(
+    private readonly database: EntraDatabase,
+    private readonly pairing: PairingService,
+    private readonly options: {
+      name?: string;
+      listAgents(): Agent[];
+      handle(call: WorkspaceCall, originHostId: string): unknown | Promise<unknown>;
+      changed(): void;
+    },
+  ) {
+    this.id = pairing.fingerprint;
+    this.self = {
+      id: this.id, name: (options.name?.trim() || hostname()).slice(0, 128),
+      platform: process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : "other",
+    };
+    const saved = database.sqlite.prepare("SELECT endpoint, public_key, name, snapshot FROM workspace_membership WHERE singleton = 1")
+      .get() as (Membership & { snapshot: string | null }) | undefined;
+    this.membership = saved;
+    if (saved?.snapshot) this.knownDirectory = directorySchema.parse(JSON.parse(saved.snapshot));
+  }
+
+  get coordinatorId(): string {
+    return this.membership ? hostId(this.membership.public_key) : this.id;
+  }
+
+  get isMember(): boolean {
+    return !!this.membership;
+  }
+
+  get shared(): boolean {
+    return this.isMember || this.activeHosts().length > 0;
+  }
+
+  start(): void {
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearTimeout(this.reconnect);
+    this.coordinator?.wire?.close();
+    this.coordinator?.socket.close();
+    for (const socket of this.sockets) socket.terminate();
+  }
+
+  invite(endpoint: string): WorkspaceInvite {
+    if (this.membership || this.joining) throw new ServiceError(409, "Create invitations on the workspace host");
+    const pairCode = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + maxPairingTtlSeconds * 1000).toISOString();
+    const invite = WorkspaceInviteSchema.parse({
+      kind: "entra-workspace", version: 1, endpoint: workspaceEndpoint(endpoint), name: this.self.name,
+      expiresAt, pairCode, serverPubKey: this.pairing.serverPubKey,
+    });
+    this.database.transaction(() => {
+      this.database.sqlite.prepare("DELETE FROM workspace_invites WHERE expires_at <= ?").run(new Date().toISOString());
+      this.database.sqlite.prepare("INSERT INTO workspace_invites (code_hash, expires_at) VALUES (?, ?)")
+        .run(codeHash(pairCode), expiresAt);
+    });
+    return invite;
+  }
+
+  redeem({ pairCode, name, platform, proof }: z.infer<typeof redeemWorkspaceBody>): HostIdentity {
+    if (this.membership || this.joining || !provesIdentity(proof, inviteNonce(pairCode))) throw new InvalidPairingCodeError();
+    const id = hostId(proof.serverPubKey);
+    if (id === this.id) throw new ServiceError(409, "This daemon already hosts the workspace");
+    const changed = this.database.transaction(() => {
+      const hash = codeHash(pairCode), now = new Date().toISOString();
+      const invite = this.database.sqlite.prepare("SELECT expires_at, redeemed_by FROM workspace_invites WHERE code_hash = ?").get(hash);
+      if (typeof invite?.expires_at !== "string" || invite.expires_at <= now) throw new InvalidPairingCodeError();
+      if (invite.redeemed_by) {
+        // The same signed request may be retried after a lost HTTP response.
+        if (invite.redeemed_by === id && this.host(id)?.revoked === 0) return false;
+        throw new InvalidPairingCodeError();
+      }
+      this.database.sqlite.prepare(`
+        INSERT INTO workspace_hosts (id, public_key, name, platform) VALUES (?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform, revoked = 0
+      `).run(id, proof.serverPubKey, name, platform);
+      this.database.sqlite.prepare("UPDATE workspace_invites SET redeemed_by = ? WHERE code_hash = ?").run(id, hash);
+      return true;
+    });
+    if (changed) this.changed();
+    return this.self;
+  }
+
+  async join(invite: WorkspaceInvite): Promise<void> {
+    if (this.joining || (this.membership && this.membership.public_key !== invite.serverPubKey)) {
+      throw new ServiceError(409, "Leave the current workspace before joining another");
+    }
+    if (invite.serverPubKey === this.pairing.serverPubKey) throw new ServiceError(409, "Open this invitation on the other host");
+    if (Date.parse(invite.expiresAt) <= Date.now()) throw new InvalidPairingCodeError();
+    if (this.activeHosts().length) throw new ServiceError(409, "Remove the hosts that joined this workspace before joining another");
+    const endpoint = workspaceEndpoint(invite.endpoint);
+    this.joining = true;
+    try {
+      const nonce = "workspace-verify:" + crypto.randomUUID();
+      const identity = await this.fetchJson(`${endpoint}/api/pairing/identity?nonce=${encodeURIComponent(nonce)}`);
+      const proof = identityProof.safeParse(identity);
+      if (!proof.success || proof.data.serverPubKey !== invite.serverPubKey || !provesIdentity(proof.data, nonce)) {
+        throw new ServiceError(403, "The host identity does not match the invitation");
+      }
+      const host = WorkspaceHostIdentitySchema.parse(await this.fetchJson(endpoint + redeemWorkspacePath, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pairCode: invite.pairCode, name: this.self.name, platform: this.self.platform,
+          proof: this.pairing.signChallenge(inviteNonce(invite.pairCode)),
+        }),
+      }));
+      if (host.id !== hostId(invite.serverPubKey)) throw new ServiceError(403, "The host identity changed during pairing");
+      this.database.sqlite.prepare(`
+        INSERT OR REPLACE INTO workspace_membership (singleton, endpoint, public_key, name) VALUES (1, ?, ?, ?)
+      `).run(endpoint, invite.serverPubKey, host.name);
+      this.membership = { endpoint, public_key: invite.serverPubKey, name: host.name };
+      this.changed();
+      clearTimeout(this.reconnect);
+      this.connect();
+    } finally {
+      this.joining = false;
+    }
+  }
+
+  async leave(): Promise<void> {
+    if (!this.membership) throw new ServiceError(409, "This daemon hosts its own workspace");
+    // The coordinator records the revocation before this daemon drops its membership.
+    await this.call(this.coordinatorId, "leave", null);
+    this.clearMembership();
+  }
+
+  revoke(id: string): void {
+    if (this.membership) throw new ServiceError(403, "Remove hosts from the workspace host");
+    if (!this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ? AND revoked = 0").run(id).changes) {
+      throw new ServiceError(404, "Workspace host not found");
+    }
+    this.peers.get(id)?.socket.close(revokedClose, "Host removed");
+    this.changed();
+  }
+
+  async overview() {
+    let directory: Directory;
+    if (!this.membership) directory = await this.directory();
+    else {
+      const current = this.coordinator?.wire;
+      const hubKey = this.membership.public_key;
+      try {
+        if (!current) throw new Error("Offline");
+        directory = directorySchema.parse(await this.call(this.coordinatorId, "directory", null));
+        if (this.membership?.public_key === hubKey) {
+          this.knownDirectory = directory;
+          const snapshot = JSON.stringify(directory);
+          this.database.sqlite.prepare("UPDATE workspace_membership SET snapshot = ? WHERE singleton = 1 AND snapshot IS NOT ?")
+            .run(snapshot, snapshot);
+        }
+      } catch {
+        const previous = this.knownDirectory;
+        const offline = previous?.hosts ?? [{ id: this.coordinatorId, name: this.membership?.name || "Workspace",
+          platform: "other" as const, online: false, agents: [] }];
+        directory = { selection: previous?.selection ?? null,
+          hosts: [...offline.filter(({ id }) => id !== this.id).map((host) => ({ ...host, online: false })),
+            { ...this.self, online: true, agents: this.options.listAgents() }] };
+      }
+    }
+    return { ...directory, hostId: this.id, workspaceId: this.coordinatorId };
+  }
+
+  async select(selection: WorkspaceSelection): Promise<void> {
+    await this.call(this.coordinatorId, "select", selection);
+  }
+
+  async call(id: string, action: WorkspaceCall["action"], data: unknown): Promise<unknown> {
+    const call: WorkspaceCall = { hostId: id, action, data };
+    if (id === this.id) return this.handleLocal(call, this.id);
+    if (this.membership) {
+      if (!this.coordinator?.wire) throw new ServiceError(503, "The workspace host is offline");
+      return this.coordinator.wire.call(call);
+    }
+    return this.forward(call, this.id);
+  }
+
+  accept(socket: ServerSocket): void {
+    this.sockets.add(socket);
+    const nonce = crypto.randomUUID();
+    let identity: string | undefined;
+    let wire: WorkspaceWire | undefined;
+    let alive = true;
+    const shutdown = setTimeout(() => socket.close(1008, "Authentication timed out"), 8_000).unref();
+    const heartbeat = setInterval(() => {
+      if (!alive || socket.bufferedAmount > workspacePayloadLimit) return socket.terminate();
+      alive = false;
+      socket.ping();
+    }, 15_000).unref();
+    socket.on("pong", () => { alive = true; });
+    socket.on("error", () => socket.terminate());
+    socket.once("close", () => {
+      clearTimeout(shutdown);
+      clearInterval(heartbeat);
+      wire?.close();
+      this.sockets.delete(socket);
+      if (identity && this.peers.get(identity)?.socket === socket) {
+        this.peers.delete(identity);
+        this.changed();
+      }
+    });
+    socket.on("message", (data: Buffer | Buffer[] | ArrayBuffer, binary: boolean) => {
+      if (binary) return socket.close(1003, "Expected text");
+      const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
+      const frame = workspaceFrame(bytes.toString("utf8"));
+      if (wire) return wire.receive(frame);
+      const parsed = authenticateFrame.safeParse(frame);
+      if (!parsed.success || this.membership || !provesIdentity(parsed.data.proof, "workspace-node:" + nonce)) {
+        return socket.close(1008, "Invalid host proof");
+      }
+      const id = hostId(parsed.data.proof.serverPubKey);
+      const row = this.host(id);
+      if (!row || row.revoked || row.public_key !== parsed.data.proof.serverPubKey) return socket.close(revokedClose, "Host removed");
+      identity = id;
+      const peer = this.peers.get(id);
+      peer?.wire.close();
+      peer?.socket.close(1012, "Host reconnected");
+      clearTimeout(shutdown);
+      wire = new WorkspaceWire((text) => {
+        if (socket.readyState !== socket.OPEN) throw new ServiceError(503, "The host connection closed");
+        socket.send(text);
+      }, (call) => {
+        if (this.peers.get(id)?.socket !== socket || this.host(id)?.revoked !== 0) throw new ServiceError(403, "Host access was revoked");
+        return this.forward(call, id);
+      });
+      this.peers.set(id, { socket, wire });
+      socket.send(JSON.stringify({ type: "ready" }));
+      this.changed();
+    });
+    socket.send(JSON.stringify({ type: "challenge", nonce, proof: this.pairing.signChallenge("workspace-hub:" + nonce) }));
+  }
+
+  private connect(): void {
+    const membership = this.membership;
+    if (!membership || this.stopped || this.coordinator) return;
+    const url = new URL(workspaceSocketPath, membership.endpoint);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(url);
+    const connection: Coordinator = { socket };
+    this.coordinator = connection;
+    let verified = false;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const timeout = setTimeout(() => socket.close(), 10_000).unref();
+    socket.addEventListener("error", () => socket.close());
+    socket.addEventListener("close", (event) => {
+      clearTimeout(timeout);
+      clearInterval(heartbeat);
+      connection.wire?.close();
+      if (this.coordinator !== connection) return;
+      this.coordinator = undefined;
+      if (verified && event.code === revokedClose) this.clearMembership();
+      else if (!this.stopped && this.membership) {
+        this.reconnect = setTimeout(() => this.connect(), 2_000).unref();
+        this.changed();
+      }
+    });
+    socket.addEventListener("message", (event) => {
+      const frame = workspaceFrame(event.data);
+      if (connection.wire) return connection.wire.receive(frame);
+      if (verified && typeof frame === "object" && frame && "type" in frame && frame.type === "ready") {
+        clearTimeout(timeout);
+        connection.wire = new WorkspaceWire((text) => {
+          if (socket.readyState !== WebSocket.OPEN) throw new ServiceError(503, "The workspace connection closed");
+          socket.send(text);
+        }, (call) => {
+          if (this.coordinator !== connection || call.hostId !== this.id || !call.originHostId) {
+            throw new ServiceError(403, "This request is outside the joined workspace");
+          }
+          return this.handleLocal(call, call.originHostId);
+        });
+        heartbeat = setInterval(() => {
+          void connection.wire?.call({ hostId: hostId(membership.public_key), action: "ping", data: null }).catch(() => socket.close());
+        }, 15_000).unref();
+        this.changed();
+        return;
+      }
+      const challenge = challengeFrame.safeParse(frame);
+      if (verified || !challenge.success || challenge.data.proof.serverPubKey !== membership.public_key ||
+          !provesIdentity(challenge.data.proof, "workspace-hub:" + challenge.data.nonce)) return socket.close();
+      verified = true;
+      socket.send(JSON.stringify({ type: "authenticate", proof: this.pairing.signChallenge("workspace-node:" + challenge.data.nonce) }));
+    });
+  }
+
+  private clearMembership(): void {
+    if (!this.membership) return;
+    clearTimeout(this.reconnect);
+    this.database.sqlite.prepare("DELETE FROM workspace_membership WHERE singleton = 1").run();
+    this.membership = undefined;
+    this.knownDirectory = undefined;
+    this.coordinator?.socket.close();
+    this.changed();
+  }
+
+  private async forward(call: WorkspaceCall, originHostId: string): Promise<unknown> {
+    if (call.hostId === this.id) return this.handleLocal(call, originHostId);
+    if (this.host(call.hostId)?.revoked !== 0) throw new ServiceError(404, "Workspace host not found");
+    const peer = this.peers.get(call.hostId);
+    if (!peer) throw new ServiceError(503, "The target host is offline");
+    return peer.wire.call({ ...call, originHostId });
+  }
+
+  private handleLocal(call: WorkspaceCall, originHostId: string): unknown {
+    switch (call.action) {
+      case "ping": return true;
+      case "agents": return this.options.listAgents();
+      case "directory":
+        if (this.membership) throw new ServiceError(403, "Use the workspace host for the directory");
+        return this.directory();
+      case "select": {
+        if (this.membership) throw new ServiceError(403, "Use the workspace host to store a selection");
+        const selection = WorkspaceSelectionSchema.parse(call.data);
+        if (selection.hostId !== this.id && this.host(selection.hostId)?.revoked !== 0) {
+          throw new ServiceError(404, "Workspace host not found");
+        }
+        this.database.sqlite.prepare(`
+          INSERT OR REPLACE INTO workspace_selection (singleton, host_id, conversation_id) VALUES (1, ?, ?)
+        `).run(selection.hostId, selection.conversationId);
+        return true;
+      }
+      case "leave":
+        if (originHostId === this.id) throw new ServiceError(403, "A joined host must request to leave");
+        // Reply on the existing link before closing it.
+        setImmediate(() => {
+          if (!this.stopped) this.peers.get(originHostId)?.socket.close(revokedClose, "Host left");
+        });
+        this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ?").run(originHostId);
+        this.changed();
+        return true;
+      default: return this.options.handle(call, originHostId);
+    }
+  }
+
+  private directory(): Promise<Directory> {
+    return this.readingDirectory ??= this.readDirectory().finally(() => { this.readingDirectory = undefined; });
+  }
+
+  private async readDirectory(): Promise<Directory> {
+    const remote = await Promise.all(this.activeHosts().map(async (host) => {
+      const peer = this.peers.get(host.id);
+      if (peer) {
+        try {
+          const agents = agentDirectory.parse(await peer.wire.call({
+            hostId: host.id, originHostId: this.id, action: "agents", data: null,
+          }));
+          if (this.peers.get(host.id) === peer && this.host(host.id)?.revoked === 0) {
+            this.database.sqlite.prepare("UPDATE workspace_hosts SET snapshot = ? WHERE id = ?").run(JSON.stringify(agents), host.id);
+            return { id: host.id, name: host.name, platform: host.platform, online: true, agents };
+          }
+        } catch {
+          /* The last published roster is available while this host reconnects. */
+        }
+      }
+      const agents = host.snapshot ? agentDirectory.parse(JSON.parse(host.snapshot)) : [];
+      return { id: host.id, name: host.name, platform: host.platform, online: false, agents };
+    }));
+    const row = this.database.sqlite.prepare("SELECT host_id AS hostId, conversation_id AS conversationId FROM workspace_selection WHERE singleton = 1").get();
+    const selection = row ? WorkspaceSelectionSchema.parse(row) : null;
+    return { hosts: [{ ...this.self, online: true, agents: this.options.listAgents() },
+      ...remote.filter(({ id }) => this.host(id)?.revoked === 0)], selection };
+  }
+
+  private host(id: string): HostRow | undefined {
+    return this.database.sqlite.prepare("SELECT * FROM workspace_hosts WHERE id = ?").get(id) as HostRow | undefined;
+  }
+
+  private activeHosts(): HostRow[] {
+    return this.database.sqlite.prepare("SELECT * FROM workspace_hosts WHERE revoked = 0 ORDER BY name, id").all() as HostRow[];
+  }
+
+  private changed(): void {
+    if (!this.stopped) this.options.changed();
+  }
+
+  private async fetchJson(url: string, init?: RequestInit): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await fetch(url, { ...init, signal: AbortSignal.timeout(5_000), redirect: "error" });
+    } catch {
+      throw new ServiceError(503, "Could not reach the workspace address");
+    }
+    if (!response.ok) throw new ServiceError(response.status, response.status === 400 ?
+      "Pairing code is invalid, expired, or already used" : "The workspace host refused pairing");
+    const reader = response.body?.getReader();
+    if (!reader) throw new ServiceError(502, "The workspace host returned an invalid response");
+    const data: Buffer[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 4096) {
+        await reader.cancel();
+        throw new ServiceError(502, "The workspace host returned an invalid response");
+      }
+      data.push(Buffer.from(value));
+    }
+    try {
+      return JSON.parse(Buffer.concat(data).toString("utf8")) as unknown;
+    } catch {
+      throw new ServiceError(502, "The workspace host returned an invalid response");
+    }
+  }
+}

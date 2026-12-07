@@ -30,6 +30,10 @@ import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider 
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 import { LocalRunMcp } from "./local-mcp.js";
 import { installOpenCode } from "./opencode-install.js";
+import { WorkspaceDelegations } from "./workspace-delegations.js";
+import { WorkspaceHosts } from "./workspace-hosts.js";
+import { registerWorkspaceRoutes, runWorkspaceRequest } from "./workspace-routes.js";
+import { redeemWorkspacePath, workspacePayloadLimit, workspaceSocketPath } from "./workspace-wire.js";
 
 export interface EntraServerOptions {
   dataDir?: string;
@@ -50,6 +54,7 @@ export interface EntraServerOptions {
   acpProviders?: readonly ExternalAcpProvider[];
   edgeRelay?: EdgeRelayAdapterOptions;
   edgeRelayTaskMap?: EdgeRelayTaskMap;
+  workspaceName?: string;
 }
 
 declare module "fastify" {
@@ -262,6 +267,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const dreamRequests = new Map<string, { run: AuditedDreamRun; completion: Promise<AuditedDreamRun> }>();
   let pairing: PairingService;
   let auth: LocalAuth;
+  let workspaceHosts: WorkspaceHosts;
+  let workspaceDelegations: WorkspaceDelegations;
   app.decorate("authToken", { getter: () => auth?.token ?? "" });
   app.decorateRequest("authPrincipal", null);
   app.setErrorHandler((error, _request, reply) => {
@@ -334,11 +341,20 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const mcp = localMcp = new LocalRunMcp(database, memories, skills);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
       assistantMessaging = new AssistantMessaging(database, journal, files);
+      workspaceHosts = new WorkspaceHosts(database, pairing, {
+        name: options.workspaceName ?? process.env.ENTRA_WORKSPACE_HOST_NAME,
+        listAgents: () => agents.listAgents(),
+        handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
+        changed: () => publishResource("workspace_updated", {}),
+      });
       channels = new ChannelService(database, journal, () => tasks);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
+        workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
+        workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
         summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
         mountMcp: (context) => mcp.mount({ ...context,
+          workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
             (taskId, requestId, message) => execution!.steerTask(taskId, requestId, message)),
           channelTools: channels.tools(context.run),
@@ -348,6 +364,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       });
       conversations = new ConversationService(database, agents, execution, journal);
       tasks = new TaskEngine(database, journal, conversations, outcomes, assistantMessaging, channels);
+      workspaceDelegations = new WorkspaceDelegations(database, journal, conversations, tasks, assistantMessaging, artifacts, workspaceHosts);
       await mcp.listen();
       tasks.reconcileStartup();
       routines = new RoutineScheduler(database, ({ agentId, outcomeId, title, prompt }) =>
@@ -364,6 +381,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
           app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
       await Promise.all([agents.initialize(), refreshTailscale()]);
+      if (!localDebug) {
+        workspaceHosts.start();
+        workspaceDelegations.start();
+      }
       tasks.drainQueued();
       tasks.startLeaseRecovery();
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
@@ -383,6 +404,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
     } catch (error) {
+      workspaceHosts?.stop();
+      await workspaceDelegations?.stop();
       tasks?.stop();
       skills?.stop();
       try {
@@ -394,6 +417,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       throw error;
     }
+  });
+  app.addHook("preClose", async () => {
+    workspaceHosts?.stop();
+    await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
     await edgeRelay.stop();
@@ -427,10 +454,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     if (!request.url.startsWith("/") && request.url !== "*") throw new ServiceError(400, "Invalid request path");
     const path = requestPath(request.url);
     const route = request.routeOptions.url ?? "";
-    if (route === redeemPairingPath && request.method === "POST") {
+    if ((route === redeemPairingPath || route === redeemWorkspacePath) && request.method === "POST") {
       reply.header("Cache-Control", "no-store");
       pairingAttempts.check(request.ip, reply);
       pairingAttempts.record(request.ip);
+      return;
+    }
+    if (route === workspaceSocketPath && request.method === "GET") {
+      if (localDebug) throw new ServiceError(403, "Workspace connections require authenticated daemon mode");
       return;
     }
     if ((route === authSessionPath && request.method === "POST")
@@ -451,7 +482,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   });
 
-  app.register(websocket);
+  app.register(websocket, { options: { maxPayload: workspacePayloadLimit } });
   app.register(cors, { origin: true, credentials: true });
   app.register(async (routes) => {
     registerAndroidUpdateRoutes(routes, files.dataDir, requireAdmin, ({ applicationId, versionCode }) =>
@@ -480,6 +511,18 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
 
   app.register(async (routes) => {
+    registerWorkspaceRoutes(routes, {
+      hosts: () => workspaceHosts, delegations: () => workspaceDelegations, requireAdmin,
+      requireAuthenticatedMode() {
+        if (localDebug) throw new ServiceError(409, "Restart ENTRA in authenticated mode to pair workspace hosts");
+      },
+      async endpoint() {
+        const { tailnetIp, magicDns, port, serveTcpActive } = await refreshTailscale();
+        const host = tailnetIp ?? magicDns;
+        if (!host || serveTcpActive !== true) throw new ServiceError(409, "Enable Tailscale TCP Serve or enter the host address");
+        return formatAuthority(host, port);
+      },
+    });
     routes.get("/health", () => ({ ok: true, status: "ok", version: "1.0.0" }));
     routes.post(authSessionPath, (request, reply) => {
       reply.header("Cache-Control", "no-store");
@@ -635,6 +678,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       await validateRuntimeModel(agents, input);
       const created = journal.commit((append) => {
         const agent = agents.createAgent(input);
+        if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
         if (!greetingLanguage) return { agent };
         const conversation = conversations.createConversation(agent.id, agent.name);
         const message = database!.upsertMessage({

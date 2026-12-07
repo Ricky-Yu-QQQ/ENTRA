@@ -500,6 +500,57 @@ export const migrations: readonly Migration[] = [
     version: 13,
     sql: `ALTER TABLE messages ADD COLUMN reply_to_part TEXT;`,
   },
+  {
+    version: 14,
+    sql: `
+      CREATE TABLE workspace_hosts (
+        id TEXT PRIMARY KEY,
+        public_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        snapshot TEXT
+      );
+      CREATE TABLE workspace_invites (
+        code_hash TEXT PRIMARY KEY,
+        expires_at TEXT NOT NULL,
+        redeemed_by TEXT
+      );
+      CREATE TABLE workspace_membership (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        endpoint TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        snapshot TEXT
+      );
+      CREATE TABLE workspace_selection (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL
+      );
+      CREATE TABLE workspace_outgoing (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        dedupe_key TEXT UNIQUE NOT NULL,
+        state TEXT NOT NULL
+      );
+      CREATE INDEX workspace_outgoing_conversation ON workspace_outgoing(conversation_id);
+      CREATE TABLE workspace_incoming (
+        host_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        request TEXT NOT NULL,
+        PRIMARY KEY (host_id, id)
+      );
+      CREATE TABLE workspace_follow_ups (
+        host_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        PRIMARY KEY (host_id, id)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

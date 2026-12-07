@@ -252,6 +252,7 @@ export type A2uiAction = z.infer<typeof A2uiActionSchema>;
 export const AssistantInteractionSchema = z.object({
   requestId: z.string(),
   kind: z.enum(["sent", "received", "reply"]),
+  workspaceDelegationId: z.string().uuid().optional(),
   peerAgentId: z.string(),
   peerName: z.string(),
   peerConversationId: z.string().optional(),
@@ -394,6 +395,7 @@ export const TaskEventTypeSchema = z.enum([
   "outcome_updated",
   "routine_updated",
   "device_updated",
+  "workspace_updated",
   "android_update_published",
 ]);
 export type TaskEventType = z.infer<typeof TaskEventTypeSchema>;

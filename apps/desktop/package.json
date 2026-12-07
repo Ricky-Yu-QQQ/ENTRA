@@ -15,6 +15,7 @@
     "@entra/contracts": "*",
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
+    "jsqr": "^1.4.0",
     "kubai-icons-solid": "0.21.0",
     "markdown-it": "^14.3.3",
     "qrcode": "^1.5.4",

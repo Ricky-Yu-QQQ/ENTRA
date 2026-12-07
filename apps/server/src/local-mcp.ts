@@ -6,10 +6,13 @@ import type { EntraDatabase } from "@entra/storage";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import Fastify, { type FastifyRequest } from "fastify";
 import { createRunToolServer } from "./local-run-tools.js";
+import type { WorkspaceDelegations } from "./workspace-delegations.js";
+
+export type LocalRunMcpContext = RunMcpContext & { workspace?: WorkspaceDelegations };
 
 export class LocalRunMcp {
   private readonly listener = Fastify({ bodyLimit: 32 * 1024, requestTimeout: 15_000, forceCloseConnections: true });
-  private readonly runs = new Map<string, RunMcpContext>();
+  private readonly runs = new Map<string, LocalRunMcpContext>();
   private origin?: string;
 
   constructor(database: EntraDatabase, memories: MemoryService, skills: SkillEngine) {
@@ -48,7 +51,7 @@ export class LocalRunMcp {
     this.origin = await this.listener.listen({ host: "127.0.0.1", port: 0 });
   }
 
-  mount(context: RunMcpContext) {
+  mount(context: LocalRunMcpContext) {
     if (!this.origin) throw new Error("The ENTRA MCP listener is unavailable.");
     const token = randomBytes(32).toString("base64url");
     this.runs.set(token, { ...context, authorize: (call) => this.runs.has(token) && context.authorize(call) });
@@ -65,7 +68,7 @@ export class LocalRunMcp {
     await this.listener.close();
   }
 
-  private authorize(request: FastifyRequest): RunMcpContext | undefined {
+  private authorize(request: FastifyRequest): LocalRunMcpContext | undefined {
     const token = request.headers.authorization?.match(/^Bearer ([\w-]{43})$/u)?.[1];
     const context = token ? this.runs.get(token) : undefined;
     return context?.authorize(false) ? context : undefined;
