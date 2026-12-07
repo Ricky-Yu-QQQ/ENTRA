@@ -1,6 +1,6 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import { WorkspaceHostIdentitySchema, WorkspaceInviteSchema, type WorkspaceHost, type WorkspaceInvite } from "@entra/contracts";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { Link2, QrCode } from "./icons";
 import { t } from "./preferences";
 import { Modal, textField } from "./ui";
@@ -101,11 +101,35 @@ async function readQr(file: File): Promise<string> {
 function parseInvitation(value: string): WorkspaceInvite {
   try {
     if (value.length <= 2048) {
-      const parsed = WorkspaceInviteSchema.safeParse(JSON.parse(value.trim()));
+      const text = value.trim();
+      const markdown = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(text);
+      const parsed = WorkspaceInviteSchema.safeParse(JSON.parse(markdown?.[1] ?? text));
       if (parsed.success) return parsed.data;
     }
   } catch { /* The same message covers unreadable text and other QR formats. */ }
   throw new Error(t("需要 ENTRA 的工作区邀请。", "An ENTRA workspace invitation is required."));
+}
+
+function joinError(error: unknown): string {
+  if (!(error instanceof ApiError)) return error instanceof Error ? error.message : String(error);
+  const code = /^WORKSPACE_JOIN_(IDENTITY|REDEEM)_(.+)$/u.exec(error.code ?? "");
+  if (!code) return error.message;
+  const stage = code[1] === "IDENTITY" ? t("主机身份校验失败。", "Host identity check failed.")
+    : t("邀请兑换失败。", "Invitation redemption failed.");
+  const detail = {
+    TIMEOUT: t("等待响应超时。请检查两台电脑的 Tailscale 连接和邀请主机的 TCP Serve 端口。",
+      "The host did not respond in time. Check both Tailnet connections and the host’s TCP Serve port."),
+    CONNECTION: t("无法连接邀请地址。请检查两台电脑的 Tailscale 连接和邀请主机的 TCP Serve 端口。",
+      "The invitation address is unreachable. Check both Tailnet connections and the host’s TCP Serve port."),
+    REFUSED: t("目标端口拒绝连接。请检查邀请主机的 ENTRA 守护进程和 TCP Serve。",
+      "The port refused the connection. Check the host’s ENTRA daemon and TCP Serve."),
+    INVALID_RESPONSE: t("邀请地址返回的内容无法识别。请核对地址和端口。", "The invitation address returned an invalid response. Check the address and port."),
+    DECLINED: t(`邀请主机拒绝了请求（HTTP ${error.status}）。`, `The host rejected the request (HTTP ${error.status}).`),
+    INVALID_CODE: t("邀请码无效、已过期或已使用，请生成新的邀请。", "The code is invalid, expired, or already used. Generate a new invitation."),
+    IDENTITY_MISMATCH: t("服务器身份与邀请不符。请从邀请主机重新生成二维码。", "The server identity does not match the invitation. Generate a new QR code on the host."),
+  };
+  const reason = detail[code[2] as keyof typeof detail];
+  return reason ? `${stage} ${reason}` : error.message;
 }
 
 function JoinWorkspace(p: { close(): void; joined(): void }) {
@@ -151,7 +175,7 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
       await api("workspace/join", "POST", candidate);
       if (attempt === reading) p.joined();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(joinError(reason));
     } finally {
       setBusy(false);
     }

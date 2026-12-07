@@ -41,6 +41,16 @@ const workspaceHostRename = z.object({
 export const renameWorkspaceHostBody = workspaceHostRename.pick({ name: true });
 const challengeFrame = z.object({ type: z.literal("challenge"), nonce: z.string().uuid(), proof: identityProof });
 const authenticateFrame = z.object({ type: z.literal("authenticate"), proof: identityProof });
+type JoinStep = "identity" | "redeem";
+type JoinFailure = "timeout" | "connection" | "refused" | "invalid_response" | "declined" | "invalid_code" | "identity_mismatch";
+class WorkspaceJoinError extends ServiceError {
+  readonly code: string;
+
+  constructor(step: JoinStep, reason: JoinFailure, status: number, message: string) {
+    super(status, `${step === "identity" ? "Host identity check" : "Invitation redemption"} failed. ${message}`);
+    this.code = `WORKSPACE_JOIN_${step.toUpperCase()}_${reason.toUpperCase()}`;
+  }
+}
 const inviteNonce = (code: string) => "workspace-invite:" + codeHash(code);
 const codeHash = (code: string) => createHash("sha256").update(code).digest("hex");
 const revokedClose = 4003;
@@ -155,19 +165,25 @@ export class WorkspaceHosts {
     this.joining = true;
     try {
       const nonce = "workspace-verify:" + crypto.randomUUID();
-      const identity = await this.fetchJson(`${endpoint}/api/pairing/identity?nonce=${encodeURIComponent(nonce)}`);
+      const identity = await this.fetchJson("identity", `${endpoint}/api/pairing/identity?nonce=${encodeURIComponent(nonce)}`);
       const proof = identityProof.safeParse(identity);
       if (!proof.success || proof.data.serverPubKey !== invite.serverPubKey || !provesIdentity(proof.data, nonce)) {
-        throw new ServiceError(403, "The host identity does not match the invitation");
+        throw new WorkspaceJoinError("identity", "identity_mismatch", 403, "The host identity does not match the invitation.");
       }
-      const host = WorkspaceHostIdentitySchema.parse(await this.fetchJson(endpoint + redeemWorkspacePath, {
+      const redeemed = WorkspaceHostIdentitySchema.safeParse(await this.fetchJson("redeem", endpoint + redeemWorkspacePath, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           pairCode: invite.pairCode, name: this.self.name, platform: this.self.platform,
           proof: this.pairing.signChallenge(inviteNonce(invite.pairCode)),
         }),
       }));
-      if (host.id !== hostId(invite.serverPubKey)) throw new ServiceError(403, "The host identity changed during pairing");
+      if (!redeemed.success) {
+        throw new WorkspaceJoinError("redeem", "invalid_response", 502, "The workspace host returned an invalid response.");
+      }
+      const host = redeemed.data;
+      if (host.id !== hostId(invite.serverPubKey)) {
+        throw new WorkspaceJoinError("redeem", "identity_mismatch", 403, "The host identity changed during pairing.");
+      }
       this.database.sqlite.prepare(`
         INSERT OR REPLACE INTO workspace_membership (singleton, endpoint, public_key, name) VALUES (1, ?, ?, ?)
       `).run(endpoint, invite.serverPubKey, host.name);
@@ -471,33 +487,47 @@ export class WorkspaceHosts {
     if (!this.stopped) this.options.changed();
   }
 
-  private async fetchJson(url: string, init?: RequestInit): Promise<unknown> {
-    let response: Response;
+  private async fetchJson(step: JoinStep, url: string, init?: RequestInit): Promise<unknown> {
+    const signal = AbortSignal.timeout(8_000);
     try {
-      response = await fetch(url, { ...init, signal: AbortSignal.timeout(5_000), redirect: "error" });
-    } catch {
-      throw new ServiceError(503, "Could not reach the workspace address");
-    }
-    if (!response.ok) throw new ServiceError(response.status, response.status === 400 ?
-      "Pairing code is invalid, expired, or already used" : "The workspace host refused pairing");
-    const reader = response.body?.getReader();
-    if (!reader) throw new ServiceError(502, "The workspace host returned an invalid response");
-    const data: Buffer[] = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 4096) {
-        await reader.cancel();
-        throw new ServiceError(502, "The workspace host returned an invalid response");
+      const response = await fetch(url, { ...init, signal, redirect: "error" });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        if (step === "redeem" && response.status === 400) {
+          throw new WorkspaceJoinError(step, "invalid_code", 400, "The invitation code is invalid, expired, or already used.");
+        }
+        throw new WorkspaceJoinError(step, "declined", response.status, `The workspace host returned HTTP ${response.status}.`);
       }
-      data.push(Buffer.from(value));
-    }
-    try {
+      const invalidResponse = () => new WorkspaceJoinError(step, "invalid_response", 502, "The workspace host returned an invalid response.");
+      const reader = response.body?.getReader();
+      if (!reader) throw invalidResponse();
+      const data: Buffer[] = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 4096) {
+          await reader.cancel().catch(() => undefined);
+          throw invalidResponse();
+        }
+        data.push(Buffer.from(value));
+      }
       return JSON.parse(Buffer.concat(data).toString("utf8")) as unknown;
-    } catch {
-      throw new ServiceError(502, "The workspace host returned an invalid response");
+    } catch (error) {
+      if (error instanceof WorkspaceJoinError) throw error;
+      if (error instanceof SyntaxError) {
+        throw new WorkspaceJoinError(step, "invalid_response", 502, "The workspace host returned an invalid response.");
+      }
+      const cause = (error as Error | undefined)?.cause as NodeJS.ErrnoException | undefined;
+      if (signal.aborted || (error as Error | undefined)?.name === "TimeoutError" ||
+          cause?.code === "UND_ERR_CONNECT_TIMEOUT" || cause?.code === "ETIMEDOUT") {
+        throw new WorkspaceJoinError(step, "timeout", 504, "The workspace host did not respond in time. Check both computers' Tailnet connectivity and the host's TCP Serve port.");
+      }
+      if (cause?.code === "ECONNREFUSED") {
+        throw new WorkspaceJoinError(step, "refused", 503, "The address refused the connection. Check the host daemon and its TCP Serve port.");
+      }
+      throw new WorkspaceJoinError(step, "connection", 503, "The workspace address could not be reached. Check both computers' Tailnet connectivity and the host's TCP Serve port.");
     }
   }
 }

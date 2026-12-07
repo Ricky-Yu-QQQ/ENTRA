@@ -15,6 +15,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -47,14 +48,17 @@ async function localApi<T>(resource: string, method = "GET", body?: unknown, raw
   }
   if (response.status < 200 || response.status >= 300) {
     let message = `HTTP ${response.status}`;
+    let code: string | undefined;
     try {
-      message = JSON.parse(response.body).message || message;
+      const error = JSON.parse(response.body);
+      if (typeof error?.message === "string") message = error.message;
+      if (typeof error?.code === "string") code = error.code;
     } catch {
       /* A proxy may send a text error. */
     }
     if (response.status === 401 && resource !== "auth/session")
       window.dispatchEvent(new Event("entra-unauthorized"));
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, code);
   }
   return (raw ? response.body : response.body ? JSON.parse(response.body) : undefined) as T;
 }

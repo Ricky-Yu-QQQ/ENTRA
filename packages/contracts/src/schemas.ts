@@ -55,6 +55,21 @@ export const ProviderProfileSchema = z.object({
 });
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
 
+export const ManagedRunnerIdSchema = z.enum(["codex-app-server", "grok-acp", "opencode-acp"]);
+export type ManagedRunnerId = z.infer<typeof ManagedRunnerIdSchema>;
+
+export const RunnerUpdateSchema = z.object({
+  id: ManagedRunnerIdSchema,
+  supported: z.boolean(),
+  latestVersion: z.string().nullable(),
+  updateAvailable: z.boolean(),
+  phase: z.enum(["idle", "checking", "downloading", "applying", "failed"]),
+  downloadedBytes: z.number().int().nonnegative().optional(),
+  totalBytes: z.number().int().positive().optional(),
+  error: z.string().optional(),
+});
+export type RunnerUpdate = z.infer<typeof RunnerUpdateSchema>;
+
 export const ModelNameSchema = z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f]+$/u);
 export const ReasoningEffortSchema = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u);
 export const RuntimeModelSchema = z.object({

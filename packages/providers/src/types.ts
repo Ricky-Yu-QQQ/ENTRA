@@ -143,6 +143,7 @@ export interface StdioProviderOptions {
   args?: readonly string[];
   isolatedHomeDir: string;
   isolationMode?: IsolationMode;
+  legacyHostAuth?: { variable: "CODEX_HOME" | "GROK_HOME" | "XDG_DATA_HOME"; directory: string };
   providerEnv?: Readonly<Record<string, string | undefined>>;
   requestTimeoutMs?: number;
   docker?: DockerSandboxOptions & Pick<DockerRunOptions, "image" | "allowNetwork" | "network" | "pidsLimit" | "memoryMb" | "cpus">;

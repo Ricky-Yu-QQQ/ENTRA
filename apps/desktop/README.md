@@ -34,9 +34,9 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 
 在「运行时」点「检查」确认 CLI 是否能连接。守护进程优先按自己的 `PATH` 查找 `codex`、`grok` 或 `opencode`。macOS 找不到 `codex` 时会尝试 Codex 或 ChatGPT 桌面应用内置的 CLI。运行时详情会显示检查到的 CLI 来源和版本。
 
-找不到 CLI 时，点「安装并配置」。可填写守护进程主机上的可执行文件绝对路径，桌面应用也可浏览该文件。macOS 和使用 glibc 的 Linux 支持下载 OpenCode v1 官方发行版，适用于 x64 和 arm64。ENTRA 校验发行包后将 CLI 安装到守护进程的数据目录，再自动检查。运行时详情的「配置 CLI」可恢复自动查找。 [OpenCode v1 CLI](https://opencode.ai/v1/docs/cli/)
+在 macOS 和使用 glibc 的 Linux x64、arm64 主机上，可在「运行时」直接安装和更新 Codex、Grok 与 OpenCode。ENTRA 下载并校验官方发行包，显示下载进度，完成安装后自动检查运行时。有新版时工作台会显示提醒，也可在运行时列表查看版本。运行时详情的「配置 CLI」可选择现有可执行文件或恢复自动查找。 [Codex 发行包](https://github.com/openai/codex/releases) · [Grok Build 安装说明](https://docs.grok.com/build/overview) · [OpenCode CLI](https://opencode.ai/docs/)
 
-内置运行器默认使用「宿主机环境」。CLI 从守护进程所属系统账号的 Home、`CODEX_HOME`、`GROK_HOME` 和 XDG 目录加载配置和登录态。宿主机 CLI 已登录时，ENTRA 检查后直接显示「可用」。需要登录时，在「运行时」点「连接 Codex」或「连接 Grok」，也可在同一台主机的终端登录后点「检查」。两处使用同一份 CLI 登录态。
+内置运行器默认使用「宿主机环境」。升级时，旧版保存的 L2 运行器档案会迁到宿主机环境。若宿主机尚无本地授权，ENTRA 会继续使用旧档案的授权，授权副本存放在 ENTRA 的数据目录。需要登录时，可在「运行时」点「连接 Codex」或「连接 Grok」。
 
 宿主机模式在数据目录的 `homes/.host/` 下保存 ENTRA 的运行时文件。
 
@@ -50,29 +50,13 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 2. 在另一台电脑打开「加入工作区」。上传二维码图片、粘贴截图，或粘贴邀请内容。
 3. 核对名称和地址，点「确认加入」。邀请五分钟内有效，绑定到第一个完成配对的主机。
 
+加入失败时，确认页会标明身份校验或邀请兑换阶段，并说明连接失败、端口拒绝连接或等待超时。可以用原邀请重试，直至邀请过期。
+
 同一个 Bot 名单会显示在两台电脑上。直接打开 Bot 的原有对话，或点输入栏旁的「委派任务」。Bot 也能通过 `assistant_search` 按主机或职责找人，再用 `delegate_task` 派发。执行主机保存任务和日志，源对话显示进度、审批、结果和任务链接。
 
 主机离线时，委派会在来源守护进程等待送达。重连后沿用同一个委派，接收方确认取消和执行结果。入口电脑可以在「工作区主机」移除已配对主机。
 
 Bot 侧栏和资料会显示它所在的主机。打开「设置 → 设备与配对 → 工作区主机」可改名。入口电脑可修改工作区内任意主机的名称，加入的电脑可修改自己的名称。名称保存在 ENTRA，初始值来自 `ENTRA_WORKSPACE_HOST_NAME` 或系统主机名。
-
-## Ubuntu 24.04 的 L2 沙箱自检
-
-本节适用于显式配置了 L2 沙箱的运行器。
-
-在运行守护进程的 Ubuntu 主机安装或更新发行版的 `bubblewrap` 与 `apparmor` 软件包。确认守护进程的 `PATH` 找到 `/usr/bin/bwrap`，并用 `sudo aa-status` 检查发行版的 `bwrap-userns-restrict` 配置已加载。Ubuntu 24.04 的更新已启用该配置。部署使用其他受信的 bwrap 路径时，由管理员按 Ubuntu 文档为该路径配置 AppArmor 权限。
-
-用启动守护进程的同一系统账户和服务环境运行以下自检。退出码为 0 表示 bwrap 能建立该沙箱。
-
-```bash
-bwrap --unshare-all --share-net --cap-drop ALL --proc /proc --dev /dev \
-  --ro-bind /usr /usr --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
-  -- /usr/bin/true
-```
-
-若提示 `setting up uid map: Permission denied`，用 `sudo journalctl -k` 查对应时刻的 AppArmor 拒绝记录，再检查 bwrap 路径与配置是否匹配。自检通过后，在「运行时」重新点「检查」。npm/nvm 安装的 Codex 会在宿主侧找到平台原生包，并在原有 L2 沙箱中运行。
-
-[Ubuntu 24.04 的用户命名空间限制](https://documentation.ubuntu.com/release-notes/24.04/) · [Ubuntu 24.04.2 中的 bwrap 配置更新](https://documentation.ubuntu.com/release-notes/24.04/2/)
 
 ## 界面回归
 

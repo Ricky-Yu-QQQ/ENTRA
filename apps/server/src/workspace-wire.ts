@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { isIP } from "node:net";
-import { WorkspaceHostIdSchema } from "@entra/contracts";
+import { WorkspaceHostIdSchema, unwrapWorkspaceAddress } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import { z } from "zod";
 
@@ -29,7 +29,7 @@ export function hostId(publicKey: string): string {
 }
 
 export function workspaceEndpoint(input: string): string {
-  const value = input.trim();
+  const value = unwrapWorkspaceAddress(input);
   const url = URL.parse(value.includes("://") ? value : `http://${value}`);
   if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password ||
       url.pathname !== "/" || url.search || url.hash || value.length > 320) {

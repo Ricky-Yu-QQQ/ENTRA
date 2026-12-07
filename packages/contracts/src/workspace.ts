@@ -11,10 +11,16 @@ export const WorkspaceHostIdentitySchema = z.object({
 export const WorkspaceHostSchema = WorkspaceHostIdentitySchema.extend({ online: z.boolean() });
 export type WorkspaceHost = z.infer<typeof WorkspaceHostSchema>;
 
+export function unwrapWorkspaceAddress(input: string): string {
+  const value = input.trim();
+  const link = /^\[[^\]\r\n]+\]\((https?:\/\/[^\s()]+)\)$/u.exec(value);
+  return link?.[1] ?? value;
+}
+
 export const WorkspaceInviteSchema = z.object({
   kind: z.literal("entra-workspace"),
   version: z.literal(1),
-  endpoint: z.string().min(1).max(320),
+  endpoint: z.string().max(1024).transform(unwrapWorkspaceAddress).pipe(z.string().min(1).max(320)),
   name: WorkspaceHostIdentitySchema.shape.name,
   serverPubKey: z.string().regex(/^[\w-]{59}$/u),
   pairCode: z.string().regex(/^[\w-]{42}[AEIMQUYcgkosw048]$/u),

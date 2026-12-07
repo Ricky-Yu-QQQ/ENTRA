@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { Agent, Channel, ProviderProfile, Task } from "@entra/contracts";
+import { ManagedRunnerIdSchema, type Agent, type Channel, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   ArrowLeft,
   ChevronDown,
@@ -99,6 +99,15 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
   const activeDetail = createMemo(() => detail()?.agentId === w.agent()?.id ? detail() : undefined);
   const [pinned, setPinned] = createSignal(read(`${p.scope}.pin`) || "");
   const provider = createMemo(() => w.providers().find((x) => x.id === w.agent()?.providerId));
+  const updateDismissalKey = (id: string) => `${p.scope}.runner-update.${id}`;
+  const [dismissedUpdates, dismissUpdates] = createSignal(Object.fromEntries(
+    ManagedRunnerIdSchema.options.map((id) => [id, read(updateDismissalKey(id))])));
+  const runnerReminder = createMemo(() => w.runnerUpdates.updates().find((update) => update.updateAvailable &&
+    update.phase === "idle" && update.latestVersion !== dismissedUpdates()[update.id]));
+  function dismissRunnerUpdate(update: RunnerUpdate) {
+    dismissUpdates((dismissed) => ({ ...dismissed, [update.id]: update.latestVersion }));
+    save(updateDismissalKey(update.id), update.latestVersion);
+  }
   const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
   const showCreateAgent = (show: boolean) => {
@@ -680,6 +689,19 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
         </div>
       </Show>
+      <Show when={w.loaded() && !w.error() && !settingsOpen() && runnerReminder()}>{(update) => {
+        const name = () => runnerName(w.providers().find(({ id }) => id === update().id) ?? { kind: update().id, name: update().id });
+        return <div class="toast" role="status">
+          <span>{t(`${name()} ${update().latestVersion} 可更新`, `${name()} ${update().latestVersion} is available`)}</span>
+          <button type="button" onClick={() => {
+            const runner = update();
+            dismissRunnerUpdate(runner);
+            route("providers", runner.id);
+            void w.runnerUpdates.install(runner.id).catch(w.report);
+          }}>{t("更新", "Update")}</button>
+          <IconButton icon={X} label={t("关闭更新提醒", "Dismiss update reminder")} onClick={() => dismissRunnerUpdate(update())} />
+        </div>;
+      }}</Show>
       <Show when={w.agents().find((agent) => agent.id === runnerAgentId())}>
         {(agent) => (
           <RunnerPicker
@@ -709,6 +731,9 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                 <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
                   aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
                   <Dynamic component={pages[item]} size={18} aria-hidden="true" />{pageLabel(item)}
+                  <Show when={item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)}>
+                    <i class="unread-dot" title={t("有运行时更新", "Runtime updates available")} aria-hidden="true" />
+                  </Show>
                 </button>
               )}</For>
               <div class="settings-daemon" title={p.endpoint}>

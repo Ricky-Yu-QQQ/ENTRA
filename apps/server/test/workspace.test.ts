@@ -40,8 +40,24 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect((await api(first, "workspace")).hosts).toEqual([expect.objectContaining({ id: firstId, name: "Mac 开发台" })]);
     const { invite } = await api(first, "workspace/invites", "POST", { endpoint }, 201) as { invite: WorkspaceInvite };
     expect(invite.name).toBe("Mac 开发台");
+    const pipe = vi.spyOn(globalThis, "fetch");
+    try {
+      pipe.mockRejectedValueOnce(new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }));
+      expect(await api(second, "workspace/join", "POST", invite, 503)).toMatchObject({ code: "WORKSPACE_JOIN_IDENTITY_REFUSED" });
+    } finally { pipe.mockRestore(); }
     await api(second, "workspace/join", "POST", { ...invite, serverPubKey: "A".repeat(59) }, 403);
-    await api(second, "workspace/join", "POST", invite, 204);
+    const originalFetch = globalThis.fetch;
+    const redeemTimeout = vi.spyOn(globalThis, "fetch").mockImplementationOnce(originalFetch)
+      .mockImplementationOnce(async (...args) => {
+        const response = await originalFetch(...args);
+        expect(response.ok).toBe(true);
+        await response.body?.cancel();
+        throw new DOMException("Timed out", "TimeoutError");
+      });
+    try {
+      expect(await api(second, "workspace/join", "POST", invite, 504)).toMatchObject({ code: "WORKSPACE_JOIN_REDEEM_TIMEOUT" });
+    } finally { redeemTimeout.mockRestore(); }
+    await api(second, "workspace/join", "POST", { ...invite, endpoint: `[${endpoint}](${endpoint})` }, 204);
     const secondId = (await api(second, "workspace")).hostId;
     const secondHost = `workspace/hosts/${secondId}`;
     await linked(first, secondId);

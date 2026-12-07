@@ -81,6 +81,18 @@ test("imports and pastes an invitation image and shares Bot chats and tasks acro
       }, image.toString("base64"));
       await expect(join).toContainText("Mac 开发台");
       await right.tab.screenshot({ path: info.outputPath("workspace-join-paste-narrow.png") });
+      const invitation = JSON.parse(await left.tab.getByRole("textbox", { name: "邀请内容" }).inputValue());
+      await read(right.tab, "换一个邀请").click();
+      await join.getByRole("textbox", { name: "邀请内容" }).fill(`\`\`\`json\n${JSON.stringify({
+        ...invitation, endpoint: `[${mac.url}](${mac.url})`,
+      })}\n\`\`\``);
+      await read(right.tab, "读取邀请").click();
+      await expect(join.getByText(mac.url, { exact: true })).toBeVisible();
+      await right.tab.route("**/api/workspace/join", (route) => route.fulfill({
+        status: 504, json: { code: "WORKSPACE_JOIN_IDENTITY_TIMEOUT", message: "Host identity check timed out" },
+      }), { times: 1 });
+      await read(right.tab, "确认加入").click();
+      await expect(join.getByRole("alert")).toContainText("主机身份校验失败。 等待响应超时");
       await read(right.tab, "确认加入").click();
       await expect(right.tab.getByRole("heading", { name: "工作区主机" })).toBeVisible();
       await expect(right.tab.locator(".workspace-host-list")).toContainText("Mac 开发台");

@@ -29,12 +29,9 @@ export function RunnerExecutableDialog(p: {
   const [path, setPath] = createSignal(p.runner.command.startsWith("/") ? p.runner.command : "");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const openCode = p.runner.kind === "opencode-acp";
-  const installUrl = openCode ? "https://opencode.ai/v1/docs/" : p.runner.kind === "codex-app-server"
-    ? "https://developers.openai.com/codex/cli" : "https://x.ai/news/grok-build-cli";
   const title = t(`配置 ${runnerName(p.runner)} CLI`, `Configure ${runnerName(p.runner)} CLI`);
 
-  async function save(selection: { command: string | null } | { install: true }) {
+  async function save(selection: { command: string | null }) {
     if (busy()) return;
     setBusy(true);
     setError("");
@@ -44,11 +41,7 @@ export function RunnerExecutableDialog(p: {
       p.close();
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
-        setError("install" in selection
-          ? t("此平台暂不支持自动安装。", "Automatic installation is unavailable on this platform.")
-          : t("请选择守护进程主机上的有效可执行文件。", "Choose a valid executable on the daemon host."));
-      } else if (err instanceof ApiError && err.status === 502 && "install" in selection) {
-        setError(t("OpenCode 下载或校验失败。可选择已安装的可执行文件。", "OpenCode could not be downloaded and verified. Choose an installed executable."));
+        setError(t("请选择守护进程主机上的有效可执行文件。", "Choose a valid executable on the daemon host."));
       } else {
         setError(connectionError(err).message);
       }
@@ -84,20 +77,10 @@ export function RunnerExecutableDialog(p: {
               {t("恢复自动查找", "Restore automatic lookup")}
             </button>
           </Show>
-          <a href={installUrl} target="_blank" rel="noreferrer" onClick={(event) => {
-            if (!native) return;
-            event.preventDefault();
-            void openUrl(installUrl).catch((err) => setError(connectionError(err).message));
-          }}>{t("官方安装说明", "Official installation instructions")}</a>
         </div>
         <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
         <Show when={busy()}><p class="runner-dialog-note" role="status">{t("正在配置并检查运行时…", "Configuring and checking the runtime…")}</p></Show>
         <footer class="form-footer">
-          <Show when={openCode && p.runner.status === "unavailable"}>
-            <button type="button" disabled={busy()} onClick={() => void save({ install: true })}>
-              {t("下载并安装 OpenCode", "Download and install OpenCode")}
-            </button>
-          </Show>
           <button type="submit" class="primary" disabled={busy() || !path().trim()}>{t("保存并检查", "Save and check")}</button>
         </footer>
       </form>

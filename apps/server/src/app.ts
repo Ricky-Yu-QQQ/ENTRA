@@ -8,7 +8,7 @@ import {
   type MemoryLocation,
 } from "@entra/cognition";
 import {
-  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, DeviceSchema, DreamRunSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
+  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import {
@@ -29,7 +29,7 @@ import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeR
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 import { LocalRunMcp } from "./local-mcp.js";
-import { installOpenCode } from "./opencode-install.js";
+import { RunnerUpdates } from "./runner-updates.js";
 import { WorkspaceDelegations } from "./workspace-delegations.js";
 import { WorkspaceHosts } from "./workspace-hosts.js";
 import { registerWorkspaceRoutes, runWorkspaceRequest } from "./workspace-routes.js";
@@ -55,6 +55,7 @@ export interface EntraServerOptions {
   edgeRelay?: EdgeRelayAdapterOptions;
   edgeRelayTaskMap?: EdgeRelayTaskMap;
   workspaceName?: string;
+  runnerFetch?: typeof fetch;
 }
 
 declare module "fastify" {
@@ -269,6 +270,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let auth: LocalAuth;
   let workspaceHosts: WorkspaceHosts;
   let workspaceDelegations: WorkspaceDelegations;
+  let runnerUpdates: RunnerUpdates;
   app.decorate("authToken", { getter: () => auth?.token ?? "" });
   app.decorateRequest("authPrincipal", null);
   app.setErrorHandler((error, _request, reply) => {
@@ -329,6 +331,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       journal = new A2uiActionJournal(database, files);
       const acpProviders = options.acpProviders ?? readExternalAcpProviders();
       agents = createAgentService(database, files, { ...options, acpProviders });
+      runnerUpdates = new RunnerUpdates(files, agents, !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1"), options.runnerFetch);
       memories = new MemoryService(database, files);
       const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
       const provider = options.dreamProvider ?? (baseURL ? new OpenAICompatibleDreamProvider({
@@ -426,6 +429,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     await edgeRelay.stop();
     clearInterval(dreamTimer);
     try {
+      await runnerUpdates?.close();
       await routines?.stop();
       tasks?.stop();
       const shutdown = await Promise.allSettled([execution?.shutdown(), localMcp?.close(), tailscale.close(), agents?.stopRunnerLogins()]);
@@ -595,6 +599,18 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
 
     routes.get("/api/providers", () => ({ providers: agents.listProviders() }));
+    routes.get("/api/providers/updates", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      return { updates: await runnerUpdates.snapshot() };
+    });
+    routes.post("/api/providers/:id/install", (request, reply) => {
+      requireAdmin(request);
+      const { id } = parseBody(idParams.extend({ id: ManagedRunnerIdSchema }), request.params);
+      parseBody(emptyBody, request.body);
+      void runnerUpdates.start(id).catch(() => undefined);
+      return reply.header("Cache-Control", "no-store").code(202).send({ accepted: true });
+    });
     routes.get("/api/providers/:id/models", async (request, reply) => {
       const { id } = parseBody(idParams, request.params);
       reply.header("Cache-Control", "no-store");
@@ -623,9 +639,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       reply.header("Cache-Control", "no-store");
       const { id } = parseBody(idParams, request.params);
       const body = parseBody(runnerExecutableBody, request.body);
-      if ("install" in body && id !== "opencode-acp") throw new ServiceError(422, "Automatic installation is available for OpenCode");
-      const command = "command" in body ? body.command : () => installOpenCode(files.ensureDirectory("homes", ".opencode-install"));
-      return { provider: await agents.configureRunnerExecutable(id, command) };
+      if ("command" in body) return { provider: await agents.configureRunnerExecutable(id, body.command) };
+      const managed = ManagedRunnerIdSchema.safeParse(id);
+      if (!managed.success) throw new ServiceError(422, "Automatic installation is unavailable for this runner.");
+      return { provider: await runnerUpdates.start(managed.data) };
     });
     routes.route({
       method: ["GET", "POST", "DELETE"],

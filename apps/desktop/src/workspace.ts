@@ -22,6 +22,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { api, apiAt, followJournal, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
+import { createRunnerUpdates } from "./runner-updates";
 import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type WorkspaceDirectory } from "./workspace-address";
 
 export type LiveRun = {
@@ -78,6 +79,7 @@ export function createWorkspace(scope: string) {
   const [agents, setAgents] = createSignal<Agent[]>([]);
   const [providers, setProviders] = createSignal<ProviderProfile[]>([]);
   const runtimeCatalog = createRuntimeCatalog(providers);
+  const runnerUpdates = createRunnerUpdates(refresh, (error) => report(error));
   const [chats, setChats] = createSignal<Conversation[]>([]);
   const [threads, setThreads] = createSignal<Record<string, ConversationThread>>({});
   const threadFor = (id: string) => threads()[id];
@@ -536,6 +538,7 @@ export function createWorkspace(scope: string) {
     hostFor,
     providers,
     runtimeCatalog,
+    runnerUpdates,
     chats,
     chatsFor,
     mainChatFor,

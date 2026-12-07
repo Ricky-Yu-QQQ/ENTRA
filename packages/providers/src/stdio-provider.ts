@@ -235,6 +235,9 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const providerHome = mode === "l3-docker" ? dockerIsolatedHome : home;
     const envOptions = { provider, providerEnv: this.options.providerEnv };
     let env = hostMode ? buildHostRunnerEnv(envOptions) : buildIsolatedEnv(home, envOptions);
+    if (hostMode && this.options.legacyHostAuth) {
+      env[this.options.legacyHostAuth.variable] = this.options.legacyHostAuth.directory;
+    }
     let cwd = hostCwd;
     let cleanup: (() => Promise<void>) | undefined;
     let executableSource: RunnerExecutableSource | undefined;

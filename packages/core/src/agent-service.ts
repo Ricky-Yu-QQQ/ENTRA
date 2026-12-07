@@ -11,7 +11,7 @@ import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, Runtime
 import {
   AcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver, ensureIsolatedHome, hostRunnerHome,
   isExecutable, protectedHostPaths, RunnerStartupError,
-  type AgentProvider, type DeviceLogin,
+  type AgentProvider, type DeviceLogin, type StdioProviderOptions,
 } from "@entra/providers";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { ServiceError } from "./service-error.js";
@@ -244,7 +244,8 @@ export class AgentService {
     return probe;
   }
 
-  async configureRunnerExecutable(id: string, command: string | null | (() => Promise<string>)): Promise<ProviderProfile> {
+  async configureRunnerExecutable(id: string, command: string | null,
+    installation?: { version: string; previousCommand: string }): Promise<ProviderProfile> {
     const preset = DEFAULT_PROVIDERS.find((runner) => runner.id === id && runner.kind !== "simulated");
     if (!preset) throw new ServiceError(404, "Native runner not found");
     while (this.runnerChecks.has(id)) await this.runnerChecks.get(id)?.catch(() => undefined);
@@ -257,8 +258,14 @@ export class AgentService {
     if (this.simulatedProviders || profile.status === "disabled" || running || (login && loginInProgress(login.state))) {
       throw new ServiceError(409, "The runner cannot be configured while disabled, running, or signing in");
     }
+    if (installation && profile.command !== installation.previousCommand) {
+      throw new ServiceError(409, "The runner configuration changed during the download. Retry to apply the update.");
+    }
+    if (command !== null && (!isAbsolute(command) || !isExecutable(command))) {
+      throw new ServiceError(422, "Choose an executable file by its absolute path on the ENTRA daemon host");
+    }
     this.configuringRunners.add(id);
-    const operation = this.changeRunnerExecutable(profile, preset.command, command).finally(() => {
+    const operation = this.changeRunnerExecutable(profile, command ?? preset.command, installation?.version).finally(() => {
       this.configuringRunners.delete(id);
       this.runnerChecks.delete(id);
     });
@@ -266,15 +273,14 @@ export class AgentService {
     return operation;
   }
 
-  private async changeRunnerExecutable(profile: ProviderProfile, defaultCommand: string,
-    selection: string | null | (() => Promise<string>)): Promise<ProviderProfile> {
-    const command = typeof selection === "function" ? await selection() : selection;
-    if (command !== null && (!isAbsolute(command) || !isExecutable(command))) {
-      throw new ServiceError(422, "Choose an executable file by its absolute path on the ENTRA daemon host");
-    }
-    const candidate = { ...profile, command: command ?? defaultCommand, version: null };
+  private async changeRunnerExecutable(profile: ProviderProfile, command: string, installedVersion?: string): Promise<ProviderProfile> {
+    const candidate = { ...profile, command, version: installedVersion ?? null };
     const driver = this.createDriver(candidate)!;
     const updated = await this.initializeProfile(candidate, driver);
+    if (installedVersion !== undefined && updated.status === "unavailable") {
+      await driver.close().catch(() => undefined);
+      throw new ServiceError(502, "The downloaded runner failed its startup check. The existing configuration was kept.");
+    }
     const scoped = [...this.scopedProviders].filter(([, provider]) => provider.id === profile.id);
     const previous = this.registry.get(profile.id);
     await Promise.all([previous?.close(), ...scoped.map(([, provider]) => provider.close())]);
@@ -282,6 +288,7 @@ export class AgentService {
     for (const [home] of scoped) this.scopedProviders.delete(home);
     this.registry.unregister(profile.id);
     if (saved.status === "ready" || saved.status === "auth_required") this.registry.register(driver);
+    else await driver.close().catch(() => undefined);
     this.runnerLogins.delete(profile.id);
     this.modelCatalogs.delete(profile.id);
     return saved;
@@ -449,7 +456,8 @@ export class AgentService {
   }
 
   private async initializeProfiles(): Promise<void> {
-    const profiles = new Map(this.database.listProviders().map((profile) => [profile.id, profile]));
+    const profiles = new Map(this.database.listProviders().map((profile) => [profile.id, profile.isolationMode === "l2-sandbox" && credentialPath(profile.kind)
+      ? { ...profile, isolationMode: "host" as const } : profile]));
     for (const preset of DEFAULT_PROVIDERS) {
       if (profiles.has(preset.id)) continue;
       const isolationMode = preset.kind === "simulated" ? "l1-home" : "host";
@@ -604,7 +612,7 @@ export class AgentService {
 
   private createDriver(profile: ProviderProfile): AgentProvider | undefined {
     const { id, command, args, isolatedHomeDir, isolationMode } = profile;
-    const options = { id, command, args, isolatedHomeDir, isolationMode };
+    const options = { id, command, args, isolatedHomeDir, isolationMode, legacyHostAuth: this.legacyHostAuth(profile) };
     switch (profile.kind) {
       case "codex-app-server": return new CodexAppServerDriver(options);
       case "grok-acp": {
@@ -622,6 +630,26 @@ export class AgentService {
       });
       case "simulated": return new SimulatedProviderDriver({ id, isolatedHomeDir });
     }
+  }
+
+  private legacyHostAuth(profile: ProviderProfile): StdioProviderOptions["legacyHostAuth"] {
+    const credential = credentialPath(profile.kind);
+    if (profile.isolationMode !== "host" || !credential || this.localAuthFile(profile.kind)) return;
+    const directory = `${runnerDirectory(profile)}/.legacy-auth`;
+    try {
+      const file = this.files.resolvePath("homes", `${directory}/${credential}`);
+      if (!lstatSync(file, { throwIfNoEntry: false })) {
+        const old = this.files.resolvePath("homes", `${homeSegment(profile.id)}/.profile/${credential}`);
+        // Keep the existing login in an ENTRA-owned directory without carrying over sandbox configuration.
+        this.files.write("homes", `${directory}/${credential}`, readRunnerAuth(old));
+      }
+      if (!isRunnerAuthFile(lstatSync(file))) return;
+      if (profile.kind === "opencode-acp") {
+        return { variable: "XDG_DATA_HOME", directory: this.files.resolvePath("homes", `${directory}/.data`) };
+      }
+      return { variable: profile.kind === "codex-app-server" ? "CODEX_HOME" : "GROK_HOME",
+        directory: this.files.resolvePath("homes", directory) };
+    } catch { /* A missing or inaccessible old authorization must not block host startup. */ }
   }
 }
 

@@ -1,158 +1,213 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ProviderProfileSchema } from "@entra/contracts";
+import { brotliCompressSync } from "node:zlib";
+import { ManagedRunnerIdSchema, ProviderProfileSchema, RunnerUpdateSchema, type ManagedRunnerId } from "@entra/contracts";
 import { EntraDatabase } from "@entra/storage";
+import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import * as resolver from "../../../packages/providers/src/runner-executable.js";
 import * as sandbox from "../../../packages/providers/src/sandbox.js";
 import { createEntraServer } from "../src/app.js";
-import { installOpenCode } from "../src/opencode-install.js";
 
-it("starts built-in runners directly by default and still diagnoses explicitly configured Linux L2", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-linux-runners-")));
-  const bin = join(root, "nvm", "bin");
-  const packages = join(root, "nvm", "lib", "node_modules", "@openai");
-  const launcher = join(packages, "codex", "bin", "codex.js");
-  const platform = join(packages, "codex-linux-x64");
-  const target = join(platform, "vendor", "x86_64-unknown-linux-musl");
-  const native = join(target, "bin", "codex");
-  const support = join(target, "codex-path", "rg");
-  const bwrap = join(bin, "bwrap");
-  const bwrapArgs = join(root, "bwrap.json");
-  const openCode = join(root, "selected-opencode");
-  const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
-  const writeExecutable = (file: string, code: string) =>
-    writeFile(file, `#!${process.execPath}\n${code}\n`, { mode: 0o700 });
-  const spawnFixture = `
-    const args = process.argv.slice(2);
-    require("node:fs").writeFileSync(${JSON.stringify(bwrapArgs)}, JSON.stringify(args));
-    const [executable, ...argv] = args.slice(args.indexOf("--") + 1);
-    require("node:child_process").spawn(executable, argv, { stdio: "inherit" }).on("exit", (code) => process.exit(code ?? 1));
-  `;
+const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
+const runnerNames = { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode" } as const;
+const options = { simulatedProviders: false, worktrees: false, acpProviders: [],
+  dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
 
-  const resolveExecutable = resolver.resolveRunnerExecutable;
-  const buildSandbox = sandbox.buildSandboxCommand;
-  const executableMock = vi.spyOn(resolver, "resolveRunnerExecutable").mockImplementation(
-    (command, cwd, path, runner, linuxSandbox) => resolveExecutable(command, cwd, path, runner, linuxSandbox, "linux", "x64"),
-  );
-  const sandboxMock = vi.spyOn(sandbox, "buildSandboxCommand").mockImplementation(
-    (paths, command, _platform, files) => buildSandbox(paths, command, "linux", files),
-  );
+function request(app: FastifyInstance, url: string, method: "GET" | "POST" | "PATCH" = "GET", payload?: object) {
+  return app.inject({ method, url: `/api/${url}`, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+}
+
+function fixtureExecutable(version?: string) {
+  return `#!${process.execPath}\n${version ? fixture.replace(/0\.171\.0|1\.0\.98|1\.19\.6/gu, version) : fixture}`;
+}
+
+async function fixtureEnvironment(root: string) {
+  const bin = join(root, "bin");
+  await mkdir(bin);
   vi.stubEnv("PATH", bin);
   vi.stubEnv("CODEX_HOME", join(root, "host-codex"));
   vi.stubEnv("GROK_HOME", join(root, "host-grok"));
   vi.stubEnv("XDG_DATA_HOME", join(root, "host-xdg-data"));
-  const options = {
-    dataDir: join(root, "data"), simulatedProviders: false, worktrees: false, acpProviders: [],
-    dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
-  };
-  let app = createEntraServer(options);
-  async function api(id: string, action: "check" | "executable", payload?: object, status = 200) {
-    const response = await app.inject({
-      method: action === "check" ? "POST" : "PATCH", url: `/api/providers/${id}/${action}`,
-      headers: { authorization: `Bearer ${app.authToken}` }, payload,
-    });
-    expect(response.statusCode, response.body).toBe(status);
-    expect(response.body).not.toContain("fixture-secret");
-    return status === 200 ? ProviderProfileSchema.parse(response.json().provider) : undefined;
-  }
+  const resolve = resolver.resolveRunnerExecutable;
+  vi.spyOn(resolver, "resolveRunnerExecutable").mockImplementation((command, cwd, path, runner, isolated) =>
+    resolve(command, cwd, path, runner, isolated, "linux", "x64"));
+  return bin;
+}
 
+it("migrates legacy L2 runners and keeps their Bot, conversation and authorization", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-linux-runners-")));
+  const dataDir = join(root, "data");
+  let app = createEntraServer({ ...options, dataDir });
   try {
-    await Promise.all([bin, dirname(launcher), dirname(native), dirname(support)].map((dir) => mkdir(dir, { recursive: true })));
-    await writeFile(join(packages, "codex", "package.json"), '{"name":"@openai/codex"}');
-    await writeFile(join(platform, "package.json"), '{"name":"@openai/codex","version":"0.170.0-linux-x64"}');
-    await writeExecutable(launcher, `
-      require("node:child_process").spawn(${JSON.stringify(native)}, process.argv.slice(2), {stdio: "inherit"})
-        .on("exit", (code) => process.exit(code ?? 1));
-    `);
-    await writeExecutable(native, `const fixtureSupportsForks = false;\n${fixture}`);
-    await writeExecutable(support, "process.exit(0);");
-    await writeExecutable(join(bin, "grok"), `const fixtureSupportsForks = false;\n${fixture}`);
-    await symlink(launcher, join(bin, "codex"));
-    await writeExecutable(bwrap, `
-      process.stderr.write("bwrap: setting up uid map:");
-      setTimeout(() => { process.stderr.write(" Permission denied\\nfixture-secret\\n"); process.exitCode = 1; }, 20);
-    `);
-    await app.ready();
-    for (const id of ["codex-app-server", "grok-acp"]) {
-      expect(await api(id, "check")).toMatchObject({
-        status: "auth_required", diagnostic: null, isolationMode: "host",
-      });
+    const bin = await fixtureEnvironment(root);
+    const buildSandbox = vi.spyOn(sandbox, "buildSandboxCommand");
+    for (const name of Object.values(runnerNames)) {
+      await writeFile(join(bin, name), fixtureExecutable(), { mode: 0o700 });
     }
-    expect(await api("opencode-acp", "check")).toMatchObject({ isolationMode: "host", diagnostic: "executable_missing" });
-    expect((await readdir(join(options.dataDir, "homes"))).sort()).toEqual([".host", "simulated"]);
-    expect(sandboxMock).not.toHaveBeenCalled();
+    const hostAuth = join(root, "host-codex", "auth.json");
+    await mkdir(dirname(hostAuth));
+    await writeFile(hostAuth, '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+    const created = await request(app, "agents", "POST", { name: "Existing Bot", providerId: "codex-app-server" });
+    expect(created.statusCode, created.body).toBe(201);
+    const { agent } = created.json();
+    const chat = await request(app, "conversations", "POST", { agentId: agent.id, title: "Existing conversation" });
+    expect(chat.statusCode, chat.body).toBe(201);
+    const { conversation } = chat.json();
+    expect((await request(app, `conversations/${conversation.id}/prompt`, "POST", { content: "Keep this conversation." })).statusCode).toBe(202);
+    await vi.waitFor(async () => expect((await request(app, `conversations/${conversation.id}/messages`)).json().messages)
+      .toContainEqual(expect.objectContaining({ role: "user", content: "Keep this conversation." })));
     await app.close();
-    const database = new EntraDatabase(join(options.dataDir, "entra.sqlite"));
+
+    for (const id of ManagedRunnerIdSchema.options) {
+      const home = join(dataDir, "homes", id, ".profile");
+      await mkdir(home, { recursive: true });
+      if (id !== "opencode-acp") await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    }
+    await rm(hostAuth);
+    const database = new EntraDatabase(join(dataDir, "entra.sqlite"));
     try {
-      database.sqlite.exec("UPDATE providers SET isolation_mode = 'l2-sandbox' WHERE kind IN ('codex-app-server', 'grok-acp', 'opencode-acp')");
-    } finally {
-      database.close();
-    }
-    app = createEntraServer(options);
+      database.sqlite.exec("UPDATE providers SET isolation_mode = 'l2-sandbox' WHERE id IN ('codex-app-server', 'grok-acp', 'opencode-acp')");
+    } finally { database.close(); }
+
+    app = createEntraServer({ ...options, dataDir });
     await app.ready();
-    for (const id of ["codex-app-server", "grok-acp"]) {
-      expect(await api(id, "check")).toMatchObject({
-        status: "unavailable", diagnostic: "sandbox_userns_denied", isolationMode: "l2-sandbox",
+    const providers = (await request(app, "providers")).json().providers;
+    for (const id of ManagedRunnerIdSchema.options) {
+      expect(providers.find((profile: { id: string }) => profile.id === id)).toMatchObject({
+        isolationMode: "host", status: "ready", diagnostic: null,
       });
     }
-    expect(await api("opencode-acp", "check")).toMatchObject({ status: "unavailable", diagnostic: "executable_missing" });
-    await rm(bwrap);
-    expect(await api("grok-acp", "check")).toMatchObject({ status: "unavailable", diagnostic: "sandbox_missing" });
-    await writeExecutable(bwrap, spawnFixture);
-    expect(await api("codex-app-server", "check")).toMatchObject({
-      status: "auth_required", diagnostic: null, executableSource: "codex_npm", isolationMode: "l2-sandbox",
-    });
-    const args: string[] = JSON.parse(await readFile(bwrapArgs, "utf8"));
-    expect(args).toContain("--unshare-all");
-    expect(args.slice(args.indexOf("--") + 1)).toEqual([native, "app-server"]);
-    for (const file of [native, support]) {
-      expect(args.slice(args.indexOf(file) - 1, args.indexOf(file) + 2)).toEqual(["--ro-bind", file, file]);
-    }
-    expect(args).not.toContain(packages);
-    expect(args).not.toContain(launcher);
-    await rm(native);
-    expect(await api("codex-app-server", "check")).toMatchObject({ diagnostic: "launcher_dependency_missing" });
-    expect(await api("grok-acp", "check")).toMatchObject({ status: "auth_required", diagnostic: null });
-    await api("opencode-acp", "executable", { command: "opencode" }, 422);
-    await writeExecutable(openCode, `
-      require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
-        const {id} = JSON.parse(line);
-        console.log(JSON.stringify({jsonrpc: "2.0", id, result: {protocolVersion: 1, agentInfo: {version: "1.2.3"}}}));
-      });
-    `);
-    expect(await api("opencode-acp", "executable", { command: openCode })).toMatchObject({
-      status: "ready", command: openCode, executableSource: "configured", version: "1.2.3", isolationMode: "l2-sandbox",
-    });
-    await app.close();
-    app = createEntraServer(options);
-    await app.ready();
-    expect(await api("opencode-acp", "check")).toMatchObject({ status: "ready", version: "1.2.3" });
-    expect(await api("opencode-acp", "executable", { command: null })).toMatchObject({
-      status: "unavailable", diagnostic: "executable_missing", command: "opencode", version: null,
-    });
+    expect((await request(app, `conversations/${conversation.id}/messages`)).json().messages)
+      .toContainEqual(expect.objectContaining({ role: "user", content: "Keep this conversation." }));
+    expect((await request(app, "agents")).json().agents).toContainEqual(expect.objectContaining({ id: agent.id }));
+    expect(await readFile(join(dataDir, "homes", "codex-app-server", ".profile", "auth.json"), "utf8")).toBe('{"fixture":true}');
+    expect(await readFile(join(dataDir, "homes", ".host", "codex-app-server", ".legacy-auth", "auth.json"), "utf8")).toBe('{"fixture":true}');
+    expect(buildSandbox).not.toHaveBeenCalled();
+    await expect(readFile(hostAuth)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await app.close();
-    executableMock.mockRestore();
-    sandboxMock.mockRestore();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
 
 it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].includes(process.arch))(
-  "rejects an OpenCode asset with the wrong digest and cleans up the download", async () => {
-    const root = await mkdtemp(join(tmpdir(), "entra-opencode-integrity-"));
+  "installs all three official package layouts, announces an update, and keeps the working runner after a bad download", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "entra-runner-updates-")));
+    const dataDir = join(root, "data");
     const { platform, arch } = process;
-    const name = `opencode-${platform}-${arch}${arch === "x64" ? "-baseline" : ""}.${platform === "darwin" ? "zip" : "tar.gz"}`;
+    const npmPackages = {
+      "grok-acp": [`@xai-official/grok-${platform}-${arch}`, "@xai-official/grok"],
+      "opencode-acp": [`@opencode/cli-${platform}-${arch}${arch === "x64" ? "-baseline" : ""}`, "@opencode/cli"],
+    } as const;
+    const codexAsset = `codex-package-${arch === "arm64" ? "aarch64" : "x86_64"}-${platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}.tar.gz`;
+    async function release(id: ManagedRunnerId, version: string) {
+      const packageRoot = await mkdtemp(join(root, "package-"));
+      const npm = id === "codex-app-server" ? undefined : npmPackages[id];
+      const prefix = npm ? "package/" : "";
+      const member = `${prefix}bin/${runnerNames[id]}${id === "grok-acp" ? ".br" : ""}`;
+      const manifest = npm ? "package/package.json" : "codex-package.json";
+      const executable = join(packageRoot, member);
+      const source = fixtureExecutable(version);
+      await mkdir(dirname(executable), { recursive: true });
+      await writeFile(executable, id === "grok-acp" ? brotliCompressSync(source) : source, { mode: 0o700 });
+      await writeFile(join(packageRoot, manifest), JSON.stringify({ name: npm?.[0], version }));
+      const archive = join(root, `${id}-${version}.tgz`);
+      execFileSync("/usr/bin/tar", ["-czf", archive, "-C", packageRoot, member, manifest]);
+      const bytes = await readFile(archive);
+      const digest = createHash(npm ? "sha512" : "sha256").update(bytes).digest(npm ? "base64" : "hex");
+      const url = npm ? `https://registry.npmjs.org/${npm[0]}/-/${npm[0].split("/")[1]}-${version}.tgz`
+        : `https://github.com/openai/codex/releases/download/rust-v${version}/${codexAsset}`;
+      return { version, bytes, digest, url, npm };
+    }
+    const fixtures = new Map<ManagedRunnerId, Awaited<ReturnType<typeof release>>>();
+    let corruptUpdate = false;
+    let downloadGate: Promise<void> | undefined;
+    let releaseDownload: (() => void) | undefined;
+    const runnerFetch: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      const path = decodeURIComponent(url.pathname);
+      for (const [id, artifact] of fixtures) {
+        const { version, digest, bytes, npm } = artifact;
+        if (url.href === artifact.url) {
+          if (id === "opencode-acp") await downloadGate;
+          return new Response(corruptUpdate && id === "opencode-acp" ? "corrupt" : new Uint8Array(bytes));
+        }
+        if (!npm && path === "/repos/openai/codex/releases/latest") {
+          return Response.json({ tag_name: `rust-v${version}`, assets: [{ name: codexAsset, size: bytes.length, digest: `sha256:${digest}` }] });
+        }
+        if (npm && path === `/${npm[1]}/latest`) {
+          return Response.json({ name: npm[1], version, optionalDependencies: { [npm[0]]: version } });
+        }
+        if (npm && path === `/${npm[0]}/${version}`) {
+          return Response.json({ name: npm[0], version, dist: { tarball: artifact.url, integrity: `sha512-${digest}` } });
+        }
+      }
+      throw new Error(`Unexpected runner request ${url.href}`);
+    };
+    let app = createEntraServer({ ...options, dataDir, runnerFetch });
+    const updates = async () => {
+      const response = await request(app, "providers/updates");
+      expect(response.statusCode, response.body).toBe(200);
+      return RunnerUpdateSchema.array().parse(response.json().updates);
+    };
+    const install = async (id: ManagedRunnerId) => {
+      const response = await request(app, `providers/${id}/install`, "POST");
+      expect(response.statusCode, response.body).toBe(202);
+    };
+    const profile = async (id: ManagedRunnerId) => ProviderProfileSchema.array().parse((await request(app, "providers")).json().providers)
+      .find((provider) => provider.id === id)!;
     try {
-      await expect(installOpenCode(root, vi.fn()
-        .mockResolvedValueOnce(Response.json({ tag_name: "v1.2.3", assets: [{ name, size: 1, digest: `sha256:${"0".repeat(64)}` }] }))
-        .mockResolvedValueOnce(new Response("x")))).rejects.toThrow("could not be downloaded and verified");
-      expect(await readdir(root)).toEqual([]);
+      await fixtureEnvironment(root);
+      for (const id of ManagedRunnerIdSchema.options) fixtures.set(id, await release(id, "2.5.0"));
+      await app.ready();
+      expect((await app.inject({ method: "POST", url: "/api/providers/opencode-acp/install" })).statusCode).toBe(401);
+      await Promise.all(ManagedRunnerIdSchema.options.map(install));
+      await vi.waitFor(async () => {
+        for (const id of ManagedRunnerIdSchema.options) {
+          expect(await profile(id)).toMatchObject({ version: "2.5.0", executableSource: "configured" });
+        }
+      }, { timeout: 10_000 });
+      const original = await profile("opencode-acp");
+      expect((await updates()).find(({ id }) => id === original.id)?.updateAvailable).toBe(false);
+      await app.close();
+
+      fixtures.set("opencode-acp", await release("opencode-acp", "2.5.1"));
+      app = createEntraServer({ ...options, dataDir, runnerFetch });
+      await app.ready();
+      expect((await updates()).find(({ id }) => id === original.id)).toMatchObject({ latestVersion: "2.5.1", updateAvailable: true });
+      corruptUpdate = true;
+      await install("opencode-acp");
+      await vi.waitFor(async () => expect((await updates()).find(({ id }) => id === original.id))
+        .toMatchObject({ phase: "failed", error: expect.stringContaining("integrity") }));
+      expect(await profile("opencode-acp")).toMatchObject({ version: original.version, command: original.command, status: "ready" });
+      corruptUpdate = false;
+      downloadGate = new Promise<void>((resolve) => { releaseDownload = resolve; });
+      await install("opencode-acp");
+      await vi.waitFor(async () => expect((await updates()).find(({ id }) => id === original.id)?.phase).toBe("downloading"));
+      const alternate = join(root, "alternate", "opencode");
+      await mkdir(dirname(alternate));
+      await writeFile(alternate, fixtureExecutable("2.5.0"), { mode: 0o700 });
+      expect((await request(app, "providers/opencode-acp/executable", "PATCH", { command: alternate })).statusCode).toBe(200);
+      releaseDownload?.();
+      await vi.waitFor(async () => expect((await updates()).find(({ id }) => id === original.id))
+        .toMatchObject({ phase: "failed", error: expect.stringContaining("configuration changed") }));
+      expect(await profile("opencode-acp")).toMatchObject({ command: alternate });
+      await install("opencode-acp");
+      await vi.waitFor(async () => expect(await profile("opencode-acp")).toMatchObject({ version: "2.5.1", status: "ready" }));
+      expect((await updates()).find(({ id }) => id === original.id)).toMatchObject({ updateAvailable: false, phase: "idle" });
     } finally {
+      releaseDownload?.();
+      await app.close();
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });
     }
-  },
+  }, 25_000,
 );

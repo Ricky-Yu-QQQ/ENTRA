@@ -1,4 +1,4 @@
-import { For, Show, createResource, createSignal } from "solid-js";
+import { For, Show, createResource, createSignal, onMount } from "solid-js";
 import { Select } from "./select";
 import {
   ArrowLeft,
@@ -15,6 +15,7 @@ import { api } from "./api";
 import { language, reduceMotion, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
 import { IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
+import { runnerUpdateBusy } from "./runner-updates";
 import { RuntimeIcon, runnerDiagnostic, runnerName, runnerSource, runnerStatus, supportsDeviceLogin } from "./runtime-display";
 import {
   Collection,
@@ -44,6 +45,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
   const [checked, setChecked] = createSignal("");
   const [imported, setImported] = createSignal("");
   const [setup, setSetup] = createSignal<ProviderProfile>();
+  onMount(() => void p.w.runnerUpdates.refresh());
   const [localAuth, { refetch }] = createResource(async () => {
     try {
       return (await api<{ providerIds: string[] }>("providers/local-auth")).providerIds;
@@ -57,6 +59,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
       setChecked("");
       await checkRunner(runner);
       await p.w.refresh();
+      void p.w.runnerUpdates.refresh();
       void refetch();
       setChecked(runner.id);
     });
@@ -76,34 +79,66 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
     const needsExecutable = () => props.runner.status === "unavailable" &&
       (props.runner.diagnostic == null || ["executable_missing", "executable_unusable", "launcher_dependency_missing"]
         .includes(props.runner.diagnostic));
+    const update = () => p.w.runnerUpdates.for(props.runner.id);
     return (
       <div class="provider-actions">
-        <Show when={supportsCheck(props.runner) && props.runner.status !== "disabled" && (props.detail || needsExecutable())}>
-          <button class="compact" classList={{ primary: needsExecutable() }} disabled={p.busy}
+        <Show when={update()?.supported && (needsExecutable() || update()?.updateAvailable || update()?.phase === "failed" || runnerUpdateBusy(update())) && update()}>
+          {(job) => <button class="compact primary" disabled={p.busy || runnerUpdateBusy(job())}
+            aria-label={needsExecutable() ? t(`安装 ${runnerName(props.runner)}`, `Install ${runnerName(props.runner)}`)
+              : t(`更新 ${runnerName(props.runner)}`, `Update ${runnerName(props.runner)}`)}
+            onClick={() => void p.act(() => p.w.runnerUpdates.install(job().id))}>
+            {needsExecutable() ? t("安装", "Install") : job().latestVersion && job().updateAvailable
+              ? t(`更新至 ${job().latestVersion}`, `Update to ${job().latestVersion}`) : t("更新", "Update")}
+          </button>}
+        </Show>
+        <Show when={supportsCheck(props.runner) && props.runner.status !== "disabled" &&
+          (props.detail || needsExecutable() && !update()?.supported)}>
+          <button class="compact" disabled={p.busy || runnerUpdateBusy(update())}
             onClick={() => setSetup(props.runner)}>
-            {needsExecutable() ? t("安装并配置", "Install or configure") : t("配置 CLI", "Configure CLI")}
+            {t("配置 CLI", "Configure CLI")}
           </button>
         </Show>
         <Show when={found()}>
           <button class="compact" classList={{ primary: props.runner.status === "auth_required" }}
-            disabled={p.busy} onClick={() => void importAuth(props.runner)}>
+            disabled={p.busy || runnerUpdateBusy(update())} onClick={() => void importAuth(props.runner)}>
             {props.runner.status === "auth_required"
               ? t("导入本机授权", "Import local authorization")
               : t("更新本机授权", "Update from local authorization")}
           </button>
         </Show>
         <Show when={supportsDeviceLogin(props.runner) && props.runner.status === "auth_required"}>
-          <button class="compact" classList={{ primary: !found() }} disabled={p.busy}
+          <button class="compact" classList={{ primary: !found() }} disabled={p.busy || runnerUpdateBusy(update())}
             onClick={() => p.connectRunner(props.runner)}>{connectLabel(props.runner)}</button>
         </Show>
         <Show when={supportsCheck(props.runner) && props.runner.status !== "disabled" &&
           (props.runner.isolationMode === "host" || props.runner.status !== "auth_required" || !supportsDeviceLogin(props.runner))}>
-          <button class="compact" disabled={p.busy} onClick={() => void check(props.runner)}>
+          <button class="compact" disabled={p.busy || runnerUpdateBusy(update())} onClick={() => void check(props.runner)}>
             {t(`检查 ${runnerName(props.runner)}`, `Check ${runnerName(props.runner)}`)}
           </button>
         </Show>
       </div>
     );
+  }
+  function RunnerInstallStatus(props: { id: string }) {
+    const progress = () => p.w.runnerUpdates.for(props.id);
+    const size = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+    return <Show when={progress()?.phase !== "idle" && progress()}>{(job) => {
+      const message = () => {
+        switch (job().phase) {
+          case "checking": return t("正在查询官方版本…", "Checking the official release…");
+          case "applying": return t("正在安装并检查运行时…", "Installing and checking the runtime…");
+          case "failed": return job().error;
+          case "downloading": {
+            const transferred = job().downloadedBytes;
+            const total = job().totalBytes;
+            const detail = transferred === undefined ? "" : ` ${size(transferred)}${total ? ` / ${size(total)}` : ""}`;
+            return t(`正在下载${detail}…`, `Downloading${detail}…`);
+          }
+        }
+      };
+      return <p class="provider-check-result" classList={{ error: job().phase === "failed", muted: job().phase !== "failed" }}
+        role={job().phase === "failed" ? "alert" : "status"}>{message()}</p>;
+    }}</Show>;
   }
   return (
     <>
@@ -118,7 +153,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
           label={t("刷新运行时", "Refresh runtimes")}
           onClick={() =>
             p.act(async () => {
-              await p.w.refresh();
+              await Promise.all([p.w.refresh(), p.w.runnerUpdates.refresh()]);
               void refetch();
             })
           }
@@ -151,6 +186,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
                     <ChevronRight class="row-chevron" size={15} />
                   </a>
                   <RunnerAction runner={r} />
+                  <RunnerInstallStatus id={r.id} />
                   <Show when={imported() === r.id}>
                     <p class="muted provider-check-result" role="status">{t("已导入本机授权。", "Local authorization imported.")}</p>
                   </Show>
@@ -163,7 +199,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
           </div>
         )}
       </Collection>
-      <RecordDetail id={p.recordId} page="providers" rows={p.w.providers()} title={runnerName}>
+      <RecordDetail<ProviderProfile> id={p.recordId} page="providers" rows={p.w.providers()} title={runnerName}>
         {(r) => (
           <>
             <Facts
@@ -176,6 +212,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
               ]}
             />
             <div class="actions"><RunnerAction runner={r()} detail /></div>
+            <RunnerInstallStatus id={r().id} />
             <Show when={supportsCheck(r()) && r().status === "unavailable"}>
               <p class="error runner-dialog-note" role={checked() === r().id ? "status" : undefined}>{runnerDiagnostic(r())}</p>
             </Show>
@@ -227,6 +264,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
       <Show when={setup()} keyed>
         {(runner) => <RunnerExecutableDialog runner={runner} close={() => setSetup(undefined)} configured={async () => {
           await p.w.refresh();
+          void p.w.runnerUpdates.refresh();
           void refetch();
           setChecked(runner.id);
         }} />}
