@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod daemon;
+mod daemon_launch;
 
 use tauri::Manager;
 
@@ -9,7 +10,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            app.manage(daemon::Daemon::new(app.path().app_config_dir()?)?);
+            let launch = daemon_launch::DaemonLaunch::discover(
+                app.path().resource_dir()?,
+                app.path().app_local_data_dir()?,
+            );
+            app.manage(daemon::Daemon::new(app.path().app_config_dir()?, launch)?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

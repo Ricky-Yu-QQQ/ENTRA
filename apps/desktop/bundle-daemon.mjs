@@ -1,0 +1,76 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, cp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { build } from "esbuild";
+
+if (!process.versions.node.startsWith("24.")) {
+  throw new Error("Build the Linux desktop with Node.js 24.");
+}
+if (process.platform === "linux" && process.config.variables.node_shared) {
+  throw new Error("Build the Linux desktop with a standalone Node.js 24 distribution. The current executable depends on a system libnode.");
+}
+
+const repository = resolve(import.meta.dirname, "../..");
+const output = join(import.meta.dirname, "build", "linux-daemon");
+const web = join(import.meta.dirname, "dist");
+const node = await realpath(process.execPath);
+const nodeLicense = await readFile(resolve(dirname(node), "../LICENSE")).catch(() =>
+  readFile("/usr/share/doc/nodejs/copyright").catch(() => {
+    throw new Error("Build the Linux desktop with a Node.js 24 distribution that includes its license.");
+  }));
+
+await rm(output, { recursive: true, force: true });
+await mkdir(output, { recursive: true });
+const server = join(output, "server.mjs");
+const { metafile } = await build({
+  absWorkingDir: repository,
+  entryPoints: ["apps/server/src/index.ts"],
+  outfile: server,
+  bundle: true,
+  platform: "node",
+  target: "node24",
+  format: "esm",
+  keepNames: true,
+  metafile: true,
+  legalComments: "eof",
+  banner: { js: [
+    "import { createRequire as entraRequire } from 'node:module';",
+    "import { fileURLToPath as entraFilePath } from 'node:url';",
+    "import { dirname as entraDir } from 'node:path';",
+    "const require = entraRequire(import.meta.url), __filename = entraFilePath(import.meta.url), __dirname = entraDir(__filename);",
+  ].join("\n") },
+});
+
+const licenses = join(output, "licenses");
+await mkdir(licenses);
+await Promise.all([
+  copyFile(node, join(output, "node")),
+  cp(web, join(output, "web"), { recursive: true }),
+  writeFile(join(licenses, "Node.js.txt"), nodeLicense),
+]);
+
+const bundledPackages = new Set();
+for (const input of Object.keys(metafile.inputs)) {
+  const path = resolve(repository, input);
+  const marker = path.lastIndexOf("/node_modules/");
+  if (marker < 0) continue;
+  const root = path.slice(0, marker + "/node_modules/".length);
+  const parts = path.slice(root.length).split("/");
+  bundledPackages.add(join(root, ...parts.slice(0, parts[0].startsWith("@") ? 2 : 1)));
+}
+for (const path of bundledPackages) {
+  const { name, version } = JSON.parse(await readFile(join(path, "package.json"), "utf8"));
+  const notices = (await readdir(path, { withFileTypes: true })).filter((file) =>
+    file.isFile() && /^(?:licen[cs]e|copying|notice)(?:[._-]|$)/iu.test(file.name));
+  if (!notices.length) continue;
+  const target = join(licenses, `${name.replaceAll("/", "-")}@${version}`);
+  await mkdir(target, { recursive: true });
+  await Promise.all(notices.map(({ name }) => copyFile(join(path, name), join(target, name))));
+}
+
+const buildId = createHash("sha256");
+for (const path of [node, server, join(web, "index.html"), join(web, "a2ui.html")]) {
+  for await (const chunk of createReadStream(path)) buildId.update(chunk);
+}
+await writeFile(join(output, "build-id"), buildId.digest("hex"));

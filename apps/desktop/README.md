@@ -6,9 +6,9 @@ Tauri 2 在系统 WebView 中运行 SolidJS 工作台。macOS 使用 WKWebView�
 
 安装 Node 24、Rust stable 和系统构建工具。macOS 使用 Xcode Command Line Tools，Linux 需要 WebKitGTK 4.1 等原生开发库。[Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)
 
-在仓库根目录运行 `npm ci`。本机调试用 `npm run dev:local` 启动守护进程，再在另一终端运行 `npm run dev:desktop`。也可运行 `npm run build:web`，直接用浏览器打开守护进程地址。默认端口为 `3192`，数据目录为仓库中的 `.entra-data`。Tauri 开发界面使用 `127.0.0.1:3310`。
+首次检出后，在仓库根目录运行 `npm ci`。之后运行 `npm run dev:desktop` 即可打开工作台。桌面端会连接已有守护进程，端口空闲时会自动启动认证模式的守护进程。默认端口是 `3192`，源码运行默认使用仓库内的 `.entra-data`。Tauri 开发界面使用 `127.0.0.1:3310`。
 
-本机调试允许直接访问未被 Tailscale Serve 转发的回环端口，无需令牌。使用设备配对和远程访问时，用 `npm run dev:server` 启动认证模式。
+只运行守护进程时，使用 `npm run dev:server`。若要通过浏览器访问，可先运行 `npm run build:web`。`npm run dev:local` 用于无需令牌的回环调试，端口须未被 Tailscale Serve 转发。配对和远程访问使用认证模式。
 
 已有守护进程时，直接指定它的端口和数据目录。以下示例使用 `3299`，路径替换为实际的 ENTRA 数据目录。
 
@@ -16,11 +16,13 @@ Tauri 2 在系统 WebView 中运行 SolidJS 工作台。macOS 使用 WKWebView�
 ENTRA_DESKTOP_PORT=3299 ENTRA_DATA_DIR=/path/to/entra-data npm run dev:desktop
 ```
 
-原生层根据所选数据目录验证守护进程签名，仅在认证模式下读取本地令牌。应用记住成功连接的端口与数据目录。连接页输入的令牌只在本次进程中使用。守护进程独立安装、启动和升级。
+原生层根据所选数据目录验证守护进程签名，仅在认证模式下读取本地令牌。应用记住成功连接的端口与数据目录。连接页输入的令牌只在本次进程中使用。桌面自动启动的守护进程将日志写到数据目录下的 `daemon.log`。
 
 ## 打包和浏览器入口
 
-从仓库根目录运行 `npm run build:desktop`。macOS 应用位于 `apps/desktop/src-tauri/target/release/bundle/macos/ENTRA.app`。Linux 在安装原生依赖的 Linux 主机上打包。
+从仓库根目录运行 `npm run build:desktop`。macOS 应用位于 `apps/desktop/src-tauri/target/release/bundle/macos/ENTRA.app`。Linux 在目标架构的主机上安装原生依赖，使用官方 Node.js 24 二进制发行包打包。构建会将守护进程与 Node.js 一同放入应用。
+
+在 Linux 上打开已安装的 ENTRA 或运行 AppImage 即可进入工作台。首次启动默认将数据保存在应用的本地数据目录下的 `workspace`（通常是 `~/.local/share/dev.entra.desktop/workspace`）。应用已有的工作区配置会继续使用。关闭窗口后，守护进程继续处理任务和接收委派。
 
 macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` 会生成 `apps/desktop/dist`，守护进程启动时自动发现该构建。要和 App 对照界面，打开同一个守护进程地址，两个入口会读取同一组 Bot 和会话。`ENTRA_WEB_DIR` 可为独立调试指定其他构建，例如 Flutter 客户端预览。浏览器通过同源 `/ws` 接收实时事件。认证模式下，浏览器使用 HttpOnly 会话 Cookie。
 

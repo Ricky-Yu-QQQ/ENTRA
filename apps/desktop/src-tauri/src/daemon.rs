@@ -1,3 +1,4 @@
+use crate::daemon_launch::{self, DaemonLaunch};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::StreamExt;
@@ -33,12 +34,17 @@ struct Session {
 pub struct Daemon {
     client: Client,
     config_path: PathBuf,
+    launch: Option<DaemonLaunch>,
+    connect_lock: tokio::sync::Mutex<()>,
     session: Mutex<Session>,
     stream: Mutex<Option<(u32, oneshot::Sender<()>)>>,
 }
 
 impl Daemon {
-    pub fn new(config_dir: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn new(
+        config_dir: PathBuf,
+        launch: Option<DaemonLaunch>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let config_path = config_dir.join("workspace.json");
         let saved = fs::read(&config_path)
             .ok()
@@ -58,7 +64,7 @@ impl Daemon {
             workspace.port = port;
         }
         if let Some(dir) = env::var_os("ENTRA_DATA_DIR") {
-            workspace.data_dir = Some(fs::canonicalize(dir)?);
+            workspace.data_dir = Some(PathBuf::from(dir));
         }
         let client = Client::builder()
             .no_proxy()
@@ -69,6 +75,8 @@ impl Daemon {
         Ok(Self {
             client,
             config_path,
+            launch,
+            connect_lock: tokio::sync::Mutex::new(()),
             session: Mutex::new(Session {
                 workspace,
                 connected: false,
@@ -176,6 +184,7 @@ pub async fn connect(
     if port == 0 {
         return Err("端口无效".into());
     }
+    let _connecting = daemon.connect_lock.lock().await;
     let (mut workspace, existing_token) = {
         let session = daemon.session.lock().unwrap();
         (session.workspace.clone(), session.token.clone())
@@ -195,7 +204,23 @@ pub async fn connect(
         return Err("访问令牌无效".into());
     }
     if secret.is_none() {
-        if let Some(dir) = workspace.data_dir.as_ref() {
+        if let Some(launch) = daemon.launch.as_ref().filter(|_| {
+            same_port && (workspace.data_dir.is_some() || !daemon.config_path.is_file())
+        }) {
+            let default = launch.default_workspace();
+            if workspace.data_dir.is_none() && default.join("server-identity.json").is_file() {
+                workspace.data_dir = Some(default.clone());
+            }
+            if daemon_launch::health(&daemon.client, port)
+                .await
+                .is_err_and(|error| error.is_connect())
+            {
+                let dir = workspace.data_dir.get_or_insert(default);
+                launch.start(&daemon.client, port, dir).await?;
+            }
+        }
+        if let Some(dir) = workspace.data_dir.as_mut() {
+            *dir = fs::canonicalize(&*dir).map_err(|_| "无法打开工作区目录")?;
             verify_workspace(&daemon.client, port, dir).await?;
         }
     }
@@ -296,7 +321,9 @@ pub async fn pick_runner_executable(
     let Some(path) = choice.await.map_err(|_| "Unable to open the file picker")? else {
         return Ok(None);
     };
-    let file = path.into_path().map_err(|_| "Select a local executable file")?;
+    let file = path
+        .into_path()
+        .map_err(|_| "Select a local executable file")?;
     let path = file
         .into_os_string()
         .into_string()
