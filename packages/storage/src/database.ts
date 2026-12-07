@@ -420,6 +420,29 @@ export class EntraDatabase {
     this.assistantMessages.find("dedupeKey" in key
       ? eq(schema.assistantMessages.dedupeKey, key.dedupeKey) : eq(schema.assistantMessages.taskId, key.taskId));
 
+  listRequestedTasks(
+    origin: Pick<TaskRun, "agentId" | "conversationId">,
+    { historyAfterSeq, taskId, status, limit, offset = 0 }: {
+      historyAfterSeq: number; taskId?: string; status?: Task["status"]; limit: number; offset?: number;
+    },
+  ): Task[] {
+    const { assistantMessages: mail, taskRuns: runs, tasks, messages } = schema;
+    return this.tasks.query(sql`
+      SELECT ${tasks}.* FROM ${tasks}
+      JOIN ${mail} ON ${mail.taskId} = ${tasks.id} AND ${mail.recipientAgentId} = ${tasks.agentId}
+      JOIN ${runs} ON ${runs.id} = ${mail.senderRunId}
+      WHERE ${mail.route} = 'task' AND ${runs.agentId} = ${origin.agentId} AND ${runs.conversationId} = ${origin.conversationId}
+        ${historyAfterSeq > 0 ? sql`AND EXISTS (
+          SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
+            AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
+        )` : sql.empty()}
+        ${taskId === undefined ? sql.empty() : sql`AND ${tasks.id} = ${taskId}`}
+        ${status === undefined ? sql.empty() : sql`AND ${tasks.status} = ${status}`}
+      ORDER BY ${tasks.createdAt} DESC, ${tasks.id}
+      LIMIT ${limit} OFFSET ${offset}
+    `);
+  }
+
   updateAssistantMessage = (id: string, value: Pick<Partial<AssistantMessageRecord>,
     "deliveredRunId" | "replyMessageId" | "replyAttempt" | "replyDeliveredRunId" | "steeredRunId">): AssistantMessageRecord | undefined =>
     this.assistantMessages.update(eq(schema.assistantMessages.id, id), value);

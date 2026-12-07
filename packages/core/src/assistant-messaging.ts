@@ -30,10 +30,18 @@ interface AssistantMessageReceipt {
   turnTaskId?: string;
 }
 
+function taskProgress({ id, agentId, title, status, attemptCount, maxAttempts, createdAt, updatedAt }: Task) {
+  return { id, agentId, title, status, attemptCount, maxAttempts, createdAt, updatedAt };
+}
+
 export interface AssistantMessageTools {
   search(query: string, limit: number): { agents: Pick<Agent, "id" | "name" | "role" | "description">[] };
   send(input: SendAssistantMessage): AssistantMessageReceipt;
   startTask(title: string, description: string): { taskId: string; threadId: string };
+  listTasks(limit: number, offset: number, status?: Task["status"]): {
+    tasks: ReturnType<typeof taskProgress>[]; nextOffset: number | null;
+  };
+  taskStatus(taskId: string): { task: ReturnType<typeof taskProgress> };
 }
 
 const terminalReplies = {
@@ -141,6 +149,15 @@ export class AssistantMessaging {
         });
         return { taskId: task.id, threadId: conversation.id };
       }),
+      listTasks: (limit, offset, status) => {
+        const tasks = this.database.listRequestedTasks(run, { historyAfterSeq, status, limit: limit + 1, offset });
+        return { tasks: tasks.slice(0, limit).map(taskProgress), nextOffset: tasks.length > limit ? offset + limit : null };
+      },
+      taskStatus: (taskId) => {
+        const [task] = this.database.listRequestedTasks(run, { historyAfterSeq, taskId, limit: 1 });
+        if (!task) throw new ServiceError(404, "Task not found among the tasks started from this thread.");
+        return { task: taskProgress(task) };
+      },
     };
   }
 

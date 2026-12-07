@@ -1,6 +1,6 @@
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
-import type { Skill } from "@entra/contracts";
+import { TaskStatusSchema, type Skill } from "@entra/contracts";
 import { ServiceError, type RunMcpContext } from "@entra/core";
 import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -220,6 +220,17 @@ export function createRunToolServer(
       inputSchema: z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().min(1).max(4000) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     }, ({ title, description }) => reply(() => assistantTools.startTask(title, description)));
+    mcp.registerTool("list_tasks", {
+      description: "List tasks started or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",
+      inputSchema: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
+      annotations: readOnly,
+    }, ({ limit, offset, status }) => reply(() => assistantTools.listTasks(limit, offset, status)));
+
+    mcp.registerTool("task_status", {
+      description: "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, delegate_task, or list_tasks.",
+      inputSchema: z.object({ taskId: id }).strict(),
+      annotations: readOnly,
+    }, ({ taskId }) => reply(() => assistantTools.taskStatus(taskId)));
   }
 
   const channelTools = context.channelTools;

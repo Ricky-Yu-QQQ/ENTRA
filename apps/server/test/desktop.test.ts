@@ -336,7 +336,8 @@ it.each([
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
   const inputs = new Map<string, string>();
   const hold = new Map(["Hold recipient", "Ask for signature verification", "Signature work", "Queue restart request",
-    "Route explicit collaboration", "Scoped delegation work", "Hold a private check in the room"].map((text) =>
+    "Route explicit collaboration", "Scoped delegation work", "Hold a private check in the room",
+    "Check another thread's task", "Check task scope after access changes"].map((text) =>
     [text, Promise.withResolvers<void>()]));
   const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype].map((driver) => {
     const prompt = driver.prompt;
@@ -389,7 +390,9 @@ it.each([
       await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
     }
     await app.ready();
-    const { agent: sender } = await api("POST", "/api/agents", { name: "发布助手", providerId: senderProvider }, 201);
+    const { agent: sender } = await api("POST", "/api/agents", {
+      name: "发布助手", providerId: senderProvider, memoryScopes: ["agent.private"],
+    }, 201);
     const { agent: recipient } = await api("POST", "/api/agents", { name: "验收助手", providerId: recipientProvider }, 201);
     const { conversation: origin } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Release" }, 201);
     const { conversation: normalChat } = await api("POST", "/api/conversations", { agentId: recipient.id, title: "Acceptance" }, 201);
@@ -411,33 +414,37 @@ it.each([
       database.close();
     }
     expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
-    const brief = { targetAgentId: recipient.id, message: "Signature work", priority: true };
-    expect(await tool(sourceRunId, "send_to_agent", { ...brief, targetAgentId: sender.id })).toMatchObject({ isError: true });
-    expect(await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
-    const request = await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [artifactId] });
+    const brief = { targetAgentId: recipient.id, message: "Signature work" };
+    expect(await tool(sourceRunId, "delegate_task", { ...brief, targetAgentId: sender.id })).toMatchObject({ isError: true });
+    expect(await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
+    const request = await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [artifactId] });
     expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String) });
     expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
       assistantInteraction: expect.objectContaining({
         kind: "sent", requestId: request.requestId, peerAgentId: recipient.id, traceRunId: sourceRunId,
       }),
     }));
-    expect(await tool(sourceRunId, "send_to_agent", { ...brief, artifactIds: [artifactId] })).toEqual(request);
-    expect(await task(request.taskId)).toMatchObject({ status: "QUEUED" });
-    const cancel = await tool(sourceRunId, "send_to_agent", { ...brief, message: "Cancel this queued check" });
+    expect(await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [artifactId] })).toEqual(request);
+    const cancel = await tool(sourceRunId, "send_message", {
+      ...brief, message: "Cancel this queued check", expectsReply: false,
+    });
+    expect(cancel).toMatchObject({ recipientConversationId: normalChat.id });
     expect(await api("POST", `/api/tasks/${cancel.taskId}/cancel`, {})).toMatchObject({ task: { status: "CANCELLED" } });
-    const note = await tool(sourceRunId, "send_to_agent", { ...brief, priority: false, message: "Background progress" });
+    const note = await tool(sourceRunId, "send_message", {
+      ...brief, priority: false, expectsReply: false, message: "Background progress",
+    });
     expect(note).toEqual({ accepted: true, requestId: expect.any(String), priority: false });
-    expect(inputs.size).toBe(2);
 
     hold.get("Ask for signature verification")!.resolve();
     await waitForIdle(origin.id);
     expect((await mcp(sourceRunId, "tools/list")).status).toBe(401);
-    hold.get("Hold recipient")!.resolve();
     let recipientRunId = "";
     await vi.waitFor(() => {
       recipientRunId = [...inputs].find(([, text]) => text.includes('"body":"Signature work"'))?.[0] ?? "";
       expect(recipientRunId).not.toBe("");
     }, { timeout: 6000 });
+    expect(await task(request.taskId)).toMatchObject({ status: "RUNNING" });
+    hold.get("Hold recipient")!.resolve();
     const requestText = inputs.get(recipientRunId)!;
     expect(requestText).not.toContain("Sender-only detail");
     expect(requestText).not.toContain("Background progress");
@@ -448,7 +455,9 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
+      "assistant_search", "send_to_agent", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
     ]);
+    expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     hold.get("Signature work")!.resolve();
     await vi.waitFor(async () => {
       expect(await task(request.taskId)).toMatchObject({ status: "COMPLETED" });
@@ -498,12 +507,19 @@ it.each([
     expect(inputs.get(nextOrigin)).toContain(request.requestId);
     await Promise.all([waitForIdle(normalChat.id), waitForIdle(origin.id)]);
 
+    const unrelatedRun = await start(unrelated.id, "Check another thread's task");
+    expect(await tool(unrelatedRun, "list_tasks", {})).toEqual({ tasks: [], nextOffset: null });
+    expect(await tool(unrelatedRun, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
+    hold.get("Check another thread's task")!.resolve();
+    await waitForIdle(unrelated.id);
+
     const deferQueue = vi.spyOn(TaskEngine.prototype, "drainQueued").mockImplementation(() => {});
     let queued;
     try {
       const run = await start(origin.id, "Queue restart request");
-      queued = await tool(run, "send_to_agent", { ...brief, message: "Verify after restart" });
+      queued = await tool(run, "delegate_task", { ...brief, message: "Verify after restart" });
       expect(await task(queued.taskId)).toMatchObject({ status: "QUEUED" });
+      expect(await tool(run, "task_status", { taskId: queued.taskId })).toMatchObject({ task: { status: "QUEUED", attemptCount: 0 } });
       hold.get("Queue restart request")!.resolve();
       await waitForIdle(origin.id);
       await app.close();
@@ -517,6 +533,9 @@ it.each([
       row.content.startsWith("← 验收助手\n") && row.content.includes("fixture reply."))).toHaveLength(2);
 
     const routingRun = await start(origin.id, "Route explicit collaboration");
+    expect(await tool(routingRun, "task_status", { taskId: queued.taskId })).toMatchObject({
+      task: { id: queued.taskId, status: "COMPLETED", attemptCount: 1 },
+    });
     const toRecipient = { targetAgentId: recipient.id, message: "What model is in use?" };
     const normal = await tool(routingRun, "send_message", toRecipient);
     expect(normal).toMatchObject({ recipientConversationId: normalChat.id });
@@ -525,9 +544,29 @@ it.each([
     await waitForIdle(normalChat.id);
     expect(await task(normal.taskId)).toBeUndefined();
 
+    const selfTask = await tool(routingRun, "start_task", {
+      title: "Prepare a verification checklist", description: "List two candidate verification steps.",
+    });
+    await vi.waitFor(async () => {
+      expect(await task(selfTask.taskId)).toMatchObject({ status: "COMPLETED", conversationId: selfTask.threadId });
+      expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
+        assistantInteraction: expect.objectContaining({ kind: "reply", peerConversationId: selfTask.threadId }),
+      }));
+    });
+    expect(await tool(routingRun, "list_tasks", { status: "COMPLETED", limit: 1 })).toMatchObject({
+      tasks: [{ id: selfTask.taskId, agentId: sender.id, status: "COMPLETED" }], nextOffset: 1,
+    });
+    expect(await tool(routingRun, "list_tasks", { status: "COMPLETED", offset: 1 })).toMatchObject({
+      tasks: [{ id: queued.taskId }, { id: request.taskId }], nextOffset: null,
+    });
+    expect(await tool(routingRun, "task_status", { taskId: normal.taskId })).toMatchObject({ isError: true });
+
     const delegation = await tool(routingRun, "delegate_task", { ...toRecipient, message: "Scoped delegation work" });
     expect(delegation.recipientConversationId).not.toBe(normalChat.id);
     await vi.waitFor(() => expect([...inputs.values()].some((text) => text.includes('"body":"Scoped delegation work"'))).toBe(true));
+    expect(await tool(routingRun, "list_tasks", { status: "RUNNING" })).toMatchObject({
+      tasks: [{ id: delegation.taskId, agentId: recipient.id, status: "RUNNING", attemptCount: 1 }], nextOffset: null,
+    });
     const steer = recipientProvider === "codex-app-server"
       ? vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValueOnce(undefined) : undefined;
     try {
@@ -579,6 +618,21 @@ it.each([
       expect(prompt).toContain(privateTask.requestId);
     });
     await waitForIdle(threadId);
+
+    const changed = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+    try {
+      changed.upsertAgent({ ...changed.getAgent(sender.id)!, memoryScopes: [] });
+    } finally {
+      changed.close();
+    }
+    const scopedRun = await start(origin.id, "Check task scope after access changes");
+    expect(await tool(scopedRun, "list_tasks", {})).toEqual({ tasks: [], nextOffset: null });
+    expect(await tool(scopedRun, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
+    const newTask = await tool(scopedRun, "start_task", { title: "New task", description: "Run a check under current access." });
+    expect(await tool(scopedRun, "list_tasks", {})).toMatchObject({ tasks: [{ id: newTask.taskId }], nextOffset: null });
+    await vi.waitFor(async () => expect(await task(newTask.taskId)).toMatchObject({ status: "COMPLETED" }));
+    hold.get("Check task scope after access changes")!.resolve();
+    await waitForIdle(origin.id);
   } finally {
     for (const gate of hold.values()) gate.resolve();
     await app.close();
@@ -672,7 +726,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const inventory = await (await mcp(first, "tools/list")).json();
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "assistant_search", "send_to_agent", "send_message", "delegate_task", "start_task",
+        "assistant_search", "send_to_agent", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });

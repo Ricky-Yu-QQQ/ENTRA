@@ -278,6 +278,8 @@ Codex 关闭原生项目指令加载和技能上下文，Grok 在 ACP 会话档�
 
 运行时正文见 [ENTRA 提示词](../packages/core/src/run-prompt.ts)。
 
+本机 MCP 的 `list_tasks` 分页查看当前线程发起的任务，可按状态筛选。`task_status` 按任务 ID 读取状态和执行次数。
+
 ### 7.2 三层记忆（Memory Service）
 - **三种作用域**：
   - `user.public`：用户基础信息与稳定全局偏好（用户授权 Agent 可读）。
