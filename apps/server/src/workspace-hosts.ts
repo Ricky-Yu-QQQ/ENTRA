@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceInviteSchema,
+  AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
   WorkspaceSelectionSchema, type Agent, type Device, type WorkspaceHost, type WorkspaceInvite,
   type WorkspaceJoinAttempt, type WorkspaceSelection,
 } from "@entra/contracts";
@@ -20,7 +20,7 @@ import {
 
 const agentDirectory = z.array(AgentSchema).max(1000);
 const directorySchema = z.object({
-  hosts: z.array(WorkspaceHostIdentitySchema.extend({ online: z.boolean(), agents: agentDirectory })),
+  hosts: z.array(WorkspaceHostSchema.extend({ agents: agentDirectory })),
   selection: WorkspaceSelectionSchema.nullable(),
 });
 type Directory = z.infer<typeof directorySchema>;
@@ -33,6 +33,13 @@ type HostRow = {
 type Socket = ServerSocket | WebSocket;
 type Link = { id: string; socket: Socket; wire?: WorkspaceWire; mesh: boolean };
 type ReadyLink = Link & { wire: WorkspaceWire };
+type ConnectionDiagnostic = {
+  stage: "tailnet" | "socket" | "handshake" | "directory" | "roster";
+  outcome: string;
+  durationMs: number;
+  direction?: "inbound" | "outbound";
+  closeCode?: number;
+};
 type GuidedJoin = { signal: AbortSignal; switchTailnet: boolean; publish(progress: Omit<WorkspaceJoinAttempt, "id">): void };
 type JoinAttempt = { state: WorkspaceJoinAttempt; abort: AbortController; completion: Promise<void> };
 
@@ -79,6 +86,7 @@ export class WorkspaceJoinError extends ServiceError {
 const inviteNonce = (code: string) => "workspace-invite:" + codeHash(code);
 const codeHash = (code: string) => createHash("sha256").update(code).digest("hex");
 const revokedClose = 4003;
+const reconnectWindowMs = 22_000;
 
 export class WorkspaceHosts {
   readonly id: string;
@@ -94,7 +102,12 @@ export class WorkspaceHosts {
   private syncing = new Map<Link, Promise<void>>();
   private stopped = false;
   private knownDirectory?: Directory;
+  private legacyDirectoryLink?: ReadyLink;
+  private refreshingOverview?: Promise<Directory>;
   private readingDirectory?: Promise<Directory>;
+  private checkingTailnet?: Promise<void>;
+  private tailnetWaiting = false;
+  private readonly reconnectUntil = new Map<string, number>();
   private joining = false;
   private attempt?: JoinAttempt;
 
@@ -111,6 +124,7 @@ export class WorkspaceHosts {
       handle(call: WorkspaceCall, originHostId: string): unknown | Promise<unknown>;
       changed(): void;
       deviceChanged(id: string): Promise<void>;
+      diagnostic?(entry: ConnectionDiagnostic): void;
     },
   ) {
     this.id = pairing.fingerprint;
@@ -390,19 +404,47 @@ export class WorkspaceHosts {
     await this.flushState();
   }
 
-  async overview() {
-    const legacy = this.legacyPrimary();
-    let directory: Directory;
-    if (legacy) {
-      try {
-        directory = directorySchema.parse(await legacy.wire.call({ hostId: this.bootstrapId!, action: "directory", data: null }));
-        this.knownDirectory = directory;
-        this.database.sqlite.prepare("UPDATE workspace_membership SET snapshot = ? WHERE singleton = 1").run(JSON.stringify(directory));
-      } catch { directory = await this.directory(); }
-    } else {
-      directory = await this.directory();
+  async overview(cached = false) {
+    if (cached) {
+      const snapshot = this.cachedDirectory();
+      void this.refreshOverview().catch(() => undefined);
+      return { ...snapshot, hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
     }
+    const directory = await this.refreshOverview();
     return { ...directory, hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
+  }
+
+  private refreshOverview(): Promise<Directory> {
+    return this.refreshingOverview ??= this.readOverview().finally(() => { this.refreshingOverview = undefined; });
+  }
+
+  private async readOverview(): Promise<Directory> {
+    const legacy = this.legacyPrimary();
+    if (legacy) {
+      const started = performance.now();
+      const workspaceId = this.replica.id;
+      try {
+        const directory = directorySchema.parse(await legacy.wire.call({ hostId: legacy.id, action: "directory", data: null }));
+        const snapshot = JSON.stringify(directory);
+        if (this.replica.id === workspaceId && !this.stopped && this.legacyPrimary() === legacy) {
+          const changed = this.legacyDirectoryLink !== legacy || snapshot !== JSON.stringify(this.knownDirectory);
+          this.knownDirectory = directory;
+          this.legacyDirectoryLink = legacy;
+          if (changed) {
+            this.database.sqlite.prepare("UPDATE workspace_membership SET snapshot = ? WHERE singleton = 1").run(snapshot);
+            this.changed();
+          }
+          if (performance.now() - started >= 1_000) this.diagnostic("directory", "legacy_ready", started);
+          return directory;
+        }
+      } catch (error) {
+        this.diagnostic("directory", this.rpcOutcome(error), started);
+      }
+      const snapshot = this.cachedDirectory();
+      void this.directory().catch(() => undefined);
+      return snapshot;
+    }
+    return this.directory();
   }
 
   async select(selection: WorkspaceSelection): Promise<void> {
@@ -492,6 +534,8 @@ export class WorkspaceHosts {
 
   accept(socket: ServerSocket): void {
     this.sockets.add(socket);
+    const started = performance.now();
+    this.diagnostic("socket", "open", started, { direction: "inbound" });
     const nonce = crypto.randomUUID();
     const workspaceId = this.replica.id;
     let id: string | undefined;
@@ -505,13 +549,16 @@ export class WorkspaceHosts {
     }, 15_000).unref();
     socket.on("pong", () => { alive = true; });
     socket.on("error", () => socket.terminate());
-    socket.once("close", () => {
+    socket.once("close", (code: number) => {
       clearTimeout(timeout);
       clearInterval(heartbeat);
       link?.wire?.close();
+      this.diagnostic("socket", code === 1008 ? "authentication_closed" : "closed", started,
+        { direction: "inbound", closeCode: code });
       this.sockets.delete(socket);
       if (id && this.inbound.get(id) === link) {
         this.inbound.delete(id);
+        this.disconnected(id, code);
         this.changed();
       }
     });
@@ -543,6 +590,8 @@ export class WorkspaceHosts {
       link = { id, socket, mesh: parsed.data.mesh === 1 };
       this.inbound.set(id, link);
       this.openLink(id, link);
+      this.reconnectUntil.delete(id);
+      this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "inbound" });
       socket.send(JSON.stringify({ type: "ready", mesh: link.mesh ? 1 : undefined }));
       this.changedAndSync();
     });
@@ -565,6 +614,8 @@ export class WorkspaceHosts {
 
   private connect(id: string, publicKey: string, endpoint: string): void {
     if (this.outbound.has(id) || this.inbound.has(id)) return;
+    this.expectConnection(id);
+    const started = performance.now();
     const url = new URL(workspaceSocketPath, endpoint);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const dispatcher = this.membership?.embedded_tailnet && isTailnetHost(url.hostname) ? this.options.tailnet?.dispatcher : undefined;
@@ -573,14 +624,22 @@ export class WorkspaceHosts {
     this.outbound.set(id, link);
     let challengeNonce: string | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    const timeout = setTimeout(() => socket.close(), 10_000).unref();
-    socket.addEventListener("error", () => socket.close());
+    let closeOutcome = "closed";
+    const close = (outcome: string) => {
+      if (closeOutcome === "closed") closeOutcome = outcome;
+      socket.close();
+    };
+    const timeout = setTimeout(() => close("handshake_timeout"), 10_000).unref();
+    socket.addEventListener("open", () => this.diagnostic("socket", "open", started, { direction: "outbound" }));
+    socket.addEventListener("error", () => close("transport_error"));
     socket.addEventListener("close", (event) => {
       clearTimeout(timeout);
       clearInterval(heartbeat);
       link.wire?.close();
+      this.diagnostic("socket", closeOutcome, started, { direction: "outbound", closeCode: event.code });
       if (this.outbound.get(id) !== link) return;
       this.outbound.delete(id);
+      if (link.wire) this.disconnected(id, event.code);
       if (challengeNonce && !link.mesh && id === this.bootstrapId && event.code === revokedClose) this.clearMembership();
       this.changed();
     });
@@ -590,12 +649,12 @@ export class WorkspaceHosts {
       if (!challengeNonce) {
         const challenge = challengeFrame.safeParse(frame);
         if (!challenge.success || challenge.data.proof.serverPubKey !== publicKey ||
-          !provesIdentity(challenge.data.proof, "workspace-hub:" + challenge.data.nonce)) return socket.close();
+          !provesIdentity(challenge.data.proof, "workspace-hub:" + challenge.data.nonce)) return close("invalid_host_proof");
         challengeNonce = challenge.data.nonce;
         link.mesh = challenge.data.mesh === 1;
         const proof = challenge.data.workspaceProof;
         if (link.mesh && (challenge.data.workspaceId !== this.replica.id ||
-          proof?.serverPubKey !== publicKey || !provesIdentity(proof, peerNonce(challengeNonce, this.replica.id)))) return socket.close();
+          proof?.serverPubKey !== publicKey || !provesIdentity(proof, peerNonce(challengeNonce, this.replica.id)))) return close("invalid_workspace_proof");
         socket.send(JSON.stringify({
           type: "authenticate", mesh: link.mesh ? 1 : undefined,
           proof: this.pairing.signChallenge(nodeNonce(challengeNonce, link.mesh ? this.replica.id : undefined)),
@@ -609,11 +668,13 @@ export class WorkspaceHosts {
         return;
       }
       const ready = readyFrame.safeParse(frame);
-      if (!ready.success || (ready.data.mesh === 1) !== link.mesh) return socket.close();
+      if (!ready.success || (ready.data.mesh === 1) !== link.mesh) return close("invalid_ready");
       clearTimeout(timeout);
       this.openLink(id, link);
+      this.reconnectUntil.delete(id);
+      this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "outbound" });
       heartbeat = setInterval(() => {
-        void link.wire?.call({ hostId: id, action: "ping", data: null }).catch(() => socket.close());
+        void link.wire?.call({ hostId: id, action: "ping", data: null }).catch(() => close("heartbeat_failed"));
       }, 15_000).unref();
       this.changedAndSync();
     });
@@ -650,6 +711,7 @@ export class WorkspaceHosts {
   }
 
   private disconnect(id: string, code = revokedClose): void {
+    this.reconnectUntil.delete(id);
     for (const links of [this.inbound, this.outbound]) {
       const link = links.get(id);
       links.delete(id);
@@ -678,6 +740,8 @@ export class WorkspaceHosts {
     if (endpoint) this.replica.put({ kind: "endpoint", id: this.id, endpoint }, true);
     this.membership = undefined;
     this.knownDirectory = undefined;
+    this.legacyDirectoryLink = undefined;
+    this.reconnectUntil.clear();
     for (const id of formerDevices) void this.options.deviceChanged(id).catch(() => undefined);
     this.changed();
   }
@@ -747,19 +811,54 @@ export class WorkspaceHosts {
     await this.syncPeers();
   }
 
-  private connectPeers(): void {
+  private connectPeers(embeddedReady = false): void {
     if (this.stopped) return;
+    const tailnet = this.membership?.embedded_tailnet ? this.options.tailnet : undefined;
+    let needsTailnet = false;
     for (const { id, publicKey } of this.activeHosts()) {
+      if (this.outbound.has(id) || this.inbound.has(id)) continue;
       const endpoint = this.replica.get("endpoint", id)?.endpoint;
-      if (endpoint) this.connect(id, publicKey, endpoint);
+      if (!endpoint) continue;
+      if (!embeddedReady && tailnet?.ready && isTailnetHost(new URL(endpoint).hostname)) {
+        this.expectConnection(id);
+        needsTailnet = true;
+      } else this.connect(id, publicKey, endpoint);
+    }
+    if (!needsTailnet || !tailnet?.ready || this.checkingTailnet) return;
+    const started = performance.now();
+    const workspace = this.replica.id;
+    this.checkingTailnet = tailnet.ready().then((ready) => {
+      if (this.stopped || this.replica.id !== workspace) return;
+      if (ready || !this.tailnetWaiting) this.diagnostic("tailnet", ready ? "ready" : "waiting", started);
+      this.tailnetWaiting = !ready;
+      if (ready) this.connectPeers(true);
+    }, () => {
+      if (!this.stopped) this.diagnostic("tailnet", "readiness_failed", started);
+    }).finally(() => { this.checkingTailnet = undefined; });
+  }
+
+  private expectConnection(id: string): void {
+    if (!this.reconnectUntil.has(id)) this.reconnectUntil.set(id, Date.now() + reconnectWindowMs);
+  }
+
+  private disconnected(id: string, code: number): void {
+    if (!this.link(id) && this.replica.get("host", id)?.revoked === false) {
+      this.reconnectUntil.set(id, code === 1000 || code === revokedClose ? 0 : Date.now() + reconnectWindowMs);
     }
   }
 
   private maintain(): void {
     this.connectPeers();
     void this.syncPeers();
-    if (this.shared && Date.now() >= this.nextEndpointCheck) {
-      this.nextEndpointCheck = Date.now() + 15_000;
+    const now = Date.now();
+    let expired = false;
+    for (const [id, until] of this.reconnectUntil) if (until && now >= until) {
+      this.reconnectUntil.set(id, 0);
+      expired = true;
+    }
+    if (expired) this.changed();
+    if (this.shared && now >= this.nextEndpointCheck) {
+      this.nextEndpointCheck = now + 15_000;
       void this.publishEndpoint().catch(() => undefined);
     }
   }
@@ -776,6 +875,7 @@ export class WorkspaceHosts {
     if (this.membership?.embedded_tailnet) {
       endpoint = await this.options.tailnet?.expose?.(port);
       if (endpoint) this.options.embeddedAddress(new URL(endpoint).hostname);
+      else this.nextEndpointCheck = Math.min(this.nextEndpointCheck, Date.now() + 2_000);
     } else {
       endpoint = await this.options.endpoint(!!this.membership && isTailnetHost(new URL(this.membership.endpoint).hostname));
     }
@@ -819,21 +919,51 @@ export class WorkspaceHosts {
     return this.readingDirectory ??= this.readDirectory().finally(() => { this.readingDirectory = undefined; });
   }
 
+  private cachedDirectory(): Directory {
+    const bootstrap = this.bootstrapId;
+    const legacy = this.legacyPrimary();
+    const remembered = bootstrap && !this.link(bootstrap)?.mesh ? this.knownDirectory : undefined;
+    const hosts = new Map(remembered?.hosts.filter(({ id }) =>
+      id !== this.id && !this.replica.get("host", id)?.revoked).map((host) => [host.id, {
+      ...host, online: !!legacy && legacy === this.legacyDirectoryLink && host.online,
+    }]));
+    for (const { id, name, platform } of this.activeHosts()) {
+      const previous = this.database.sqlite.prepare("SELECT snapshot FROM workspace_hosts WHERE id = ?").get(id);
+      const online = !!this.link(id);
+      hosts.set(id, {
+        id, name: this.replica.get("name", id)?.name ?? name, platform, online,
+        reconnecting: !online && Date.now() < (this.reconnectUntil.get(id) ?? 0),
+        agents: typeof previous?.snapshot === "string" ? agentDirectory.parse(JSON.parse(previous.snapshot)) : hosts.get(id)?.agents ?? [],
+      });
+    }
+    return {
+      hosts: [{ ...this.self, online: true, agents: this.options.listAgents() }, ...hosts.values()],
+      selection: remembered?.selection ?? this.replica.get("selection")?.selection ?? null,
+    };
+  }
+
   private async readDirectory(): Promise<Directory> {
+    const started = performance.now();
+    let changed = false;
     const remote = await Promise.all(this.activeHosts().map(async ({ id, name, platform, publicKey }) => {
       const link = this.link(id);
       const previous = this.database.sqlite.prepare("SELECT snapshot FROM workspace_hosts WHERE id = ?").get(id);
       if (link) {
+        const rosterStarted = performance.now();
         try {
           const agents = agentDirectory.parse(await link.wire.call({ hostId: id, originHostId: this.id, action: "agents", data: null }));
           if (this.link(id) === link && this.replica.get("host", id)?.revoked === false) {
-            this.database.sqlite.prepare(`
-              INSERT INTO workspace_hosts (id, public_key, name, platform, snapshot) VALUES (?, ?, ?, ?, ?)
-              ON CONFLICT (id) DO UPDATE SET snapshot = excluded.snapshot
-            `).run(id, publicKey, name, platform, JSON.stringify(agents));
+            const snapshot = JSON.stringify(agents);
+            if (snapshot !== previous?.snapshot) {
+              this.database.sqlite.prepare(`
+                INSERT INTO workspace_hosts (id, public_key, name, platform, snapshot) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET snapshot = excluded.snapshot
+              `).run(id, publicKey, name, platform, snapshot);
+              changed = true;
+            }
             return { id, name, platform, online: true, agents };
           }
-        } catch { /* Keep the latest roster when the link drops during a read. */ }
+        } catch (error) { this.diagnostic("roster", this.rpcOutcome(error), rosterStarted); }
       }
       const cached = this.knownDirectory?.hosts.find((host) => host.id === id);
       const agents = typeof previous?.snapshot === "string" ? agentDirectory.parse(JSON.parse(previous.snapshot)) : cached?.agents ?? [];
@@ -842,6 +972,8 @@ export class WorkspaceHosts {
     const hosts = remote.flatMap((host) => this.replica.get("host", host.id)?.revoked === false
       ? [{ ...host, name: this.replica.get("name", host.id)?.name ?? host.name }] : []);
     const selection = this.replica.get("selection")?.selection;
+    if (changed) this.changed();
+    if (performance.now() - started >= 1_000) this.diagnostic("directory", "refreshed", started);
     return { hosts: [{ ...this.self, online: true, agents: this.options.listAgents() }, ...hosts], selection: selection ?? null };
   }
 
@@ -858,6 +990,17 @@ export class WorkspaceHosts {
 
   private changed(): void {
     if (!this.stopped) this.options.changed();
+  }
+
+  private diagnostic(stage: ConnectionDiagnostic["stage"], outcome: string, started: number,
+    detail?: Pick<ConnectionDiagnostic, "direction" | "closeCode">): void {
+    this.options.diagnostic?.({ stage, outcome, durationMs: Math.round(performance.now() - started), ...detail });
+  }
+
+  private rpcOutcome(error: unknown): string {
+    if (error instanceof ServiceError && error.message === "The host did not respond") return "rpc_timeout";
+    if (error instanceof ServiceError && error.message === "The host connection closed") return "connection_closed";
+    return "refresh_failed";
   }
 
   private async fetchJson(step: JoinStep, url: string, init?: RequestInit, dispatcher?: Dispatcher, abort?: AbortSignal): Promise<unknown> {

@@ -10,6 +10,7 @@ import { TailscaleService } from "@entra/core";
 import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
+import { WorkspaceWire } from "../src/workspace-wire.js";
 import { createTailnetFixture, fixtureHostname, fixtureLoginUrl } from "./fixtures/workspace-tailnet.js";
 
 it("waits for Tailnet login and approval, then pairs and reconnects using the original invitation", async () => {
@@ -43,6 +44,7 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     const [localOrigin, memberOrigin] = await Promise.all([
       coordinator.listen({ host: "127.0.0.1", port: 0 }), member.listen({ host: "127.0.0.1", port: 0 }),
     ]);
+    const bot = (await inject(coordinator, "agents", "POST", { name: "Cached Mac Bot", providerId: "simulated" })).json().agent;
     const endpoint = localOrigin.replace("127.0.0.1", hostname);
     await fixture.target(endpoint);
     const invitation = await inject(coordinator, "workspace/invites", "POST", { endpoint });
@@ -85,13 +87,23 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     const online = () => vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
       .toContainEqual(expect.objectContaining({ id: memberId, online: true })), { timeout: 6_000, interval: 100 });
     await online();
+    const cachedHost = { id: (await inject(coordinator, "workspace")).json().hostId, agents: [expect.objectContaining({ id: bot.id })] };
+    expect((await inject(member, "workspace")).json().hosts).toContainEqual(expect.objectContaining(cachedHost));
     await member.close();
     await vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
       .toContainEqual(expect.objectContaining({ id: memberId, online: false })));
+    await fixture.setStatus("Starting");
     member = newMember();
     await member.listen({ host: "127.0.0.1", port: Number(memberPort) });
+    expect((await inject(member, "workspace?cached=1")).json().hosts).toContainEqual(expect.objectContaining({
+      ...cachedHost, online: false, reconnecting: true,
+    }));
+    await fixture.login();
     await online();
+    await vi.waitFor(async () => expect((await inject(member, "workspace?cached=1")).json().hosts)
+      .toContainEqual(expect.objectContaining({ ...cachedHost, online: true, reconnecting: false })), { timeout: 6_000 });
     expect((await inject(member, "workspace/membership", "DELETE")).statusCode).toBe(204);
+    expect((await inject(member, "workspace?cached=1")).json().hosts).toHaveLength(1);
     expect((await inject(coordinator, "workspace")).json().hosts).toHaveLength(1);
   } finally {
     failDirect.mockRestore();
@@ -211,6 +223,26 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 回归机" }));
     expect((await api(first, "workspace")).hosts.flatMap((host: { agents: { id: string }[] }) => host.agents.map(({ id }) => id)))
       .toEqual(expect.arrayContaining([a.agent.id, b.agent.id]));
+    const rpcStarted = Promise.withResolvers<void>();
+    const releaseRpc = Promise.withResolvers<void>();
+    const call = WorkspaceWire.prototype.call;
+    const slowRoster = vi.spyOn(WorkspaceWire.prototype, "call").mockImplementation(function (this: WorkspaceWire, request) {
+      if (request.action !== "agents" || request.hostId !== firstId) return call.call(this, request);
+      rpcStarted.resolve();
+      return releaseRpc.promise.then(() => call.call(this, request));
+    });
+    const refresh = api(second, "workspace");
+    try {
+      await rpcStarted.promise;
+      const cached = await api(second, "workspace?cached=1");
+      expect(cached.hosts).toContainEqual(expect.objectContaining({ id: firstId, online: true,
+        agents: expect.arrayContaining([expect.objectContaining({ id: a.agent.id })]),
+      }));
+    } finally {
+      releaseRpc.resolve();
+      slowRoster.mockRestore();
+      await refresh;
+    }
     const relay = `workspace/hosts/${secondId}/relay`;
     expect(await api(first, relay, "POST", { method: "GET", resource: "conversations" })).toMatchObject({
       conversations: expect.arrayContaining([expect.objectContaining({ id: b.conversation.id, agentId: b.agent.id })]),

@@ -342,9 +342,14 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
   </Modal>;
 }
 
+export function hostConnectionLabel(host: WorkspaceHost): string {
+  if (host.online) return t("在线", "Online");
+  return host.reconnecting ? t("正在重连", "Reconnecting") : t("离线", "Offline");
+}
+
 export function hostStatusLabel(host: WorkspaceHost, localHostId?: string): string {
   const platform = host.platform === "macos" ? "macOS" : host.platform === "linux" ? "Linux" : "";
-  const status = host.id === localHostId ? t("此电脑", "This computer") : host.online ? t("在线", "Online") : t("离线", "Offline");
+  const status = host.id === localHostId ? t("此电脑", "This computer") : hostConnectionLabel(host);
   return [platform, status].filter(Boolean).join(" · ");
 }
 

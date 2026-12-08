@@ -14,6 +14,12 @@ const hostParams = z.object({ id: WorkspaceHostIdSchema });
 const delegationParams = z.object({ id });
 const joinAttemptInput = z.object({ invite: WorkspaceInviteSchema, switchTailnet: z.boolean().default(false) }).strict();
 const brief = z.string().trim().min(1).max(4000);
+const profileDiagnostic = z.object({
+  field: z.enum(["name", "description"]),
+  phase: z.enum(["focused", "focus_retried", "focus_failed", "unmounted"]),
+  durationMs: z.number().int().min(0).max(3_600_000),
+  focused: z.boolean(),
+}).strict();
 const attachmentIds = z.array(id).max(4).default([]);
 const cursor = z.object({
   lastSeq: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
@@ -104,8 +110,13 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
   requireAuthenticatedMode(): void;
 }): void {
   const { hosts, delegations, requireAdmin, requireAuthenticatedMode } = options;
-  routes.get("/api/workspace", async (_request, reply) =>
-    reply.header("Cache-Control", "no-store").send(await hosts().overview()));
+  routes.get<{ Querystring: { cached?: string } }>("/api/workspace", async (request, reply) =>
+    reply.header("Cache-Control", "no-store").send(await hosts().overview(request.query.cached === "1")));
+  routes.post("/api/workspace/diagnostics/profile-editor", { bodyLimit: 1024 }, (request, reply) => {
+    requireAdmin(request);
+    request.log.info(parse(profileDiagnostic, request.body), "Remote Bot profile editor");
+    return reply.code(204).send();
+  });
   routes.post("/api/workspace/mobile", async (request, reply) => {
     if (request.authPrincipal?.kind !== "device") throw new ServiceError(403, "Device credentials required");
     return reply.header("Cache-Control", "no-store").send(await hosts().mobileDirectory(request.authPrincipal.deviceId));

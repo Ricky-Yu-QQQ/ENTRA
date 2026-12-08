@@ -217,15 +217,34 @@ test("keeps remote profile editors usable during slow saves and failed requests"
     expect(invitation.status()).toBe(201);
     const joined = await context.request.post(linux.url + "/api/workspace/join", { data: (await invitation.json()).invite });
     expect(joined.status()).toBe(204);
-    await tab.reload();
-
     const macBot = tab.getByRole("button", { name: "Mac 开发 Bot", exact: true });
+    const indexStarted = Promise.withResolvers<void>();
+    const releaseIndex = Promise.withResolvers<void>();
+    const relayPattern = "**/api/workspace/hosts/*/relay";
+    await tab.route(relayPattern, async (route) => {
+      const request = route.request().postDataJSON();
+      if (request.method === "GET" && request.resource.startsWith("conversations?")) {
+        indexStarted.resolve();
+        await releaseIndex.promise;
+      }
+      await route.continue();
+    });
+    try {
+      await tab.reload();
+      await indexStarted.promise;
+      await expect(macBot).toBeVisible();
+      await expect(tab.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeEnabled();
+      await tab.screenshot({ path: info.outputPath("workspace-while-remote-index-loads.png") });
+    } finally {
+      releaseIndex.resolve();
+    }
     await macBot.click();
     await tab.getByRole("button", { name: "查看助手资料：Mac 开发 Bot", exact: true }).click();
     const details = tab.getByRole("complementary", { name: "助手资料" });
     await expect(details.locator(".context-host")).toContainText("Mac fixture");
     const editName = details.getByRole("button", { name: "修改助手名称" });
     const name = details.getByRole("textbox", { name: "助手名称" });
+    const editDescription = details.getByRole("button", { name: "修改描述" });
     const editAvatar = details.getByRole("button", { name: "编辑助手形象" });
     const avatar = tab.getByRole("dialog", { name: "编辑助手形象" });
     const save = avatar.getByRole("button", { name: "保存", exact: true });
@@ -236,7 +255,7 @@ test("keeps remote profile editors usable during slow saves and failed requests"
     const releaseAvatar = Promise.withResolvers<void>();
     const avatarRequest = Promise.withResolvers<void>();
     let avatarAttempts = 0;
-    await tab.route("**/api/workspace/hosts/*/relay", async (route) => {
+    await tab.route(relayPattern, async (route) => {
       const request = route.request().postDataJSON();
       if (request.method !== "PATCH" || !/^agents\/[\w-]+$/u.test(request.resource)) return route.continue();
       if (request.body.name === "延迟的名称") {
@@ -255,8 +274,23 @@ test("keeps remote profile editors usable during slow saves and failed requests"
     });
 
     try {
+      await tab.evaluate(() => {
+        const focus = HTMLElement.prototype.focus;
+        let firstNameFocus = true;
+        HTMLElement.prototype.focus = function (options) {
+          if (this.getAttribute("aria-label") === "描述") return;
+          if (firstNameFocus && this.getAttribute("aria-label") === "助手名称") {
+            firstNameFocus = false;
+            return;
+          }
+          focus.call(this, options);
+        };
+      });
+      const retryFocus = tab.waitForRequest((request) => request.url().endsWith("/api/workspace/diagnostics/profile-editor") &&
+        request.postDataJSON()?.phase === "focus_retried");
       await editName.click();
       await expect(name).toBeFocused();
+      expect((await retryFocus).postDataJSON()).toMatchObject({ field: "name", focused: true });
       await name.fill("延迟的名称");
       await name.press("Enter");
       await nameRequest.promise;
@@ -285,10 +319,16 @@ test("keeps remote profile editors usable during slow saves and failed requests"
       await expect(avatar).toBeVisible();
       await avatar.getByRole("button", { name: "取消", exact: true }).click();
       await expect(avatar).toBeHidden();
+      await editDescription.click();
+      await expect(details.getByRole("alert")).toHaveText("未能聚焦输入框，请重新打开编辑。");
+      await expect(editDescription).toBeVisible();
+      await details.getByRole("button", { name: "附件", exact: true }).click();
+      await expect(details.getByText("暂无附件")).toBeVisible();
+      await details.getByRole("button", { name: "信息", exact: true }).click();
 
       const releaseRefresh = Promise.withResolvers<void>();
       let refreshing = false;
-      await tab.route("**/api/workspace", async (route) => {
+      await tab.route((url) => url.pathname === "/api/workspace", async (route) => {
         if (refreshing) await releaseRefresh.promise;
         return route.continue();
       });

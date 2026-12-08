@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ManagedRunnerIdSchema, type Agent, type Channel, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
+import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   ArrowLeft,
   ChevronDown,
@@ -31,7 +31,7 @@ import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
-import { hostStatusLabel } from "./workspace-hosts";
+import { hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
 
 type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
@@ -93,6 +93,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
   const sidebarVisible = () => !mobile() || mobileList();
   const chatActive = () => page() === "chat" && !creatingAgent() && !creatingChannel() && !mobileList();
+  const pendingPeer = () => parseWorkspaceItemId(w.id()) ? w.hostFor(w.id()) : undefined;
   const detailsOpen = () => context() && chatActive() && !!w.agent();
   const [detail, setDetail] = createSignal<DetailSelection & { agentId: string }>();
   const [sideThreadForm, setSideThreadForm] = createSignal<ActionForm>();
@@ -523,7 +524,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                             <span class="sidebar-agent-name">{agent.name}</span>
                             <Show when={host()}>{(device) => (
                               <span class="sidebar-agent-host" title={hostLabel()}>
-                                {device().name}{!device().online ? " · " + t("离线", "Offline") : ""}
+                                {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}
                               </span>
                             )}</Show>
                           </span>
@@ -632,7 +633,13 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           aria-labelledby={chatActive() && w.agent() ? conversationTabId(w.chat()?.id || "") : undefined}>
           <Show when={w.agent()} fallback={
             <main class="chat-main chat-onboarding">
-              <Show when={w.loaded()} fallback={<p class="muted" role="status">{t("正在加载工作区…", "Loading workspace…")}</p>}>
+              <Show when={w.loaded() && !pendingPeer()} fallback={
+                <p class="muted" role="status">
+                  <Show when={pendingPeer()} fallback={t("正在加载工作区…", "Loading workspace…")}>
+                    {(host) => host().online ? t("正在读取会话…", "Loading conversation…") : hostStatusLabel(host())}
+                  </Show>
+                </p>
+              }>
                 <div class="chat-empty">
                   <h2>{t("还没有助手", "No agents yet")}</h2>
                   <p>{t("创建一个助手，选择模型后即可开始对话。", "Create an agent and choose a model to start chatting.")}</p>

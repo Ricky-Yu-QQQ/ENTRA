@@ -775,6 +775,10 @@ table {
   background: transparent;
   overflow-wrap: anywhere;
 }
+.context-description-trigger[hidden],
+.context-profile-editor[hidden] {
+  display: none;
+}
 .context-name-trigger {
   max-width: 100%;
   padding: 3px 7px;

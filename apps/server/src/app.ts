@@ -372,6 +372,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
+        diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
       });
       channels = new ChannelService(database, journal, () => tasks);
       execution = new ExecutionCoordinator(database, agents, journal, {
@@ -553,7 +554,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return endpoint;
       },
     });
-    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.1.1" }));
+    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.1.2" }));
     routes.post(authSessionPath, (request, reply) => {
       reply.header("Cache-Control", "no-store");
       const { token } = parseBody(establishSessionBody, request.body);

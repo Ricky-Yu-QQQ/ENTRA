@@ -61,6 +61,7 @@ export class WorkspaceTailnetError extends ServiceError {
 export interface WorkspaceTailnet {
   readonly dispatcher: Dispatcher;
   authorize(signal: AbortSignal, publish: (progress: PhaseUpdate) => void, switchTailnet: boolean): Promise<void>;
+  ready?(): Promise<boolean>;
   expose?(port: number): Promise<string | undefined>;
   close(): Promise<void>;
 }
@@ -136,6 +137,12 @@ export class UserspaceTailnet implements WorkspaceTailnet {
     this.shutdown.abort();
     const runtime = await this.running?.catch(() => undefined);
     await Promise.all([runtime?.stop(), this.dispatcher.destroy()]);
+  }
+
+  async ready(): Promise<boolean> {
+    const runtime = await this.start();
+    const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(8_000)]);
+    return (await status(runtime.socket, signal)).BackendState === "Running";
   }
 
   async expose(port: number): Promise<string | undefined> {

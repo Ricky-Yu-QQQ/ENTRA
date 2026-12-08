@@ -8,7 +8,9 @@ export const WorkspaceHostIdentitySchema = z.object({
   name: z.string().trim().min(1).max(128),
   platform: z.enum(["macos", "linux", "other"]),
 });
-export const WorkspaceHostSchema = WorkspaceHostIdentitySchema.extend({ online: z.boolean() });
+export const WorkspaceHostSchema = WorkspaceHostIdentitySchema.extend({
+  online: z.boolean(), reconnecting: z.boolean().optional(),
+});
 export type WorkspaceHost = z.infer<typeof WorkspaceHostSchema>;
 
 export function unwrapWorkspaceAddress(input: string): string {
