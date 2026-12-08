@@ -3,6 +3,8 @@ name: Desktop release
 on:
   push:
     tags: ["v*.*.*"]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       platform:
@@ -19,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || github.event.created
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created)
     name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -84,3 +86,33 @@ jobs:
           releaseName: ENTRA ${{ github.ref_name }}
           releaseDraft: true
           generateReleaseNotes: true
+
+  prepare-updater:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+      - name: Use public URLs in the update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --json assets,tagName > "$RUNNER_TEMP/release.json"
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir "$RUNNER_TEMP"
+          node scripts/desktop-release-manifest.mjs prepare "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" "$RUNNER_TEMP/release.json"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" --clobber
+
+  verify-updater:
+    if: github.event_name == 'release' && !github.event.release.prerelease && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+      - name: Verify public updater downloads and signatures
+        run: node scripts/desktop-release-manifest.mjs verify "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"

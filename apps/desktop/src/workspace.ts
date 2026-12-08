@@ -19,7 +19,7 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { api, apiAt, followJournal, type Cursor } from "./api";
+import { ApiError, api, apiAt, followJournal, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
 import { createRunnerUpdates } from "./runner-updates";
@@ -42,6 +42,7 @@ type ChatIndex = {
 };
 type ChatHistory = { messages: Message[]; replyParts?: Record<string, string[]>; canReplyToParts?: boolean };
 type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
+type AgentProfileChanges = Partial<Pick<Agent, "name" | "description" | "avatarId" | "avatarDesign">>;
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
 
 function readReplyReference(value?: string): ReplyReference | undefined {
@@ -77,6 +78,7 @@ export function createWorkspace(scope: string) {
     return data.hosts.find((host) => host.id === (address?.hostId ?? data.hostId));
   };
   const [agents, setAgents] = createSignal<Agent[]>([]);
+  const profileWrites = new Map<string, Promise<void>>();
   const [providers, setProviders] = createSignal<ProviderProfile[]>([]);
   const runtimeCatalog = createRuntimeCatalog(providers);
   const runnerUpdates = createRunnerUpdates(refresh, (error) => report(error));
@@ -232,6 +234,29 @@ export function createWorkspace(scope: string) {
       select(conversation?.id ?? "", agent.id);
     });
   }
+  async function updateAgentProfile(id: string, changes: AgentProfileChanges) {
+    // A user can reopen an editor while the last save is still on its way to the owning host.
+    const previous = profileWrites.get(id) ?? Promise.resolve();
+    const pending = previous.catch(() => undefined).then(async () => {
+      try {
+        const { agent: updated } = await api<{ agent: Agent }>(`agents/${encodeURIComponent(id)}`, "PATCH", changes);
+        if (disposed) return;
+        setAgents((rows) => rows.map((agent) => agent.id === updated.id && agent.updatedAt <= updated.updatedAt ? updated : agent));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          throw new Error(t("请更新工作区守护进程后再编辑助手。", "Update the workspace daemon to edit this agent."));
+        }
+        throw error;
+      }
+      void refresh().catch(report);
+    });
+    profileWrites.set(id, pending);
+    try {
+      await pending;
+    } finally {
+      if (profileWrites.get(id) === pending) profileWrites.delete(id);
+    }
+  }
   async function refresh(withCursor = false) {
     const request = ++indexRequest;
     const [c, a, p, workspace] = await Promise.all([
@@ -268,7 +293,11 @@ export function createWorkspace(scope: string) {
     const replies = Object.assign({}, ...indexes.map(({ replySeqs }) => replySeqs ?? {})) as Record<string, number>;
     batch(() => {
       setDirectory(workspace);
-      setAgents([...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))]);
+      const current = new Map(agents().map((agent) => [agent.id, agent]));
+      setAgents([...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))].map((agent) => {
+        const known = current.get(agent.id);
+        return known && known.updatedAt > agent.updatedAt ? known : agent;
+      }));
       setProviders(p.providers);
       setChats(indexes.flatMap(({ conversations }) => conversations));
       setThreads(Object.fromEntries(indexes.flatMap(({ threads }) => threads ?? []).map((thread) => [thread.id, thread])));
@@ -573,6 +602,7 @@ export function createWorkspace(scope: string) {
     report,
     select,
     selectNewAgent,
+    updateAgentProfile,
     send,
     cancel,
     refresh,

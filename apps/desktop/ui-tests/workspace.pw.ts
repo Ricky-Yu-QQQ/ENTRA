@@ -22,19 +22,33 @@ async function openHost(browser: Browser, host: Host, page = "chat") {
   }
 }
 
-test("imports an invitation and keeps peer chats working after the first host stops", async ({ browser }, info) => {
-  test.setTimeout(60_000);
+async function startPairedWorkspaceFixture() {
   const service = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./workspace-server.mts", import.meta.url))],
     { stdio: ["ignore", "pipe", "inherit", "ipc"] });
   const exited = once(service, "exit");
   const output = createInterface({ input: service.stdout });
-  const read = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  const close = async () => {
+    output.close();
+    service.kill("SIGTERM");
+    await exited;
+  };
   try {
-    const hostList = await Promise.race([
+    const hosts = await Promise.race([
       once(output, "line").then(([line]) => JSON.parse(String(line)) as Host[]),
       exited.then(() => { throw new Error("Workspace test service stopped before it accepted connections"); }),
     ]);
-    const [mac, linux, spare] = hostList;
+    return { hosts, service, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+test("imports an invitation and keeps peer chats working after the first host stops", async ({ browser }, info) => {
+  test.setTimeout(60_000);
+  const { hosts: [mac, linux, spare], service, close } = await startPairedWorkspaceFixture();
+  const read = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  try {
     const left = await openHost(browser, mac), right = await openHost(browser, linux, "devices");
     try {
       const macBot = read(left.tab, "Mac 开发 Bot");
@@ -190,8 +204,112 @@ test("imports an invitation and keeps peer chats working after the first host st
       await Promise.all([left.context.close(), right.context.close()]);
     }
   } finally {
-    output.close();
-    service.kill("SIGTERM");
-    await exited;
+    await close();
   }
+});
+
+test("keeps remote profile editors usable during slow saves and failed requests", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  try {
+    const owner = await openHost(browser, mac);
+    const { context, tab } = await openHost(browser, linux);
+    const invitation = await owner.context.request.post(mac.url + "/api/workspace/invites", { data: { endpoint: mac.url } });
+    expect(invitation.status()).toBe(201);
+    const joined = await context.request.post(linux.url + "/api/workspace/join", { data: (await invitation.json()).invite });
+    expect(joined.status()).toBe(204);
+    await tab.reload();
+
+    const macBot = tab.getByRole("button", { name: "Mac 开发 Bot", exact: true });
+    await macBot.click();
+    await tab.getByRole("button", { name: "查看助手资料：Mac 开发 Bot", exact: true }).click();
+    const details = tab.getByRole("complementary", { name: "助手资料" });
+    await expect(details.locator(".context-host")).toContainText("Mac fixture");
+    const editName = details.getByRole("button", { name: "修改助手名称" });
+    const name = details.getByRole("textbox", { name: "助手名称" });
+    const editAvatar = details.getByRole("button", { name: "编辑助手形象" });
+    const avatar = tab.getByRole("dialog", { name: "编辑助手形象" });
+    const save = avatar.getByRole("button", { name: "保存", exact: true });
+    const cat = avatar.getByRole("button", { name: "猫头", exact: true });
+
+    const releaseName = Promise.withResolvers<void>();
+    const nameRequest = Promise.withResolvers<void>();
+    const releaseAvatar = Promise.withResolvers<void>();
+    const avatarRequest = Promise.withResolvers<void>();
+    let avatarAttempts = 0;
+    await tab.route("**/api/workspace/hosts/*/relay", async (route) => {
+      const request = route.request().postDataJSON();
+      if (request.method !== "PATCH" || !/^agents\/[\w-]+$/u.test(request.resource)) return route.continue();
+      if (request.body.name === "延迟的名称") {
+        nameRequest.resolve();
+        await releaseName.promise;
+        return route.fulfill({ status: 503, json: { message: "远端名称保存超时" } });
+      }
+      if (request.body.avatarDesign && ++avatarAttempts === 1) {
+        return route.fulfill({ status: 503, json: { message: "远端头像暂时无法保存" } });
+      }
+      if (request.body.avatarDesign) {
+        avatarRequest.resolve();
+        await releaseAvatar.promise;
+      }
+      return route.continue();
+    });
+
+    try {
+      await editName.click();
+      await expect(name).toBeFocused();
+      await name.fill("延迟的名称");
+      await name.press("Enter");
+      await nameRequest.promise;
+      await name.press("Escape");
+      await expect(name).toBeHidden();
+      await expect(editName).toBeFocused();
+      await editAvatar.click();
+      await expect(avatar).toBeVisible();
+      releaseName.resolve();
+      await expect(avatar).toBeVisible();
+      await cat.click();
+      await save.click();
+      await expect(avatar.getByRole("alert")).toHaveText("远端头像暂时无法保存");
+      await expect(cat).toHaveAttribute("aria-pressed", "true");
+      await expect(save).toBeEnabled();
+      await save.click();
+      await avatarRequest.promise;
+      await tab.screenshot({ path: info.outputPath("remote-avatar-saving.png") });
+      await tab.keyboard.press("Escape");
+      await expect(avatar).toBeHidden();
+      await expect(editAvatar).toBeFocused();
+      await editAvatar.click();
+      await expect(avatar).toBeVisible();
+      releaseAvatar.resolve();
+      await expect(macBot.locator(".avatar")).toHaveAttribute("data-shape", "cat");
+      await expect(avatar).toBeVisible();
+      await avatar.getByRole("button", { name: "取消", exact: true }).click();
+      await expect(avatar).toBeHidden();
+
+      const releaseRefresh = Promise.withResolvers<void>();
+      let refreshing = false;
+      await tab.route("**/api/workspace", async (route) => {
+        if (refreshing) await releaseRefresh.promise;
+        return route.continue();
+      });
+      try {
+        await editName.click();
+        await name.fill("Mac 资料管家");
+        refreshing = true;
+        await name.press("Enter");
+        await expect(name).toBeHidden();
+        await expect(details.getByRole("heading", { name: "Mac 资料管家", exact: true })).toBeVisible();
+      } finally { releaseRefresh.resolve(); }
+      const { agents } = await (await owner.context.request.get(mac.url + "/api/agents")).json();
+      expect(agents).toEqual(expect.arrayContaining([expect.objectContaining({ name: "Mac 资料管家", avatarDesign: expect.objectContaining({ shape: "cat" }) })]));
+      await details.getByRole("button", { name: "收起助手资料" }).click();
+      await expect(details).toBeHidden();
+      await tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();
+      await expect(tab.getByRole("textbox", { name: "消息", exact: true })).toBeEditable();
+    } finally {
+      releaseName.resolve();
+      releaseAvatar.resolve();
+    }
+    await Promise.all([owner.context.close(), context.close()]);
+  } finally { await close(); }
 });

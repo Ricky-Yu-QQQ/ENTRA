@@ -553,7 +553,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return endpoint;
       },
     });
-    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.1.0" }));
+    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.1.1" }));
     routes.post(authSessionPath, (request, reply) => {
       reply.header("Cache-Control", "no-store");
       const { token } = parseBody(establishSessionBody, request.body);

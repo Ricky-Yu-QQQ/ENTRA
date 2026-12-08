@@ -40,16 +40,19 @@ export function createDesktopUpdates() {
       setChecking(false);
     }
   }
+  async function openRelease() {
+    try {
+      await openUrl(releasesUrl);
+    } catch (cause) {
+      setError({ action: "open", detail: String(cause) });
+    }
+  }
   async function apply() {
     const update = available();
     if (!native || !update || checking() || progress()) return;
     setError(undefined);
     if (!update.canInstall) {
-      try {
-        await openUrl(releasesUrl);
-      } catch (cause) {
-        setError({ action: "open", detail: String(cause) });
-      }
+      await openRelease();
       return;
     }
     setProgress({ phase: "downloading", percent: null });
@@ -75,7 +78,7 @@ export function createDesktopUpdates() {
     });
   });
 
-  return { version, result, checking, progress, error, available, reminder, check, apply, dismiss };
+  return { version, result, checking, progress, error, available, reminder, check, apply, openRelease, dismiss };
 }
 
 export type DesktopUpdates = ReturnType<typeof createDesktopUpdates>;
@@ -92,6 +95,10 @@ export function DesktopUpdateNotice(p: { version: string; open(): void; dismiss(
 
 export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
   const updates = p.updates;
+  const downloadBlocked = () => {
+    const error = updates.error();
+    return error?.action === "install" && /Download request failed with status: (?:403|429)\b/u.test(error.detail);
+  };
   const percent = () => {
     const progress = updates.progress();
     return progress?.phase === "downloading" ? progress.percent ?? undefined : undefined;
@@ -135,6 +142,9 @@ export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
                 {update().canInstall ? t("更新并重启", "Update and restart") : t("查看发行版", "View release")}
               </button>
             )}</Show>
+            <Show when={downloadBlocked()}>
+              <button type="button" onClick={() => void updates.openRelease()}>{t("查看发行版", "View release")}</button>
+            </Show>
           </div>
         </div>
       </div>
@@ -142,6 +152,7 @@ export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
         <p class="error" role="alert">
           <Switch>
             <Match when={error().action === "check"}>{t("检查更新失败。", "Could not check for updates.")}</Match>
+            <Match when={downloadBlocked()}>{t("GitHub 拒绝下载更新包，可能触发了访问限流。", "GitHub refused the download. Its request limit may have been reached.")}</Match>
             <Match when={error().action === "install"}>{t("更新安装失败。", "Could not install the update.")}</Match>
             <Match when={error().action === "open"}>{t("无法打开发布页面。", "Could not open the release page.")}</Match>
           </Switch> {error().detail}

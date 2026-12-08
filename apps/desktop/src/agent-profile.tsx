@@ -1,29 +1,15 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Agent } from "@entra/contracts";
-import { ApiError, api } from "./api";
 import { AvatarPicker } from "./avatar-picker";
 import { defaultAvatarDesign, resolveAvatarColor, studioDesign, type StudioDesign } from "./avatar";
 import { Modal } from "./ui";
 import { t } from "./preferences";
-
-type ProfileChanges = Partial<Pick<Agent, "name" | "description" | "avatarId" | "avatarDesign">>;
-
-async function updateProfile(id: string, changes: ProfileChanges, refresh: () => Promise<unknown>) {
-  try {
-    await api(`agents/${encodeURIComponent(id)}`, "PATCH", changes);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
-      throw new Error(t("请更新工作区守护进程后再编辑助手。", "Update the workspace daemon to edit this agent."));
-    }
-    throw error;
-  }
-  await refresh();
-}
+import type { Workspace } from "./workspace";
 
 export function AgentProfileText(p: {
   agent: Agent;
   field: "name" | "description";
-  refresh(): Promise<unknown>;
+  save: Workspace["updateAgentProfile"];
   report(error: unknown): void;
 }) {
   const agentId = p.agent.id;
@@ -39,6 +25,7 @@ export function AgentProfileText(p: {
   let composing = false;
   let pointerOutside = false;
   let disposed = false;
+  let edit = 0;
   let field!: HTMLDivElement;
   let trigger!: HTMLButtonElement;
   let input: HTMLInputElement | HTMLTextAreaElement | undefined;
@@ -49,10 +36,11 @@ export function AgentProfileText(p: {
     original = value();
     setError("");
     setDraft(original);
-    queueMicrotask(() => input?.focus({ preventScroll: true }));
+    queueMicrotask(() => { if (editing()) input?.focus({ preventScroll: true }); });
   }
   function finish(restoreFocus: boolean) {
     const focusTrigger = restoreFocus && document.activeElement === input;
+    edit += 1;
     composing = false;
     setDraft(undefined);
     if (focusTrigger) trigger?.focus({ preventScroll: true });
@@ -73,11 +61,12 @@ export function AgentProfileText(p: {
     }
     setBusy(true);
     setError("");
+    const savingEdit = edit;
     try {
-      await updateProfile(agentId, { [p.field]: next }, p.refresh);
-      finish(restoreFocus);
+      await p.save(agentId, { [p.field]: next });
+      if (!disposed && savingEdit === edit) finish(restoreFocus);
     } catch (err) {
-      if (disposed) p.report(err);
+      if (disposed || savingEdit !== edit) p.report(err);
       else setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -138,7 +127,8 @@ export function AgentProfileText(p: {
             }
             if (event.key === "Escape") {
               event.preventDefault();
-              if (!busy()) finish(true);
+              event.stopPropagation();
+              finish(true);
             } else if (name && event.key === "Enter") {
               event.preventDefault();
               void save(true);
@@ -149,6 +139,7 @@ export function AgentProfileText(p: {
                 onInput={(event) => setDraft(event.currentTarget.value)} />
             : <textarea ref={bindInput} aria-label={label()} rows={3} maxLength={2000} value={draft()} readOnly={busy()}
                 onInput={(event) => setDraft(event.currentTarget.value)} />}
+          <Show when={busy()}><small role="status">{t("正在保存…", "Saving…")}</small></Show>
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
         </div>
       </Show>
@@ -156,7 +147,7 @@ export function AgentProfileText(p: {
   );
 }
 
-export function EditAgentAvatar(p: { agent: Agent; refresh(): Promise<unknown>; close(): void }) {
+export function EditAgentAvatar(p: { agent: Agent; save: Workspace["updateAgentProfile"]; report(error: unknown): void; close(): void }) {
   const agentId = p.agent.id;
   const initialColor = resolveAvatarColor(p.agent.avatarId, agentId);
   const initialDesign = studioDesign(p.agent.avatarDesign ?? defaultAvatarDesign);
@@ -165,6 +156,8 @@ export function EditAgentAvatar(p: { agent: Agent; refresh(): Promise<unknown>; 
   const [design, setDesign] = createSignal(initialDesign);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
   const changedDesign = () => designFields.some((field) => design()[field] !== initialDesign[field]);
   const changed = () => changedDesign() || color() !== initialColor;
   async function submit(event: SubmitEvent) {
@@ -173,26 +166,29 @@ export function EditAgentAvatar(p: { agent: Agent; refresh(): Promise<unknown>; 
     setBusy(true);
     setError("");
     try {
-      await updateProfile(agentId, {
+      await p.save(agentId, {
         ...(color() !== initialColor ? { avatarId: color() } : {}),
         ...(changedDesign() ? { avatarDesign: design() } : {}),
-      }, p.refresh);
-      p.close();
+      });
+      if (!disposed) p.close();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (disposed) p.report(err);
+      else setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Modal class="avatar-editor-dialog" title={t("编辑助手形象", "Edit avatar")} close={() => !busy() && p.close()}>
+    <Modal class="avatar-editor-dialog" title={t("编辑助手形象", "Edit avatar")} close={p.close}>
       <form onSubmit={(event) => void submit(event)}>
         <AvatarPicker design={design()} color={color()} disabled={busy()} showLegend={false}
           changeDesign={setDesign} changeColor={setColor} />
         <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
         <div class="form-footer">
-          <button type="button" disabled={busy()} onClick={p.close}>{t("取消", "Cancel")}</button>
+          <button type="button" onClick={p.close}>
+            {busy() ? t("关闭编辑器", "Close editor") : t("取消", "Cancel")}
+          </button>
           <button type="submit" class="primary" disabled={busy() || !changed()}>
             {busy() ? t("正在保存…", "Saving…") : t("保存", "Save")}
           </button>

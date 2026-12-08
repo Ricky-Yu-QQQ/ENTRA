@@ -97,14 +97,14 @@ function AgentProfileHeader(p: { w: Workspace; agent: Agent; running: boolean })
           <Avatar agent={p.agent} gaze="nearby" />
           <span class="context-portrait-pencil"><Pencil size={12} aria-hidden="true" /></span>
         </button>
-        <AgentProfileText agent={p.agent} field="name" refresh={p.w.refresh} report={p.w.report} />
+        <AgentProfileText agent={p.agent} field="name" save={p.w.updateAgentProfile} report={p.w.report} />
         <span class="context-status">
           <Show when={p.running}><i class="status-dot online" aria-hidden="true" /></Show>
           {p.running ? t("运行中", "Running") : p.agent.status === "paused" ? t("已暂停", "Paused") : t("空闲", "Idle")}
         </span>
       </div>
       <Show when={editingAvatar()}>
-        <EditAgentAvatar agent={p.agent} refresh={p.w.refresh} close={() => {
+        <EditAgentAvatar agent={p.agent} save={p.w.updateAgentProfile} report={p.w.report} close={() => {
           setEditingAvatar(false);
           avatarButton.focus({ preventScroll: true });
         }} />
@@ -181,7 +181,7 @@ function AgentSummary(p: {
         <Show when={p.agent.id} keyed>{(id) => <AgentFiles agentId={id} revision={p.w.revision()} />}</Show>
       }>
         <Show when={p.agent.id} keyed>
-          {(_id) => <AgentProfileText agent={p.agent} field="description" refresh={p.w.refresh} report={p.w.report} />}
+          {(_id) => <AgentProfileText agent={p.agent} field="description" save={p.w.updateAgentProfile} report={p.w.report} />}
         </Show>
         <dl class="context-facts">
           <Show when={p.w.hostFor(p.agent.id)}>{(host) => (

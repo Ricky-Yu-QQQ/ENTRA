@@ -1342,7 +1342,7 @@ describe("Entra server", () => {
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
     const { http, connect } = await startTransport(app);
-    expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: "1.1.0" });
+    expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: "1.1.1" });
     const providers = ProviderProfileSchema.array().parse((await http("/api/providers", 200)).providers);
     expect(providers.map((profile) => profile.kind)).toEqual(["codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
     expect(providers.find((profile) => profile.id === "simulated")?.status).toBe("ready");

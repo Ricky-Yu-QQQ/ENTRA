@@ -58,6 +58,7 @@ export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) 
 export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean }) {
   let dialog!: HTMLDialogElement;
   onMount(() => dialog.showModal());
+  onCleanup(() => { if (dialog.open) dialog.close(); });
   return (
     <dialog
       ref={dialog}
