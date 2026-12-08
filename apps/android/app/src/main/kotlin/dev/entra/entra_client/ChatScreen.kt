@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -126,7 +127,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         return
     }
 
-    LaunchedEffect(jumpTarget, rows, liveCount, transcript.before, transcript.working, transcript.error) {
+    LaunchedEffect(jumpTarget, rows, liveCount, transcript.before, transcript.working, transcript.error, model.connected) {
         val target = jumpTarget ?: return@LaunchedEffect
         val index = rows.asReversed().indexOfFirst { it.matchesRow(target) }
         when {
@@ -136,7 +137,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                 jumpTarget = null
             }
             transcript.working -> Unit
-            transcript.error == null && transcript.before != null -> model.load(chat, earlier = true)
+            model.connected && transcript.error == null && transcript.before != null -> model.load(chat, earlier = true)
             else -> {
                 snackbar.showSnackbar("暂时无法定位这条消息")
                 jumpTarget = null
@@ -286,7 +287,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 keyboardActions = KeyboardActions(onSend = { submit() }),
                                 decorationBox = { field ->
                                     if (input.text.isEmpty()) Text(
-                                        if (model.connected) "给 ${model.title(chat)} 发消息..." else "等待连接",
+                                        if (model.connected) "给 ${model.title(chat)} 发消息..." else stringResource(R.string.workspace_draft_placeholder),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -317,11 +318,15 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (!model.connected) RetryRow("工作区未连接", "重连", model::reconnect)
-            transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
+            WorkspaceConnectionRow(model.workspaceConnection, model::reconnect)
+            if (model.connected) transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!transcript.loaded && transcript.working) {
                     CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
+                if (!transcript.loaded && !transcript.working && model.workspaceConnection == WorkspaceConnection.Offline) {
+                    Text(stringResource(R.string.workspace_no_cached_history), Modifier.align(Alignment.Center),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (transcript.loaded && transcript.messages.isEmpty() && liveCount == 0) {
                     Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -390,7 +395,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     }
                     if (transcript.before != null) item("earlier") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            TextButton({ model.load(chat, earlier = true) }, enabled = !transcript.working) {
+                            TextButton({ model.load(chat, earlier = true) }, enabled = model.connected && !transcript.working) {
                                 Text(if (transcript.working) "正在加载" else "加载更早消息")
                             }
                         }

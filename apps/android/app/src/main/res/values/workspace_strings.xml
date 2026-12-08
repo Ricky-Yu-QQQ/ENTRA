@@ -4,4 +4,12 @@
     <string name="workspace_invite_phone">邀请手机</string>
     <string name="workspace_invite_expiry">邀请码剩余 %1$d 秒</string>
     <string name="workspace_share_invite">分享邀请内容</string>
+    <string name="workspace_connecting">正在连接</string>
+    <string name="workspace_connected">已连接</string>
+    <string name="workspace_offline">当前离线</string>
+    <string name="workspace_reconnect">重连</string>
+    <string name="workspace_host_connecting">%1$s · 连接中</string>
+    <string name="workspace_no_cached_chats">暂无缓存会话</string>
+    <string name="workspace_no_cached_history">暂无缓存消息</string>
+    <string name="workspace_draft_placeholder">输入草稿…</string>
 </resources>

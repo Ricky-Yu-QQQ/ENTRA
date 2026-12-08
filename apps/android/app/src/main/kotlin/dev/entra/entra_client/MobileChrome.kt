@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -119,7 +120,7 @@ internal fun WorkspaceDrawer(
                 .semantics { contentDescription = "关闭工作区" }) { BrandWell(44.dp, 24.dp) }
             Column(Modifier.weight(1f)) {
                 Text("ENTRA", style = MaterialTheme.typography.titleLarge)
-                Text(if (model.connected) "已连接" else "等待连接", style = MaterialTheme.typography.bodySmall,
+                Text(stringResource(model.workspaceConnection.label), style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
             }
             HeaderButton("设置", Icons.Outlined.Settings, { goTo("preferences") })

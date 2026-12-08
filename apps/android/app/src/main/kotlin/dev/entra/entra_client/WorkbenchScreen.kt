@@ -83,6 +83,10 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     }
 
     if (credentials == null) {
+        if (model.busy && model.pairingProgress == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return
+        }
         LaunchedEffect(Unit) {
             page = "chat"
             sheet = null
@@ -149,7 +153,12 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
                     },
                 ) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding)) {
-                        if (page == "chat") model.issue?.let { RetryRow(it, "重连", model::reconnect) }
+                        if (page == "chat") {
+                            WorkspaceConnectionRow(model.workspaceConnection, model::reconnect)
+                            if (model.connected) {
+                                model.issue?.let { RetryRow(it, "重试", model::refresh) }
+                            }
+                        }
                         savedPages.SaveableStateProvider(page) {
                             when (page) {
                                 "chat" -> AssistantList(model, active)
@@ -201,8 +210,13 @@ private fun AssistantList(model: Workbench, active: ChatKey?) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
-            if (rows.isEmpty()) item {
-                EmptyState(if (query.isEmpty()) "暂无会话" else "没有匹配的会话", "")
+            if (rows.isEmpty() && model.workspaceConnection != WorkspaceConnection.Connecting) item {
+                val title = when {
+                    query.isNotEmpty() -> "没有匹配的会话"
+                    model.workspaceConnection == WorkspaceConnection.Offline -> stringResource(R.string.workspace_no_cached_chats)
+                    else -> "暂无会话"
+                }
+                EmptyState(title, "")
             }
             items(rows, key = { "${it.owner.hostKey}:${it.group != null}:${it.bot?.id ?: it.group?.id}" }) { row ->
                 val selected = row.owner === model.selectedWorkbench && row.chat != null && row.chat == selectedChat
@@ -223,7 +237,13 @@ private fun AssistantList(model: Workbench, active: ChatKey?) {
                             Text(shortTime(row.updated), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         }
                         row.owner.hostLabel?.let { host ->
-                            val status = if (row.owner.connected) host else stringResource(R.string.workspace_host_offline, host)
+                            val connection = row.owner.workspaceConnection
+                            val status = when {
+                                connection == model.workspaceConnection -> host
+                                connection == WorkspaceConnection.Connecting -> stringResource(R.string.workspace_host_connecting, host)
+                                connection == WorkspaceConnection.Offline -> stringResource(R.string.workspace_host_offline, host)
+                                else -> host
+                            }
                             Text(status, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         }
@@ -318,6 +338,25 @@ internal fun EmptyState(title: String, detail: String) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun WorkspaceConnectionRow(state: WorkspaceConnection, retry: () -> Unit) {
+    if (state == WorkspaceConnection.Connected) return
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.surfaceContainerLow) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state == WorkspaceConnection.Connecting) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+            }
+            Text(stringResource(state.label), Modifier.weight(1f), color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+            if (state == WorkspaceConnection.Offline) {
+                TextButton(retry) { Text(stringResource(R.string.workspace_reconnect)) }
+            }
+        }
     }
 }
 

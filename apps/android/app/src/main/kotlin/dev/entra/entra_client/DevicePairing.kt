@@ -186,8 +186,8 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
             PhoneRow(current?.text("name") ?: "Android · " + Build.MODEL,
                 detail = model.workspaceName ?: credentials?.host?.host, icon = Icons.Outlined.Phone)
             PanelDivider()
-            PhoneRow("工作区连接", value = if (model.connected) "已连接" else "未连接",
-                leading = { ConnectionDot(model.connected) })
+            PhoneRow("工作区连接", value = stringResource(model.workspaceConnection.label),
+                leading = { ConnectionDot(model.workspaceConnection == WorkspaceConnection.Connected) })
             if (model.canInviteWorkspace) {
                 PanelDivider()
                 PhoneRow(stringResource(R.string.workspace_invite), click = { inviting = true })
@@ -196,7 +196,7 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
                 PanelDivider()
                 val login = model.loginUrl?.let(::tailscaleLoginUrl)
                 PhoneRow(if (login == null) "重新连接" else "打开 Tailscale 登录", icon = Icons.Outlined.Refresh,
-                    enabled = !model.busy && !model.unlinking, click = {
+                    enabled = !model.busy && !model.unlinking && model.workspaceConnection != WorkspaceConnection.Connecting, click = {
                         if (login == null) model.reconnect()
                         else if (!openLogin(login)) model.report("无法打开浏览器")
                     })

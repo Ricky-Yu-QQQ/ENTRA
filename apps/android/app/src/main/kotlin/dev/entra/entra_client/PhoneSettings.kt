@@ -74,7 +74,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
                 else -> RecordList {
                     PhoneCard {
                         PhoneRow("工作区", detail = model.workspaceName ?: model.credentials?.host?.host, leading = { BrandWell(38.dp, 21.dp) },
-                            value = if (model.connected) "已连接" else "未连接")
+                            value = stringResource(model.workspaceConnection.label))
                     }
                     PhoneSection("工作区") {
                         PhoneRow(navigation.settings.first { it.id == "providers" }.label,

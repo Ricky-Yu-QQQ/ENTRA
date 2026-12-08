@@ -54,6 +54,12 @@ internal class WorkbenchViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() = workbench.close()
 }
 
+internal enum class WorkspaceConnection(val label: Int) {
+    Connecting(R.string.workspace_connecting),
+    Connected(R.string.workspace_connected),
+    Offline(R.string.workspace_offline),
+}
+
 internal class Workbench(
     private val app: Application,
     private val scope: CoroutineScope,
@@ -63,6 +69,8 @@ internal class Workbench(
 ) {
     private val daemon: Daemon = parent?.daemon ?: Daemon(app)
     private val local = app.getSharedPreferences("native-workbench", 0)
+    private val cache: WorkspaceCache = parent?.cache ?: WorkspaceCache(app.noBackupFilesDir)
+    private var cacheBinding: String? = null
     val updates: AndroidUpdates = parent?.updates ?: AndroidUpdates(app, scope) { connectionRejected() }
     private var topology by mutableStateOf<MobileWorkspace?>(null)
     private val peers = mutableStateMapOf<String, Workbench>()
@@ -70,6 +78,7 @@ internal class Workbench(
     private var gatewayJob: Job? = null
     private var eventsJob: Job? = null
     private var peerEndpoint: HttpUrl? = null
+    private var indexRestored = false
 
     val chatWorkbenches: List<Workbench> get() = topology?.hosts?.mapNotNull { peers[it.id] } ?: listOf(this)
     val selectedWorkbench: Workbench get() = selectedPeer ?: this
@@ -107,9 +116,19 @@ internal class Workbench(
 
     var credentials: Credentials? by mutableStateOf(parent?.credentials)
         private set
-    var connected by mutableStateOf(false)
-        private set
-    var busy by mutableStateOf(true)
+    private var connectionState by mutableStateOf(WorkspaceConnection.Connecting)
+    val connected get() = connectionState == WorkspaceConnection.Connected
+    val workspaceConnection: WorkspaceConnection
+        get() {
+            if (topology == null || peers.isEmpty()) return connectionState
+            return when {
+                connected || peers.values.any { it.connected } -> WorkspaceConnection.Connected
+                connectionState == WorkspaceConnection.Connecting ||
+                    peers.values.any { it.connectionState == WorkspaceConnection.Connecting } -> WorkspaceConnection.Connecting
+                else -> WorkspaceConnection.Offline
+            }
+        }
+    var busy by mutableStateOf(parent == null)
         private set
     var unlinking by mutableStateOf(false)
         private set
@@ -149,7 +168,7 @@ internal class Workbench(
         private set
 
     init {
-        if (peerId != null) {
+        if (peerId != null && credentials?.deviceId != null) {
             runCatching {
                 val cached = JSONArray(local.getString(storagePrefix() + "bots", "[]"))
                 bots = List(cached.length()) { Bot(cached.getJSONObject(it)) }
@@ -157,12 +176,15 @@ internal class Workbench(
         }
         if (parent == null) scope.launch {
             try {
-                credentials = daemon.restore()
-                credentials?.let { current ->
+                val restored = daemon.restore()
+                prepareCache(restored)
+                credentials = restored
+                if (restored != null) {
+                    val current = restored
                     val directory = local.getString(directoryKey(current), null)?.let { saved ->
                         runCatching { MobileWorkspace.decode(JSONObject(saved)) }.getOrNull()
                     }
-                    directory?.let(::updateDirectory)
+                    if (directory == null) restoreIndex() else updateDirectory(directory)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -179,16 +201,23 @@ internal class Workbench(
 
     fun reconnect() {
         if (unlinking) return
-        if (parent != null) {
-            parent.reconnect()
-            return
+        if (parent == null) {
+            reconnectGateway(showProgress = true)
+        } else {
+            parent.topology?.hosts?.find { it.id == peerId }?.let { bindPeer(it, retry = true) }
+            if (!parent.connected) parent.reconnect()
         }
-        connectJob?.cancel()
-        detachGateway()
-        connectJob = scope.launch {
-            val current = credentials ?: return@launch
+    }
+
+    private fun reconnectGateway(showProgress: Boolean) {
+        val current = credentials ?: return
+        if (unlinking || connectJob?.isActive == true) return
+        detachGateway(if (showProgress) WorkspaceConnection.Connecting else WorkspaceConnection.Offline)
+        if (showProgress) {
+            issue = null
             loginUrl = null
-            busy = true
+        }
+        connectJob = scope.launch {
             try {
                 connectGateway(current)
             } catch (error: Exception) {
@@ -199,9 +228,8 @@ internal class Workbench(
                 }
                 issue = message(error)
                 loginUrl = (error as? TailnetLogin)?.url?.toString()
+                connectionState = WorkspaceConnection.Offline
                 scheduleReconnect()
-            } finally {
-                busy = false
             }
         }
     }
@@ -270,21 +298,22 @@ internal class Workbench(
         peers.keys.filterNot(ids::contains).forEach { id ->
             val removed = peers.remove(id)
             if (removed === selectedPeer) selectedPeer = null
-            removed?.reset()
+            removed?.forgetCachedHost()
         }
     }
 
-    private fun bindPeer(host: MobileHost) {
+    private fun bindPeer(host: MobileHost, retry: Boolean = false) {
         val endpoint = host.endpoint
-        if (peerEndpoint == endpoint && eventsJob?.isActive == true) return
+        if (!retry && peerEndpoint == endpoint && (eventsJob?.isActive == true || endpoint == null && indexRestored)) return
         eventsJob?.cancel()
         peerEndpoint = endpoint
         connection = null
-        connected = false
+        connectionState = if (endpoint == null) WorkspaceConnection.Offline else WorkspaceConnection.Connecting
         runs.clear()
         val pairing = credentials ?: return
-        if (endpoint == null) return
         eventsJob = scope.launch {
+            restoreIndex()
+            if (endpoint == null) return@launch
             val candidate = pairing.copy(host = endpoint, key = host.key)
             while (isActive) {
                 try {
@@ -297,12 +326,16 @@ internal class Workbench(
                     cursor.read(json("type" to "journal", "journalGeneration" to batch.text("journalGeneration"),
                         "maxSeq" to batch.optLong("maxSeq")), ::resync)
                     batch.objects("events").forEach { row -> cursor.read(json("event" to row), ::resync)?.let(::apply) }
-                    connected = true
+                    connectionState = WorkspaceConnection.Connected
                     if (previous == null) refresh()
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
+                    if (error is ApiError && error.status == 401) {
+                        forgetCachedHost()
+                        return@launch
+                    }
                     connection = null
-                    connected = false
+                    connectionState = WorkspaceConnection.Offline
                     runs.clear()
                     delay(2_500)
                     continue
@@ -315,13 +348,45 @@ internal class Workbench(
 
     private fun directoryKey(current: Credentials) = "workspace.directory|${current.key}|${current.deviceId.orEmpty()}"
 
-    private fun detachGateway() {
+    private suspend fun prepareCache(credentials: Credentials?) {
+        val binding = credentials?.token?.let(::cacheId)
+        cache.activate(binding)
+        cacheBinding = binding
+    }
+
+    private fun cachedHost(): CachedHost? {
+        val binding = (parent?.cacheBinding ?: cacheBinding) ?: return null
+        val current = credentials ?: return null
+        return CachedHost(binding, peerKey ?: current.key.ifBlank { current.host.toString() })
+    }
+
+    private suspend fun restoreIndex() {
+        if (indexRestored) return
+        val host = cachedHost() ?: return
+        val stamp = session
+        val saved = cache.read(host)
+        if (stamp != session) return
+        indexRestored = true
+        if (saved != null) runCatching {
+            applyChatIndex(saved.objects("agents"), saved.getJSONObject("chats"), saved.getJSONObject("channels"))
+        }
+    }
+
+    private fun forgetCachedHost() {
+        val host = cachedHost()
+        local.edit { remove(storagePrefix() + "bots") }
+        reset()
+        if (host != null) scope.launch { cache.remove(host) }
+    }
+
+    private fun detachGateway(state: WorkspaceConnection = WorkspaceConnection.Offline) {
         gatewayJob?.cancel()
         gatewayJob = null
         socket?.cancel()
         socket = null
         connection = null
-        connected = false
+        connectionState = state
+        runs.clear()
     }
 
     private fun scheduleReconnect() {
@@ -330,17 +395,16 @@ internal class Workbench(
             delay((1L shl reconnects.coerceAtMost(4)) * 1_000)
             if (connection != null || credentials == null || unlinking || current !== connectJob || connectJob?.isActive == true) return@launch
             reconnects++
-            reconnect()
+            reconnectGateway(showProgress = false)
         }
     }
 
     private fun connectionRejected() {
         if (parent != null) {
-            connection = null
-            connected = false
+            forgetCachedHost()
         }
         else if (topology == null) unpair(true)
-        else if (!unlinking && connectJob?.isActive != true) reconnect()
+        else if (!unlinking && connectJob?.isActive != true) reconnectGateway(showProgress = false)
     }
 
     fun beginPairing(input: String, address: String = "") {
@@ -367,7 +431,9 @@ internal class Workbench(
                     }
                 }
                 reset()
+                prepareCache(paired.credentials)
                 credentials = paired.credentials
+                connectionState = WorkspaceConnection.Connecting
                 val directory = discover(paired.connection, paired.credentials, null)
                 attachGateway(paired.connection, paired.credentials, directory)
             } catch (error: Exception) {
@@ -377,6 +443,10 @@ internal class Workbench(
                     error is ApiError && error.status == 429 -> "配对请求过于频繁，请稍后再试"
                     error is TailnetNotReady -> error.message ?: "Tailscale 暂未就绪"
                     else -> message(error)
+                }
+                if (credentials != null) {
+                    connectionState = WorkspaceConnection.Offline
+                    scheduleReconnect()
                 }
             } finally {
                 browserLogin = null
@@ -411,6 +481,8 @@ internal class Workbench(
             try {
                 daemon.unlink(previous, route, revoked)
                 reset()
+                credentials = null
+                prepareCache(null)
                 local.edit {
                     val prefix = "${previous.host}|${previous.deviceId.orEmpty()}|"
                     remove(directoryKey(previous))
@@ -418,7 +490,6 @@ internal class Workbench(
                         it.startsWith(prefix) || previous.deviceId?.let { id -> it.split('|', limit = 3).getOrNull(1) == id } == true
                     }.forEach { remove(it) }
                 }
-                credentials = null
                 issue = if (revoked) "此设备的访问已被撤销，请重新配对" else null
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -445,7 +516,7 @@ internal class Workbench(
         refreshJob = null
         refreshAgain = false
         reconnects = 0
-        connected = false
+        indexRestored = false
         cursor = JournalCursor()
         runs.clear()
         pending.clear()
@@ -475,7 +546,7 @@ internal class Workbench(
     private fun listen(route: Connection) {
         socket = route.socket(cursor, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = onSocket(webSocket) {
-                connected = true
+                connectionState = WorkspaceConnection.Connected
                 reconnects = 0
                 issue = null
                 updates.useConnection(route)
@@ -505,14 +576,13 @@ internal class Workbench(
     private fun lost(source: WebSocket, revoked: Boolean) = onSocket(source) {
         if (unlinking) {
             socket = null
-            connected = false
+            connectionState = WorkspaceConnection.Offline
             return@onSocket
         }
         if (revoked && topology == null) {
             unpair(true)
         } else {
             detachGateway()
-            issue = "连接已断开，正在重连"
             scheduleReconnect()
         }
     }
@@ -610,21 +680,14 @@ internal class Workbench(
                         val channelList = channels.await()
                         val taskList = work.await()
                         if (route !== connection) return@coroutineScope
-                        bots = agentList.map(::Bot)
-                        if (peerId != null) {
-                            val cacheKey = storagePrefix() + "bots"
-                            val roster = JSONArray(agentList).toString()
-                            if (local.getString(cacheKey, null) != roster) local.edit { putString(cacheKey, roster) }
-                        }
-                        val meta = chatList.objects("threads").associateBy { it.text("id") }
-                        threads = chatList.objects("conversations").map { Thread(it, meta[it.text("id")]) }
-                        groups = channelList.objects("channels").filter { it.string("archivedAt") == null }.map(::Group)
+                        applyChatIndex(agentList, chatList, channelList)
                         taskSnapshot = taskList
-                        previews = chatList.optJSONObject("previews") ?: JSONObject()
-                        groupPreviews = channelList.optJSONObject("previews") ?: JSONObject()
-                        replies = chatList.optJSONObject("replySeqs") ?: JSONObject()
                         activeChat?.let { load(it); markRead(it) }
                         if (connected) issue = null
+                        cachedHost()?.let {
+                            val saved = cache.write(it, json("agents" to JSONArray(agentList), "chats" to chatList, "channels" to channelList))
+                            if (saved && route === connection && peerId != null) local.edit { remove(storagePrefix() + "bots") }
+                        }
                     }
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
@@ -632,6 +695,19 @@ internal class Workbench(
                 }
             } while (refreshAgain)
         }
+    }
+
+    private fun applyChatIndex(agents: List<JSONObject>, chats: JSONObject, channels: JSONObject) {
+        val meta = chats.objects("threads").associateBy { it.text("id") }
+        val nextBots = agents.map(::Bot)
+        val nextThreads = chats.objects("conversations").map { Thread(it, meta[it.text("id")]) }
+        val nextGroups = channels.objects("channels").filter { it.string("archivedAt") == null }.map(::Group)
+        bots = nextBots
+        threads = nextThreads
+        groups = nextGroups
+        previews = chats.optJSONObject("previews") ?: JSONObject()
+        groupPreviews = channels.optJSONObject("previews") ?: JSONObject()
+        replies = chats.optJSONObject("replySeqs") ?: JSONObject()
     }
 
     fun main(botId: String): Thread? = threads.filter {
@@ -697,7 +773,7 @@ internal class Workbench(
     } else bot(chat)?.name ?: threads.find { it.id == chat.id }?.title ?: "对话"
 
     fun isRunning(chat: ChatKey): Boolean =
-        !chat.group && (runs[chat.id] != null || threads.find { it.id == chat.id }?.runId != null)
+        connected && !chat.group && (runs[chat.id] != null || threads.find { it.id == chat.id }?.runId != null)
 
     fun live(chat: ChatKey): LiveReply? = runs[chat.id]
 
@@ -864,41 +940,64 @@ internal class Workbench(
     fun load(chat: ChatKey, earlier: Boolean = false) {
         val current = transcript(chat)
         val before = if (earlier) current.before ?: return else null
+        if (earlier && !connected) return
         if (current.working) {
             if (!earlier) transcriptReloads.add(chat)
             return
         }
-        val route = connection ?: return
+        val stamp = session
+        val host = cachedHost()
         transcripts[chat] = current.copy(working = true, error = null)
         scope.launch {
+            var route: Connection? = null
             try {
+                if (!current.loaded && host != null) {
+                    val saved = cache.read(host, chat)?.let { runCatching { it.cachedTranscript(chat.group) }.getOrNull() }
+                    if (stamp != session) return@launch
+                    if (saved != null) transcripts[chat] = saved.copy(working = true)
+                }
+                val source = connection ?: return@launch
+                route = source
                 val result = withContext(Dispatchers.IO) {
-                    route.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
+                    source.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
                         query = buildMap {
                             if (!chat.group) put("replyParts", "1")
                             before?.let { put("before", it.toString()) }
                         })
                 }
-                if (route !== connection) return@launch
+                if (stamp != session || route !== connection) return@launch
                 val messages = transcriptMessages(result, chat.group)
-                val merged = if (earlier) messages + current.messages
-                    else if (chat.group && current.messages.isNotEmpty()) {
+                val previous = transcript(chat)
+                val merged = if (earlier) messages + previous.messages
+                    else if (chat.group && previous.messages.isNotEmpty()) {
                         val first = messages.firstOrNull()?.id
-                        val at = current.messages.indexOfFirst { it.id == first }
-                        if (at >= 0) current.messages.take(at) + messages else messages
+                        val at = previous.messages.indexOfFirst { it.id == first }
+                        if (at >= 0) previous.messages.take(at) + messages else messages
                     } else messages
                 val retainedEarlier = !earlier && merged.size > messages.size
-                val next = if (retainedEarlier) current.before else (result.opt("nextBefore") as? Number)?.toLong()
-                transcripts[chat] = Transcript(merged.distinctBy(Message::rowId), next, loaded = true,
+                val next = if (retainedEarlier) previous.before else (result.opt("nextBefore") as? Number)?.toLong()
+                val updated = Transcript(merged.distinctBy(Message::rowId), next, loaded = true, working = true,
                     canReplyToParts = result.optBoolean("canReplyToParts"))
+                transcripts[chat] = updated
+                if (host != null) cache.writeTranscript(host, chat, updated)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (route === connection) {
-                    transcripts[chat] = current.copy(error = message(error), working = false)
-                    if (error is ApiError && error.status == 401) connectionRejected()
+                if (stamp == session && route === connection) {
+                    when {
+                        error is ApiError && error.status == 401 -> connectionRejected()
+                        error is ApiError && error.status in setOf(403, 404) -> {
+                            transcripts[chat] = Transcript(error = message(error))
+                            if (host != null) cache.remove(host, chat)
+                        }
+                        else -> transcripts[chat] = transcript(chat).copy(error = message(error))
+                    }
                 }
             } finally {
-                if (route === connection && transcriptReloads.remove(chat)) load(chat)
+                if (stamp == session) {
+                    val updated = transcript(chat)
+                    if (updated.working) transcripts[chat] = updated.copy(working = false)
+                    if (transcriptReloads.remove(chat) && connection != null) load(chat)
+                }
             }
         }
     }

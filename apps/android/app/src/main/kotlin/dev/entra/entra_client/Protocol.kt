@@ -89,6 +89,7 @@ internal data class Message(
     val createdAt: String = "",
     val partIndex: Int? = null,
     val quote: MessageQuote? = null,
+    val sequence: Long? = null,
 ) {
     val reference = MessageReference(id, partIndex)
     val rowId get() = reference.rowId
@@ -101,6 +102,7 @@ internal data class Message(
         if (group) row.string("authorAgentId") == null else row.text("role") == "user",
         row.string("authorAgentId"), row.string("runId"),
         row.objects("artifacts"), row.objects("a2uiSurfaces"), row.text("createdAt"), quote = readQuote(row),
+        sequence = (row.opt("seq") as? Number)?.toLong(),
     )
 
     companion object {

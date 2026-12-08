@@ -4,4 +4,12 @@
     <string name="workspace_invite_phone">Invite a phone</string>
     <string name="workspace_invite_expiry">Invitation expires in %1$d seconds</string>
     <string name="workspace_share_invite">Share invitation</string>
+    <string name="workspace_connecting">Connecting</string>
+    <string name="workspace_connected">Connected</string>
+    <string name="workspace_offline">Offline</string>
+    <string name="workspace_reconnect">Reconnect</string>
+    <string name="workspace_host_connecting">%1$s · Connecting</string>
+    <string name="workspace_no_cached_chats">No cached chats</string>
+    <string name="workspace_no_cached_history">No cached messages</string>
+    <string name="workspace_draft_placeholder">Write a draft…</string>
 </resources>
