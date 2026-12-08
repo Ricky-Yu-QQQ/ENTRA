@@ -1,27 +1,26 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, cp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { build } from "esbuild";
 
 if (!process.versions.node.startsWith("24.")) {
-  throw new Error("Build the Linux desktop with Node.js 24.");
+  throw new Error("Build the ENTRA desktop with Node.js 24.");
 }
 if (process.platform === "linux" && process.config.variables.node_shared) {
   throw new Error("Build the Linux desktop with a standalone Node.js 24 distribution. The current executable depends on a system libnode.");
 }
 
 const repository = resolve(import.meta.dirname, "../..");
-const output = join(import.meta.dirname, "build", "linux-daemon");
+const output = process.env.ENTRA_DESKTOP_DAEMON_STAGE;
+if (!output) throw new Error("Run the desktop build through tauri.mjs.");
 const web = join(import.meta.dirname, "dist");
 const node = await realpath(process.execPath);
 const nodeLicense = await readFile(resolve(dirname(node), "../LICENSE")).catch(() =>
   readFile("/usr/share/doc/nodejs/copyright").catch(() => {
-    throw new Error("Build the Linux desktop with a Node.js 24 distribution that includes its license.");
+    throw new Error("Build the ENTRA desktop with a Node.js 24 distribution that includes its license.");
   }));
 
-await rm(output, { recursive: true, force: true });
-await mkdir(output, { recursive: true });
 const server = join(output, "server.mjs");
 const { metafile } = await build({
   absWorkingDir: repository,
@@ -69,7 +68,8 @@ for (const path of bundledPackages) {
   await Promise.all(notices.map(({ name }) => copyFile(join(path, name), join(target, name))));
 }
 
-const buildId = createHash("sha256");
+// Bundles from before runtime leases can still have daemons using their cached files.
+const buildId = createHash("sha256").update("ENTRA daemon runtime lease v1\0");
 for (const path of [node, server, join(web, "index.html"), join(web, "a2ui.html")]) {
   for await (const chunk of createReadStream(path)) buildId.update(chunk);
 }

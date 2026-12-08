@@ -1,11 +1,12 @@
 import { Show, Switch, Match } from "solid-js";
 import {
-  Activity, Bot, CalendarClock, Cpu, Grid, Messages, MonitorSmartphone, Palette, Plus, Target,
+  Activity, Bot, CalendarClock, Cpu, Download, Grid, Messages, MonitorSmartphone, Palette, Plus, Target,
 } from "./icons";
 import type { Outcome, ProviderProfile } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
-import { api } from "./api";
+import { api, native } from "./api";
 import { A2uiCatalog } from "./catalog";
+import { DesktopUpdateSettings, type DesktopUpdates } from "./desktop-updates";
 import { OutcomesPage, RoutinesPage, outcomeText } from "./planning";
 import { t } from "./preferences";
 import { EditDialog, options, textField } from "./ui";
@@ -25,13 +26,16 @@ export const pages = {
   devices: MonitorSmartphone,
   settings: Palette,
   a2ui: Grid,
+  "desktop-updates": Download,
 } as const;
 export type Page = keyof typeof pages;
 const isPage = (page: string): page is Page => Object.hasOwn(pages, page);
 const labels = new Map([...navigation.conversations, ...navigation.workspace, ...navigation.settings].map((item) => [item.id, item]));
 export const workspacePages = navigation.workspace.map(({ id }) => id).filter(isPage);
 export const settingsPages = navigation.settings.map(({ id }) => id).filter(isPage);
+if (native) settingsPages.push("desktop-updates");
 export function pageLabel(page: Page) {
+  if (page === "desktop-updates") return t("桌面更新", "Desktop updates");
   const { zh, en } = labels.get(page)!;
   return t(zh, en);
 }
@@ -40,6 +44,7 @@ export function PageView(p: {
   page: Page;
   recordId?: string;
   w: Workspace;
+  desktopUpdates: DesktopUpdates;
   connectRunner(runner: ProviderProfile): void;
   backToCreate?: () => void;
 }) {
@@ -121,6 +126,9 @@ export function PageView(p: {
       <Switch>
         <Match when={p.page === "settings"}>
           <Settings />
+        </Match>
+        <Match when={native && p.page === "desktop-updates"}>
+          <DesktopUpdateSettings updates={p.desktopUpdates} />
         </Match>
         <Match when={p.page === "a2ui"}>
           <A2uiCatalog />

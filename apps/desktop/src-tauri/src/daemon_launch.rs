@@ -7,6 +7,8 @@ use std::{
 };
 use tokio::{sync::oneshot, time};
 
+const RUNTIME_LEASE: &str = ".in-use";
+
 pub(crate) struct DaemonLaunch {
     source: LaunchSource,
     app_data: PathBuf,
@@ -79,7 +81,6 @@ impl DaemonLaunch {
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())
             .env("ENTRA_DATA_DIR", &directory)
-            .stdin(Stdio::null())
             .stdout(log)
             .stderr(stderr);
         #[cfg(unix)]
@@ -91,6 +92,7 @@ impl DaemonLaunch {
         let mut child = command
             .spawn()
             .map_err(|err| format!("无法启动 ENTRA 守护进程：{err}"))?;
+        drop(command);
         let (completed, exited) = oneshot::channel();
         std::thread::spawn(move || {
             let _ = completed.send(child.wait());
@@ -127,21 +129,20 @@ impl DaemonLaunch {
                 command
                     .current_dir(root)
                     .args(["--import", "tsx"])
-                    .arg(root.join("apps/server/src/index.ts"));
+                    .arg(root.join("apps/server/src/index.ts"))
+                    .stdin(Stdio::null());
                 Ok(command)
             }
             LaunchSource::Bundle(resources) => {
-                let directory = if env::var_os("APPIMAGE").is_some() {
-                    // AppImage resources live on a mount that can vanish with the window.
-                    install_runtime(resources, &self.app_data.join("daemon-runtime"))?
-                } else {
-                    resources.clone()
-                };
+                // The desktop package can be replaced or unmounted while the daemon is running.
+                let (directory, lease) =
+                    install_runtime(resources, &self.app_data.join("daemon-runtime"))?;
                 let mut command = Command::new(directory.join("node"));
                 command
                     .current_dir(workspace)
                     .arg("--no-global-search-paths")
-                    .arg(directory.join("server.mjs"));
+                    .arg(directory.join("server.mjs"))
+                    .stdin(lease);
                 command
                     .env_remove("APPIMAGE")
                     .env_remove("APPDIR")
@@ -175,27 +176,84 @@ fn private_directory(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-fn install_runtime(resources: &Path, destination: &Path) -> io::Result<PathBuf> {
+fn is_build_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn runtime_lease(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.join(RUNTIME_LEASE))
+}
+
+fn install_runtime(resources: &Path, destination: &Path) -> io::Result<(PathBuf, Stdio)> {
     let version = fs::read_to_string(resources.join("build-id"))?;
     let version = version.trim();
-    if version.len() != 64 || !version.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_build_id(version) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid daemon build ID",
         ));
     }
+    private_directory(destination)?;
+    let preparation = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(destination.join(".prepare.lock"))?;
+    preparation.lock()?;
+    let staged = destination.join(".staging");
+    match fs::remove_dir_all(&staged) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let installed = destination.join(version);
     if !installed.is_dir() {
-        let staged = destination.join(format!(".installing-{}", uuid::Uuid::new_v4()));
-        let result = copy_tree(resources, &staged).and_then(|_| fs::rename(&staged, &installed));
-        if let Err(err) = result {
+        let result = copy_tree(resources, &staged)
+            .and_then(|_| fs::File::create_new(staged.join(RUNTIME_LEASE)))
+            .and_then(|_| fs::rename(&staged, &installed));
+        if let Err(error) = result {
             let _ = fs::remove_dir_all(&staged);
-            if !installed.is_dir() {
-                return Err(err);
+            return Err(error);
+        }
+    }
+    let lease = match runtime_lease(&installed) {
+        Ok(file) => {
+            file.lock_shared()?;
+            // Empty stdin keeps the lease open in the daemon after the window exits.
+            Stdio::from(file)
+        }
+        // Older desktop builds did not register usage of their installed copies.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Stdio::null(),
+        Err(error) => return Err(error),
+    };
+    prune_unused_runtimes(destination, version);
+    Ok((installed, lease))
+}
+
+fn prune_unused_runtimes(destination: &Path, current: &str) {
+    let Ok(entries) = fs::read_dir(destination) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|id| id != current && is_build_id(id))
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(lease) = runtime_lease(&path) {
+            if lease.try_lock().is_ok() {
+                let _ = fs::remove_dir_all(path);
             }
         }
     }
-    Ok(installed)
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
@@ -210,4 +268,41 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_unused_versions_after_daemon_exits() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let resources = temp.path().join("resources");
+        let cache = temp.path().join("cache");
+        fs::create_dir(&resources)?;
+        let first_version = "a".repeat(64);
+        let second_version = "b".repeat(64);
+        let legacy_version = "c".repeat(64);
+        fs::create_dir_all(cache.join(&legacy_version))?;
+        fs::create_dir(cache.join(".staging"))?;
+        fs::write(resources.join("build-id"), &first_version)?;
+
+        let (first, lease) = install_runtime(&resources, &cache)?;
+        assert!(!cache.join(".staging").exists());
+        let mut daemon = Command::new("/bin/sleep").arg("30").stdin(lease).spawn()?;
+        let while_running = (|| {
+            fs::write(resources.join("build-id"), &second_version)?;
+            install_runtime(&resources, &cache)?;
+            Ok::<_, io::Error>(first.is_dir())
+        })();
+        daemon.kill()?;
+        daemon.wait()?;
+        assert!(while_running?);
+
+        let (current, _) = install_runtime(&resources, &cache)?;
+        assert!(current.is_dir());
+        assert!(!first.exists());
+        assert!(cache.join(legacy_version).is_dir());
+        Ok(())
+    }
 }

@@ -7,6 +7,7 @@
   "permissions": [
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",
+    "core:app:allow-version",
     "allow-connection-info",
     "allow-connect",
     "allow-api-request",
@@ -14,6 +15,8 @@
     "allow-pick-runner-executable",
     "allow-stream-events",
     "allow-close-stream",
+    "allow-desktop-update-check",
+    "allow-desktop-update-install",
     {
       "identifier": "opener:allow-open-url",
       "allow": [

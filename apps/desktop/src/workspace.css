@@ -1190,6 +1190,12 @@ table {
   display: grid;
   gap: 3px;
 }
+.setting > .desktop-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .setting strong,
 .record strong {
   font-weight: 540;

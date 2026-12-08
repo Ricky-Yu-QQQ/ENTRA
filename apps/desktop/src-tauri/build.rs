@@ -7,6 +7,8 @@ fn main() {
         "pick_runner_executable",
         "stream_events",
         "close_stream",
+        "desktop_update_check",
+        "desktop_update_install",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()

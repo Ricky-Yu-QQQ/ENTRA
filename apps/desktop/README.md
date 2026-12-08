@@ -4,7 +4,7 @@ Tauri 2 在系统 WebView 中运行 SolidJS 工作台。macOS 使用 WKWebView�
 
 ## 从源码运行
 
-安装 Node 24、Rust stable 和系统构建工具。macOS 使用 Xcode Command Line Tools，Linux 需要 WebKitGTK 4.1 等原生开发库。[Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)
+安装 Node 24、Rust stable 和系统构建工具。macOS 使用 Xcode Command Line Tools，Linux 需要 WebKitGTK 4.1 和 OpenSSL 等原生开发库。[Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)
 
 首次检出后，在仓库根目录运行 `npm ci`。之后运行 `npm run dev:desktop` 即可打开工作台。桌面端会连接已有守护进程，端口空闲时会自动启动认证模式的守护进程。默认端口是 `3192`，源码运行默认使用仓库内的 `.entra-data`。Tauri 开发界面使用 `127.0.0.1:3310`。
 
@@ -20,13 +20,25 @@ ENTRA_DESKTOP_PORT=3299 ENTRA_DATA_DIR=/path/to/entra-data npm run dev:desktop
 
 ## 打包和浏览器入口
 
-从仓库根目录运行 `npm run build:desktop`。macOS 应用位于 `apps/desktop/src-tauri/target/release/bundle/macos/ENTRA.app`。Linux 在目标架构的主机上安装原生依赖，使用官方 Node.js 24 二进制发行包打包。构建会将守护进程与 Node.js 一同放入应用。
+从仓库根目录运行 `npm run build:desktop`。macOS 应用位于 `apps/desktop/src-tauri/target/release/bundle/macos/ENTRA.app`。macOS 和 Linux 都在目标架构的主机上使用官方 Node.js 24 二进制发行包打包，守护进程与 Node.js 一同放入应用。
+
+Mac 本地构建会复用同一个 `ENTRA.app` 输出路径。安装时使用一个固定位置，例如 `~/Applications/ENTRA.app`，并在该位置替换旧包。应用内更新也会替换当前启动的 `.app`。为本次打包准备的守护进程临时目录会在构建结束后清理。
 
 在 Linux 上打开已安装的 ENTRA 或运行 AppImage 即可进入工作台。首次启动默认将数据保存在应用的本地数据目录下的 `workspace`（通常是 `~/.local/share/dev.entra.desktop/workspace`）。应用已有的工作区配置会继续使用。关闭窗口后，守护进程继续处理任务和接收委派。
 
 macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` 会生成 `apps/desktop/dist`，守护进程启动时自动发现该构建。要和 App 对照界面，打开同一个守护进程地址，两个入口会读取同一组 Bot 和会话。`ENTRA_WEB_DIR` 可为独立调试指定其他构建，例如 Flutter 客户端预览。浏览器通过同源 `/ws` 接收实时事件。认证模式下，浏览器使用 HttpOnly 会话 Cookie。
 
 在桌面「设置 → A2UI 组件图鉴」可试用聊天里的交互组件。也可直接打开守护进程地址下的 `/a2ui.html`，示例表单和审批只在本页回显。
+
+## 桌面更新
+
+`latest.json` 位于 GitHub 仓库的 Releases → 最新稳定版 → Assets。Mac 和 Linux 桌面端启动约 12 秒后检查清单，之后每小时检查一次。也可以在「设置 → 桌面更新」立即检查。官方 Mac 应用和 Linux AppImage 支持「更新并重启」，由 Tauri 核对更新包签名和签名中的版本。源码版和系统包会提供发行版入口。[ENTRA Releases](https://github.com/Ricky-Yu-QQQ/ENTRA/releases) · [最新版本的更新清单](https://github.com/Ricky-Yu-QQQ/ENTRA/releases/latest/download/latest.json)
+
+桌面应用升级期间，正在运行的守护进程继续处理任务。下一次启动随包守护进程时会使用新构建，并回收已退出的带使用记录的旧副本。工作区数据保存在独立的数据目录中。
+
+发布前在仓库 Actions 变量中配置 `ENTRA_UPDATER_PUBLIC_KEY`，在 Secrets 中配置对应的 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。使用同一套密钥签发后续版本，供已安装的应用验证。macOS 包默认使用临时代码签名。使用 Developer ID 签名和公证时，配置 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD` 和 `APPLE_TEAM_ID`。[Tauri 更新签名](https://v2.tauri.app/plugin/updater/#signing-updates) · [macOS 签名与公证](https://v2.tauri.app/distribute/sign/macos/)
+
+更新 `src-tauri/tauri.conf.json` 中的版本并推送对应的 `vX.Y.Z` 标签。发布工作流构建 Apple Silicon、Intel Mac 和 Linux x64、arm64 的安装包，把签名及 `latest.json` 放到同一份 GitHub Release 草稿。待四个平台构建成功后，将这份 Release 发布为最新稳定版。首次使用应用内更新前，安装一次带有更新公钥的官方包。
 
 ## 新建助手和连接 Runtime
 

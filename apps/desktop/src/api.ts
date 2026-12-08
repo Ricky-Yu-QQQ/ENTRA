@@ -7,6 +7,16 @@ export const connectionInfo = () =>
   native ? invoke<[number, boolean]>("connection_info") : Promise.resolve([Number(location.port), true] as const);
 export const saveArtifact = (id: string, name: string) => invoke<boolean>("save_artifact", { id, name });
 export const pickRunnerExecutable = (title: string) => invoke<string | null>("pick_runner_executable", { title });
+export type DesktopUpdateCheck =
+  | { status: "current" | "releaseUnavailable" }
+  | { status: "available"; version: string; canInstall: boolean };
+export type DesktopUpdateProgress =
+  | { phase: "downloading"; percent: number | null }
+  | { phase: "verifying" | "installing" };
+export const checkDesktopUpdate = () => invoke<DesktopUpdateCheck>("desktop_update_check");
+export function installDesktopUpdate(version: string, onProgress: (progress: DesktopUpdateProgress) => void) {
+  return invoke<void>("desktop_update_install", { version, progress: new Channel(onProgress) });
+}
 export async function connect(port: number, token?: string) {
   if (native) return invoke<void>("connect", { port, token: token ?? null });
   if (token) await api("auth/session", "POST", { token });

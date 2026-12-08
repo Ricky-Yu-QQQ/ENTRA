@@ -21,6 +21,7 @@ import { Chat } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
 import { ConversationTabs, conversationTabId } from "./conversation-tabs";
+import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
@@ -37,11 +38,11 @@ type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
-function WorkspaceView(p: { scope: string; endpoint: string }) {
+function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: DesktopUpdates }) {
   const w = createWorkspace(p.scope);
   const parse = (): Route => {
     const [name, raw, section, record] = location.hash.slice(1).split("/");
-    const page = Object.hasOwn(pages, name) ? (name as Page) : ("chat" as Page);
+    const page = Object.hasOwn(pages, name) && (name !== "desktop-updates" || native) ? (name as Page) : "chat";
     try {
       const id = raw ? decodeURIComponent(raw) : undefined;
       if (name === "tasks" || name === "memory" || name === "dream" || name === "skills") {
@@ -608,7 +609,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           <section class="page-scroller">
             <Show when={page()} keyed>
               {(_route) => (
-                <PageView w={w} page={page()} recordId={view().id} connectRunner={connectRunner}
+                <PageView w={w} page={page()} recordId={view().id} connectRunner={connectRunner} desktopUpdates={p.desktopUpdates}
                   backToCreate={creatingAgent() ? () => route("chat") : undefined} />
               )}
             </Show>
@@ -689,7 +690,11 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
           <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
         </div>
       </Show>
-      <Show when={w.loaded() && !w.error() && !settingsOpen() && runnerReminder()}>{(update) => {
+      <Show when={!w.error() && !settingsOpen() && p.desktopUpdates.reminder()}>
+        {(version) => <DesktopUpdateNotice version={version()} open={() => route("desktop-updates")}
+          dismiss={() => p.desktopUpdates.dismiss(version())} />}
+      </Show>
+      <Show when={w.loaded() && !w.error() && !settingsOpen() && !p.desktopUpdates.reminder() && runnerReminder()}>{(update) => {
         const name = () => runnerName(w.providers().find(({ id }) => id === update().id) ?? { kind: update().id, name: update().id });
         return <div class="toast" role="status">
           <span>{t(`${name()} ${update().latestVersion} 可更新`, `${name()} ${update().latestVersion} is available`)}</span>
@@ -731,8 +736,11 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
                 <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
                   aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
                   <Dynamic component={pages[item]} size={18} aria-hidden="true" />{pageLabel(item)}
-                  <Show when={item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)}>
-                    <i class="unread-dot" title={t("有运行时更新", "Runtime updates available")} aria-hidden="true" />
+                  <Show when={
+                    (item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)) ||
+                    (item === "desktop-updates" && p.desktopUpdates.available())
+                  }>
+                    <i class="unread-dot" title={t("有更新", "Update available")} aria-hidden="true" />
                   </Show>
                 </button>
               )}</For>
@@ -743,7 +751,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
             </nav>
             <div class="workspace-settings-content">
               <Show when={current().page} keyed>{(active) => (
-                <PageView w={w} page={active} recordId={current().id} connectRunner={connectRunner}
+                <PageView w={w} page={active} recordId={current().id} connectRunner={connectRunner} desktopUpdates={p.desktopUpdates}
                   backToCreate={creatingAgent() ? closeSettings : undefined} />
               )}</Show>
               <Show when={w.error()}>
@@ -762,6 +770,7 @@ function WorkspaceView(p: { scope: string; endpoint: string }) {
   );
 }
 export default function App() {
+  const desktopUpdates = createDesktopUpdates();
   const [scope, setScope] = createSignal(""),
     [ready, setReady] = createSignal(false),
     [busy, setBusy] = createSignal(false),
@@ -881,7 +890,7 @@ export default function App() {
         </div>
       }
     >
-      {(id) => <WorkspaceView scope={id} endpoint={native ? `127.0.0.1:${port()}` : location.host} />}
+      {(id) => <WorkspaceView scope={id} endpoint={native ? `127.0.0.1:${port()}` : location.host} desktopUpdates={desktopUpdates} />}
     </Show>
   );
 }
