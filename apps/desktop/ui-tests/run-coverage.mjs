@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ const outputDir = resolve(desktop, "../../coverage/entra-desktop-ui");
 const thresholds = { lines: 95, branches: 85 };
 const isSource = (file) => /^src\/.+\.tsx?$/u.test(file) && !file.endsWith(".d.ts");
 
-const temporary = await mkdtemp(join(tmpdir(), "entra-ui-coverage-"));
+const temporary = await realpath(await mkdtemp(join(tmpdir(), "entra-ui-coverage-")));
 const webDir = join(temporary, "web");
 const captureDir = join(temporary, "capture");
 
@@ -48,7 +48,13 @@ async function reportCoverage() {
       readFile(join(assetDir, file), "utf8"),
       readFile(join(assetDir, `${file}.map`), "utf8"),
     ]);
-    return [`/assets/${file}`, { url: pathToFileURL(join(assetDir, file)).href, source, sourceMap: JSON.parse(map) }];
+    const url = pathToFileURL(join(assetDir, file));
+    const sourceMap = JSON.parse(map);
+    // Vite's source paths are relative to the bundle in the temporary build directory.
+    const sourceBase = sourceMap.sourceRoot ? new URL(`${sourceMap.sourceRoot.replace(/\/+$/u, "")}/`, url) : url;
+    sourceMap.sources = sourceMap.sources.map((path) => new URL(path, sourceBase).href);
+    delete sourceMap.sourceRoot;
+    return [`/assets/${file}`, { url: url.href, source, sourceMap }];
   })));
   const observed = new Set();
   for (const file of await readdir(captureDir)) {
