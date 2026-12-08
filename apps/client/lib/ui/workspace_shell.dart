@@ -3860,7 +3860,9 @@ class _PendingApproval extends StatelessWidget {
     );
     return fields.isEmpty
         ? ApprovalCard(
+            key: ValueKey(approval.id),
             approval: approval,
+            loadMemory: controller.client.fetchMemoryApprovalPreview,
             resolving: resolving,
             onResolve: resolve,
           )

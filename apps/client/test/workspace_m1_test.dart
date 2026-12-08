@@ -555,6 +555,27 @@ void main() {
     },
   );
 
+  testWidgets('forget memory card shows the record before approval', (
+    tester,
+  ) async {
+    final client = _TestClient();
+    await _pumpWorkspace(tester, size: const Size(390, 844), client: client);
+    client.requestApproval('forget-id', toolName: 'entra.forget_memory');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Forget memory'), findsOneWidget);
+    expect(find.text('Shift notes'), findsOneWidget);
+    expect(
+      find.text('The next shift handles the Friday handoff.'),
+      findsOneWidget,
+    );
+    expect(find.text('docs/note.txt'), findsNothing);
+    await tester.tap(find.text('Approve'));
+    await tester.pumpAndSettle();
+    expect(client.resolutions.single, ('forget-id', true, null));
+    expect(find.text('Forget memory'), findsNothing);
+  });
+
   testWidgets('parameter confirmation submits edited values and a diff opens', (
     tester,
   ) async {
@@ -1034,7 +1055,19 @@ class _TestClient extends DemoEntraClient {
     return artifactContent?.call() ?? super.fetchArtifactContent(artifactId);
   }
 
-  void requestApproval(String id, {Map<String, String>? fields}) {
+  @override
+  Future<({String title, String content})> fetchMemoryApprovalPreview(
+    String approvalId,
+  ) async => (
+    title: 'Shift notes',
+    content: 'The next shift handles the Friday handoff.',
+  );
+
+  void requestApproval(
+    String id, {
+    Map<String, String>? fields,
+    String toolName = 'Write file',
+  }) {
     updates.add(
       TaskEventModel(
         seq: ++_seq,
@@ -1044,7 +1077,7 @@ class _TestClient extends DemoEntraClient {
         payload: {
           'approval': {
             'id': id,
-            'toolName': 'Write file',
+            'toolName': toolName,
             'summary': 'Create a local note',
             'riskLevel': 'low',
             'commandOrArgs': 'docs/note.txt',

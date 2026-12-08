@@ -1209,6 +1209,12 @@ class DemoEntraClient implements EntraClient, ConfigurableAgentClient {
   }
 
   @override
+  Future<({String title, String content})> fetchMemoryApprovalPreview(
+    String approvalId,
+  ) async =>
+      throw const EntraApiException('No pending memory approval was found.');
+
+  @override
   Future<void> resolveApproval(
     String approvalId, {
     required bool approved,

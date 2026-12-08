@@ -1448,6 +1448,34 @@ test("submits an ENTRA chat form from a Grok structured message", async ({ page,
   await expect(card.getByRole("button", { name: "确认发布", exact: true })).toBeDisabled();
 });
 
+test("shows the memory title and content before approving a forget request", async ({ page, request }, info) => {
+  const added = await request.post("/api/agents", { data: { name: "记忆审批验收", providerId: "codex-app-server" } });
+  await expect(added).toBeOK();
+  const { agent } = await added.json();
+  const created = await request.post("/api/conversations", { data: { agentId: agent.id, title: "记忆审批验收" } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  await page.goto(`/#chat/${conversation.id}`);
+  const editor = composer(page).getByRole("textbox");
+  const card = page.locator(".chat-approval");
+  for (const [decision, result] of [["拒绝", "已保留排班约定。"], ["批准", "已遗忘排班约定。"]]) {
+    await editor.fill("Fixture forget memory");
+    await composer(page).getByRole("button", { name: "发送", exact: true }).click();
+    await expect(card.getByText("遗忘记忆", { exact: true })).toBeVisible();
+    await expect(card.getByText("排班约定", { exact: true })).toBeVisible();
+    await expect(card).toContainText("下一班负责核对。");
+    await expect(card.locator("code")).toHaveCount(0);
+    if (decision === "拒绝") {
+      await page.reload();
+      await expect(card).toContainText("下一班负责核对。");
+      await screenshot(page, info, "forget-memory-approval");
+    }
+    await card.getByRole("button", { name: decision, exact: true }).click();
+    await expect(page.locator(".transcript")).toContainText(result);
+    await expect(card).toHaveCount(0);
+  }
+});
+
 test("keeps live approvals and stop controls available in the transcript", async ({ page, request }, info) => {
   const added = await request.post("/api/agents", { data: { name: "运行过程验收", providerId: "codex-app-server" } });
   await expect(added).toBeOK();

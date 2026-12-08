@@ -126,7 +126,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     }
     const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
     const mcpServers = [];
-    for (const { optional, ...server } of config.mcpServers ?? []) {
+    for (const { optional, approvalHandledTools: _approvalHandledTools, ...server } of config.mcpServers ?? []) {
       if ("type" in server && record(caps.mcpCapabilities)[server.type] !== true) {
         if (optional) continue;
         throw new Error(`${this.agentName} does not support ${server.type} MCP servers`);

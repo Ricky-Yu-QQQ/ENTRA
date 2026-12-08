@@ -675,6 +675,19 @@ describe("L2 isolation", () => {
 });
 
 describe("Codex app-server", () => {
+  it("leaves approval for a managed MCP tool to its configured server", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const session = await driver.createSession({
+      workspacePath: workspace, modelName: "codex-test", systemPrompt: "Stable instructions", projectInstructions: "Project instructions",
+      mcpServers: [{ name: "example", type: "http", url: "https://example.invalid", headers: [{ name: "X-Test", value: "value" }],
+        approvalHandledTools: ["forget_memory"] }],
+    });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "mcp accept", runId: "managed-tool" });
+    await stream.next("run_finished", "managed-tool");
+    expect(stream.events.some(({ type }) => type === "approval_requested")).toBe(false);
+  });
+
   it("routes configured MCP tool approvals through the existing approval lifecycle", async () => {
     const driver = keep(new CodexAppServerDriver(await fakeOptions("codex")));
     const session = await driver.createSession({

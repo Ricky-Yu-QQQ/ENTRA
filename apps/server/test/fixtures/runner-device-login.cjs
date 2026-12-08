@@ -257,6 +257,13 @@ if (grok && process.argv[2] === "--version") {
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };
+        if (codexMcp && lines.includes("Fixture forget memory")) {
+          void call("remember", { title: "排班约定", content: "周五交接。\n下一班负责核对。" })
+            .then(({ id, version }) => call("forget_memory", { memoryId: id, expectedVersion: version }))
+            .then(() => complete("已遗忘排班约定。"))
+            .catch(() => complete("已保留排班约定。"));
+          break;
+        }
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);

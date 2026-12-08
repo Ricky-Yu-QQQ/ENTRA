@@ -169,6 +169,9 @@ abstract interface class EntraClient {
     String? messageId,
   });
   Future<void> cancel(String conversationId);
+  Future<({String title, String content})> fetchMemoryApprovalPreview(
+    String approvalId,
+  );
   Future<void> resolveApproval(
     String approvalId, {
     required bool approved,
@@ -1111,6 +1114,20 @@ class HttpEntraApiClient
       body: {},
       decodeResponse: false,
     );
+  }
+
+  @override
+  Future<({String title, String content})> fetchMemoryApprovalPreview(
+    String approvalId,
+  ) async {
+    final result = await _request(['api', 'approvals', approvalId, 'memory']);
+    if (result case {
+      'title': final String title,
+      'content': final String content,
+    }) {
+      return (title: title, content: content);
+    }
+    throw const EntraApiException('Expected a memory preview from the server.');
   }
 
   @override
