@@ -1,0 +1,338 @@
+"""Drive the GTK desktop through X11 and read pixels already drawn on screen."""
+
+import io
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import gi
+from PIL import Image, ImageChops, ImageOps, ImageStat
+
+gi.require_version("Atspi", "2.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Atspi, Gdk, GLib
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: int
+    y: int
+    width: int
+    height: int
+
+    @classmethod
+    def from_accessible(cls, accessible):
+        extents = accessible.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        return cls(extents.x, extents.y, extents.width, extents.height)
+
+    def inset(self, left, top, right, bottom):
+        return Rect(self.x + left, self.y + top, self.width - left - right, self.height - top - bottom)
+
+
+class Frame:
+    def __init__(self, window):
+        self.bounds = Rect.from_accessible(window)
+        # Read the root framebuffer within the app's bounds. A WebView or DOM
+        # snapshot can render a fresh frame and hide the regression in issue #9.
+        pixbuf = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), self.bounds.x, self.bounds.y,
+                                          self.bounds.width, self.bounds.height)
+        if pixbuf is None:
+            raise RuntimeError("Could not read the X11 framebuffer at the test window")
+        mode = "RGBA" if pixbuf.get_has_alpha() else "RGB"
+        self.image = Image.frombytes(mode, (pixbuf.get_width(), pixbuf.get_height()), pixbuf.get_pixels(),
+                                    "raw", mode, pixbuf.get_rowstride()).convert("RGB")
+
+    def crop(self, bounds):
+        x = bounds.x - self.bounds.x
+        y = bounds.y - self.bounds.y
+        right, bottom = x + bounds.width, y + bounds.height
+        if not (0 <= x < right <= self.bounds.width and 0 <= y < bottom <= self.bounds.height):
+            raise AssertionError(f"Target is outside the on-screen test window: {bounds}")
+        scale_x = self.image.width / self.bounds.width
+        scale_y = self.image.height / self.bounds.height
+        return self.image.crop(tuple(map(round, (x * scale_x, y * scale_y, right * scale_x, bottom * scale_y))))
+
+
+def command(*args):
+    return subprocess.run(args, capture_output=True, text=True, check=True, timeout=5).stdout.strip()
+
+
+def visible(accessible):
+    accessible.clear_cache()
+    state = accessible.get_state_set()
+    return state.contains(Atspi.StateType.SHOWING) and state.contains(Atspi.StateType.VISIBLE)
+
+
+def has_state(accessible, state):
+    accessible.clear_cache()
+    return accessible.get_state_set().contains(state)
+
+
+def children(accessible):
+    for index in range(accessible.get_child_count()):
+        child = accessible.get_child_at_index(index)
+        if child is not None:
+            yield child
+
+
+def descendants(accessible):
+    for child in children(accessible):
+        yield child
+        yield from descendants(child)
+
+
+def read_text(accessible):
+    text = accessible.get_text_iface()
+    return (Atspi.Text.get_text(text, 0, -1) or "") if text is not None else ""
+
+
+def contains_text(text, expected):
+    return re.sub(r"\s+", "", expected).casefold() in re.sub(r"\s+", "", text).casefold()
+
+
+def read_pixels(image, language="eng"):
+    grey = ImageOps.grayscale(image)
+    if ImageStat.Stat(grey).mean[0] < 128:
+        grey = ImageOps.invert(grey)
+    grey = ImageOps.autocontrast(grey).resize((grey.width * 3, grey.height * 3), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    ImageOps.expand(grey, border=8, fill=255).save(buffer, format="PNG")
+    return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", "7", "--dpi", "144"],
+                          input=buffer.getvalue(), capture_output=True, check=True, timeout=5).stdout.decode().strip()
+
+
+class Desktop:
+    def __init__(self, process, output):
+        self.process = process
+        self.output = output
+        self.window = self.wait_for("ENTRA X11 window", self.find_window)
+        pid = self.window.get_process_id()
+        window_id = self.wait_for("visible ENTRA X11 window ID", lambda: command(
+            "xdotool", "search", "--onlyvisible", "--pid", str(pid), "--all", "--name", "^ENTRA$").splitlines()[0])
+        command("xdotool", "windowraise", window_id, "windowfocus", "--sync", window_id)
+        self.bounds = Rect.from_accessible(self.window)
+
+    def wait_for(self, description, check, timeout=12):
+        deadline = time.monotonic() + timeout
+        last_error = None
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"ENTRA exited with {self.process.returncode}. See desktop.log")
+            try:
+                result = check()
+                if result:
+                    return result
+            except (GLib.Error, OSError, subprocess.CalledProcessError, IndexError) as error:
+                last_error = error
+            time.sleep(0.1)
+        raise AssertionError(f"Timed out waiting for {description}") from last_error
+
+    def find_window(self):
+        for app in children(Atspi.get_desktop(0)):
+            try:
+                if os.getpgid(app.get_process_id()) != self.process.pid:
+                    continue
+            except ProcessLookupError:
+                continue
+            for node in children(app):
+                if node.get_name() == "ENTRA" and visible(node):
+                    return node
+        return None
+
+    def find(self, name, role, *, exact=True, root=None):
+        for node in descendants(self.window if root is None else root):
+            if node.get_role() != role:
+                continue
+            label = node.get_name()
+            if (label == name if exact else label.startswith(name)) and visible(node):
+                return node
+        return None
+
+    def control(self, name, role=Atspi.Role.PUSH_BUTTON, **options):
+        return self.wait_for(f"AT-SPI {name}", lambda: self.find(name, role, **options))
+
+    def click(self, control):
+        bounds = Rect.from_accessible(control)
+        x, y = bounds.x + bounds.width // 2, bounds.y + bounds.height // 2
+        if not (bounds.width > 0 and bounds.height > 0 and self.bounds.x <= x < self.bounds.x + self.bounds.width
+                and self.bounds.y <= y < self.bounds.y + self.bounds.height):
+            raise AssertionError(f"Control is outside the test window: {control.get_name()} {bounds}")
+        command("xdotool", "mousemove", str(x), str(y), "click", "1")
+
+    def frame(self):
+        frame = Frame(self.window)
+        if frame.bounds != self.bounds:
+            raise AssertionError(f"Window moved or resized during the paint check: {self.bounds} → {frame.bounds}")
+        return frame
+
+    def paint(self, name, bounds, matches, *, language="eng"):
+        last_text = ""
+
+        def check():
+            nonlocal last_text
+            frame = self.frame()
+            crop = frame.crop(bounds)
+            last_text = read_pixels(crop, language)
+            crop.save(self.output / f"{name}-crop.png")
+            if matches(last_text):
+                frame.image.save(self.output / f"{name}.png")
+                return frame
+            return None
+
+        try:
+            return self.wait_for(f"{name} to be painted on screen", check, timeout=8)
+        except AssertionError as error:
+            raise AssertionError(f"{error}. Last OCR result: {last_text!r}") from error
+
+
+def new_agent_paints(desktop):
+    desktop.click(desktop.control("设置"))
+    settings = desktop.control("设置", Atspi.Role.DIALOG)
+    endpoint = "127.0.0.1:" + os.environ["ENTRA_DESKTOP_PORT"]
+    desktop.wait_for("settings to show the isolated daemon", lambda: any(
+        node.get_role() == Atspi.Role.SECTION and read_text(node).strip() == endpoint
+        for node in descendants(settings)))
+    desktop.click(desktop.control("关闭", root=settings))
+    desktop.wait_for("settings to close", lambda: not desktop.find("设置", Atspi.Role.DIALOG))
+
+    create = desktop.control("新建")
+    desktop.click(create)
+    desktop.wait_for("AT-SPI create menu to open", lambda: has_state(create, Atspi.StateType.EXPANDED))
+    desktop.click(desktop.control("新建助手"))
+    name = desktop.control("助手名称", Atspi.Role.ENTRY, exact=False)
+    bounds = Rect.from_accessible(name)
+    outline = Rect(bounds.x + 10, bounds.y - 5, bounds.width - 20, 5)
+    value = bounds.inset(8, 3, max(8, bounds.width - 120), 3)
+    before_focus = desktop.paint("01-empty-name", value, lambda text: contains_text(text, "研究助手"),
+                                 language="chi_sim")
+
+    desktop.click(name)
+    desktop.wait_for("AT-SPI name field focus", lambda: has_state(name, Atspi.StateType.FOCUSED))
+
+    def painted_focus():
+        frame = desktop.frame()
+        diff = ImageChops.difference(frame.crop(outline), before_focus.crop(outline)).convert("L")
+        if sum(diff.histogram()[20:]) >= bounds.width // 5:
+            return frame
+        return None
+
+    focus_frame = desktop.wait_for("focus outline on the X11 framebuffer", painted_focus)
+    focus_frame.image.save(desktop.output / "02-focused-name.png")
+
+    expected = "42"
+    command("xdotool", "type", "--clearmodifiers", expected)
+    desktop.wait_for("AT-SPI name value 42", lambda: read_text(name) == expected)
+
+    def has_name(text):
+        return re.sub(r"\D", "", text) == expected
+
+    if has_name(read_pixels(focus_frame.crop(value))):
+        raise AssertionError("The pre-input frame cannot verify that 42 was painted")
+    before_menu = desktop.paint("03-painted-name", value, has_name)
+
+    runtime = desktop.control("运行时和模型", exact=False)
+    desktop.click(runtime)
+    desktop.wait_for("AT-SPI runtime menu to open", lambda: has_state(runtime, Atspi.StateType.EXPANDED))
+    codex = desktop.control("Codex", Atspi.Role.TOGGLE_BUTTON)
+    menu_label = Rect.from_accessible(codex)
+
+    def has_codex(text):
+        return "codex" in re.sub(r"[^a-z]", "", text.lower())
+
+    if has_codex(read_pixels(before_menu.crop(menu_label))):
+        raise AssertionError("The closed frame cannot verify that the runtime menu was painted")
+    open_frame = desktop.paint("04-runtime-menu-open", menu_label, has_codex)
+    if not has_name(read_pixels(open_frame.crop(value))):
+        raise AssertionError("The opened menu frame does not contain the typed name")
+
+    desktop.click(runtime)
+    desktop.wait_for("AT-SPI runtime menu to close", lambda: not has_state(runtime, Atspi.StateType.EXPANDED))
+    closed = desktop.paint("05-runtime-menu-closed", menu_label, lambda text: not has_codex(text))
+    if not has_name(read_pixels(closed.crop(value))):
+        raise AssertionError("Closing the runtime menu lost the painted name draft")
+
+
+def remote_profile_paints(desktop, renamed):
+    desktop.click(desktop.control("Mac 开发 Bot"))
+    desktop.click(desktop.control("查看助手资料：Mac 开发 Bot"))
+    details = desktop.control("助手资料", Atspi.Role.LANDMARK)
+    desktop.click(desktop.control("修改助手名称", root=details))
+    name = desktop.control("助手名称", Atspi.Role.ENTRY, root=details)
+    desktop.wait_for("AT-SPI remote name field focus", lambda: has_state(name, Atspi.StateType.FOCUSED))
+    command("xdotool", "key", "--clearmodifiers", "ctrl+a")
+    command("xdotool", "type", "--clearmodifiers", renamed)
+    desktop.wait_for("AT-SPI remote name value", lambda: read_text(name) == renamed)
+    desktop.paint("01-name-draft", Rect.from_accessible(name).inset(6, 3, 6, 3),
+                  lambda text: contains_text(text, renamed))
+
+    attachments = desktop.control("附件", Atspi.Role.TOGGLE_BUTTON, root=details)
+    info = desktop.control("信息", Atspi.Role.TOGGLE_BUTTON, root=details)
+    avatar = desktop.control("编辑助手形象", root=details)
+
+    def show_attachments(screenshot):
+        desktop.click(attachments)
+        empty = desktop.wait_for("AT-SPI empty attachments", lambda: next((
+            node for node in descendants(details) if node.get_role() == Atspi.Role.LIST_ITEM
+            and read_text(node).strip() == "暂无附件" and visible(node)), None))
+        desktop.paint(screenshot, Rect.from_accessible(empty), lambda text: contains_text(text, "暂无附件"),
+                      language="chi_sim")
+
+    show_attachments("02-attachments-after-rename")
+    saved = desktop.control(renamed, Atspi.Role.HEADING, root=details)
+    desktop.paint("03-name-saved", Rect.from_accessible(saved), lambda text: contains_text(text, renamed))
+    desktop.click(info)
+    desktop.click(avatar)
+    desktop.wait_for("AT-SPI avatar editor to open", lambda: has_state(avatar, Atspi.StateType.EXPANDED))
+    title = desktop.control("编辑助手形象", Atspi.Role.HEADING, root=details)
+    desktop.wait_for("AT-SPI avatar title focus", lambda: has_state(title, Atspi.StateType.FOCUSED))
+    title_bounds = Rect.from_accessible(title)
+
+    def avatar_title(text):
+        return contains_text(text, "编辑助手形象")
+
+    desktop.paint("04-avatar-editor-open", title_bounds, avatar_title, language="chi_sim")
+    desktop.click(desktop.control("关闭头像编辑", root=details))
+    desktop.wait_for("AT-SPI avatar editor to close", lambda: not has_state(avatar, Atspi.StateType.EXPANDED))
+    desktop.wait_for("AT-SPI focus to return to the avatar button", lambda: has_state(avatar, Atspi.StateType.FOCUSED))
+    desktop.paint("05-avatar-editor-closed", title_bounds, lambda text: not avatar_title(text), language="chi_sim")
+    show_attachments("06-attachments-after-avatar")
+
+
+def main():
+    case, binary, directory, *args = sys.argv[1:]
+    test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints}[case]
+    output = Path(directory)
+    Gdk.init([])
+    Atspi.init()
+    print(f"WebKitGTK X11 test, WEBKIT_DISABLE_DMABUF_RENDERER={os.getenv('WEBKIT_DISABLE_DMABUF_RENDERER', 'unset')}", flush=True)
+    with (output / "desktop.log").open("w") as log:
+        process = subprocess.Popen([binary], stdout=log, stderr=log, start_new_session=True)
+        desktop = None
+        try:
+            desktop = Desktop(process, output)
+            test(desktop, *args)
+            print(f"PASS {case}: X11 clicks, accessibility state and screen pixels. Screenshots in {output}", flush=True)
+        except Exception:
+            if desktop is not None:
+                try:
+                    Frame(desktop.window).image.save(output / "failure.png")
+                except (GLib.Error, RuntimeError) as error:
+                    print(f"Could not save the failure screenshot: {error}", file=sys.stderr)
+            raise
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+
+if __name__ == "__main__":
+    main()

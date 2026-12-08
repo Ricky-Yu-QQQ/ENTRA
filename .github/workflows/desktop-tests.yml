@@ -48,6 +48,25 @@ jobs:
       - run: npm exec -- playwright install --with-deps chromium
       - run: npm run test:desktop-ui:coverage
 
+  linux:
+    name: Linux WebKitGTK clicks and screen checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install WebKitGTK and X11 test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            xvfb xauth xdotool dbus at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 \
+            python3-pil tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim fonts-noto-cjk
+      - run: npm ci
+      - run: xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- npm run test:desktop-linux
+
   macos:
     name: macOS native clicks and Rust coverage
     runs-on: macos-15

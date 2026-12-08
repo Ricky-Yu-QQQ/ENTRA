@@ -80,6 +80,23 @@ Bot 侧栏和资料会显示它所在的主机。在「设置 → 设备与配�
 
 在仓库根目录运行 `npm run test:desktop-ui:coverage`，用 Chromium 的执行记录统计 `apps/desktop/src` 下的运行时代码。门槛按 Istanbul 的可执行行和分支计算，明细写入 `coverage/entra-desktop-ui/coverage-summary.json` 和 `lcov.info`。同目录的 `index.html` 展示 V8 源码覆盖情况，把部分执行的源码行单独标出。
 
+### Linux 原生点击和画面检查
+
+Ubuntu 24.04 上安装 [Desktop tests 工作流](../../.github/workflows/desktop-tests.yml)中的 WebKitGTK、X11、AT-SPI、Python 和 OCR 依赖，运行以下命令。用例通过真实 Tauri 窗口点击和输入，同时核对 AT-SPI 状态和 X11 屏幕像素。截图按渲染设置和用例保存在 `apps/desktop/build/ui-review/linux-native`。
+
+- 新建助手用例先开关设置，再检查名称占位文字、焦点边框、输入值 `42` 和 Codex 菜单项。菜单收起后草稿仍然可见。 [Issue #9 的画面对照](https://github.com/Ricky-Yu-QQQ/ENTRA/issues/9#issuecomment-7522646888)
+- 远端 Bot 用例启动隔离的已配对守护进程，在 Linux 窗口输入新名称后直接点击附件，确认附件页可用且名称保存到了远端。再打开和关闭头像编辑，验证画面、焦点和附件入口都能恢复。 [Issue #9 的资料页现象](https://github.com/Ricky-Yu-QQQ/ENTRA/issues/9)
+
+```sh
+xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- npm run test:desktop-linux
+```
+
+在独立的 GNOME/X11 会话中，可以传入实际 AppImage，对照该机器的显示环境。启动文件需保留测试传入的端口和 XDG 路径。测试继承调用方的 WebKitGTK 渲染设置，可以用相同的包分别以 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 和 `0` 运行。画面检查全程保持窗口尺寸一致。GitHub Actions 使用 Xvfb，GNOME 合成器和 GPU 驱动路径用原设备复查。
+
+```sh
+WEBKIT_DISABLE_DMABUF_RENDERER=0 npm run test:desktop-linux -- --app /path/to/ENTRA.AppImage --case new-agent
+```
+
 ### macOS 原生点击和 Rust 覆盖率
 
 在已登录图形会话的 Mac 上运行 `npm run test:desktop-native`。测试构建独立的 Tauri 应用，使用 AppKit 向实际 WKWebView 窗口发送鼠标和键盘事件，检查资料编辑、附件、旧守护进程交接和退出流程。迁移用例从 `v1.1.0` 的源码构建旧守护进程，并将应用和工作区保存在临时目录。检出时需要保留该版本的 Git 历史。截图保存在 `apps/desktop/build/ui-review/native-regression`。

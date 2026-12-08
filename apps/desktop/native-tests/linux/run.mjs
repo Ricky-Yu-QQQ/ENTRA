@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { execFileSync, fork, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
+assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
+assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
+assert.ok(values.case === undefined || ["new-agent", "remote-profile"].includes(values.case), "Unknown Linux window case");
+
+const desktop = resolve(import.meta.dirname, "../..");
+const repository = resolve(desktop, "../..");
+const dmabuf = process.env.WEBKIT_DISABLE_DMABUF_RENDERER;
+const rendering = dmabuf === "0" ? "dmabuf-enabled" : dmabuf === "1" ? "dmabuf-disabled" : "default";
+const output = join(desktop, "build/ui-review/linux-native", rendering);
+const manifest = join(desktop, "src-tauri/Cargo.toml");
+const binary = values.app ? resolve(values.app) : join(
+  process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(desktop, "src-tauri/target"),
+  "debug/entra-desktop",
+);
+
+if (!values.app) {
+  execFileSync("npm", ["run", "build:web", "-w", "@entra/desktop"], { cwd: repository, stdio: "inherit" });
+  execFileSync(process.env.CARGO || "cargo", ["build", "--locked", "--manifest-path", manifest,
+    "--features", "tauri/custom-protocol"], { cwd: repository, stdio: "inherit" });
+}
+
+await mkdir(output, { recursive: true });
+const temporary = await mkdtemp(join(tmpdir(), "entra-linux-ui-"));
+const env = {
+  ...process.env,
+  GDK_BACKEND: "x11",
+  NO_AT_BRIDGE: "0",
+  APPIMAGE_EXTRACT_AND_RUN: "1",
+  TMPDIR: temporary,
+  XDG_CONFIG_HOME: join(temporary, "config"),
+  XDG_DATA_HOME: join(temporary, "data"),
+  XDG_CACHE_HOME: join(temporary, "cache"),
+  XDG_STATE_HOME: join(temporary, "state"),
+};
+delete env.ENTRA_DATA_DIR;
+delete env.ENTRA_DESKTOP_DEV_NODE;
+delete env.ENTRA_LOCAL_TOKEN;
+
+const daemons = [];
+async function startFixture(name, args = []) {
+  const log = await open(join(output, `${name}.log`), "w", 0o600);
+  try {
+    const daemon = fork(fileURLToPath(new URL(`../../ui-tests/${name}.mts`, import.meta.url)), args, {
+      cwd: repository, env: { ...env, ENTRA_UI_TEST_PORT: "0" }, execArgv: ["--import", "tsx"],
+      stdio: ["ignore", log.fd, log.fd, "ipc"],
+    });
+    const stopped = once(daemon, "exit");
+    daemons.push({ daemon, stopped });
+    const [message] = await Promise.race([
+      once(daemon, "message", { signal: AbortSignal.timeout(20_000) }),
+      stopped.then(([code]) => { throw new Error(`${name} stopped before listening (${code})`); }),
+    ]);
+    return message;
+  } finally {
+    await log.close();
+  }
+}
+
+async function request({ url, token }, resource, body) {
+  const response = await fetch(new URL(`/api/${resource}`, url), {
+    method: body === undefined ? "GET" : "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.ok(response.ok, `Fixture resource ${resource} returned ${response.status}`);
+  return response;
+}
+
+async function runScreen(caseName, { url, dataDir }, ...args) {
+  const screenshots = join(output, caseName);
+  await rm(screenshots, { recursive: true, force: true });
+  await mkdir(screenshots);
+  const { port } = new URL(url);
+  const python = fileURLToPath(new URL("./screen.py", import.meta.url));
+  const check = spawn("/usr/bin/python3", [python, caseName, binary, screenshots, ...args], {
+    cwd: repository, env: { ...env, ENTRA_DESKTOP_PORT: port, ...(dataDir ? { ENTRA_DATA_DIR: dataDir } : {}) },
+    stdio: "inherit",
+  });
+  const [code] = await once(check, "exit");
+  assert.equal(code, 0, `${caseName} Linux window test failed. See ${screenshots}`);
+}
+
+try {
+  if (values.case !== "remote-profile") {
+    const url = await startFixture("server");
+    await runScreen("new-agent", { url });
+  }
+  if (values.case !== "new-agent") {
+    const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);
+    const { invite } = await (await request(peer, "workspace/invites", { endpoint: peer.url })).json();
+    await request(local, "workspace/join", invite);
+    const renamed = "Linux Peer 73";
+    await runScreen("remote-profile", local, renamed);
+    const { agents } = await (await request(peer, "agents")).json();
+    assert.ok(agents.some(({ name }) => name === renamed), "The peer daemon did not save the renamed Bot");
+  }
+} finally {
+  for (const { daemon } of daemons) {
+    if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill("SIGTERM");
+  }
+  await Promise.allSettled(daemons.map(({ stopped }) => stopped));
+  await rm(temporary, { recursive: true, force: true });
+}

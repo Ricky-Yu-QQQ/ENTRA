@@ -49,10 +49,14 @@ try {
     if (message === "signed-in") void tailnet.login();
     if (message === "stop-first") void hosts[0].close();
   });
-  process.stdout.write(JSON.stringify(endpoints) + "\n");
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);
     process.once("SIGINT", resolve);
+    if (process.argv.includes("--ipc-endpoints")) {
+      process.send?.(endpoints.map((endpoint, index) => ({ ...endpoint, dataDir: join(root, String(index)) })));
+    } else {
+      process.stdout.write(JSON.stringify(endpoints) + "\n");
+    }
   });
 } finally {
   await Promise.allSettled(hosts.map((host) => host.close()));

@@ -21,6 +21,7 @@
     "android:publish": "tsx apps/android/scripts/publish-update.ts",
     "test:desktop-ui": "npm run test:ui -w @entra/desktop",
     "test:desktop-ui:coverage": "npm run test:ui:coverage -w @entra/desktop",
+    "test:desktop-linux": "node apps/desktop/native-tests/linux/run.mjs",
     "test:desktop-native": "node apps/desktop/native-tests/run.mjs",
     "test:desktop-native:coverage": "node apps/desktop/scripts/tauri-coverage.mjs --native --min-lines 95 --min-branches 85"
   },
