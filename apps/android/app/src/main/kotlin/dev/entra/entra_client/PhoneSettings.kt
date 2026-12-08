@@ -73,7 +73,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
                 route == "a2ui" -> MobileInterfaceCatalog()
                 else -> RecordList {
                     PhoneCard {
-                        PhoneRow("本地工作区", detail = model.credentials?.host?.host, leading = { BrandWell(38.dp, 21.dp) },
+                        PhoneRow("工作区", detail = model.workspaceName ?: model.credentials?.host?.host, leading = { BrandWell(38.dp, 21.dp) },
                             value = if (model.connected) "已连接" else "未连接")
                     }
                     PhoneSection("工作区") {

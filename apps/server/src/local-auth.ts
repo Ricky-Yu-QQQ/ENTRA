@@ -71,6 +71,7 @@ export class LocalAuth {
   private readonly digest?: Buffer;
   private readonly allowedHosts: ReadonlySet<string>;
   private tailnetHosts = new Set<string>();
+  private embeddedTailnetHost?: string;
 
   constructor(
     readonly token: string | undefined,
@@ -95,9 +96,13 @@ export class LocalAuth {
     }));
   }
 
+  updateEmbeddedTailnetHost(hostname: string | null): void {
+    this.embeddedTailnetHost = hostname ? parseAuthority(formatAuthority(hostname))?.hostname : undefined;
+  }
+
   guard(request: FastifyRequest, port: number): void {
     const host = parseAuthority(request.host);
-    const tailnetHost = host && this.tailnetHosts.has(host.hostname)
+    const tailnetHost = host && (this.tailnetHosts.has(host.hostname) || host.hostname === this.embeddedTailnetHost)
       && (host.authority === host.hostname || host.authority === formatAuthority(host.hostname, port));
     if ((request.raw.headersDistinct?.host?.length ?? 0) > 1
       || !host || !(loopback.has(host.hostname) || this.allowedHosts.has(host.authority) || tailnetHost)) {

@@ -565,6 +565,21 @@ export const migrations: readonly Migration[] = [
     version: 16,
     sql: `ALTER TABLE workspace_membership ADD COLUMN embedded_tailnet INTEGER NOT NULL DEFAULT 0 CHECK (embedded_tailnet IN (0, 1));`,
   },
+  {
+    version: 17,
+    sql: `
+      CREATE TABLE workspace_mesh (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        id TEXT NOT NULL
+      );
+      CREATE TABLE workspace_mesh_records (
+        key TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        author TEXT NOT NULL,
+        value TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

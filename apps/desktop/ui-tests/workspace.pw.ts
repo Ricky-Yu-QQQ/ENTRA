@@ -22,8 +22,8 @@ async function openHost(browser: Browser, host: Host, page = "chat") {
   }
 }
 
-test("signs in after importing an invitation and shares Bot chats and tasks across two workspaces", async ({ browser }, info) => {
-  test.setTimeout(50_000);
+test("imports an invitation and keeps peer chats working after the first host stops", async ({ browser }, info) => {
+  test.setTimeout(60_000);
   const service = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./workspace-server.mts", import.meta.url))],
     { stdio: ["ignore", "pipe", "inherit", "ipc"] });
   const exited = once(service, "exit");
@@ -34,7 +34,7 @@ test("signs in after importing an invitation and shares Bot chats and tasks acro
       once(output, "line").then(([line]) => JSON.parse(String(line)) as Host[]),
       exited.then(() => { throw new Error("Workspace test service stopped before it accepted connections"); }),
     ]);
-    const [mac, linux] = hostList;
+    const [mac, linux, spare] = hostList;
     const left = await openHost(browser, mac), right = await openHost(browser, linux, "devices");
     try {
       const macBot = read(left.tab, "Mac 开发 Bot");
@@ -162,6 +162,30 @@ test("signs in after importing an invitation and shares Bot chats and tasks acro
       } finally { await reopened.context.close(); }
       await card.getByRole("link", { name: "查看任务" }).click();
       await expect(left.tab.getByText("Run Linux regression with approval", { exact: true }).first()).toBeVisible();
+
+      await right.tab.goto(linux.url + "/#devices");
+      await expect(read(right.tab, "邀请主机")).toBeVisible();
+      const invitationFromLinux = await right.context.request.post(linux.url + "/api/workspace/invites", {
+        data: { endpoint: linux.url },
+      });
+      expect(invitationFromLinux.status()).toBe(201);
+      const third = await openHost(browser, spare);
+      try {
+        const joined = await third.context.request.post(spare.url + "/api/workspace/join", { data: (await invitationFromLinux.json()).invite });
+        expect(joined.status()).toBe(204);
+        await expect(right.tab.locator(".workspace-host-list")).toContainText("备用机 fixture");
+        service.send("stop-first");
+        await expect(right.tab.locator(".workspace-host-list li").filter({ hasText: "Mac 开发台" })).toContainText("离线");
+        await right.tab.screenshot({ path: info.outputPath("workspace-first-host-offline.png") });
+        await right.tab.goto(linux.url + "/#chat");
+        await read(right.tab, "备用机 Bot").click();
+        await right.tab.getByRole("textbox", { name: "消息", exact: true }).fill("Check after Mac goes offline");
+        await read(right.tab, "发送").click();
+        const panel = right.tab.getByRole("tabpanel", { name: "备用机 Bot" });
+        await expect(panel.getByText("Check after Mac goes offline", { exact: true })).toBeVisible();
+        await expect(panel.getByText(/The simulated review is complete/u)).toBeVisible();
+        await right.tab.screenshot({ path: info.outputPath("workspace-peer-chat-after-outage.png") });
+      } finally { await third.context.close(); }
     } finally {
       await Promise.all([left.context.close(), right.context.close()]);
     }

@@ -1,0 +1,7 @@
+<resources>
+    <string name="workspace_invite">邀请加入工作区</string>
+    <string name="workspace_invite_computer">邀请电脑</string>
+    <string name="workspace_invite_phone">邀请手机</string>
+    <string name="workspace_invite_expiry">邀请码剩余 %1$d 秒</string>
+    <string name="workspace_share_invite">分享邀请内容</string>
+</resources>

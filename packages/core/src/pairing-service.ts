@@ -178,10 +178,10 @@ export class PairingService {
     return publicDevice(device);
   }
 
-  verifyDeviceToken(token: string): Device | undefined {
+  verifyDeviceToken(token: string, allowed: (id: string) => boolean = () => true): Device | undefined {
     return this.database.transaction(() => {
       const device = this.database.getDeviceByTokenHash(sha256(token));
-      if (!device || device.revoked) return;
+      if (!device || device.revoked || !allowed(device.id)) return;
       return publicDevice(this.database.upsertDevice({ ...device, lastSeenAt: new Date().toISOString() }));
     });
   }

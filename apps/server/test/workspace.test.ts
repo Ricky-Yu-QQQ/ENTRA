@@ -4,12 +4,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorkspaceJoinAttemptSchema, workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
+import { DatabaseSync } from "node:sqlite";
+import { WorkspaceInviteSchema, WorkspaceJoinAttemptSchema, workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
 import { TailscaleService } from "@entra/core";
 import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
-import { createTailnetFixture, fixtureLoginUrl } from "./fixtures/workspace-tailnet.js";
+import { createTailnetFixture, fixtureHostname, fixtureLoginUrl } from "./fixtures/workspace-tailnet.js";
 
 it("waits for Tailnet login and approval, then pairs and reconnects using the original invitation", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-guided-join-"));
@@ -39,7 +40,9 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     return attempt;
   }, { timeout: 6_000, interval: 90 });
   try {
-    const [localOrigin] = await Promise.all([coordinator.listen({ host: "127.0.0.1", port: 0 }), member.ready()]);
+    const [localOrigin, memberOrigin] = await Promise.all([
+      coordinator.listen({ host: "127.0.0.1", port: 0 }), member.listen({ host: "127.0.0.1", port: 0 }),
+    ]);
     const endpoint = localOrigin.replace("127.0.0.1", hostname);
     await fixture.target(endpoint);
     const invitation = await inject(coordinator, "workspace/invites", "POST", { endpoint });
@@ -72,6 +75,11 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     await fixture.failNextDial();
     await fixture.login();
     await phase(joining, "joined");
+    const memberPort = new URL(memberOrigin).port;
+    expect(await fixture.forwarding()).toEqual(["/entra/listen?port=" + memberPort]);
+    const memberInvite = await inject(member, "workspace/invites", "POST", {});
+    expect(memberInvite.statusCode).toBe(201);
+    expect(memberInvite.json().invite.endpoint).toBe("http://" + fixtureHostname + ":" + memberPort);
 
     const memberId = (await inject(member, "workspace")).json().hostId;
     const online = () => vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
@@ -81,7 +89,7 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     await vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
       .toContainEqual(expect.objectContaining({ id: memberId, online: false })));
     member = newMember();
-    await member.ready();
+    await member.listen({ host: "127.0.0.1", port: Number(memberPort) });
     await online();
     expect((await inject(member, "workspace/membership", "DELETE")).statusCode).toBe(204);
     expect((await inject(coordinator, "workspace")).json().hosts).toHaveLength(1);
@@ -195,7 +203,8 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     const secondHost = `workspace/hosts/${secondId}`;
     await linked(first, secondId);
     await linked(second, firstId);
-    await api(second, firstHost, "PATCH", { name: "Forbidden" }, 403);
+    await api(second, firstHost, "PATCH", { name: "Mac 回归机" }, 204);
+    expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: firstId, name: "Mac 回归机" }));
     await api(first, secondHost, "PATCH", { name: "Linux 测试机" }, 204);
     expect((await api(second, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试机" }));
     await api(second, secondHost, "PATCH", { name: "Linux 回归机" }, 204);
@@ -260,7 +269,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       .toMatchObject({ status: "CANCELLED", attemptCount: 0 }), { timeout: 6_000 });
     await api(first, secondHost, "DELETE", undefined, 204);
     await vi.waitFor(async () => expect((await api(second, "workspace")).hosts)
-      .toEqual([expect.objectContaining({ id: secondId, name: "Linux 回归机" })]), { timeout: 6_000 });
+      .toEqual([expect.objectContaining({ id: secondId, name: "Linux 测试台" })]), { timeout: 6_000 });
     await api(first, relay, "POST", { method: "GET", resource: "conversations" }, 404);
     await api(first, secondHost, "PATCH", { name: "Revoked" }, 404);
     await api(second, "workspace/join", "POST", invite, 400);
@@ -270,3 +279,177 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("keeps direct phone chats and peer delegations working across outages and restarts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-peer-outage-"));
+  const running = new Set<FastifyInstance>();
+  const create = (name: string) => createEntraServer({
+    dataDir: join(root, name), workspaceName: name, acpProviders: [], simulatedProviders: true,
+    worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
+  });
+  const start = async (name: string, port = 0) => {
+    const app = create(name);
+    const endpoint = await app.listen({ host: "127.0.0.1", port });
+    running.add(app);
+    return { app, endpoint, name, port: Number(new URL(endpoint).port) };
+  };
+  type Host = Awaited<ReturnType<typeof start>>;
+  const stop = async ({ app }: Host) => {
+    await app.close();
+    running.delete(app);
+  };
+  const api = async (host: Host, route: string, input?: object, status = 200, token = host.app.authToken, method?: string) => {
+    const response = await host.app.inject({
+      url: "/api/" + route, method: (method ?? (input ? "POST" : "GET")) as "GET" | "POST" | "DELETE",
+      payload: input, headers: { authorization: "Bearer " + token },
+    });
+    expect(response.statusCode, route).toBe(status);
+    return response.body ? response.json() : undefined;
+  };
+  const joinPeer = async (from: Host, peer: Host) => {
+    const { invite } = await api(from, "workspace/invites", { endpoint: from.endpoint }, 201);
+    await api(peer, "workspace/join", invite, 204);
+  };
+  const online = (from: Host, peer: string, connected = true) => vi.waitFor(async () => {
+    expect((await api(from, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: peer, online: connected }));
+  }, { timeout: 8_000, interval: 100 });
+  const createBot = (host: Host) =>
+    api(host, "agents", { name: host.name + " Bot", providerId: "simulated", greetingLanguage: "en" }, 201);
+  const identity = async (host: Host) => (await api(host, "workspace")).hostId as string;
+
+  try {
+    const [first, initialSecond, initialThird] = await Promise.all([start("Mac"), start("Ubuntu"), start("Linux")]);
+    const [secondBot, thirdBot] = await Promise.all([createBot(initialSecond), createBot(initialThird)]);
+    await joinPeer(first, initialSecond);
+    await joinPeer(first, initialThird);
+    const [firstId, secondId, thirdId] = await Promise.all([identity(first), identity(initialSecond), identity(initialThird)]);
+    await Promise.all([online(initialSecond, thirdId), online(initialThird, secondId)]);
+
+    const { pairing } = await api(first, "pairing/sessions", { tailnetEndpoint: first.endpoint }, 201);
+    const { deviceToken, device } = await api(first, "pairing/redeem", {
+      pairCode: pairing.pairCode, name: "Android fixture", platform: "android",
+    });
+    await vi.waitFor(async () => {
+      const discovery = await api(initialSecond, "workspace/mobile", {}, 200, deviceToken);
+      expect(discovery.hosts.map(({ id }: { id: string }) => id)).toEqual(expect.arrayContaining([firstId, secondId, thirdId]));
+    }, { timeout: 8_000 });
+
+    await stop(first);
+    await Promise.all([online(initialSecond, firstId, false), online(initialSecond, thirdId)]);
+    await Promise.all([stop(initialSecond), stop(initialThird)]);
+    const [second, third] = await Promise.all([start("Ubuntu", initialSecond.port), start("Linux", initialThird.port)]);
+    await Promise.all([online(second, thirdId), online(third, secondId)]);
+
+    const directory = await api(second, "workspace/mobile", {}, 200, deviceToken);
+    expect(directory).toMatchObject({ workspaceId: firstId, hostId: secondId });
+    expect(directory.hosts).toContainEqual(expect.objectContaining({ id: thirdId, endpoint: third.endpoint, online: true }));
+    expect(directory.hosts).toContainEqual(expect.objectContaining({ id: firstId, online: false }));
+    const chat = `conversations/${thirdBot.conversation.id}`;
+    const request = "Check the Linux fixture";
+    const { runId } = await api(third, chat + "/prompt", { content: request }, 202, deviceToken);
+    await vi.waitFor(async () => {
+      expect((await api(third, `runs/${runId}/trace`)).run.status).toBe("COMPLETED");
+    }, { timeout: 7_000 });
+    const journal = await api(third, `workspace/hosts/${thirdId}/events?lastSeq=0`, undefined, 200, deviceToken);
+    expect(journal.events).toContainEqual(expect.objectContaining({ type: "run_finished", runId }));
+    expect((await api(third, chat + "/messages", undefined, 200, deviceToken)).messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: "user", content: request }),
+      expect.objectContaining({ role: "assistant", runId, content: expect.stringContaining("The simulated review is complete") }),
+    ]));
+    const requestId = randomUUID();
+    await api(second, "workspace/delegations", {
+      requestId, target: workspaceItemId(thirdId, thirdBot.agent.id),
+      conversationId: secondBot.conversation.id, message: "Run the cross-host check",
+    }, 202);
+    await vi.waitFor(async () => {
+      const { delegations } = await api(second, "workspace/delegations?conversationId=" + secondBot.conversation.id);
+      expect(delegations[0]).toMatchObject({ id: requestId, status: "COMPLETED" });
+    }, { timeout: 8_000 });
+
+    const fourth = await start("Spare");
+    await api(fourth, "agents", undefined, 401, deviceToken);
+    const mobileInvite = await api(third, "workspace/mobile/invites", { target: "host" }, 201, deviceToken);
+    expect(mobileInvite.qr).toMatch(/^data:image\/png;base64,/u);
+    expect(WorkspaceInviteSchema.parse(mobileInvite.invitation).endpoint).toBe(third.endpoint);
+    await api(fourth, "workspace/join", mobileInvite.invitation, 204);
+    const fourthId = await identity(fourth);
+    await online(second, fourthId);
+    await stop(second);
+    await online(fourth, thirdId);
+    const followUp = await api(third, chat + "/prompt", { content: "Confirm the Linux checks" }, 202, deviceToken);
+    await vi.waitFor(async () => {
+      const { messages } = await api(third, chat + "/messages", undefined, 200, deviceToken);
+      expect(messages).toContainEqual(expect.objectContaining({
+        role: "assistant", runId: followUp.runId, content: expect.stringContaining("The simulated review is complete"),
+      }));
+    }, { timeout: 7_000 });
+    const phoneInvite = await api(fourth, "workspace/mobile/invites", { target: "device" }, 201, deviceToken);
+    expect(phoneInvite.invitation).toMatchObject({ tailnetEndpoint: fourth.endpoint, version: 1 });
+    expect(phoneInvite.qr).toMatch(/^data:image\/png;base64,/u);
+    await api(fourth, "devices/" + device.id, undefined, 200, fourth.app.authToken, "DELETE");
+    await vi.waitFor(() => api(third, "agents", undefined, 401, deviceToken), { timeout: 8_000 });
+    await api(fourth, "agents", undefined, 401, deviceToken);
+  } finally {
+    await Promise.allSettled([...running].map((app) => app.close()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);
+
+it("upgrades saved hub pairings and device grants to direct peers without a new invitation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-legacy-workspace-"));
+  const live = new Set<FastifyInstance>();
+  const make = (name: string) => createEntraServer({
+    dataDir: join(root, name), workspaceName: name, acpProviders: [], simulatedProviders: true,
+    worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
+  });
+  const call = (app: FastifyInstance, path: string, body?: object, token = app.authToken) => app.inject({
+    url: "/api/" + path, method: body ? "POST" : "GET", payload: body, headers: { authorization: "Bearer " + token },
+  });
+  const start = async (name: string, port = 0) => {
+    const app = make(name);
+    const address = await app.listen({ host: "127.0.0.1", port });
+    live.add(app);
+    const proof = (await call(app, "pairing/identity?nonce=legacy-test")).json();
+    return { app, address, name, port: Number(new URL(address).port),
+      id: (await call(app, "workspace")).json().hostId as string, publicKey: proof.serverPubKey as string };
+  };
+  try {
+    const network = await Promise.all(["Mac", "Ubuntu", "Linux"].map((name) => start(name)));
+    const [original, ...members] = network;
+    const { pairing } = (await call(original.app, "pairing/sessions", { tailnetEndpoint: original.address })).json();
+    const { deviceToken } = (await call(original.app, "pairing/redeem", {
+      pairCode: pairing.pairCode, name: "Previously paired phone", platform: "android",
+    })).json();
+    await Promise.all(network.map(async ({ app }) => { await app.close(); live.delete(app); }));
+    for (const host of network) {
+      const db = new DatabaseSync(join(root, host.name, "entra.sqlite"));
+      try {
+        db.exec("DROP TABLE workspace_mesh_records; DROP TABLE workspace_mesh; PRAGMA user_version = 16;");
+        if (host === original) {
+          const insert = db.prepare("INSERT INTO workspace_hosts (id, public_key, name, platform) VALUES (?, ?, ?, 'linux')");
+          for (const member of members) insert.run(member.id, member.publicKey, member.name);
+        } else {
+          db.prepare("INSERT INTO workspace_membership (singleton, endpoint, public_key, name) VALUES (1, ?, ?, ?)")
+            .run(original.address, original.publicKey, original.name);
+        }
+      } finally { db.close(); }
+    }
+    const [mac, ubuntu, linux] = await Promise.all(network.map(({ name, port }) => start(name, port)));
+    await vi.waitFor(async () => {
+      const result = await call(ubuntu.app, "workspace");
+      expect(result.json().hosts).toContainEqual(expect.objectContaining({ id: linux.id, online: true }));
+    }, { timeout: 8_000 });
+    const discovery = await call(mac.app, "workspace/mobile", {}, deviceToken);
+    expect(discovery.statusCode).toBe(200);
+    expect(discovery.json().hosts).toHaveLength(3);
+    await mac.app.close();
+    live.delete(mac.app);
+    expect((await call(linux.app, "workspace/mobile", {}, deviceToken)).json()).toMatchObject({
+      hostId: linux.id, workspaceId: original.id,
+    });
+    expect((await call(ubuntu.app, "agents", undefined, deviceToken)).statusCode).toBe(200);
+  } finally {
+    await Promise.allSettled([...live].map((app) => app.close()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 24_000);

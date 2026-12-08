@@ -25,6 +25,7 @@ import {
 } from "./workbench";
 
 type NetworkStatus = {
+  embedded?: boolean;
   installed: boolean;
   running: boolean;
   localDebug?: boolean;
@@ -157,7 +158,7 @@ export function DevicesPage(p: ManagementProps) {
               <Network size={20} />
             </span>
             <div>
-              <strong>Tailscale TCP Serve</strong>
+              <strong>{n().embedded ? t("ENTRA 内置 Tailscale", "ENTRA embedded Tailscale") : "Tailscale TCP Serve"}</strong>
               <p>
                 {n().magicDns ||
                   n().tailnetIp ||

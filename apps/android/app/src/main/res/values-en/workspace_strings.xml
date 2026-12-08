@@ -1,0 +1,7 @@
+<resources>
+    <string name="workspace_invite">Invite to workspace</string>
+    <string name="workspace_invite_computer">Invite a computer</string>
+    <string name="workspace_invite_phone">Invite a phone</string>
+    <string name="workspace_invite_expiry">Invitation expires in %1$d seconds</string>
+    <string name="workspace_share_invite">Share invitation</string>
+</resources>

@@ -2,15 +2,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
-  WorkspaceSelectionSchema, type Agent, type WorkspaceHost, type WorkspaceInvite, type WorkspaceJoinAttempt, type WorkspaceSelection,
+  AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceInviteSchema,
+  WorkspaceSelectionSchema, type Agent, type Device, type WorkspaceHost, type WorkspaceInvite,
+  type WorkspaceJoinAttempt, type WorkspaceSelection,
 } from "@entra/contracts";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
-import type { EntraDatabase } from "@entra/storage";
+import type { DeviceRecord, EntraDatabase } from "@entra/storage";
 import type { WebSocket as ServerSocket } from "@fastify/websocket";
 import type { Dispatcher } from "undici";
 import { z } from "zod";
 import { WorkspaceTailnetError, type WorkspaceTailnet } from "./workspace-tailnet.js";
+import { WorkspaceReplica, workspaceReplicaState, type MeshValue } from "./workspace-replica.js";
 import {
   hostId, identityProof, isTailnetHost, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
   workspaceSocketPath, WorkspaceWire, type WorkspaceCall, type IdentityProof,
@@ -18,7 +20,7 @@ import {
 
 const agentDirectory = z.array(AgentSchema).max(1000);
 const directorySchema = z.object({
-  hosts: z.array(WorkspaceHostSchema.extend({ agents: agentDirectory })),
+  hosts: z.array(WorkspaceHostIdentitySchema.extend({ online: z.boolean(), agents: agentDirectory })),
   selection: WorkspaceSelectionSchema.nullable(),
 });
 type Directory = z.infer<typeof directorySchema>;
@@ -28,8 +30,9 @@ type HostRow = {
   id: string; public_key: string; name: string; platform: WorkspaceHost["platform"];
   revoked: number; snapshot: string | null; display_name: string | null;
 };
-type Peer = { socket: ServerSocket; wire: WorkspaceWire };
-type Coordinator = { socket: WebSocket; wire?: WorkspaceWire };
+type Socket = ServerSocket | WebSocket;
+type Link = { id: string; socket: Socket; wire?: WorkspaceWire; mesh: boolean };
+type ReadyLink = Link & { wire: WorkspaceWire };
 type GuidedJoin = { signal: AbortSignal; switchTailnet: boolean; publish(progress: Omit<WorkspaceJoinAttempt, "id">): void };
 type JoinAttempt = { state: WorkspaceJoinAttempt; abort: AbortController; completion: Promise<void> };
 
@@ -44,8 +47,18 @@ const workspaceHostRename = z.object({
   name: WorkspaceHostIdentitySchema.shape.name.regex(/^[^\p{Cc}]+$/u),
 }).strict();
 export const renameWorkspaceHostBody = workspaceHostRename.pick({ name: true });
-const challengeFrame = z.object({ type: z.literal("challenge"), nonce: z.string().uuid(), proof: identityProof });
-const authenticateFrame = z.object({ type: z.literal("authenticate"), proof: identityProof });
+const challengeFrame = z.object({
+  type: z.literal("challenge"), nonce: z.string().uuid(), proof: identityProof,
+  mesh: z.literal(1).optional(), workspaceId: WorkspaceHostIdSchema.optional(), workspaceProof: identityProof.optional(),
+});
+const authenticateFrame = z.object({
+  type: z.literal("authenticate"), proof: identityProof, mesh: z.literal(1).optional(),
+});
+const readyFrame = z.object({ type: z.literal("ready"), mesh: z.literal(1).optional() });
+const removedFrame = z.object({ type: z.literal("removed"), workspaceId: WorkspaceHostIdSchema, proof: identityProof });
+const peerNonce = (nonce: string, workspaceId: string) => "workspace-peer:" + nonce + ":" + workspaceId;
+const nodeNonce = (nonce: string, workspaceId?: string) => "workspace-node:" + nonce + (workspaceId ? ":" + workspaceId : "");
+const redeemedHost = WorkspaceHostIdentitySchema.extend({ workspaceId: WorkspaceHostIdSchema.optional() });
 type JoinStep = "identity" | "redeem";
 type JoinFailure = "timeout" | "connection" | "refused" | "no_response" | "invalid_response" | "declined" | "invalid_code" | "identity_mismatch";
 const joinTimeoutCodes = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
@@ -70,11 +83,15 @@ const revokedClose = 4003;
 export class WorkspaceHosts {
   readonly id: string;
   private readonly self: HostIdentity;
-  private readonly peers = new Map<string, Peer>();
+  private readonly replica: WorkspaceReplica;
+  private readonly inbound = new Map<string, Link>();
+  private readonly outbound = new Map<string, Link>();
   private readonly sockets = new Set<ServerSocket>();
   private membership?: Membership;
-  private coordinator?: Coordinator;
-  private reconnect?: ReturnType<typeof setTimeout>;
+  private maintenance?: ReturnType<typeof setInterval>;
+  private endpointCheck?: Promise<void>;
+  private nextEndpointCheck = 0;
+  private syncing = new Map<Link, Promise<void>>();
   private stopped = false;
   private knownDirectory?: Directory;
   private readingDirectory?: Promise<Directory>;
@@ -87,9 +104,13 @@ export class WorkspaceHosts {
     private readonly options: {
       name?: string;
       tailnet?: WorkspaceTailnet;
+      port(): number | undefined;
+      endpoint(enable?: boolean): Promise<string | undefined>;
+      embeddedAddress(hostname: string | null): void;
       listAgents(): Agent[];
       handle(call: WorkspaceCall, originHostId: string): unknown | Promise<unknown>;
       changed(): void;
+      deviceChanged(id: string): Promise<void>;
     },
   ) {
     this.id = pairing.fingerprint;
@@ -101,38 +122,49 @@ export class WorkspaceHosts {
     const saved = database.sqlite.prepare("SELECT endpoint, public_key, name, snapshot, embedded_tailnet FROM workspace_membership WHERE singleton = 1")
       .get() as (Membership & { snapshot: string | null }) | undefined;
     this.membership = saved;
-    if (saved?.snapshot) this.knownDirectory = directorySchema.parse(JSON.parse(saved.snapshot));
-  }
-
-  get coordinatorId(): string {
-    return this.membership ? hostId(this.membership.public_key) : this.id;
-  }
-
-  get isMember(): boolean {
-    return !!this.membership;
+    this.replica = new WorkspaceReplica(database, this.id, saved ? hostId(saved.public_key) : this.id);
+    for (const row of database.sqlite.prepare("SELECT * FROM workspace_hosts").all() as unknown as HostRow[]) {
+      if (!this.replica.get("host", row.id)) this.replica.put({ kind: "host", id: row.id, publicKey: row.public_key, name: row.name,
+        platform: row.platform, revoked: row.revoked !== 0 }, row.revoked === 0);
+      if (row.display_name) this.replica.put({ kind: "name", id: row.id, name: row.display_name }, true);
+    }
+    if (saved) {
+      const id = hostId(saved.public_key);
+      this.replica.put({ kind: "host", id, publicKey: saved.public_key, name: saved.name, platform: "other", revoked: false }, true);
+      this.replica.put({ kind: "endpoint", id, endpoint: saved.endpoint }, true);
+      if (saved.snapshot) this.knownDirectory = directorySchema.parse(JSON.parse(saved.snapshot));
+    }
+    const selection = database.sqlite.prepare("SELECT host_id AS hostId, conversation_id AS conversationId FROM workspace_selection WHERE singleton = 1").get();
+    if (selection) this.replica.put({ kind: "selection", selection: WorkspaceSelectionSchema.parse(selection) }, true);
+    this.replica.put({ kind: "host", ...this.self, publicKey: pairing.serverPubKey, revoked: false }, true);
   }
 
   get shared(): boolean {
-    return this.isMember || this.activeHosts().length > 0;
+    return this.activeHosts().length > 0;
   }
 
   start(): void {
-    this.connect();
+    if (this.maintenance) return;
+    this.maintain();
+    this.maintenance = setInterval(() => this.maintain(), 2_000).unref();
+  }
+
+  listening(): void {
+    if (this.shared) void this.publishEndpoint().catch(() => undefined);
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
     this.attempt?.abort.abort();
-    clearTimeout(this.reconnect);
-    this.coordinator?.wire?.close();
-    this.coordinator?.socket.close();
+    clearInterval(this.maintenance);
+    this.closeLinks();
     for (const socket of this.sockets) socket.terminate();
     await this.attempt?.completion;
     await this.options.tailnet?.close();
   }
 
   invite(endpoint: string): WorkspaceInvite {
-    if (this.membership || this.joining) throw new ServiceError(409, "Create invitations on the workspace host");
+    if (this.joining) throw new ServiceError(409, "A workspace join is already in progress");
     const pairCode = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() + maxPairingTtlSeconds * 1000).toISOString();
     const invite = WorkspaceInviteSchema.parse({
@@ -144,11 +176,12 @@ export class WorkspaceHosts {
       this.database.sqlite.prepare("INSERT INTO workspace_invites (code_hash, expires_at) VALUES (?, ?)")
         .run(codeHash(pairCode), expiresAt);
     });
+    if (this.replica.put({ kind: "endpoint", id: this.id, endpoint: invite.endpoint })) this.changedAndSync();
     return invite;
   }
 
-  redeem({ pairCode, name, platform, proof }: z.infer<typeof redeemWorkspaceBody>): HostIdentity {
-    if (this.membership || this.joining || !provesIdentity(proof, inviteNonce(pairCode))) throw new InvalidPairingCodeError();
+  redeem({ pairCode, name, platform, proof }: z.infer<typeof redeemWorkspaceBody>) {
+    if (this.joining || !provesIdentity(proof, inviteNonce(pairCode))) throw new InvalidPairingCodeError();
     const id = hostId(proof.serverPubKey);
     if (id === this.id) throw new ServiceError(409, "This daemon already hosts the workspace");
     const changed = this.database.transaction(() => {
@@ -157,18 +190,19 @@ export class WorkspaceHosts {
       if (typeof invite?.expires_at !== "string" || invite.expires_at <= now) throw new InvalidPairingCodeError();
       if (invite.redeemed_by) {
         // The same signed request may be retried after a lost HTTP response.
-        if (invite.redeemed_by === id && this.host(id)?.revoked === 0) return false;
+        if (invite.redeemed_by === id && this.replica.get("host", id)?.revoked === false) return false;
         throw new InvalidPairingCodeError();
       }
       this.database.sqlite.prepare(`
         INSERT INTO workspace_hosts (id, public_key, name, platform) VALUES (?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform, revoked = 0
       `).run(id, proof.serverPubKey, name, platform);
+      this.replica.put({ kind: "host", id, publicKey: proof.serverPubKey, name, platform, revoked: false });
       this.database.sqlite.prepare("UPDATE workspace_invites SET redeemed_by = ? WHERE code_hash = ?").run(id, hash);
       return true;
     });
-    if (changed) this.changed();
-    return this.self;
+    if (changed) this.changedAndSync();
+    return { ...this.self, workspaceId: this.replica.id };
   }
 
   beginJoin(invite: WorkspaceInvite, switchTailnet: boolean, logFailure: (error: WorkspaceJoinError) => void): WorkspaceJoinAttempt {
@@ -218,20 +252,21 @@ export class WorkspaceHosts {
 
   async join(invite: WorkspaceInvite, guided?: GuidedJoin): Promise<void> {
     if (this.stopped) throw new ServiceError(503, "The workspace daemon is shutting down");
-    if (this.joining || (this.membership && this.membership.public_key !== invite.serverPubKey)) {
+    if (this.joining || this.shared) {
       throw new ServiceError(409, "Leave the current workspace before joining another");
     }
     if (invite.serverPubKey === this.pairing.serverPubKey) throw new ServiceError(409, "Open this invitation on the other host");
     if (Date.parse(invite.expiresAt) <= Date.now()) throw new InvalidPairingCodeError();
-    if (this.activeHosts().length) throw new ServiceError(409, "Remove the hosts that joined this workspace before joining another");
     const endpoint = workspaceEndpoint(invite.endpoint);
     this.joining = true;
     try {
       const dispatcher = await this.verifyJoinHost(endpoint, invite.serverPubKey, guided);
+      const port = this.options.port();
+      const announced = dispatcher && port ? await this.options.tailnet?.expose?.(port) : undefined;
       guided?.signal.throwIfAborted();
       if (Date.parse(invite.expiresAt) <= Date.now()) throw new InvalidPairingCodeError();
       guided?.publish({ phase: "redeeming" });
-      const redeemed = WorkspaceHostIdentitySchema.safeParse(await this.fetchJson("redeem", endpoint + redeemWorkspacePath, {
+      const redeemed = redeemedHost.safeParse(await this.fetchJson("redeem", endpoint + redeemWorkspacePath, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           pairCode: invite.pairCode, name: this.self.name, platform: this.self.platform,
@@ -246,24 +281,33 @@ export class WorkspaceHosts {
         throw new WorkspaceJoinError("redeem", "identity_mismatch", 403, "The host identity changed during pairing.");
       }
       const embedded = dispatcher ? 1 : 0;
-      this.database.sqlite.prepare(`
-        INSERT INTO workspace_membership (singleton, endpoint, public_key, name, embedded_tailnet) VALUES (1, ?, ?, ?, ?)
-        ON CONFLICT (singleton) DO UPDATE SET endpoint = excluded.endpoint, name = excluded.name, embedded_tailnet = excluded.embedded_tailnet
-      `).run(endpoint, invite.serverPubKey, host.name, embedded);
+      this.database.transaction(() => {
+        this.database.sqlite.prepare(`
+          INSERT OR REPLACE INTO workspace_membership (singleton, endpoint, public_key, name, embedded_tailnet) VALUES (1, ?, ?, ?, ?)
+        `).run(endpoint, invite.serverPubKey, host.name, embedded);
+        this.database.sqlite.prepare("DELETE FROM workspace_invites").run();
+        this.replica.reset(host.workspaceId ?? host.id);
+      });
       this.membership = { endpoint, public_key: invite.serverPubKey, name: host.name, embedded_tailnet: embedded };
+      this.replica.put({ kind: "host", ...this.self, publicKey: this.pairing.serverPubKey, revoked: false }, true);
+      this.replica.put({ kind: "host", id: host.id, name: host.name, platform: host.platform,
+        publicKey: invite.serverPubKey, revoked: false }, true);
+      this.replica.put({ kind: "endpoint", id: host.id, endpoint }, true);
+      if (announced) {
+        this.options.embeddedAddress(new URL(announced).hostname);
+        this.localEndpoint(announced, this.replica.id);
+      }
+      this.knownDirectory = undefined;
+      this.maintain();
       this.changed();
-      clearTimeout(this.reconnect);
-      const previous = this.coordinator;
-      this.coordinator = undefined;
-      previous?.socket.close();
-      this.connect();
     } finally {
       this.joining = false;
     }
   }
 
   private async verifyJoinHost(endpoint: string, publicKey: string, guided?: GuidedJoin): Promise<Dispatcher | undefined> {
-    const tailnet = isTailnetHost(new URL(endpoint).hostname) ? this.options.tailnet : undefined;
+    const onTailnet = isTailnetHost(new URL(endpoint).hostname);
+    const tailnet = onTailnet ? this.options.tailnet : undefined;
     const verify = async (dispatcher?: Dispatcher) => {
       const nonce = "workspace-verify:" + crypto.randomUUID();
       const identity = await this.fetchJson("identity", `${endpoint}/api/pairing/identity?nonce=${encodeURIComponent(nonce)}`,
@@ -277,10 +321,17 @@ export class WorkspaceHosts {
     const embedded = this.membership?.embedded_tailnet === 1;
     if (!guided) return verify(embedded ? tailnet?.dispatcher : undefined);
     if (!guided.switchTailnet && !embedded) {
-      try { return await verify(); }
-      catch (error) {
+      let direct = false;
+      try {
+        await verify();
+        direct = true;
+      } catch (error) {
         guided.signal.throwIfAborted();
         if (!tailnet || !(error instanceof WorkspaceJoinError) || !unreachable.has(error.reason)) throw error;
+      }
+      if (direct) {
+        if (!onTailnet || await this.options.endpoint(true)) return undefined;
+        if (!tailnet) throw new ServiceError(409, "Enable Tailscale TCP Serve on this host so workspace peers can connect to it");
       }
     }
     if (!tailnet) throw new ServiceError(400, "Embedded Tailscale is unavailable for this invitation");
@@ -299,97 +350,154 @@ export class WorkspaceHosts {
   }
 
   async leave(): Promise<void> {
-    if (!this.membership) throw new ServiceError(409, "This daemon hosts its own workspace");
-    // The coordinator records the revocation before this daemon drops its membership.
-    await this.call(this.coordinatorId, "leave", null);
+    if (!this.shared) throw new ServiceError(409, "This host has no workspace peers");
+    const live = this.activeHosts().flatMap(({ id }) => {
+      const link = this.link(id);
+      return link?.mesh ? [link] : [];
+    });
+    if (!live.length) {
+      const legacy = this.legacyPrimary();
+      if (!legacy) throw new ServiceError(503, "Connect to a workspace peer before leaving");
+      await legacy.wire.call({ hostId: this.bootstrapId!, action: "leave", data: null });
+    } else {
+      this.revokeHost(this.id);
+      await Promise.allSettled(live.map((link) => this.sendState(link, this.replica.snapshot())));
+    }
     this.clearMembership();
   }
 
   revoke(id: string): void {
-    if (this.membership) throw new ServiceError(403, "Remove hosts from the workspace host");
-    if (!this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ? AND revoked = 0").run(id).changes) {
+    if (id === this.id || this.replica.get("host", id)?.revoked !== false) {
       throw new ServiceError(404, "Workspace host not found");
     }
-    this.peers.get(id)?.socket.close(revokedClose, "Host removed");
-    this.changed();
+    const link = this.link(id);
+    this.revokeHost(id);
+    // Give the removed host its tombstone over the authenticated connection before closing it.
+    const notified = link?.mesh ? this.sendState(link, this.replica.snapshot()) : Promise.resolve();
+    void notified.catch(() => undefined).finally(() => this.disconnect(id));
+    this.changedAndSync();
   }
 
   async rename(id: string, name: string): Promise<void> {
-    if (!this.membership) {
-      this.renameOnCoordinator(id, name, this.id);
-      return;
+    if (this.replica.get("host", id)?.revoked !== false) throw new ServiceError(404, "Workspace host not found");
+    const legacy = this.legacyPrimary();
+    if (legacy) {
+      await legacy.wire.call({ hostId: this.bootstrapId!, action: "rename_host", data: { id, name } });
     }
-    if (id !== this.id) throw new ServiceError(403, "Rename other hosts from the workspace host");
-    await this.call(this.coordinatorId, "rename_host", { id, name });
-    this.saveSelfName(name);
-    this.changed();
-  }
-
-  private renameOnCoordinator(id: string, name: string, originHostId: string): void {
-    if (this.membership || (originHostId !== this.id && originHostId !== id)) {
-      throw new ServiceError(403, "Rename other hosts from the workspace host");
-    }
+    this.replica.put({ kind: "name", id, name });
     if (id === this.id) this.saveSelfName(name);
-    else if (!this.database.sqlite.prepare("UPDATE workspace_hosts SET display_name = ? WHERE id = ? AND revoked = 0").run(name, id).changes) {
-      throw new ServiceError(404, "Workspace host not found");
-    }
     this.changed();
-  }
-
-  private saveSelfName(name: string): void {
-    this.database.sqlite.prepare("INSERT OR REPLACE INTO workspace_host_profile (singleton, display_name) VALUES (1, ?)").run(name);
-    this.self.name = name;
+    await this.flushState();
   }
 
   async overview() {
+    const legacy = this.legacyPrimary();
     let directory: Directory;
-    if (!this.membership) directory = await this.directory();
-    else {
-      const current = this.coordinator?.wire;
-      const hubKey = this.membership.public_key;
+    if (legacy) {
       try {
-        if (!current) throw new Error("Offline");
-        directory = directorySchema.parse(await this.call(this.coordinatorId, "directory", null));
-        if (this.membership?.public_key === hubKey) {
-          this.knownDirectory = directory;
-          const snapshot = JSON.stringify(directory);
-          this.database.sqlite.prepare("UPDATE workspace_membership SET snapshot = ? WHERE singleton = 1 AND snapshot IS NOT ?")
-            .run(snapshot, snapshot);
-        }
-      } catch {
-        const previous = this.knownDirectory;
-        const offline = previous?.hosts ?? [{ id: this.coordinatorId, name: this.membership?.name || "Workspace",
-          platform: "other" as const, online: false, agents: [] }];
-        const selfName = previous?.hosts.find(({ id }) => id === this.id)?.name ?? this.self.name;
-        directory = { selection: previous?.selection ?? null,
-          hosts: [...offline.filter(({ id }) => id !== this.id).map((host) => ({ ...host, online: false })),
-            { ...this.self, name: selfName, online: true, agents: this.options.listAgents() }] };
-      }
+        directory = directorySchema.parse(await legacy.wire.call({ hostId: this.bootstrapId!, action: "directory", data: null }));
+        this.knownDirectory = directory;
+        this.database.sqlite.prepare("UPDATE workspace_membership SET snapshot = ? WHERE singleton = 1").run(JSON.stringify(directory));
+      } catch { directory = await this.directory(); }
+    } else {
+      directory = await this.directory();
     }
-    return { ...directory, hostId: this.id, workspaceId: this.coordinatorId };
+    return { ...directory, hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
   }
 
   async select(selection: WorkspaceSelection): Promise<void> {
-    await this.call(this.coordinatorId, "select", selection);
+    if (this.replica.get("host", selection.hostId)?.revoked !== false) throw new ServiceError(404, "Workspace host not found");
+    const legacy = this.legacyPrimary();
+    if (legacy) {
+      await legacy.wire.call({ hostId: this.bootstrapId!, action: "select", data: selection });
+      return;
+    }
+    if (this.replica.put({ kind: "selection", selection })) await this.flushState();
   }
 
   async call(id: string, action: WorkspaceCall["action"], data: unknown): Promise<unknown> {
-    const call: WorkspaceCall = { hostId: id, action, data };
-    if (id === this.id) return this.handleLocal(call, this.id);
-    if (this.membership) {
-      if (!this.coordinator?.wire) throw new ServiceError(503, "The workspace host is offline");
-      return this.coordinator.wire.call(call);
+    return this.routeCall({ hostId: id, action, data }, this.id);
+  }
+
+  private async routeCall(call: WorkspaceCall, origin: string): Promise<unknown> {
+    const { hostId: target } = call;
+    if (target === this.id) return this.handleLocal(call, origin);
+    const host = this.replica.get("host", target);
+    if (host?.revoked) throw new ServiceError(404, "Workspace host not found");
+    const link = this.link(target);
+    if (host && link) return link.wire.call({ ...call, originHostId: origin });
+    const legacy = this.legacyPrimary();
+    if (legacy && origin === this.id) return legacy.wire.call(call);
+    if (!host) throw new ServiceError(404, "Workspace host not found");
+    throw new ServiceError(503, "The target host is offline");
+  }
+
+  async embeddedPairingEndpoint(): Promise<string | undefined> {
+    if (!this.membership?.embedded_tailnet) return;
+    await this.publishEndpoint();
+    return this.replica.get("endpoint", this.id)?.endpoint;
+  }
+
+  async mobileDirectory(deviceId: string) {
+    await this.shareMobileDevice(this.database.getDevice(deviceId));
+    const device = this.replica.get("device", deviceId)?.device;
+    if (!device || device.revoked) throw new ServiceError(403, "Android device pairing is required");
+    return {
+      hostId: this.id, workspaceId: this.replica.id,
+      hosts: this.replica.list("host").filter(({ revoked }) => !revoked).map(({ id, publicKey, name }) => ({
+        id, publicKey, name: this.replica.get("name", id)?.name ?? name,
+        endpoint: this.replica.get("endpoint", id)?.endpoint,
+        online: id === this.id || !!this.link(id),
+      })),
+    };
+  }
+
+  async shareMobileDevice(record?: DeviceRecord, rotated = false): Promise<void> {
+    if (record?.platform !== "android" || !record.tokenHash) return;
+    const { pairingKeyHash: _key, ...device } = record;
+    const previous = this.replica.get("device", device.id)?.device;
+    // Imported revocation or rotation wins over a stale installation on the original host.
+    if (previous && (!rotated || previous.tokenHash === device.tokenHash)) return;
+    if (this.replica.put({ kind: "device", device: { ...device, platform: "android", tokenHash: record.tokenHash } })) {
+      await this.flushState();
     }
-    return this.forward(call, this.id);
+  }
+
+  mobileDeviceId(token: string): string | undefined {
+    const hash = createHash("sha256").update(token).digest("hex");
+    return this.replica.list("device").find(({ device }) => !device.revoked && device.tokenHash === hash)?.device.id;
+  }
+
+  controlsDevice(id: string): boolean {
+    return this.replica.get("device", id) !== undefined;
+  }
+
+  mobileDevices(): Device[] {
+    return this.replica.list("device").map(({ device: { tokenHash, ...device } }) => {
+      const local = this.database.getDevice(device.id);
+      return local?.tokenHash === tokenHash ? { ...device, lastSeenAt: local.lastSeenAt } : device;
+    });
+  }
+
+  async revokeMobileDevice(id: string): Promise<Device | undefined> {
+    const current = this.replica.get("device", id)?.device;
+    if (!current) return;
+    if (!current.revoked) {
+      this.replica.put({ kind: "device", device: { ...current, revoked: true } });
+      await this.flushState();
+    }
+    const { tokenHash: _hash, ...device } = current;
+    return { ...device, revoked: true };
   }
 
   accept(socket: ServerSocket): void {
     this.sockets.add(socket);
     const nonce = crypto.randomUUID();
-    let identity: string | undefined;
-    let wire: WorkspaceWire | undefined;
+    const workspaceId = this.replica.id;
+    let id: string | undefined;
+    let link: Link | undefined;
     let alive = true;
-    const shutdown = setTimeout(() => socket.close(1008, "Authentication timed out"), 8_000).unref();
+    const timeout = setTimeout(() => socket.close(1008, "Authentication timed out"), 8_000).unref();
     const heartbeat = setInterval(() => {
       if (!alive || socket.bufferedAmount > workspacePayloadLimit) return socket.terminate();
       alive = false;
@@ -398,12 +506,12 @@ export class WorkspaceHosts {
     socket.on("pong", () => { alive = true; });
     socket.on("error", () => socket.terminate());
     socket.once("close", () => {
-      clearTimeout(shutdown);
+      clearTimeout(timeout);
       clearInterval(heartbeat);
-      wire?.close();
+      link?.wire?.close();
       this.sockets.delete(socket);
-      if (identity && this.peers.get(identity)?.socket === socket) {
-        this.peers.delete(identity);
+      if (id && this.inbound.get(id) === link) {
+        this.inbound.delete(id);
         this.changed();
       }
     });
@@ -411,137 +519,298 @@ export class WorkspaceHosts {
       if (binary) return socket.close(1003, "Expected text");
       const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
       const frame = workspaceFrame(bytes.toString("utf8"));
-      if (wire) return wire.receive(frame);
+      if (link?.wire) return link.wire.receive(frame);
       const parsed = authenticateFrame.safeParse(frame);
-      if (!parsed.success || this.membership || !provesIdentity(parsed.data.proof, "workspace-node:" + nonce)) {
+      if (!parsed.success || this.replica.id !== workspaceId ||
+          !provesIdentity(parsed.data.proof, nodeNonce(nonce, parsed.data.mesh ? workspaceId : undefined))) {
         return socket.close(1008, "Invalid host proof");
       }
-      const id = hostId(parsed.data.proof.serverPubKey);
-      const row = this.host(id);
-      if (!row || row.revoked || row.public_key !== parsed.data.proof.serverPubKey) return socket.close(revokedClose, "Host removed");
-      identity = id;
-      const peer = this.peers.get(id);
-      peer?.wire.close();
-      peer?.socket.close(1012, "Host reconnected");
-      clearTimeout(shutdown);
-      wire = new WorkspaceWire((text) => {
-        if (socket.readyState !== socket.OPEN) throw new ServiceError(503, "The host connection closed");
-        socket.send(text);
-      }, (call) => {
-        if (this.peers.get(id)?.socket !== socket || this.host(id)?.revoked !== 0) throw new ServiceError(403, "Host access was revoked");
-        return this.forward(call, id);
-      });
-      this.peers.set(id, { socket, wire });
-      socket.send(JSON.stringify({ type: "ready" }));
-      this.changed();
+      const peerId = hostId(parsed.data.proof.serverPubKey);
+      const host = this.replica.get("host", peerId);
+      if (!host || peerId === this.id || host.publicKey !== parsed.data.proof.serverPubKey) {
+        return socket.close(1008, "Unknown host");
+      }
+      if (host.revoked) {
+        const proof = this.pairing.signChallenge("workspace-removed:" + nonce + ":" + peerId + ":" + workspaceId);
+        socket.send(JSON.stringify({ type: "removed", workspaceId, proof }));
+        return socket.close(revokedClose, "Host removed");
+      }
+      id = peerId;
+      const previous = this.inbound.get(id);
+      previous?.wire?.close();
+      previous?.socket.close(1012, "Host reconnected");
+      clearTimeout(timeout);
+      link = { id, socket, mesh: parsed.data.mesh === 1 };
+      this.inbound.set(id, link);
+      this.openLink(id, link);
+      socket.send(JSON.stringify({ type: "ready", mesh: link.mesh ? 1 : undefined }));
+      this.changedAndSync();
     });
-    socket.send(JSON.stringify({ type: "challenge", nonce, proof: this.pairing.signChallenge("workspace-hub:" + nonce) }));
+    socket.send(JSON.stringify({
+      type: "challenge", mesh: 1, nonce, workspaceId,
+      proof: this.pairing.signChallenge("workspace-hub:" + nonce),
+      workspaceProof: this.pairing.signChallenge(peerNonce(nonce, workspaceId)),
+    }));
   }
 
-  private connect(): void {
-    const membership = this.membership;
-    if (!membership || this.stopped || this.coordinator) return;
-    const url = new URL(workspaceSocketPath, membership.endpoint);
+  private get bootstrapId(): string | undefined {
+    return this.membership && hostId(this.membership.public_key);
+  }
+
+  private legacyPrimary(): ReadyLink | undefined {
+    const id = this.bootstrapId;
+    const link = id && this.outbound.get(id);
+    return link && link.wire && !link.mesh ? link as ReadyLink : undefined;
+  }
+
+  private connect(id: string, publicKey: string, endpoint: string): void {
+    if (this.outbound.has(id) || this.inbound.has(id)) return;
+    const url = new URL(workspaceSocketPath, endpoint);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    const dispatcher = membership.embedded_tailnet ? this.options.tailnet?.dispatcher : undefined;
+    const dispatcher = this.membership?.embedded_tailnet && isTailnetHost(url.hostname) ? this.options.tailnet?.dispatcher : undefined;
     const socket = new WebSocket(url, dispatcher ? { dispatcher } : undefined);
-    const connection: Coordinator = { socket };
-    this.coordinator = connection;
-    let verified = false;
+    const link: Link = { id, socket, mesh: false };
+    this.outbound.set(id, link);
+    let challengeNonce: string | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const timeout = setTimeout(() => socket.close(), 10_000).unref();
     socket.addEventListener("error", () => socket.close());
     socket.addEventListener("close", (event) => {
       clearTimeout(timeout);
       clearInterval(heartbeat);
-      connection.wire?.close();
-      if (this.coordinator !== connection) return;
-      this.coordinator = undefined;
-      if (verified && event.code === revokedClose) this.clearMembership();
-      else if (!this.stopped && this.membership) {
-        this.reconnect = setTimeout(() => this.connect(), 2_000).unref();
-        this.changed();
-      }
+      link.wire?.close();
+      if (this.outbound.get(id) !== link) return;
+      this.outbound.delete(id);
+      if (challengeNonce && !link.mesh && id === this.bootstrapId && event.code === revokedClose) this.clearMembership();
+      this.changed();
     });
     socket.addEventListener("message", (event) => {
       const frame = workspaceFrame(event.data);
-      if (connection.wire) return connection.wire.receive(frame);
-      if (verified && typeof frame === "object" && frame && "type" in frame && frame.type === "ready") {
-        clearTimeout(timeout);
-        connection.wire = new WorkspaceWire((text) => {
-          if (socket.readyState !== WebSocket.OPEN) throw new ServiceError(503, "The workspace connection closed");
-          socket.send(text);
-        }, (call) => {
-          if (this.coordinator !== connection || call.hostId !== this.id || !call.originHostId) {
-            throw new ServiceError(403, "This request is outside the joined workspace");
-          }
-          return this.handleLocal(call, call.originHostId);
-        });
-        heartbeat = setInterval(() => {
-          void connection.wire?.call({ hostId: hostId(membership.public_key), action: "ping", data: null }).catch(() => socket.close());
-        }, 15_000).unref();
-        this.changed();
+      if (link.wire) return link.wire.receive(frame);
+      if (!challengeNonce) {
+        const challenge = challengeFrame.safeParse(frame);
+        if (!challenge.success || challenge.data.proof.serverPubKey !== publicKey ||
+          !provesIdentity(challenge.data.proof, "workspace-hub:" + challenge.data.nonce)) return socket.close();
+        challengeNonce = challenge.data.nonce;
+        link.mesh = challenge.data.mesh === 1;
+        const proof = challenge.data.workspaceProof;
+        if (link.mesh && (challenge.data.workspaceId !== this.replica.id ||
+          proof?.serverPubKey !== publicKey || !provesIdentity(proof, peerNonce(challengeNonce, this.replica.id)))) return socket.close();
+        socket.send(JSON.stringify({
+          type: "authenticate", mesh: link.mesh ? 1 : undefined,
+          proof: this.pairing.signChallenge(nodeNonce(challengeNonce, link.mesh ? this.replica.id : undefined)),
+        }));
         return;
       }
-      const challenge = challengeFrame.safeParse(frame);
-      if (verified || !challenge.success || challenge.data.proof.serverPubKey !== membership.public_key ||
-          !provesIdentity(challenge.data.proof, "workspace-hub:" + challenge.data.nonce)) return socket.close();
-      verified = true;
-      socket.send(JSON.stringify({ type: "authenticate", proof: this.pairing.signChallenge("workspace-node:" + challenge.data.nonce) }));
+      const removed = removedFrame.safeParse(frame);
+      if (removed.success && removed.data.workspaceId === this.replica.id && removed.data.proof.serverPubKey === publicKey &&
+          provesIdentity(removed.data.proof, "workspace-removed:" + challengeNonce + ":" + this.id + ":" + this.replica.id)) {
+        this.clearMembership();
+        return;
+      }
+      const ready = readyFrame.safeParse(frame);
+      if (!ready.success || (ready.data.mesh === 1) !== link.mesh) return socket.close();
+      clearTimeout(timeout);
+      this.openLink(id, link);
+      heartbeat = setInterval(() => {
+        void link.wire?.call({ hostId: id, action: "ping", data: null }).catch(() => socket.close());
+      }, 15_000).unref();
+      this.changedAndSync();
     });
   }
 
+  private openLink(id: string, link: Link): void {
+    link.wire = new WorkspaceWire((text) => {
+      if (link.socket.readyState !== 1) throw new ServiceError(503, "The host connection closed");
+      link.socket.send(text);
+    }, (call) => {
+      const outbound = this.outbound.get(id) === link;
+      const inbound = this.inbound.get(id) === link;
+      if ((!inbound && !outbound) || this.replica.get("host", id)?.revoked !== false) {
+        throw new ServiceError(403, "Host access was revoked");
+      }
+      if (!link.mesh && inbound && call.hostId !== this.id) return this.routeCall(call, id);
+      if (call.hostId !== this.id) throw new ServiceError(403, "This request is outside the peer connection");
+      if (link.mesh && call.action === "mesh_sync") {
+        this.applyState(call.data);
+        return this.replica.snapshot();
+      }
+      // Keep the original bootstrap host's forwarding usable during a rolling upgrade.
+      const origin = call.originHostId;
+      const forwarded = origin && id === this.bootstrapId && (!link.mesh || this.replica.get("host", origin)?.revoked === false);
+      return this.handleLocal(call, forwarded ? origin : id);
+    });
+  }
+
+  private link(id: string): ReadyLink | undefined {
+    const outgoing = this.outbound.get(id);
+    if (outgoing?.wire) return outgoing as ReadyLink;
+    const incoming = this.inbound.get(id);
+    return incoming?.wire ? incoming as ReadyLink : undefined;
+  }
+
+  private disconnect(id: string, code = revokedClose): void {
+    for (const links of [this.inbound, this.outbound]) {
+      const link = links.get(id);
+      links.delete(id);
+      link?.wire?.close();
+      link?.socket.close(code, code === revokedClose ? "Host removed" : "Workspace stopped");
+    }
+  }
+
+  private closeLinks(): void {
+    for (const id of new Set([...this.inbound.keys(), ...this.outbound.keys()])) this.disconnect(id, 1000);
+  }
+
   private clearMembership(): void {
-    if (!this.membership) return;
-    clearTimeout(this.reconnect);
-    this.database.sqlite.prepare("DELETE FROM workspace_membership WHERE singleton = 1").run();
+    this.closeLinks();
+    const formerDevices = this.replica.list("device").map(({ device }) => device.id);
+    const endpoint = this.replica.get("endpoint", this.id)?.endpoint;
+    this.database.transaction(() => {
+      this.database.sqlite.prepare("DELETE FROM workspace_membership WHERE singleton = 1").run();
+      this.database.sqlite.prepare("DELETE FROM workspace_hosts").run();
+      this.database.sqlite.prepare("DELETE FROM workspace_selection WHERE singleton = 1").run();
+      this.database.sqlite.prepare("DELETE FROM workspace_invites").run();
+      for (const id of formerDevices) this.database.revokeDevice(id);
+      this.replica.reset(randomBytes(32).toString("hex"));
+    });
+    this.replica.put({ kind: "host", ...this.self, publicKey: this.pairing.serverPubKey, revoked: false }, true);
+    if (endpoint) this.replica.put({ kind: "endpoint", id: this.id, endpoint }, true);
     this.membership = undefined;
     this.knownDirectory = undefined;
-    this.coordinator?.socket.close();
+    for (const id of formerDevices) void this.options.deviceChanged(id).catch(() => undefined);
     this.changed();
   }
 
-  private async forward(call: WorkspaceCall, originHostId: string): Promise<unknown> {
-    if (call.hostId === this.id) return this.handleLocal(call, originHostId);
-    if (this.host(call.hostId)?.revoked !== 0) throw new ServiceError(404, "Workspace host not found");
-    const peer = this.peers.get(call.hostId);
-    if (!peer) throw new ServiceError(503, "The target host is offline");
-    return peer.wire.call({ ...call, originHostId });
+  private revokeHost(id: string): void {
+    const host = this.replica.get("host", id);
+    if (host) this.replica.put({ ...host, revoked: true });
+    this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ?").run(id);
+  }
+
+  private saveSelfName(name: string): void {
+    this.database.sqlite.prepare("INSERT OR REPLACE INTO workspace_host_profile (singleton, display_name) VALUES (1, ?)").run(name);
+    this.self.name = name;
+  }
+
+  private applyState(raw: unknown): void {
+    const state = workspaceReplicaState.safeParse(raw);
+    if (!state.success || state.data.workspaceId !== this.replica.id) throw new ServiceError(403, "Workspace identity mismatch");
+    const changes = this.replica.merge(state.data.records);
+    if (!changes.length) return;
+    if (this.replica.get("host", this.id)?.revoked) {
+      const id = this.replica.id;
+      setImmediate(() => { if (this.replica.id === id && !this.stopped) this.clearMembership(); });
+      return;
+    }
+    for (const change of changes) {
+      if (change.kind === "host" && change.revoked) {
+        const workspaceId = this.replica.id;
+        setImmediate(() => {
+          if (this.replica.id === workspaceId && this.replica.get("host", change.id)?.revoked) this.disconnect(change.id);
+        });
+      }
+      if (change.kind === "name" && change.id === this.id) this.saveSelfName(change.name);
+      if (change.kind === "device") {
+        const { id, revoked, tokenHash } = change.device;
+        const local = this.database.getDevice(id);
+        if (local && (revoked || tokenHash !== local.tokenHash)) this.database.revokeDevice(id);
+        void this.options.deviceChanged(id).catch(() => undefined);
+      }
+    }
+    this.changed();
+    this.connectPeers();
+  }
+
+  private sendState(link: ReadyLink, state: ReturnType<WorkspaceReplica["snapshot"]>): Promise<unknown> {
+    return link.wire.call({ hostId: link.id, action: "mesh_sync", data: state });
+  }
+
+  private syncPeers(): Promise<void> {
+    const snapshot = this.replica.snapshot();
+    const syncing = this.activeHosts().flatMap(({ id }) => {
+      const link = this.link(id);
+      if (!link?.mesh) return [];
+      const existing = this.syncing.get(link);
+      if (existing) return [existing];
+      const pending = this.sendState(link, snapshot).then((state) => {
+        if (this.replica.id === snapshot.workspaceId && !this.stopped && this.link(id) === link) this.applyState(state);
+      }).catch(() => undefined).finally(() => { this.syncing.delete(link); });
+      this.syncing.set(link, pending);
+      return [pending];
+    });
+    return Promise.all(syncing).then(() => undefined);
+  }
+
+  private async flushState(): Promise<void> {
+    await Promise.all(this.syncing.values());
+    await this.syncPeers();
+  }
+
+  private connectPeers(): void {
+    if (this.stopped) return;
+    for (const { id, publicKey } of this.activeHosts()) {
+      const endpoint = this.replica.get("endpoint", id)?.endpoint;
+      if (endpoint) this.connect(id, publicKey, endpoint);
+    }
+  }
+
+  private maintain(): void {
+    this.connectPeers();
+    void this.syncPeers();
+    if (this.shared && Date.now() >= this.nextEndpointCheck) {
+      this.nextEndpointCheck = Date.now() + 15_000;
+      void this.publishEndpoint().catch(() => undefined);
+    }
+  }
+
+  private publishEndpoint(): Promise<void> {
+    return this.endpointCheck ??= this.findEndpoint().finally(() => { this.endpointCheck = undefined; });
+  }
+
+  private async findEndpoint(): Promise<void> {
+    const workspace = this.replica.id;
+    const port = this.options.port();
+    if (!port || this.stopped) return;
+    let endpoint: string | undefined;
+    if (this.membership?.embedded_tailnet) {
+      endpoint = await this.options.tailnet?.expose?.(port);
+      if (endpoint) this.options.embeddedAddress(new URL(endpoint).hostname);
+    } else {
+      endpoint = await this.options.endpoint(!!this.membership && isTailnetHost(new URL(this.membership.endpoint).hostname));
+    }
+    this.localEndpoint(endpoint, workspace);
+  }
+
+  private localEndpoint(endpoint: string | undefined, workspace: string): void {
+    if (workspace !== this.replica.id || this.stopped) return;
+    const port = this.options.port();
+    if (!endpoint && this.membership && port && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(this.membership.endpoint).hostname)) {
+      endpoint = "http://127.0.0.1:" + port;
+    }
+    if (endpoint && this.replica.put({ kind: "endpoint", id: this.id, endpoint: workspaceEndpoint(endpoint) })) this.changedAndSync();
   }
 
   private handleLocal(call: WorkspaceCall, originHostId: string): unknown {
     switch (call.action) {
       case "ping": return true;
       case "agents": return this.options.listAgents();
-      case "directory":
-        if (this.membership) throw new ServiceError(403, "Use the workspace host for the directory");
-        return this.directory();
-      case "select": {
-        if (this.membership) throw new ServiceError(403, "Use the workspace host to store a selection");
-        const selection = WorkspaceSelectionSchema.parse(call.data);
-        if (selection.hostId !== this.id && this.host(selection.hostId)?.revoked !== 0) {
-          throw new ServiceError(404, "Workspace host not found");
-        }
-        this.database.sqlite.prepare(`
-          INSERT OR REPLACE INTO workspace_selection (singleton, host_id, conversation_id) VALUES (1, ?, ?)
-        `).run(selection.hostId, selection.conversationId);
-        return true;
-      }
+      case "directory": return this.directory();
+      case "select": return this.select(WorkspaceSelectionSchema.parse(call.data));
       case "rename_host": {
         const rename = workspaceHostRename.safeParse(call.data);
-        if (!rename.success) throw new ServiceError(400, "Invalid workspace host name");
-        this.renameOnCoordinator(rename.data.id, rename.data.name, originHostId);
-        return true;
+        if (!rename.success || originHostId !== this.id && originHostId !== rename.data.id) {
+          throw new ServiceError(403, "Invalid workspace host rename");
+        }
+        return this.rename(rename.data.id, rename.data.name);
       }
       case "leave":
-        if (originHostId === this.id) throw new ServiceError(403, "A joined host must request to leave");
-        // Reply on the existing link before closing it.
-        setImmediate(() => {
-          if (!this.stopped) this.peers.get(originHostId)?.socket.close(revokedClose, "Host left");
-        });
-        this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ?").run(originHostId);
-        this.changed();
+        if (originHostId === this.id) throw new ServiceError(403, "Only peers can leave a workspace");
+        this.revokeHost(originHostId);
+        setImmediate(() => this.disconnect(originHostId));
+        this.changedAndSync();
         return true;
+      case "mesh_sync": throw new ServiceError(403, "Peer connection required");
       default: return this.options.handle(call, originHostId);
     }
   }
@@ -551,39 +820,40 @@ export class WorkspaceHosts {
   }
 
   private async readDirectory(): Promise<Directory> {
-    const remote = await Promise.all(this.activeHosts().map(async (host) => {
-      const peer = this.peers.get(host.id);
-      if (peer) {
+    const remote = await Promise.all(this.activeHosts().map(async ({ id, name, platform, publicKey }) => {
+      const link = this.link(id);
+      const previous = this.database.sqlite.prepare("SELECT snapshot FROM workspace_hosts WHERE id = ?").get(id);
+      if (link) {
         try {
-          const agents = agentDirectory.parse(await peer.wire.call({
-            hostId: host.id, originHostId: this.id, action: "agents", data: null,
-          }));
-          if (this.peers.get(host.id) === peer && this.host(host.id)?.revoked === 0) {
-            this.database.sqlite.prepare("UPDATE workspace_hosts SET snapshot = ? WHERE id = ?").run(JSON.stringify(agents), host.id);
-            return { id: host.id, name: host.name, platform: host.platform, online: true, agents };
+          const agents = agentDirectory.parse(await link.wire.call({ hostId: id, originHostId: this.id, action: "agents", data: null }));
+          if (this.link(id) === link && this.replica.get("host", id)?.revoked === false) {
+            this.database.sqlite.prepare(`
+              INSERT INTO workspace_hosts (id, public_key, name, platform, snapshot) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT (id) DO UPDATE SET snapshot = excluded.snapshot
+            `).run(id, publicKey, name, platform, JSON.stringify(agents));
+            return { id, name, platform, online: true, agents };
           }
-        } catch {
-          /* The last published roster is available while this host reconnects. */
-        }
+        } catch { /* Keep the latest roster when the link drops during a read. */ }
       }
-      const agents = host.snapshot ? agentDirectory.parse(JSON.parse(host.snapshot)) : [];
-      return { id: host.id, name: host.name, platform: host.platform, online: false, agents };
+      const cached = this.knownDirectory?.hosts.find((host) => host.id === id);
+      const agents = typeof previous?.snapshot === "string" ? agentDirectory.parse(JSON.parse(previous.snapshot)) : cached?.agents ?? [];
+      return { id, name, platform, online: false, agents };
     }));
-    const row = this.database.sqlite.prepare("SELECT host_id AS hostId, conversation_id AS conversationId FROM workspace_selection WHERE singleton = 1").get();
-    const selection = row ? WorkspaceSelectionSchema.parse(row) : null;
-    return { hosts: [{ ...this.self, online: true, agents: this.options.listAgents() },
-      ...remote.flatMap((host) => {
-        const current = this.host(host.id);
-        return current?.revoked === 0 ? [{ ...host, name: current.display_name ?? current.name }] : [];
-      })], selection };
+    const hosts = remote.flatMap((host) => this.replica.get("host", host.id)?.revoked === false
+      ? [{ ...host, name: this.replica.get("name", host.id)?.name ?? host.name }] : []);
+    const selection = this.replica.get("selection")?.selection;
+    return { hosts: [{ ...this.self, online: true, agents: this.options.listAgents() }, ...hosts], selection: selection ?? null };
   }
 
-  private host(id: string): HostRow | undefined {
-    return this.database.sqlite.prepare("SELECT * FROM workspace_hosts WHERE id = ?").get(id) as HostRow | undefined;
+  private activeHosts() {
+    return this.replica.list("host").filter(({ id, revoked }) => id !== this.id && !revoked)
+      .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
-  private activeHosts(): HostRow[] {
-    return this.database.sqlite.prepare("SELECT * FROM workspace_hosts WHERE revoked = 0 ORDER BY name, id").all() as HostRow[];
+  private changedAndSync(): void {
+    this.changed();
+    this.connectPeers();
+    void this.syncPeers();
   }
 
   private changed(): void {

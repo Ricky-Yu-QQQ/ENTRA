@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -178,14 +179,19 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
     val current = data.data?.objects("devices")?.find { it.text("id") == credentials?.deviceId }
     val other = data.data?.objects("devices").orEmpty().filter { !it.optBoolean("revoked") && it.text("id") != credentials?.deviceId }
     var confirm by rememberSaveable { mutableStateOf(false) }
+    var inviting by rememberSaveable { mutableStateOf(false) }
 
     RecordList {
         PhoneSection("本机") {
             PhoneRow(current?.text("name") ?: "Android · " + Build.MODEL,
-                detail = credentials?.host?.host, icon = Icons.Outlined.Phone)
+                detail = model.workspaceName ?: credentials?.host?.host, icon = Icons.Outlined.Phone)
             PanelDivider()
             PhoneRow("工作区连接", value = if (model.connected) "已连接" else "未连接",
                 leading = { ConnectionDot(model.connected) })
+            if (model.canInviteWorkspace) {
+                PanelDivider()
+                PhoneRow(stringResource(R.string.workspace_invite), click = { inviting = true })
+            }
             if (!model.connected) {
                 PanelDivider()
                 val login = model.loginUrl?.let(::tailscaleLoginUrl)
@@ -210,8 +216,9 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
         }
         model.unlinkError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
+    if (inviting) WorkspaceInvitationSheet(model) { inviting = false }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("撤销本机授权？") },
-        text = { Text("手机将断开工作区。再次连接需要扫描 Mac 生成的新二维码。") },
+        text = { Text("手机将断开工作区。再次连接需要扫描任一在线成员生成的新二维码。") },
         confirmButton = { TextButton({
             confirm = false
             model.unpair()

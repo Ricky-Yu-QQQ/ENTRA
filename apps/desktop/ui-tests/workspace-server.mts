@@ -17,14 +17,14 @@ globalThis.fetch = (input, init) => {
   }
   return send(input, init);
 };
-const hosts = ["Mac fixture", "Linux fixture"].map((name, index) => {
+const hosts = ["Mac fixture", "Linux fixture", "备用机 fixture"].map((name, index) => {
   const host: ReturnType<typeof createEntraServer> = createEntraServer({
     dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: true, webDir,
     worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
     workspaceTailnet: index === 1 ? tailnet.create() : undefined,
     tailscale: new TailscaleService({ exec: async (_command, args) => {
       if (args[0] === "status") return { stdout: JSON.stringify({
-        BackendState: "Running", TailscaleIPs: [`100.64.0.${index + 1}`],
+        BackendState: index === 2 ? "Stopped" : "Running", TailscaleIPs: [`100.64.0.${index + 1}`],
         Self: { DNSName: `workspace-fixture-${index}.example.ts.net.` }, CurrentTailnet: { MagicDNSEnabled: true },
       }) };
       const address = host.server.address();
@@ -39,13 +39,16 @@ try {
     const url = await host.listen({ host: "127.0.0.1", port: 0 });
     const response = await host.inject({
       method: "POST", url: "/api/agents", headers: { authorization: `Bearer ${host.authToken}` },
-      payload: { name: index ? "Linux 测试 Bot" : "Mac 开发 Bot", providerId: "simulated", greetingLanguage: "zh-CN" },
+      payload: { name: ["Mac 开发 Bot", "Linux 测试 Bot", "备用机 Bot"][index], providerId: "simulated", greetingLanguage: "zh-CN" },
     });
     if (response.statusCode !== 201) throw new Error("Could not prepare the workspace Bot");
     return { url, token: host.authToken, conversationId: response.json().conversation.id };
   }));
   await tailnet.target(endpoints[0].url.replace("127.0.0.1", macDns));
-  process.on("message", (message) => { if (message === "signed-in") void tailnet.login(); });
+  process.on("message", (message) => {
+    if (message === "signed-in") void tailnet.login();
+    if (message === "stop-first") void hosts[0].close();
+  });
   process.stdout.write(JSON.stringify(endpoints) + "\n");
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);

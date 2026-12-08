@@ -99,8 +99,10 @@ internal class Daemon(private val context: Context) {
 
     fun close() = tailnet.dispose()
 
-    suspend fun connect(credentials: Credentials): Connection = withContext(Dispatchers.IO) {
-        route(credentials.host, credentials.token)
+    suspend fun connect(credentials: Credentials, verify: Boolean): Connection = withContext(Dispatchers.IO) {
+        val connection = route(credentials.host, null)
+        if (verify) connection.probe().verifyIdentity(credentials.key)
+        connection.withToken(credentials.token)
     }
 
     suspend fun pair(request: PairingRequest, update: (PairingProgress) -> Unit): PairedWorkspace {
@@ -193,7 +195,11 @@ private class ProxySocketFactory(private val target: InetSocketAddress) : Socket
         createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(target) }
 }
 
-internal class Connection(private val host: HttpUrl, private val token: String?, private val client: OkHttpClient) {
+internal class Connection(
+    private val host: HttpUrl,
+    private val token: String?,
+    private val client: OkHttpClient,
+) {
     // Recover stale pooled sockets for reads. Mutations retain a single attempt.
     private val readClient = client.newBuilder().retryOnConnectionFailure(true).build()
 
@@ -231,6 +237,11 @@ internal class Connection(private val host: HttpUrl, private val token: String?,
     fun updateDownload(path: String): okhttp3.Call = readClient.newCall(request(path).build())
 
     fun withToken(token: String) = Connection(host, token, client)
+
+    fun probe() = Connection(host, token, client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build())
+
+    fun events(id: String, query: Map<String, String>): JSONObject =
+        call("api/workspace/hosts/$id/events", query = query)
 
     fun socket(cursor: JournalCursor, listener: WebSocketListener): WebSocket =
         client.newWebSocket(request("ws", cursor.query()).build(), listener)

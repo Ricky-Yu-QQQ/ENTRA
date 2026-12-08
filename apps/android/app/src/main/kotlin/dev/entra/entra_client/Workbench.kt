@@ -11,11 +11,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -46,10 +48,36 @@ internal data class LiveReply(
     }
 }
 
-internal class Workbench(private val app: Application) : AndroidViewModel(app) {
-    private val daemon = Daemon(app)
+internal class WorkbenchViewModel(app: Application) : AndroidViewModel(app) {
+    val workbench = Workbench(app, viewModelScope)
+
+    override fun onCleared() = workbench.close()
+}
+
+internal class Workbench(
+    private val app: Application,
+    private val scope: CoroutineScope,
+    private val parent: Workbench? = null,
+    private val peerId: String? = null,
+    private val peerKey: String? = null,
+) {
+    private val daemon: Daemon = parent?.daemon ?: Daemon(app)
     private val local = app.getSharedPreferences("native-workbench", 0)
-    val updates = AndroidUpdates(app, viewModelScope) { unpair(true) }
+    val updates: AndroidUpdates = parent?.updates ?: AndroidUpdates(app, scope) { connectionRejected() }
+    private var topology by mutableStateOf<MobileWorkspace?>(null)
+    private val peers = mutableStateMapOf<String, Workbench>()
+    private var selectedPeer by mutableStateOf<Workbench?>(null)
+    private var gatewayJob: Job? = null
+    private var eventsJob: Job? = null
+    private var peerEndpoint: HttpUrl? = null
+
+    val chatWorkbenches: List<Workbench> get() = topology?.hosts?.mapNotNull { peers[it.id] } ?: listOf(this)
+    val selectedWorkbench: Workbench get() = selectedPeer ?: this
+    val creationWorkbench: Workbench get() = topology?.gateway?.let(peers::get) ?: this
+    val workspaceName: String? get() = topology?.hosts?.find { it.id == topology?.gateway }?.name
+    val canInviteWorkspace: Boolean get() = topology != null && connected
+    val hostLabel: String? get() = parent?.topology?.hosts?.find { it.id == peerId }?.name
+    val hostKey: String get() = peerId ?: credentials?.host.toString()
 
     var appearance by mutableStateOf(ThemeChoice.load(local))
         private set
@@ -77,7 +105,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     private val read = mutableStateMapOf<String, Long>()
     private val groupRepliesSeq = mutableStateMapOf<String, Long>()
 
-    var credentials by mutableStateOf<Credentials?>(null)
+    var credentials: Credentials? by mutableStateOf(parent?.credentials)
         private set
     var connected by mutableStateOf(false)
         private set
@@ -121,9 +149,21 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
         private set
 
     init {
-        viewModelScope.launch {
+        if (peerId != null) {
+            runCatching {
+                val cached = JSONArray(local.getString(storagePrefix() + "bots", "[]"))
+                bots = List(cached.length()) { Bot(cached.getJSONObject(it)) }
+            }
+        }
+        if (parent == null) scope.launch {
             try {
                 credentials = daemon.restore()
+                credentials?.let { current ->
+                    val directory = local.getString(directoryKey(current), null)?.let { saved ->
+                        runCatching { MobileWorkspace.decode(JSONObject(saved)) }.getOrNull()
+                    }
+                    directory?.let(::updateDirectory)
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 issue = "无法读取配对信息，请重新配对"
@@ -139,27 +179,168 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
 
     fun reconnect() {
         if (unlinking) return
+        if (parent != null) {
+            parent.reconnect()
+            return
+        }
         connectJob?.cancel()
-        socket?.cancel()
-        socket = null
-        connected = false
-        connectJob = viewModelScope.launch {
+        detachGateway()
+        connectJob = scope.launch {
             val current = credentials ?: return@launch
             loginUrl = null
             busy = true
             try {
-                val route = daemon.connect(current)
-                connection = route
-                listen(route)
-                refresh()
+                connectGateway(current)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                if (error is ApiError && error.status == 401) {
+                    unpair(true)
+                    return@launch
+                }
                 issue = message(error)
                 loginUrl = (error as? TailnetLogin)?.url?.toString()
+                scheduleReconnect()
             } finally {
                 busy = false
             }
         }
+    }
+
+    private suspend fun connectGateway(current: Credentials) {
+        val directory = topology
+        val gateway = findWorkspaceGateway(current, directory) { candidate ->
+            val route = daemon.connect(candidate, verify = candidate.key.isNotBlank())
+            val expected = directory?.id?.takeUnless { directory.hosts.size == 1 && candidate.key == current.key }
+            MobileGateway(candidate, route, discover(route, candidate, expected, requireWorkspace = directory != null))
+        }
+        attachGateway(gateway.connection, gateway.candidate, gateway.directory)
+    }
+
+    private suspend fun discover(route: Connection, candidate: Credentials, expected: String?, requireWorkspace: Boolean = expected != null): MobileWorkspace? =
+        withContext(Dispatchers.IO) {
+            val found = try {
+                MobileWorkspace.decode(route.probe().call("api/workspace/mobile", JSONObject()))
+            } catch (error: ApiError) {
+                if (error.status == 404 && !requireWorkspace) return@withContext null
+                throw error
+            }
+            require(expected == null || expected == found.id) { "设备已离开此工作区" }
+            val gateway = found.hosts.first { it.id == found.gateway }
+            require(candidate.key.isBlank() || gateway.key == candidate.key) { "工作区主机身份不一致" }
+            found.copy(hosts = found.hosts.map { host ->
+                if (host.id == found.gateway) host.copy(endpoint = host.endpoint ?: candidate.host) else host
+            })
+        }
+
+    private fun attachGateway(route: Connection, candidate: Credentials, directory: MobileWorkspace?) {
+        connection = route
+        if (directory != null) {
+            updateDirectory(directory)
+            gatewayJob = scope.launch {
+                while (isActive && connection === route) {
+                    delay(3_000)
+                    try {
+                        val current = discover(route, candidate, directory.id) ?: continue
+                        if (connection === route) updateDirectory(current)
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        if (connection === route) {
+                            issue = message(error)
+                            detachGateway()
+                            scheduleReconnect()
+                        }
+                    }
+                }
+            }
+        }
+        listen(route)
+        if (directory == null) refresh()
+    }
+
+    private fun updateDirectory(directory: MobileWorkspace) {
+        if (topology?.encode()?.toString() != directory.encode().toString()) {
+            credentials?.let { current -> local.edit { putString(directoryKey(current), directory.encode().toString()) } }
+        }
+        topology = directory
+        for (host in directory.hosts) {
+            val peer = peers.getOrPut(host.id) { Workbench(app, scope, this, host.id, host.key) }
+            peer.bindPeer(host)
+        }
+        val ids = directory.hosts.map(MobileHost::id).toSet()
+        peers.keys.filterNot(ids::contains).forEach { id ->
+            val removed = peers.remove(id)
+            if (removed === selectedPeer) selectedPeer = null
+            removed?.reset()
+        }
+    }
+
+    private fun bindPeer(host: MobileHost) {
+        val endpoint = host.endpoint
+        if (peerEndpoint == endpoint && eventsJob?.isActive == true) return
+        eventsJob?.cancel()
+        peerEndpoint = endpoint
+        connection = null
+        connected = false
+        runs.clear()
+        val pairing = credentials ?: return
+        if (endpoint == null) return
+        eventsJob = scope.launch {
+            val candidate = pairing.copy(host = endpoint, key = host.key)
+            while (isActive) {
+                try {
+                    val previous = connection
+                    val route = previous ?: daemon.connect(candidate, verify = true)
+                    val query = cursor.query()
+                    val batch = withContext(Dispatchers.IO) { route.events(host.id, query) }
+                    connection = route
+                    if (batch.optBoolean("reset")) cursor.read(json("type" to "sync_required"), ::resync)
+                    cursor.read(json("type" to "journal", "journalGeneration" to batch.text("journalGeneration"),
+                        "maxSeq" to batch.optLong("maxSeq")), ::resync)
+                    batch.objects("events").forEach { row -> cursor.read(json("event" to row), ::resync)?.let(::apply) }
+                    connected = true
+                    if (previous == null) refresh()
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    connection = null
+                    connected = false
+                    runs.clear()
+                    delay(2_500)
+                    continue
+                }
+                if (cursor.caughtUp) delay(1_600)
+                else delay(120)
+            }
+        }
+    }
+
+    private fun directoryKey(current: Credentials) = "workspace.directory|${current.key}|${current.deviceId.orEmpty()}"
+
+    private fun detachGateway() {
+        gatewayJob?.cancel()
+        gatewayJob = null
+        socket?.cancel()
+        socket = null
+        connection = null
+        connected = false
+    }
+
+    private fun scheduleReconnect() {
+        scope.launch {
+            val current = connectJob
+            delay((1L shl reconnects.coerceAtMost(4)) * 1_000)
+            if (connection != null || credentials == null || unlinking || current !== connectJob || connectJob?.isActive == true) return@launch
+            reconnects++
+            reconnect()
+        }
+    }
+
+    private fun connectionRejected() {
+        if (parent != null) {
+            connection = null
+            connected = false
+        }
+        else if (topology == null) unpair(true)
+        else if (!unlinking && connectJob?.isActive != true) reconnect()
     }
 
     fun beginPairing(input: String, address: String = "") {
@@ -173,7 +354,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
         }
         busy = true
         pairingProgress = PairingProgress.Starting
-        pairingJob = viewModelScope.launch {
+        pairingJob = scope.launch {
             var offeredLogin = false
             try {
                 val paired = daemon.pair(request) { progress ->
@@ -187,9 +368,8 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                 }
                 reset()
                 credentials = paired.credentials
-                connection = paired.connection
-                listen(paired.connection)
-                refresh()
+                val directory = discover(paired.connection, paired.credentials, null)
+                attachGateway(paired.connection, paired.credentials, directory)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 issue = when {
@@ -218,18 +398,25 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair(revoked: Boolean = false) {
+        if (parent != null) {
+            parent.unpair(revoked)
+            return
+        }
         val previous = credentials ?: return
         if (unlinking) return
         unlinking = true
         unlinkError = null
         val route = connection
-        viewModelScope.launch {
+        scope.launch {
             try {
                 daemon.unlink(previous, route, revoked)
                 reset()
                 local.edit {
                     val prefix = "${previous.host}|${previous.deviceId.orEmpty()}|"
-                    local.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) }
+                    remove(directoryKey(previous))
+                    local.all.keys.filter {
+                        it.startsWith(prefix) || previous.deviceId?.let { id -> it.split('|', limit = 3).getOrNull(1) == id } == true
+                    }.forEach { remove(it) }
                 }
                 credentials = null
                 issue = if (revoked) "此设备的访问已被撤销，请重新配对" else null
@@ -245,10 +432,14 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
 
     private fun reset() {
         session++
-        updates.clear()
-        socket?.cancel()
-        socket = null
-        connection = null
+        if (parent == null) updates.clear()
+        detachGateway()
+        eventsJob?.cancel()
+        peerEndpoint = null
+        peers.values.forEach { it.reset() }
+        peers.clear()
+        topology = null
+        selectedPeer = null
         connectJob?.cancel()
         refreshJob?.cancel()
         refreshJob = null
@@ -288,19 +479,13 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                 reconnects = 0
                 issue = null
                 updates.useConnection(route)
-                refresh()
+                if (topology == null) refresh()
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) = onSocket(webSocket) {
                 val frame = runCatching { JSONObject(text) }.getOrNull() ?: return@onSocket
-                val event = cursor.read(frame) {
-                    pending.clear()
-                    runs.clear()
-                    promptTasks.clear()
-                    resetRead()
-                    refresh()
-                }
-                event?.let(::apply)
+                val event = cursor.read(frame, ::resync)
+                if (topology == null || event?.type == "android_update_published") event?.let(::apply)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -314,7 +499,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun onSocket(source: WebSocket, operation: () -> Unit) {
-        viewModelScope.launch { if (source === socket) operation() }
+        scope.launch { if (source === socket) operation() }
     }
 
     private fun lost(source: WebSocket, revoked: Boolean) = onSocket(source) {
@@ -323,18 +508,22 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             connected = false
             return@onSocket
         }
-        if (revoked) {
+        if (revoked && topology == null) {
             unpair(true)
         } else {
-            socket = null
-            connected = false
+            detachGateway()
             issue = "连接已断开，正在重连"
-            connectJob?.cancel()
-            connectJob = viewModelScope.launch {
-                delay((1L shl reconnects.coerceAtMost(5)) * 1000)
-                reconnects++
-                reconnect()
-            }
+            scheduleReconnect()
+        }
+    }
+
+    private fun resync() {
+        pending.clear()
+        runs.clear()
+        promptTasks.clear()
+        if (topology == null) {
+            resetRead()
+            refresh()
         }
     }
 
@@ -403,14 +592,14 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             refreshAgain = true
             return
         }
-        refreshJob = viewModelScope.launch {
+        refreshJob = scope.launch {
             do {
                 refreshAgain = false
                 delay(160)
                 val route = connection ?: break
                 try {
                     coroutineScope {
-                        val agents = async(Dispatchers.IO) { route.call("api/agents").objects("agents").map(::Bot) }
+                        val agents = async(Dispatchers.IO) { route.call("api/agents").objects("agents") }
                         val chats = async(Dispatchers.IO) { route.call("api/conversations", query = mapOf(
                             "threads" to "1", "previews" to "1", "replies" to "1",
                         )) }
@@ -421,7 +610,12 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                         val channelList = channels.await()
                         val taskList = work.await()
                         if (route !== connection) return@coroutineScope
-                        bots = agentList
+                        bots = agentList.map(::Bot)
+                        if (peerId != null) {
+                            val cacheKey = storagePrefix() + "bots"
+                            val roster = JSONArray(agentList).toString()
+                            if (local.getString(cacheKey, null) != roster) local.edit { putString(cacheKey, roster) }
+                        }
                         val meta = chatList.objects("threads").associateBy { it.text("id") }
                         threads = chatList.objects("conversations").map { Thread(it, meta[it.text("id")]) }
                         groups = channelList.objects("channels").filter { it.string("archivedAt") == null }.map(::Group)
@@ -518,6 +712,10 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     fun transcript(chat: ChatKey) = transcripts[chat] ?: Transcript()
 
     fun open(chat: ChatKey) {
+        parent?.let { owner ->
+            if (owner.selectedPeer !== this) owner.selectedWorkbench.leave()
+            owner.selectedPeer = this
+        }
         activeChat = chat
         lastOpenedChat = chat
         load(chat)
@@ -554,8 +752,12 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun key(chat: ChatKey, item: String) =
-        "${credentials?.host}|${credentials?.deviceId.orEmpty()}|$item|${chat.group}|${chat.id}"
+    private fun storagePrefix(): String {
+        val host = if (peerId == null || peerKey == credentials?.key) credentials?.host else peerId
+        return "$host|${credentials?.deviceId.orEmpty()}|"
+    }
+
+    private fun key(chat: ChatKey, item: String) = storagePrefix() + "$item|${chat.group}|${chat.id}"
 
     fun draft(chat: ChatKey): String {
         val key = key(chat, "draft")
@@ -655,7 +857,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     private fun resetRead() {
         read.clear()
         groupRepliesSeq.clear()
-        val prefix = "${credentials?.host}|${credentials?.deviceId.orEmpty()}|read|"
+        val prefix = storagePrefix() + "read|"
         local.edit { local.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) } }
     }
 
@@ -668,7 +870,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
         }
         val route = connection ?: return
         transcripts[chat] = current.copy(working = true, error = null)
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     route.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
@@ -693,7 +895,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                 if (error is CancellationException) throw error
                 if (route === connection) {
                     transcripts[chat] = current.copy(error = message(error), working = false)
-                    if (error is ApiError && error.status == 401) unpair(true)
+                    if (error is ApiError && error.status == 401) connectionRejected()
                 }
             } finally {
                 if (route === connection && transcriptReloads.remove(chat)) load(chat)
@@ -741,13 +943,13 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
                 if (route !== connection) throw CancellationException("Workspace changed")
             }
         } catch (error: ApiError) {
-            if (route === connection && error.status == 401) unpair(true)
+            if (route === connection && error.status == 401) connectionRejected()
             throw error
         }
     }
 
     fun requestProviders() {
-        viewModelScope.launch {
+        scope.launch {
             try { providers = resource("api/providers").objects("providers") }
             catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -758,7 +960,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
 
     fun saveArtifact(id: String, uri: Uri) {
         val route = connection ?: return
-        viewModelScope.launch {
+        scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     app.contentResolver.openOutputStream(uri)?.use { route.artifact(id, it) }
@@ -796,7 +998,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val stamp = session
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { route.call(path, body, query, method) }
                 if (stamp == session) {
@@ -807,7 +1009,7 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (stamp == session) {
-                    if (error is ApiError && error.status == 401) unpair(true)
+                    if (error is ApiError && error.status == 401) connectionRejected()
                     else if (onError != null) onError(message(error)) else fail(error)
                     refresh()
                 }
@@ -818,12 +1020,12 @@ internal class Workbench(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun fail(error: Exception, global: Boolean = false) {
-        if (error is ApiError && error.status == 401) unpair(true)
+        if (error is ApiError && error.status == 401) connectionRejected()
         else if (global) issue = message(error) else notice = message(error)
     }
 
-    override fun onCleared() {
-        socket?.cancel()
+    fun close() {
+        detachGateway()
         daemon.close()
     }
 }

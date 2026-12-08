@@ -298,7 +298,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 sending -> "正在发送"
                                 else -> "发送消息"
                             }
-                            ComposerButton(label, if (running) canStop else sendEnabled, running || sending || sendEnabled, {
+                            ComposerButton(label, if (running) canStop && model.connected else sendEnabled, running || sending || sendEnabled, {
                                 if (running) {
                                     if (canStop) model.stop(chat)
                                 } else submit()

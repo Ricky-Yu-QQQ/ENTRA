@@ -4,14 +4,14 @@
 
 ## 构建与安装
 
-安装 JDK 17 或更新版本，以及 Android SDK 36。在 Android Studio 打开本目录，或设置 `JAVA_HOME`、`ANDROID_HOME` 后从本目录执行：
+安装 JDK 17 或更新版本、Android SDK 36 和 Android NDK。在 Android Studio 打开本目录，或设置 `JAVA_HOME`、`ANDROID_HOME` 后从本目录执行。构建会准备内置 Tailnet 库，并可复用本机 Go 1.27.4 或更新版本。
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ./gradlew :app:installDebug
 ```
 
-APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev.entra.entra_client.nativepreview`，可与 Flutter 版并存。Go Tailnet 库使用现有 arm64 构建，联调请选择 arm64 设备或模拟器。现有 Tailnet 库还需验证 16 KB 内存页设备。
+APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev.entra.entra_client.nativepreview`，可与 Flutter 版并存。Go Tailnet 库使用 arm64 构建，联调请选择 arm64 设备或模拟器。还需验证 16 KB 内存页设备。
 
 ## 差分 OTA
 
@@ -25,7 +25,11 @@ APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev
 
 在桌面端「设备与配对」生成二维码。在 Android 扫描后，已入网的设备会直接配对。需要登录时自动打开 Tailscale 的浏览器登录页，入网后使用同一个二维码完成配对。返回 ENTRA 即可进入会话列表。也可以手动粘贴配对信息。
 
-在「设置 → 设备与配对」撤销本机授权。守护进程确认撤销后，手机清除凭据，Mac 的设备列表同步更新。同一安装再次向同一工作区扫码时复用设备记录，并轮换访问令牌。设备标识保存在应用私有数据中。
+扫任意在线成员的设备配对码即可访问工作区。首页合并各个主机的 Bot 与会话，Android 直连所选 Bot 的主机。已发现的设备下线时，其余在线设备的 Bot 仍可使用。首次升级后打开一次应用，让它保存工作区地址。
+
+在「设置 → 设备与配对 → 邀请加入工作区」可以为电脑或手机生成二维码，也可以分享邀请内容。要让 Bot 做事，在首页打开它的对话并发送消息。任务在 Bot 所在的电脑执行，回复出现在同一对话里。
+
+在「设置 → 设备与配对」撤销本机授权。守护进程确认撤销后，手机清除凭据，其他主机同步撤销记录。同一安装再次向同一台主机扫码时复用设备记录，并轮换访问令牌。设备标识保存在应用私有数据中。
 
 相同应用签名下，正式版本使用原 Android 应用标识，并沿用 Flutter 版的设备凭据文件和 Tailnet 状态目录。发布前需要用实际发布密钥和已有安装验证原地升级。调试版本通过单独配对连接隔离工作区。
 

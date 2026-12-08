@@ -3,6 +3,8 @@ import { parseWorkspaceItemId, workspaceItemId, type Agent, type WorkspaceHost, 
 export type WorkspaceDirectory = {
   hostId: string;
   workspaceId: string;
+  mesh?: true;
+  shared?: boolean;
   hosts: (WorkspaceHost & { agents: Agent[] })[];
   selection: WorkspaceSelection | null;
 };

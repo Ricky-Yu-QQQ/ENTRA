@@ -43,6 +43,18 @@ android {
 
 tasks.named("preBuild") { dependsOn(syncMobileAssets) }
 
+val nativeTailnet = rootProject.layout.projectDirectory.dir("../server/native-tailnet")
+val tailnetArchive = layout.buildDirectory.file("generated/tailnet/entra-tailnet.aar")
+val buildTailnet by tasks.registering(Exec::class) {
+    inputs.dir(nativeTailnet).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(tailnetArchive)
+    environment("JAVA_HOME", System.getProperty("java.home"))
+    commandLine(
+        "node", nativeTailnet.file("build-mobile.mjs").asFile.absolutePath,
+        tailnetArchive.get().asFile.absolutePath, layout.buildDirectory.dir("native-tailnet-tools").get().asFile.absolutePath,
+    )
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250107")
@@ -54,5 +66,5 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    implementation(files("../../client/android/app/libs/entropyzero-tailnet.aar"))
+    implementation(files(tailnetArchive).builtBy(buildTailnet))
 }

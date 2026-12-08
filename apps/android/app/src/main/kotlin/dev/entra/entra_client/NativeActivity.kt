@@ -56,7 +56,7 @@ class NativeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val model = ViewModelProvider(this)[Workbench::class.java]
+        val model = ViewModelProvider(this)[WorkbenchViewModel::class.java].workbench
         val updates = model.updates
         val sources = activityResultRegistry.register("update-sources", this, ActivityResultContracts.StartActivityForResult()) {
             updates.permissionResult(canInstallUpdate())

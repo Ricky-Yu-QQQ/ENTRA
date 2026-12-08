@@ -1,4 +1,5 @@
 <resources>
+    <string name="workspace_host_offline">%1$s · 离线</string>
     <string name="app_updates">应用更新</string>
     <string name="update_available">可更新至 %1$s</string>
     <string name="update_view">查看更新</string>

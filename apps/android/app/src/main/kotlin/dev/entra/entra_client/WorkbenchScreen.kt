@@ -49,17 +49,19 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     var newMenu by remember { mutableStateOf(false) }
     val credentials = model.credentials
     val savedPages = rememberSaveableStateHolder()
-    val active = model.activeChat
+    val selected = model.selectedWorkbench
+    val active = selected.activeChat
     val snackbar = remember { SnackbarHostState() }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val closeDrawer: () -> Unit = { scope.launch { drawer.close() } }
     val openDrawer: () -> Unit = { scope.launch { drawer.open() } }
     val pageBack = { page = "chat" }
-    LaunchedEffect(model.notice) {
-        model.notice?.let {
+    val notices = if (selected.notice != null) selected else model
+    LaunchedEffect(notices, notices.notice) {
+        notices.notice?.let {
             snackbar.showSnackbar(it)
-            model.clearNotice()
+            notices.clearNotice()
         }
     }
     val update = model.updates.release
@@ -76,7 +78,7 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
         when {
             drawer.isOpen -> closeDrawer()
             page != "chat" -> pageBack()
-            else -> model.leave()
+            else -> selected.leave()
         }
     }
 
@@ -93,18 +95,18 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     }
     when (sheet) {
         "assistant" -> {
-            NewAssistantPage(model) { sheet = null }
+            NewAssistantPage(model.creationWorkbench) { sheet = null }
             return
         }
         "channel" -> {
-            NewChannelPage(model) { sheet = null }
+            NewChannelPage(model.creationWorkbench) { sheet = null }
             return
         }
     }
 
     val conversation: @Composable (ChatKey) -> Unit = { chat ->
-        savedPages.SaveableStateProvider("chat:${credentials.host}:${chat.group}:${chat.id}") {
-            ChatScreen(model, chat, snackbar)
+        savedPages.SaveableStateProvider("chat:${selected.hostKey}:${chat.group}:${chat.id}") {
+            ChatScreen(selected, chat, snackbar)
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -167,7 +169,7 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     }
 
     settings?.let { PhoneSettings(model, openLogin, it) { settings = null } }
-    if (newMenu) CreationMenu(model.bots.isNotEmpty(), { newMenu = false }) { group ->
+    if (newMenu) CreationMenu(model.creationWorkbench.bots.isNotEmpty(), { newMenu = false }) { group ->
         newMenu = false
         sheet = if (group) "channel" else "assistant"
     }
@@ -178,44 +180,52 @@ private fun AssistantList(model: Workbench, active: ChatKey?) {
     var search by rememberSaveable { mutableStateOf("") }
     val query = search.trim()
     val keyboard = LocalSoftwareKeyboardController.current
-    val attention = model.pending.values.map { model.source(it.conversationId) }.toSet()
-    val rows = (model.bots.map { bot ->
-        val thread = model.sidebarThread(bot.id)
-        val chat = thread?.let { ChatKey(it.id) }
-        AssistantRow(bot.name, model.preview(thread), thread?.updated.orEmpty(),
-            bot, null, chat, unread = model.assistantUnread(bot.id), pinned = model.pinned(bot),
-            running = model.assistantRunning(bot.id), needsAttention = attention.any { model.bot(it)?.id == bot.id })
-    } + model.groups.map { group ->
-        val chat = ChatKey(group.id, true)
-        AssistantRow(group.name, model.preview(group), group.updated, null, group, chat,
-            unread = model.groupUnread(group), running = model.groupReplies(chat).isNotEmpty(), needsAttention = chat in attention)
-    }).filter {
-        query.isBlank() || it.name.contains(query, ignoreCase = true) || it.preview.contains(query, ignoreCase = true)
+    val rows = model.chatWorkbenches.flatMap { owner ->
+        val attention = owner.pending.values.map { owner.source(it.conversationId) }.toSet()
+        owner.bots.map { bot ->
+            val thread = owner.sidebarThread(bot.id)
+            val chat = thread?.let { ChatKey(it.id) }
+            AssistantRow(owner, bot.name, owner.preview(thread), thread?.updated.orEmpty(),
+                bot, null, chat, unread = owner.assistantUnread(bot.id), pinned = owner.pinned(bot),
+                running = owner.assistantRunning(bot.id), needsAttention = attention.any { owner.bot(it)?.id == bot.id })
+        } + owner.groups.map { group ->
+            val chat = ChatKey(group.id, true)
+            AssistantRow(owner, group.name, owner.preview(group), group.updated, null, group, chat,
+                unread = owner.groupUnread(group), running = owner.groupReplies(chat).isNotEmpty(), needsAttention = chat in attention)
+        }
+    }.filter {
+        query.isBlank() || it.name.contains(query, ignoreCase = true) || it.preview.contains(query, ignoreCase = true) ||
+            it.owner.hostLabel?.contains(query, ignoreCase = true) == true
     }.sortedWith(compareByDescending<AssistantRow> { it.pinned }.thenByDescending { it.updated })
-    val selectedChat = active ?: model.lastOpenedChat
+    val selectedChat = active ?: model.selectedWorkbench.lastOpenedChat
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
             if (rows.isEmpty()) item {
                 EmptyState(if (query.isEmpty()) "暂无会话" else "没有匹配的会话", "")
             }
-            items(rows, key = { it.bot?.id?.let { id -> "bot:$id" } ?: "group:${it.group?.id}" }) { row ->
-                val selected = row.chat != null && row.chat == selectedChat
+            items(rows, key = { "${it.owner.hostKey}:${it.group != null}:${it.bot?.id ?: it.group?.id}" }) { row ->
+                val selected = row.owner === model.selectedWorkbench && row.chat != null && row.chat == selectedChat
                 Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).clip(RoundedCornerShape(12.dp))
                     .background(if (selected) colors.surfaceContainer else Color.Transparent)
                     .clickable(role = Role.Button) {
                         keyboard?.hide()
-                        if (row.chat != null) model.open(row.chat) else row.bot?.let(model::open)
+                        if (row.chat != null) row.owner.open(row.chat) else row.bot?.let(row.owner::open)
                     }
                     .padding(horizontal = 9.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                     if (row.bot != null) BotAvatar(row.bot, 44.dp)
-                    else GroupAvatar(model.groupMembers(row.group), 44.dp)
+                    else GroupAvatar(row.owner.groupMembers(row.group), 44.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleMedium)
                             Text(shortTime(row.updated), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        }
+                        row.owner.hostLabel?.let { host ->
+                            val status = if (row.owner.connected) host else stringResource(R.string.workspace_host_offline, host)
+                            Text(status, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(row.preview.replace(leadingMarkdown, "").replace(previewWhitespace, " ").trim().ifBlank { "暂无消息" },
@@ -256,7 +266,8 @@ private fun AssistantList(model: Workbench, active: ChatKey?) {
 }
 
 private data class AssistantRow(
-    val name: String, val preview: String, val updated: String, val bot: Bot?, val group: Group?, val chat: ChatKey?,
+    val owner: Workbench, val name: String, val preview: String, val updated: String,
+    val bot: Bot?, val group: Group?, val chat: ChatKey?,
     val unread: Boolean, val pinned: Boolean = false, val running: Boolean, val needsAttention: Boolean,
 )
 

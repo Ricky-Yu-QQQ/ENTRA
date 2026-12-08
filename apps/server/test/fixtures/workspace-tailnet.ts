@@ -1,8 +1,9 @@
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { UserspaceTailnet } from "../../src/workspace-tailnet.js";
 
 export const fixtureLoginUrl = "https://login.tailscale.com/a/entra-test";
+export const fixtureHostname = "embedded-fixture.example.ts.net";
 
 export async function createTailnetFixture(root: string) {
   const bin = join(root, "bin");
@@ -10,18 +11,19 @@ export async function createTailnetFixture(root: string) {
   const fixture = "#!" + process.execPath + "\nconst root = " + JSON.stringify(root) + ";\n" + String.raw`
 const { createServer } = require("node:http");
 const { connect } = require("node:net");
-const { basename, join } = require("node:path");
-const { existsSync, readFileSync, unlinkSync } = require("node:fs");
+const { join } = require("node:path");
+const { appendFileSync, existsSync, readFileSync, unlinkSync } = require("node:fs");
 const status = () => JSON.parse(readFileSync(join(root, "status.json"), "utf8"));
-if (basename(process.argv[1]) === "tailscale") {
-  function ready() { return status().BackendState === "Running"; }
-  const timer = setInterval(() => { if (ready()) clearInterval(timer); }, 50);
-} else {
   const path = process.argv.find((arg) => arg.startsWith("--socket=")).slice(9);
   const server = createServer((request, response) => {
-    if (request.url !== "/localapi/v0/status?peers=false" || request.headers.host !== "local-tailscaled.sock") {
-      response.writeHead(404).end();
-    } else response.end(JSON.stringify(status()));
+    if (request.headers.host !== "local-tailscaled.sock") return response.writeHead(404).end();
+    if (request.url === "/localapi/v0/status?peers=false") return response.end(JSON.stringify(status()));
+    if (request.method === "POST" && request.url.startsWith("/entra/login?switch=")) return response.writeHead(204).end();
+    if (request.method === "POST" && request.url.startsWith("/entra/listen?port=")) {
+      appendFileSync(join(root, "forwarding"), request.url + "\n");
+      return response.writeHead(204).end();
+    }
+    response.writeHead(404).end();
   });
   server.on("upgrade", (request, socket) => {
     const target = new URL(readFileSync(join(root, "target"), "utf8"));
@@ -47,12 +49,12 @@ if (basename(process.argv[1]) === "tailscale") {
     });
   });
   server.listen(path);
-}
 `;
-  await Promise.all(["tailscale", "tailscaled"].map((name) => writeFile(join(bin, name), fixture, { mode: 0o700 })));
+  const binary = join(bin, "entra-tailnet");
+  await writeFile(binary, fixture, { mode: 0o700 });
   async function setStatus(BackendState: string, AuthURL?: string) {
     const next = join(root, "status-next.json");
-    await writeFile(next, JSON.stringify({ BackendState, AuthURL }));
+    await writeFile(next, JSON.stringify({ BackendState, AuthURL, Self: { DNSName: fixtureHostname + "." } }));
     await rename(next, join(root, "status.json"));
   }
   await setStatus("NeedsLogin", fixtureLoginUrl);
@@ -60,7 +62,8 @@ if (basename(process.argv[1]) === "tailscale") {
     setStatus,
     login: () => setStatus("Running"),
     failNextDial: () => writeFile(join(root, "fail-next-dial"), ""),
+    forwarding: async () => (await readFile(join(root, "forwarding"), "utf8")).trim().split("\n"),
     target: (endpoint: string) => writeFile(join(root, "target"), endpoint),
-    create: () => new UserspaceTailnet(() => root, "x64", async () => bin),
+    create: () => new UserspaceTailnet(() => root, "x64", async () => binary),
   };
 }

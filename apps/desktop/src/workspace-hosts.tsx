@@ -126,6 +126,9 @@ function joinError(error: unknown, viaEmbeddedTailnet = false): string {
   if (error.code === "WORKSPACE_TAILNET_START" || error.code === "WORKSPACE_TAILNET_LOGIN") {
     return t("ENTRA 内置 Tailscale 暂未就绪，请重试加入。", "Tailscale inside ENTRA could not start or sign in. Retry joining.");
   }
+  if (error.code === "WORKSPACE_TAILNET_SERVE") {
+    return t("内置 Tailscale 无法提供本机的 ENTRA 端口，请重试加入。", "The embedded Tailnet could not share this host’s ENTRA port. Retry joining.");
+  }
   const code = /^WORKSPACE_JOIN_(IDENTITY|REDEEM)_([A-Z_]+)$/u.exec(error.code ?? "");
   if (!code) return error.message;
   const stage = code[1] === "IDENTITY" ? t("主机身份校验失败。", "Host identity check failed.")
@@ -368,17 +371,23 @@ export function WorkspaceHostsPanel(p: ManagementProps) {
   }
   return <Show when={directory()}>{(info) => {
     const member = () => info().workspaceId !== info().hostId;
+    const canInvite = () => info().mesh || !member();
+    const canJoin = () => info().mesh ? !info().shared : !member();
+    const canLeave = () => info().mesh ? !!info().shared : member();
     return <section class="workspace-hosts">
       <div class="workspace-host-heading">
         <h3>{t("工作区主机", "Workspace hosts")}</h3>
         <div class="detail-actions">
-          <Show when={!member()} fallback={
+          <Show when={canLeave()}>
             <button type="button" onClick={() => p.show({
               title: t("退出工作区", "Leave workspace"), fields: [], confirm: t("退出", "Leave"),
               submit: async () => { await api("workspace/membership", "DELETE"); await changed(); },
             })}>{t("退出工作区", "Leave workspace")}</button>
-          }>
+          </Show>
+          <Show when={canJoin()}>
             <button type="button" onClick={() => setDialog("join")}><Link2 size={14} />{t("加入工作区", "Join workspace")}</button>
+          </Show>
+          <Show when={canInvite()}>
             <button type="button" onClick={() => setDialog("invite")}><QrCode size={14} />{t("邀请主机", "Invite host")}</button>
           </Show>
         </div>
@@ -390,7 +399,7 @@ export function WorkspaceHostsPanel(p: ManagementProps) {
               <strong>{host.name}</strong>
               <small>{hostStatusLabel(host, info().hostId)}</small>
             </span>
-            <Show when={!member() || host.id === info().hostId}>
+            <Show when={canInvite() || host.id === info().hostId}>
               <div class="workspace-host-actions">
                 <button type="button" aria-label={t(`改名 ${host.name}`, `Rename ${host.name}`)}
                   onClick={() => rename(host)}>{t("改名", "Rename")}</button>

@@ -1,8 +1,9 @@
 import {
-  WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema,
+  WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
 } from "@entra/contracts";
 import { ServiceError, type EventJournal } from "@entra/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import QRCode from "qrcode";
 import { z } from "zod";
 import type { WorkspaceDelegations } from "./workspace-delegations.js";
 import { redeemWorkspaceBody, renameWorkspaceHostBody, WorkspaceJoinError, type WorkspaceHosts } from "./workspace-hosts.js";
@@ -98,12 +99,28 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
   hosts(): WorkspaceHosts;
   delegations(): WorkspaceDelegations;
   endpoint(): Promise<string>;
+  pairDevice(endpoint: string): PairingPayload;
   requireAdmin(request: FastifyRequest): void;
   requireAuthenticatedMode(): void;
 }): void {
   const { hosts, delegations, requireAdmin, requireAuthenticatedMode } = options;
   routes.get("/api/workspace", async (_request, reply) =>
     reply.header("Cache-Control", "no-store").send(await hosts().overview()));
+  routes.post("/api/workspace/mobile", async (request, reply) => {
+    if (request.authPrincipal?.kind !== "device") throw new ServiceError(403, "Device credentials required");
+    return reply.header("Cache-Control", "no-store").send(await hosts().mobileDirectory(request.authPrincipal.deviceId));
+  });
+  routes.post("/api/workspace/mobile/invites", async (request, reply) => {
+    requireAuthenticatedMode();
+    if (request.authPrincipal?.kind !== "device") throw new ServiceError(403, "Android device credentials required");
+    const { target } = parse(z.object({ target: z.enum(["host", "device"]) }).strict(), request.body);
+    const directory = await hosts().mobileDirectory(request.authPrincipal.deviceId);
+    const endpoint = directory.hosts.find(({ id }) => id === directory.hostId)?.endpoint ?? await options.endpoint();
+    const invitation = target === "host" ? hosts().invite(endpoint) : options.pairDevice(endpoint);
+    const text = JSON.stringify(invitation);
+    const qr = await QRCode.toDataURL(text, { width: 320, margin: 4 });
+    return reply.header("Cache-Control", "no-store").code(201).send({ invitation, qr });
+  });
   routes.post("/api/workspace/invites", async (request, reply) => {
     requireAdmin(request);
     requireAuthenticatedMode();

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, cp, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
@@ -48,6 +49,14 @@ await Promise.all([
   cp(web, join(output, "web"), { recursive: true }),
   writeFile(join(licenses, "Node.js.txt"), nodeLicense),
 ]);
+const nativeHelper = join(output, "entra-tailnet");
+if (process.platform === "linux") {
+  const target = process.arch === "x64" ? "amd64" : process.arch;
+  execFileSync(process.execPath, [
+    join(repository, "apps/server/native-tailnet/build.mjs"), nativeHelper,
+    join(import.meta.dirname, "build/native-tailnet-cache"), target, licenses,
+  ], { stdio: "inherit" });
+}
 
 const bundledPackages = new Set();
 for (const input of Object.keys(metafile.inputs)) {
@@ -70,7 +79,9 @@ for (const path of bundledPackages) {
 
 // Bundles from before runtime leases can still have daemons using their cached files.
 const buildId = createHash("sha256").update("ENTRA daemon runtime lease v1\0");
-for (const path of [node, server, join(web, "index.html"), join(web, "a2ui.html")]) {
+const runtimeContents = [node, server, join(web, "index.html"), join(web, "a2ui.html")];
+if (process.platform === "linux") runtimeContents.push(nativeHelper);
+for (const path of runtimeContents) {
   for await (const chunk of createReadStream(path)) buildId.update(chunk);
 }
 await writeFile(join(output, "build-id"), buildId.digest("hex"));

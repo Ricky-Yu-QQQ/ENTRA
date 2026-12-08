@@ -1,4 +1,5 @@
 <resources>
+    <string name="workspace_host_offline">%1$s · Offline</string>
     <string name="app_updates">App updates</string>
     <string name="update_available">Update %1$s available</string>
     <string name="update_view">View update</string>

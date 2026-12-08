@@ -240,6 +240,16 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     auth.updateTailnetHosts(status.tailnetIp, status.magicDns);
     return status;
   };
+  async function workspaceEndpoint(enable = false): Promise<string | undefined> {
+    let status = await refreshTailscale();
+    if (enable && status.running && status.serveTcpActive !== true) {
+      const serve = await tailscale.enableTcpServe(status.port);
+      if (serve.active) status = await refreshTailscale();
+    }
+    const { magicDns, tailnetIp, port, serveTcpActive } = status;
+    const host = magicDns && isTailscaleHostname(magicDns) ? magicDns : tailnetIp;
+    if (host && serveTcpActive === true) return "http://" + formatAuthority(host, port);
+  }
   const pairingAttempts = createPairingLimiter(30, 300, "Too many pairing attempts");
   const pairingFailures = createPairingLimiter(10, 100, "Too many invalid pairing codes");
   const deviceSockets = new Map<string, Set<websocket.WebSocket>>();
@@ -328,7 +338,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         .split(",").map((host) => host.trim()).filter(Boolean);
       database = new EntraDatabase(join(files.dataDir, "entra.sqlite"));
       pairing = new PairingService(database, files.dataDir);
-      auth = new LocalAuth(token, allowedHosts, (deviceToken) => pairing.verifyDeviceToken(deviceToken)?.id);
+      auth = new LocalAuth(token, allowedHosts, (deviceToken) => {
+        const meshId = workspaceHosts?.mobileDeviceId(deviceToken);
+        return pairing.verifyDeviceToken(deviceToken, (id) => meshId === id || !workspaceHosts?.controlsDevice(id))?.id ?? meshId;
+      });
       database.reconcileInterruptedRuns("Daemon restarted while run was active", undefined, { reconcileTasks: false });
       journal = new A2uiActionJournal(database, files);
       const acpProviders = options.acpProviders ?? readExternalAcpProviders();
@@ -349,9 +362,16 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       workspaceHosts = new WorkspaceHosts(database, pairing, {
         name: options.workspaceName ?? process.env.ENTRA_WORKSPACE_HOST_NAME,
         tailnet: options.workspaceTailnet ?? createWorkspaceTailnet(files),
+        port() {
+          const address = app.server.address();
+          return address && typeof address === "object" ? address.port : undefined;
+        },
+        endpoint: workspaceEndpoint,
+        embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
         listAgents: () => agents.listAgents(),
         handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
+        deviceChanged,
       });
       channels = new ChannelService(database, journal, () => tasks);
       execution = new ExecutionCoordinator(database, agents, journal, {
@@ -423,6 +443,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       throw error;
     }
+  });
+  app.addHook("onListen", async () => {
+    if (!localDebug) workspaceHosts.listening();
   });
   app.addHook("preClose", async () => {
     await workspaceHosts?.stop();
@@ -520,17 +543,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   app.register(async (routes) => {
     registerWorkspaceRoutes(routes, {
       hosts: () => workspaceHosts, delegations: () => workspaceDelegations, requireAdmin,
+      pairDevice: (endpoint) => pairing.createSession({ tailnetEndpoint: endpoint }).pairing,
       requireAuthenticatedMode() {
         if (localDebug) throw new ServiceError(409, "Restart ENTRA in authenticated mode to pair workspace hosts");
       },
       async endpoint() {
-        const { tailnetIp, magicDns, port, serveTcpActive } = await refreshTailscale();
-        const host = magicDns && isTailscaleHostname(magicDns) ? magicDns : tailnetIp;
-        if (!host || serveTcpActive !== true) throw new ServiceError(409, "Enable Tailscale TCP Serve or enter the host address");
-        return formatAuthority(host, port);
+        const endpoint = await workspaceHosts.embeddedPairingEndpoint() ?? await workspaceEndpoint();
+        if (!endpoint) throw new ServiceError(409, "Enable Tailscale TCP Serve or enter the host address");
+        return endpoint;
       },
     });
-    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.0.0" }));
+    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.1.0" }));
     routes.post(authSessionPath, (request, reply) => {
       reply.header("Cache-Control", "no-store");
       const { token } = parseBody(establishSessionBody, request.body);
@@ -546,13 +569,16 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const input = parseBody(createPairingBody, request.body === undefined ? {} : request.body);
       let { tailnetEndpoint } = input;
       if (tailnetEndpoint === undefined) {
-        const { tailnetIp, magicDns, port, serveTcpActive } = await refreshTailscale();
-        if (serveTcpActive !== true) {
-          throw new ServiceError(409, "Tailscale TCP Serve must be active or a tailnetEndpoint must be provided");
+        tailnetEndpoint = await workspaceHosts.embeddedPairingEndpoint();
+        if (!tailnetEndpoint) {
+          const { tailnetIp, magicDns, port, serveTcpActive } = await refreshTailscale();
+          if (serveTcpActive !== true) {
+            throw new ServiceError(409, "Tailscale TCP Serve must be active or a tailnetEndpoint must be provided");
+          }
+          const host = tailnetIp ?? magicDns;
+          if (!host) throw new ServiceError(503, "Tailscale endpoint unavailable. Provide a tailnetEndpoint to pair.");
+          tailnetEndpoint = formatAuthority(host, port);
         }
-        const host = tailnetIp ?? magicDns;
-        if (!host) throw new ServiceError(503, "Tailscale endpoint unavailable. Provide a tailnetEndpoint to pair.");
-        tailnetEndpoint = formatAuthority(host, port);
       }
       return reply.header("Cache-Control", "no-store").code(201).send(pairing.createSession({ ...input, tailnetEndpoint }));
     });
@@ -568,6 +594,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       try {
         const redeemed = pairing.redeemSession(parsed.data);
+        await workspaceHosts.shareMobileDevice(database?.getDevice(redeemed.device.id), true);
         await deviceChanged(redeemed.device.id);
         return redeemed;
       } catch (error) {
@@ -575,23 +602,36 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         throw error;
       }
     });
-    routes.get("/api/devices", () => ({ devices: pairing.listDevices() }));
+    routes.get("/api/devices", () => ({
+      devices: [...pairing.listDevices().filter(({ id }) => !workspaceHosts.controlsDevice(id)), ...workspaceHosts.mobileDevices()],
+    }));
+    async function revokeDevice(id: string) {
+      const meshDevice = await workspaceHosts.revokeMobileDevice(id);
+      const device = !meshDevice || database?.getDevice(id) ? pairing.revokeDevice(id) : meshDevice;
+      await deviceChanged(id);
+      return device;
+    }
     routes.delete("/api/devices/current", async (request) => {
       const principal = request.authPrincipal;
       if (principal?.kind !== "device") throw new ServiceError(403, "A paired device token is required");
-      const device = pairing.revokeDevice(principal.deviceId);
-      await deviceChanged(device.id);
-      return { device };
+      return { device: await revokeDevice(principal.deviceId) };
     });
     routes.delete<{ Params: { id: string } }>("/api/devices/:id", async (request) => {
       requireAdmin(request);
-      const device = pairing.revokeDevice(request.params.id);
-      await deviceChanged(device.id);
-      return { device };
+      return { device: await revokeDevice(request.params.id) };
     });
-    routes.get("/api/network/tailscale", async () => ({
-      ...await refreshTailscale(), ...(localDebug ? { localDebug: true } : {}),
-    }));
+    routes.get("/api/network/tailscale", async () => {
+      const status = await refreshTailscale();
+      const embedded = await workspaceHosts.embeddedPairingEndpoint();
+      if (embedded) {
+        const host = new URL(embedded).hostname;
+        return {
+          ...status, installed: true, running: true, serveTcpActive: true, embedded: true,
+          tailnetIp: isTailscaleHostname(host) ? null : host, magicDns: isTailscaleHostname(host) ? host : null,
+        };
+      }
+      return { ...status, ...(localDebug ? { localDebug: true } : {}) };
+    });
     routes.get("/api/network/edge-relay", () => edgeRelay.getStatus());
     routes.post("/api/network/tailscale/serve", async (request, reply) => {
       requireAdmin(request);
