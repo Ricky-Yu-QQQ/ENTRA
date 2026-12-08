@@ -1379,7 +1379,10 @@ test("reveals actions for only the hovered or tapped message in a legacy reply",
   await expect(menu(page)).toHaveCount(0);
   await expectControls(rows, 1);
   await screenshot(page, info, "single-message-actions");
+  const previousActions = second.locator(".message-actions");
+  await previousActions.evaluate((strip) => strip.style.setProperty("--message-motion", "30s linear"));
   await rows.nth(2).locator(".bubble").hover();
+  expect(await previousActions.evaluate((strip) => getComputedStyle(strip).opacity)).toBe("0");
   await expectControls(rows, 2);
 
   const secondTrigger = second.getByRole("button", { name: "消息操作" });
