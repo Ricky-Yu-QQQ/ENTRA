@@ -40,6 +40,8 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 
 更新 `src-tauri/tauri.conf.json` 中的版本并推送对应的 `vX.Y.Z` 标签。发布工作流构建 Apple Silicon、Intel Mac 和 Linux x64、arm64 的安装包，把签名及 `latest.json` 放到同一份 GitHub Release 草稿。待四个平台构建成功后，将这份 Release 发布为最新稳定版。首次使用应用内更新前，安装一次带有更新公钥的官方包。
 
+发布前需要重建单个系统时，可在 GitHub Actions 手动运行 Desktop release，选择发行标签和 `macos` 或 `linux`。工作流会更新该系统的草稿附件与清单条目。
+
 ## 新建助手和连接 Runtime
 
 在「对话」列表搜索框旁点击「＋」。填写名称和职责，在右侧预览助手形象并选择实际模型。运行时可由多个助手共用，可用模型和推理档位由 CLI 提供。聊天顶栏也可以切换模型，继续当前会话。

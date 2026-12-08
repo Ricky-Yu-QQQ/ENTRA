@@ -42,6 +42,7 @@ fn can_install(app: &AppHandle) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
+        use std::path::Path;
         use tauri::utils::{config::BundleType, platform::bundle_type};
         use tauri::Manager;
         bundle_type() == Some(BundleType::AppImage)
@@ -49,7 +50,7 @@ fn can_install(app: &AppHandle) -> bool {
                 .env()
                 .appimage
                 .as_ref()
-                .is_some_and(|path| path.is_file())
+                .is_some_and(|path| Path::new(path).is_file())
     }
     #[cfg(target_os = "macos")]
     {
