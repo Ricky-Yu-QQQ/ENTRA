@@ -75,6 +75,7 @@ it("continues a desktop conversation on another runner and keeps the user's sele
     );
     const path = `/api/conversations/${conversation.id}`;
     await request("POST", `${path}/prompt`, { content: "Remember blue-river." }, 202);
+    expect(app.beginDesktopShutdown()).toBe(false);
     await request("PATCH", `/api/agents/${agentId}/provider`, { providerId: "simulated" }, 409);
     await vi.waitFor(async () => expect((await request("GET", `${path}/messages`)).messages).toHaveLength(2), {
       timeout: 6000,
@@ -89,6 +90,8 @@ it("continues a desktop conversation on another runner and keeps the user's sele
       maxSeq: expect.any(Number),
       conversations: [{ id: conversation.id, agentId }],
     });
+    expect(app.beginDesktopShutdown()).toBe(true);
+    await request("POST", `${path}/prompt`, { content: "Arriving during desktop shutdown." }, 503);
     await app.close();
     app = createEntraServer(options);
     await app.ready();

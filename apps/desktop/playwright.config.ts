@@ -6,7 +6,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: "./ui-tests",
   testMatch: "**/*.pw.ts",
-  outputDir: "./build/ui-review/browser-regression",
+  outputDir: process.env.ENTRA_UI_V8_DIRECTORY ? "./build/ui-review/browser-coverage" : "./build/ui-review/browser-regression",
   workers: 1,
   use: {
     baseURL,

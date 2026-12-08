@@ -1,7 +1,10 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createEffect, createSignal, Match, onCleanup, onMount, Show, Switch } from "solid-js";
-import { checkDesktopUpdate, installDesktopUpdate, native, type DesktopUpdateCheck, type DesktopUpdateProgress } from "./api";
+import {
+  checkDesktopUpdate, installDesktopUpdate, native, restartLocalDaemon,
+  type DaemonStatus, type DesktopUpdateCheck, type DesktopUpdateProgress,
+} from "./api";
 import { X } from "./icons";
 import { read, save, t } from "./preferences";
 import { IconButton } from "./ui";
@@ -10,6 +13,9 @@ const releasesUrl = "https://github.com/Ricky-Yu-QQQ/ENTRA/releases/latest";
 const dismissedKey = "desktop-update-dismissed";
 const initialCheckDelay = 12_000;
 const checkInterval = 60 * 60_000;
+const daemonBusy = "local-daemon-busy";
+const waitForLocalWork = () => t("本机仍有任务或对话在运行。请完成或取消后重试。",
+  "Local work is still running. Finish or cancel it, then try again.");
 
 export function createDesktopUpdates() {
   const [version, setVersion] = createSignal("");
@@ -17,6 +23,12 @@ export function createDesktopUpdates() {
   const [checking, setChecking] = createSignal(false);
   const [progress, setProgress] = createSignal<DesktopUpdateProgress>();
   const [error, setError] = createSignal<{ action: "check" | "install" | "open"; detail: string }>();
+  const [daemon, setDaemon] = createSignal<DaemonStatus>();
+  const [restartingDaemon, setRestartingDaemon] = createSignal(false);
+  const daemonNeedsAttention = () => {
+    const status = daemon();
+    return !!(status?.canRestart || (status?.version && version() && status.version !== version()));
+  };
   const [dismissed, setDismissed] = createSignal(read(dismissedKey));
   const available = () => {
     const update = result();
@@ -49,7 +61,7 @@ export function createDesktopUpdates() {
   }
   async function apply() {
     const update = available();
-    if (!native || !update || checking() || progress()) return;
+    if (!native || !update || checking() || progress() || restartingDaemon()) return;
     setError(undefined);
     if (!update.canInstall) {
       await openRelease();
@@ -61,6 +73,18 @@ export function createDesktopUpdates() {
     } catch (cause) {
       setError({ action: "install", detail: String(cause) });
       setProgress(undefined);
+    }
+  }
+  async function restartDaemon() {
+    const current = daemon();
+    if (!current?.canRestart || restartingDaemon() || progress()) return;
+    setRestartingDaemon(true);
+    try {
+      setDaemon(await restartLocalDaemon());
+    } catch (cause) {
+      setDaemon({ ...current, restartError: String(cause) });
+    } finally {
+      setRestartingDaemon(false);
     }
   }
   function dismiss(updateVersion: string) {
@@ -78,7 +102,8 @@ export function createDesktopUpdates() {
     });
   });
 
-  return { version, result, checking, progress, error, available, reminder, check, apply, openRelease, dismiss };
+  return { version, result, checking, progress, error, available, reminder, check, apply, openRelease, dismiss,
+    daemon, setDaemon, daemonNeedsAttention, restartingDaemon, restartDaemon };
 }
 
 export type DesktopUpdates = ReturnType<typeof createDesktopUpdates>;
@@ -121,7 +146,7 @@ export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
       <div class="settings-group">
         <div class="setting">
           <div>
-            <strong>ENTRA <Show when={updates.version()}>{(version) => version()}</Show></strong>
+            <strong>{t("桌面端", "Desktop")} <Show when={updates.version()}>{(version) => version()}</Show></strong>
             <small role="status">{status()}</small>
             <Show when={updates.progress()?.phase === "downloading"}>
               <progress max={100} aria-label={t("更新下载进度", "Update download progress")} ref={(bar) => {
@@ -138,7 +163,8 @@ export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
               {t("检查更新", "Check for updates")}
             </button>
             <Show when={updates.available()}>{(update) => (
-              <button type="button" class="primary" disabled={updates.checking() || !!updates.progress()} onClick={() => void updates.apply()}>
+              <button type="button" class="primary" disabled={updates.checking() || !!updates.progress() || updates.restartingDaemon()}
+                onClick={() => void updates.apply()}>
                 {update().canInstall ? t("更新并重启", "Update and restart") : t("查看发行版", "View release")}
               </button>
             )}</Show>
@@ -147,15 +173,35 @@ export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
             </Show>
           </div>
         </div>
+        <Show when={updates.daemon()}>{(daemon) => (
+          <div class="setting">
+            <div>
+              <strong>{t("本机守护进程", "Local daemon")} {daemon().version || t("版本未知", "Unknown version")}</strong>
+              <Show when={updates.daemonNeedsAttention()}>
+                <small role="status">
+                  {updates.restartingDaemon() ? t("正在重启守护进程…", "Restarting the daemon…")
+                    : daemon().restartError === daemonBusy ? waitForLocalWork()
+                    : daemon().restartError || t("工作区正使用独立启动的守护进程。", "This workspace uses a separately started daemon.")}
+                </small>
+              </Show>
+            </div>
+            <Show when={daemon().canRestart}>
+              <button type="button" disabled={updates.restartingDaemon() || !!updates.progress()} onClick={() => void updates.restartDaemon()}>
+                {t("重启守护进程", "Restart daemon")}
+              </button>
+            </Show>
+          </div>
+        )}</Show>
       </div>
       <Show when={updates.error()}>{(error) => (
         <p class="error" role="alert">
           <Switch>
+            <Match when={error().detail === daemonBusy}>{waitForLocalWork()}</Match>
             <Match when={error().action === "check"}>{t("检查更新失败。", "Could not check for updates.")}</Match>
             <Match when={downloadBlocked()}>{t("GitHub 拒绝下载更新包，可能触发了访问限流。", "GitHub refused the download. Its request limit may have been reached.")}</Match>
             <Match when={error().action === "install"}>{t("更新安装失败。", "Could not install the update.")}</Match>
             <Match when={error().action === "open"}>{t("无法打开发布页面。", "Could not open the release page.")}</Match>
-          </Switch> {error().detail}
+          </Switch> {error().detail === daemonBusy ? "" : error().detail}
         </p>
       )}</Show>
     </>

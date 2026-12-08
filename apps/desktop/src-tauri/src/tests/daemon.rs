@@ -1,0 +1,903 @@
+use super::test_http::{HttpReply, Loopback, Request};
+use super::*;
+use ed25519_dalek::{Signer, SigningKey};
+use futures_util::SinkExt;
+use serde_json::json;
+use std::{io, sync::Arc};
+use tauri::ipc::InvokeResponseBody;
+use tokio::{net::TcpListener, sync::mpsc, time::timeout};
+use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
+
+const PUBLIC_KEY_HEADER: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+const TEST_KEY: [u8; 32] = [11; 32];
+const WAIT: Duration = Duration::from_secs(5);
+
+fn daemon(config: &Path, port: u16, data: Option<PathBuf>) -> Daemon {
+    Daemon::with_environment(config.to_owned(), None, Some(&port.to_string()), data).unwrap()
+}
+
+fn error<T>(result: Result<T, String>) -> String {
+    result.err().expect("expected a native command error")
+}
+
+async fn unused_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn write_identity(dir: &Path, key: &[u8]) {
+    let identity = json!({"serverPubKey": URL_SAFE_NO_PAD.encode(key)});
+    fs::write(dir.join("server-identity.json"), identity.to_string()).unwrap();
+}
+
+fn identity(key: SigningKey) -> Vec<u8> {
+    [PUBLIC_KEY_HEADER.as_slice(), key.verifying_key().as_bytes()].concat()
+}
+
+fn proof(request: &Request, key: &[u8; 32]) -> Value {
+    let (path, nonce) = request.path.split_once("?nonce=").unwrap();
+    assert_eq!(path, "/api/pairing/identity");
+    assert!(Uuid::parse_str(nonce).is_ok());
+    let signature = SigningKey::from_bytes(key).sign(format!("entra-pair-v1:{nonce}").as_bytes());
+    json!({"nonce": nonce, "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes())})
+}
+
+#[test]
+fn loads_workspace_configuration_and_applies_host_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("workspace.json");
+    let build = |port, data| Daemon::with_environment(temp.path().into(), None, port, data);
+    assert_eq!(build(None, None).unwrap().connection_info(), (3192, false));
+    fs::write(&config, "invalid settings").unwrap();
+    assert_eq!(build(None, None).unwrap().connection_info(), (3192, false));
+    let data = temp.path().join("workspace");
+    fs::write(
+        &config,
+        json!({"port": 49123, "data_dir": data}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(build(None, None).unwrap().connection_info(), (49123, true));
+    assert_eq!(
+        build(Some("49123"), None).unwrap().connection_info(),
+        (49123, true)
+    );
+    assert_eq!(
+        build(Some("49124"), None).unwrap().connection_info(),
+        (49124, false)
+    );
+    assert_eq!(
+        build(Some("49124"), Some(data)).unwrap().connection_info(),
+        (49124, true)
+    );
+    assert!(build(Some("0"), None).is_err());
+    assert!(build(Some("65536"), None).is_err());
+}
+
+#[tokio::test]
+async fn verifies_the_workspace_before_using_its_local_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("workspace");
+    fs::create_dir(&dir).unwrap();
+    write_identity(&dir, &identity(SigningKey::from_bytes(&TEST_KEY)));
+    fs::write(dir.join("local-token"), "local-fixture-token\n").unwrap();
+    let (calls, mut requests) = mpsc::unbounded_channel();
+    let server = Loopback::serve(move |request| {
+        calls
+            .send((request.path.clone(), request.authorization.clone()))
+            .unwrap();
+        if request.path.starts_with("/api/pairing/identity?") {
+            return HttpReply::json(200, proof(&request, &TEST_KEY));
+        }
+        match (request.path.as_str(), request.authorization.as_deref()) {
+            ("/api/agents", None) => HttpReply::raw(401, ""),
+            ("/api/agents", Some("Bearer local-fixture-token")) => {
+                HttpReply::json(200, json!({"agents": []}))
+            }
+            ("/health", None) => HttpReply::json(200, json!({"version":"13.6.0-fixture"})),
+            _ => panic!("unexpected request to {}", request.path),
+        }
+    })
+    .await;
+    let config = temp.path().join("config");
+    let daemon = daemon(&config, server.port, Some(dir.clone()));
+    let status = daemon.connect(server.port, None).await.unwrap();
+    assert_eq!(status.version.as_deref(), Some("13.6.0-fixture"));
+    assert!(!status.can_restart);
+    assert!(requests
+        .try_recv()
+        .unwrap()
+        .0
+        .starts_with("/api/pairing/identity?"));
+    assert_eq!(requests.try_recv().unwrap(), ("/api/agents".into(), None));
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        (
+            "/api/agents".into(),
+            Some("Bearer local-fixture-token".into())
+        )
+    );
+    assert_eq!(requests.try_recv().unwrap(), ("/health".into(), None));
+    let saved = fs::read_to_string(config.join("workspace.json")).unwrap();
+    assert!(!saved.contains("local-fixture-token"));
+    assert_eq!(
+        serde_json::from_str::<Workspace>(&saved).unwrap().data_dir,
+        Some(fs::canonicalize(&dir).unwrap())
+    );
+
+    write_identity(&dir, &identity(SigningKey::from_bytes(&[99; 32])));
+    assert_eq!(
+        error(daemon.connect(server.port, None).await),
+        "端口上的服务与所选工作区不匹配"
+    );
+    assert!(requests
+        .try_recv()
+        .unwrap()
+        .0
+        .starts_with("/api/pairing/identity?"));
+    assert!(requests.try_recv().is_err());
+    fs::remove_file(dir.join("server-identity.json")).unwrap();
+    assert_eq!(
+        error(daemon.connect(server.port, None).await),
+        "无法读取工作区身份"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        error(daemon.connect(server.port, None).await),
+        "无法打开工作区目录"
+    );
+}
+
+#[tokio::test]
+async fn rejects_malformed_identity_and_challenge_responses() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let fixture = daemon(dir, 1, None);
+    let verify = |port| verify_workspace(&fixture.client, port, dir);
+    fs::write(dir.join("server-identity.json"), "{").unwrap();
+    assert_eq!(error(verify(1).await), "工作区身份无效");
+    fs::write(dir.join("server-identity.json"), r#"{"serverPubKey":"$"}"#).unwrap();
+    assert_eq!(error(verify(1).await), "工作区公钥无效");
+    write_identity(dir, &[1; 44]);
+    assert_eq!(error(verify(1).await), "不支持的工作区公钥");
+    write_identity(dir, &PUBLIC_KEY_HEADER);
+    assert_eq!(error(verify(1).await), "工作区公钥长度无效");
+    let invalid_key = (0..=255)
+        .map(|value| [value; 32])
+        .find(|key| VerifyingKey::from_bytes(key).is_err())
+        .unwrap();
+    write_identity(dir, &[PUBLIC_KEY_HEADER.as_slice(), &invalid_key].concat());
+    assert_eq!(error(verify(1).await), "工作区公钥无效");
+    write_identity(dir, &identity(SigningKey::from_bytes(&TEST_KEY)));
+    assert_eq!(
+        error(verify(unused_port().await).await),
+        "无法连接守护进程，请检查端口"
+    );
+
+    for (response, expected) in [
+        (None, "该端口没有返回 ENTRA 工作区身份"),
+        (Some("$"), "工作区签名无效"),
+        (Some("AA"), "工作区签名无效"),
+        (Some("replay"), "端口上的服务与所选工作区不匹配"),
+    ] {
+        let server = Loopback::serve(move |request| {
+            let mut value = proof(&request, &TEST_KEY);
+            match response {
+                None => return HttpReply::raw(200, "not JSON"),
+                Some("replay") => value["nonce"] = json!("earlier-challenge"),
+                Some(signature) => value["signature"] = json!(signature),
+            }
+            HttpReply::json(200, value)
+        })
+        .await;
+        assert_eq!(error(verify(server.port).await), expected);
+    }
+}
+
+#[tokio::test]
+async fn reconnects_with_a_session_token_and_never_sends_it_to_another_port() {
+    let temp = tempfile::tempdir().unwrap();
+    let auth_server = || {
+        Loopback::serve(
+            |request| match (request.path.as_str(), request.authorization.as_deref()) {
+                ("/api/agents", Some("Bearer explicit-fixture-token")) => {
+                    HttpReply::json(200, json!({"agents":[]}))
+                }
+                ("/api/agents", _) => HttpReply::raw(401, ""),
+                ("/health", None) => HttpReply::raw(503, ""),
+                _ => panic!("unexpected request"),
+            },
+        )
+    };
+    let first = auth_server().await;
+    let second = Loopback::serve(|request| {
+        assert!(request.authorization.is_none());
+        HttpReply::raw(401, "")
+    })
+    .await;
+    let daemon = daemon(temp.path(), first.port, None);
+    assert_eq!(error(daemon.connect(0, None).await), "端口无效");
+    for invalid in [String::new(), "x".repeat(4097)] {
+        assert_eq!(
+            error(daemon.connect(first.port, Some(invalid)).await),
+            "访问令牌无效"
+        );
+    }
+    assert_eq!(
+        error(daemon.connect(first.port, None).await),
+        "该工作区需要访问令牌"
+    );
+    assert_eq!(
+        error(
+            daemon
+                .connect(first.port, Some("wrong-fixture-token".into()))
+                .await
+        ),
+        "守护进程拒绝连接，请检查端口和访问令牌"
+    );
+    let status = daemon
+        .connect(first.port, Some("explicit-fixture-token".into()))
+        .await
+        .unwrap();
+    assert!(status.version.is_none());
+    assert_eq!(daemon.connection_info(), (first.port, true));
+    let (end, mut closed) = oneshot::channel();
+    *daemon.stream.lock().unwrap() = Some((42, end));
+    daemon.connect(first.port, None).await.unwrap();
+    assert!(closed.try_recv().is_err());
+    assert_eq!(
+        error(daemon.connect(second.port, None).await),
+        "该工作区需要访问令牌"
+    );
+    assert_eq!(
+        daemon.credentials().unwrap(),
+        (first.port, Some("explicit-fixture-token".into()))
+    );
+    assert!(!fs::read_to_string(temp.path().join("workspace.json"))
+        .unwrap()
+        .contains("explicit-fixture-token"));
+}
+
+#[tokio::test]
+async fn leaves_connection_unchanged_for_invalid_or_unwritable_workspaces() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = daemon(temp.path(), 1, None);
+    for (body, expected) in [
+        ("bad", "该端口未返回 ENTRA 数据"),
+        ("{}", "该服务不是 ENTRA 守护进程"),
+    ] {
+        let server = Loopback::serve(move |_| HttpReply::raw(200, body)).await;
+        assert_eq!(error(fixture.connect(server.port, None).await), expected);
+    }
+    assert_eq!(
+        error(fixture.connect(unused_port().await, None).await),
+        "无法连接 ENTRA 守护进程，请检查端口"
+    );
+    let server = Loopback::serve(|_| HttpReply::json(200, json!({"agents": []}))).await;
+    let config = temp.path().join("file-as-config-root");
+    fs::write(&config, "fixture").unwrap();
+    assert_eq!(
+        error(
+            daemon(&config, server.port, None)
+                .connect(server.port, None)
+                .await
+        ),
+        "无法保存工作区设置"
+    );
+    fs::create_dir(temp.path().join("workspace.json")).unwrap();
+    assert_eq!(
+        error(fixture.connect(server.port, None).await),
+        "无法保存工作区设置"
+    );
+    assert_eq!(fixture.connection_info(), (1, false));
+    assert_eq!(
+        error(fixture.credentials()),
+        "Connect to the local workspace first"
+    );
+}
+
+#[tokio::test]
+async fn carries_methods_bodies_and_auth_to_the_loopback_api_without_redirects() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Loopback::serve(|request| {
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some("Bearer api-fixture-token")
+        );
+        match request.path.as_str() {
+            "/api/resource?cursor=6" => HttpReply::json(
+                200,
+                json!({"method": request.method, "body": String::from_utf8(request.body).unwrap()}),
+            ),
+            "/api/redirect" => HttpReply {
+                extra_headers: "Location: /api/refused\r\n",
+                ..HttpReply::raw(302, "redirect")
+            },
+            "/api/short" => HttpReply {
+                advertised_length: Some(10),
+                ..HttpReply::raw(200, "hi")
+            },
+            path => panic!("unexpected request to {path}"),
+        }
+    })
+    .await;
+    let daemon = daemon(temp.path(), server.port, None);
+    let request =
+        |method: &str, path: &str, body| daemon.api_request(method.into(), path.into(), body);
+    for path in [
+        "/health",
+        "/api/../health",
+        "/api/agents#fragment",
+        "/api/back\\slash",
+    ] {
+        assert_eq!(
+            error(request("GET", path, None).await),
+            "无效的 ENTRA API 路径"
+        );
+    }
+    assert_eq!(
+        error(request("PUT", "/api/resource", None).await),
+        "不支持的请求方法"
+    );
+    assert_eq!(
+        error(request("GET", "/api/resource", None).await),
+        "Connect to the local workspace first"
+    );
+    {
+        let mut session = daemon.session.lock().unwrap();
+        session.connected = true;
+        session.token = Some("api-fixture-token".into());
+    }
+    for method in ["GET", "POST", "PATCH", "DELETE"] {
+        let body = (method != "GET").then(|| json!({"enabled": true}));
+        let reply = request(method, "/api/resource?cursor=6", body.clone())
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(payload["method"], method);
+        assert_eq!(
+            payload["body"],
+            body.map(|value| value.to_string()).unwrap_or_default()
+        );
+        assert_eq!(reply.status, 200);
+    }
+    assert_eq!(
+        request("GET", "/api/redirect", None).await.unwrap().status,
+        302
+    );
+    assert_eq!(
+        error(request("GET", "/api/short", None).await),
+        "读取响应失败"
+    );
+    drop(server);
+    assert_eq!(
+        error(request("GET", "/api/resource", None).await),
+        "守护进程连接中断"
+    );
+}
+
+fn cursor() -> Cursor {
+    serde_json::from_value(
+        json!({"lastSeq": 52, "journalGeneration": "new/epoch", "lastEventId": "event + 52"}),
+    )
+    .unwrap()
+}
+
+fn frames(sender: mpsc::UnboundedSender<String>) -> Channel<String> {
+    Channel::new(move |body| {
+        let InvokeResponseBody::Json(body) = body else {
+            panic!("event must use JSON");
+        };
+        sender
+            .send(serde_json::from_str(&body).unwrap())
+            .map_err(io::Error::other)?;
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn streams_text_frames_with_a_cursor_and_only_closes_the_active_stream() {
+    let temp = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let daemon = Arc::new(daemon(
+        temp.path(),
+        listener.local_addr().unwrap().port(),
+        None,
+    ));
+    let (sender, mut incoming) = mpsc::unbounded_channel();
+    assert_eq!(
+        error(
+            daemon
+                .stream_events(2, cursor(), frames(sender.clone()))
+                .await
+        ),
+        "Connect to the local workspace first"
+    );
+    {
+        let mut session = daemon.session.lock().unwrap();
+        session.connected = true;
+        session.token = Some("invalid\nheader".into());
+    }
+    assert_eq!(
+        error(
+            daemon
+                .stream_events(2, cursor(), frames(sender.clone()))
+                .await
+        ),
+        "令牌格式无效"
+    );
+    daemon.session.lock().unwrap().token = Some("stream-fixture-token".into());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = accept_hdr_async(
+            socket,
+            |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                assert_eq!(request.uri().path(), "/ws");
+                let query = Url::parse(&format!("ws://localhost{}", request.uri())).unwrap();
+                let pairs: Vec<_> = query.query_pairs().into_owned().collect();
+                assert_eq!(
+                    pairs,
+                    vec![
+                        ("lastSeq".into(), "52".into()),
+                        ("journalGeneration".into(), "new/epoch".into()),
+                        ("lastEventId".into(), "event + 52".into())
+                    ]
+                );
+                assert_eq!(
+                    request.headers().get("Authorization").unwrap(),
+                    "Bearer stream-fixture-token"
+                );
+                Ok(response)
+            },
+        )
+        .await
+        .unwrap();
+        socket.send(Message::Binary(vec![1].into())).await.unwrap();
+        socket.send(Message::Text("first".into())).await.unwrap();
+        socket.next().await
+    });
+    let running = daemon.clone();
+    let pump =
+        tokio::spawn(async move { running.stream_events(2, cursor(), frames(sender)).await });
+    assert_eq!(
+        timeout(WAIT, incoming.recv()).await.unwrap().as_deref(),
+        Some("first")
+    );
+    daemon.close_stream(9);
+    assert!(!pump.is_finished());
+    daemon.close_stream(2);
+    timeout(WAIT, pump).await.unwrap().unwrap().unwrap();
+    daemon.close_stream(2);
+    timeout(WAIT, server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn reports_connection_and_protocol_failures_and_honors_socket_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let port = unused_port().await;
+    let daemon = daemon(temp.path(), port, None);
+    daemon.session.lock().unwrap().connected = true;
+    let blank_cursor = || Cursor {
+        last_seq: 0,
+        journal_generation: None,
+        last_event_id: None,
+    };
+    let (sender, _incoming) = mpsc::unbounded_channel();
+    assert_eq!(
+        error(
+            daemon
+                .stream_events(1, blank_cursor(), frames(sender.clone()))
+                .await
+        ),
+        "事件流连接失败"
+    );
+
+    for behavior in ["close", "abort", "receiver-gone"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        daemon.session.lock().unwrap().workspace.port = listener.local_addr().unwrap().port();
+        let serve = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            match behavior {
+                "close" => socket.close(None).await.unwrap(),
+                "receiver-gone" => socket
+                    .send(Message::Text("discarded".into()))
+                    .await
+                    .unwrap(),
+                _ => {}
+            }
+        });
+        let handler = Channel::new(|_| Err(io::Error::other("test receiver dropped").into()));
+        let result = timeout(WAIT, daemon.stream_events(1, blank_cursor(), handler))
+            .await
+            .unwrap();
+        if behavior == "abort" {
+            assert_eq!(error(result), "事件流已断开");
+        } else {
+            result.unwrap();
+        }
+        serve.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn checks_attachment_identifiers_and_download_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4();
+    let host = "a".repeat(64);
+    let remote_id = format!("{host}~{id}");
+    let remote_path = format!("/api/workspace/hosts/{host}/artifacts/{id}");
+    let local_path = format!("/api/artifacts/{id}");
+    let oversized = Uuid::new_v4();
+    let short = Uuid::new_v4();
+    let server = Loopback::serve(move |request| {
+        if request.path == remote_path || request.path == local_path {
+            HttpReply::raw(200, "attachment")
+        } else if request.path.ends_with(&oversized.to_string()) {
+            HttpReply::raw(200, vec![0; 1024 * 1024 + 1])
+        } else if request.path.ends_with(&short.to_string()) {
+            HttpReply {
+                advertised_length: Some(10),
+                ..HttpReply::raw(200, "hi")
+            }
+        } else {
+            HttpReply::raw(404, "")
+        }
+    })
+    .await;
+    let daemon = daemon(temp.path(), server.port, None);
+    daemon.session.lock().unwrap().connected = true;
+    for (invalid, expected) in [
+        (format!("short~{id}"), "工作区主机编号无效"),
+        (format!("{}~{id}", "G".repeat(64)), "工作区主机编号无效"),
+        (format!("{host}~bad"), "附件编号无效"),
+        ("bad".into(), "附件编号无效"),
+    ] {
+        assert_eq!(error(download_artifact(&daemon, &invalid).await), expected);
+    }
+    assert_eq!(
+        download_artifact(&daemon, &id.to_string()).await.unwrap(),
+        b"attachment"
+    );
+    assert_eq!(
+        download_artifact(&daemon, &remote_id).await.unwrap(),
+        b"attachment"
+    );
+    assert_eq!(
+        error(download_artifact(&daemon, &oversized.to_string()).await),
+        "附件大小超过本机保存限制"
+    );
+    assert_eq!(
+        error(download_artifact(&daemon, &short.to_string()).await),
+        "无法读取附件"
+    );
+    assert_eq!(
+        error(download_artifact(&daemon, &Uuid::new_v4().to_string()).await),
+        "无法读取附件"
+    );
+    drop(server);
+    assert_eq!(
+        error(download_artifact(&daemon, &id.to_string()).await),
+        "守护进程连接中断"
+    );
+}
+
+#[tokio::test]
+async fn handles_native_panel_results_and_writes_files_atomically() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("attachment.txt");
+    let web = FilePath::Url(Url::parse("https://example.invalid/attachment").unwrap());
+    let dropped_panel = || async {
+        let (sender, receiver) = oneshot::channel();
+        drop(sender);
+        receiver.await
+    };
+    assert_eq!(runner_selection(Ok(None)).unwrap(), None);
+    assert_eq!(
+        error(runner_selection(dropped_panel().await)),
+        "Unable to open the file picker"
+    );
+    assert_eq!(
+        error(runner_selection(Ok(Some(web.clone())))),
+        "Select a local executable file"
+    );
+    assert_eq!(
+        runner_selection(Ok(Some(FilePath::Path(file.clone()))))
+            .unwrap()
+            .as_deref(),
+        file.to_str()
+    );
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        let path = FilePath::Path(OsString::from_vec(vec![0xff]).into());
+        assert_eq!(
+            error(runner_selection(Ok(Some(path)))),
+            "The path must be valid Unicode"
+        );
+    }
+    assert_eq!(
+        artifact_file_name("../dir\\bad\u{0000}name.txt"),
+        "badname.txt"
+    );
+    for name in ["", " . ", "..", "dir/"] {
+        assert_eq!(artifact_file_name(name), "entra-attachment");
+    }
+    assert_eq!(
+        artifact_file_name(&format!("a{}", "雪".repeat(80))).len(),
+        238
+    );
+    assert!(!write_artifact(Ok(None), b"data").unwrap());
+    assert_eq!(
+        error(write_artifact(dropped_panel().await, b"data")),
+        "无法打开保存对话框"
+    );
+    assert_eq!(
+        error(write_artifact(Ok(Some(web)), b"data")),
+        "保存位置无效"
+    );
+    fs::write(&file, "old").unwrap();
+    assert!(write_artifact(Ok(Some(FilePath::Path(file.clone()))), b"new").unwrap());
+    assert_eq!(fs::read(&file).unwrap(), b"new");
+    assert_eq!(
+        error(write_artifact(
+            Ok(Some(FilePath::Path(temp.path().join("missing/file")))),
+            b"data"
+        )),
+        "保存附件失败"
+    );
+    let directory = temp.path().join("cannot-replace-directory");
+    fs::create_dir(&directory).unwrap();
+    assert_eq!(
+        error(write_artifact(
+            Ok(Some(FilePath::Path(directory.clone()))),
+            b"data"
+        )),
+        "保存附件失败"
+    );
+    assert!(directory.is_dir());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn blocks_connection_and_restart_while_exiting_then_allows_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Loopback::serve(|request| match request.path.as_str() {
+        "/api/agents" => HttpReply::json(200, json!({"agents": []})),
+        "/health" => HttpReply::raw(200, "old health surface"),
+        _ => panic!("unexpected request"),
+    })
+    .await;
+    let daemon = daemon(temp.path(), server.port, None);
+    assert_eq!(error(daemon.restart_daemon().await), "请先连接本地工作区");
+    daemon.prepare_exit().await.unwrap();
+    assert_eq!(error(daemon.prepare_exit().await), "ENTRA 正在退出或更新");
+    assert_eq!(
+        error(daemon.connect(server.port, None).await),
+        "ENTRA 正在退出或更新"
+    );
+    assert_eq!(error(daemon.restart_daemon().await), "ENTRA 正在退出或更新");
+    daemon.recover_after_update_failure().await.unwrap();
+    assert!(daemon
+        .connect(server.port, None)
+        .await
+        .unwrap()
+        .version
+        .is_none());
+    assert_eq!(error(daemon.restart_daemon().await), "缺少工作区目录");
+    daemon.session.lock().unwrap().workspace.data_dir = Some(temp.path().into());
+    assert_eq!(
+        error(daemon.restart_daemon().await),
+        "当前端口没有需要替换的内置守护进程"
+    );
+    daemon.prepare_exit().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn starts_bundled_workspace_refuses_busy_exit_and_recovers_after_update_failure() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let bundled = Fixture::new(temp.path());
+    let port = unused_port().await;
+    bundled.configure(json!({"busy": true, "version": "1.2.0-fixture"}));
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(bundled.launch()),
+        Some(&port.to_string()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        daemon.connect(port, None).await.unwrap().version.as_deref(),
+        Some("1.2.0-fixture")
+    );
+    assert_eq!(error(daemon.prepare_exit().await), DAEMON_BUSY);
+    assert!(!daemon.lifecycle.lock().await.exiting);
+    let workspace = daemon.session.lock().unwrap().workspace.clone();
+    {
+        let mut lifecycle = daemon.lifecycle.lock().await;
+        assert_eq!(
+            error(daemon.start(&mut lifecycle, &workspace).await),
+            "桌面已启动一个工作区守护进程"
+        );
+    }
+    bundled.configure(json!({"version": "1.2.1-fixture"}));
+    daemon.prepare_exit().await.unwrap();
+    assert!(!bundled.workspace.join(".daemon.lock").exists());
+    assert!(daemon.lifecycle.lock().await.exiting);
+    daemon.recover_after_update_failure().await.unwrap();
+    assert_eq!(
+        daemon.daemon_status(port, None).await.version.as_deref(),
+        Some("1.2.1-fixture")
+    );
+    assert!(!daemon.lifecycle.lock().await.exiting);
+    daemon.prepare_exit().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn preserves_a_busy_legacy_daemon_and_replaces_it_only_after_activity_stops() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let legacy = Fixture::new(temp.path());
+    let port = unused_port().await;
+    legacy.configure(json!({"tasks": {"tasks": [{"status": "WAITING_APPROVAL"}]}}));
+    let child = legacy.start_legacy(port).await;
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(legacy.launch()),
+        Some(&port.to_string()),
+        None,
+    )
+    .unwrap();
+    let status = daemon.connect(port, None).await.unwrap();
+    assert!(status.can_restart);
+    assert_eq!(status.restart_error.as_deref(), Some(DAEMON_BUSY));
+    assert_eq!(status.version.as_deref(), Some("1.1.1-fixture"));
+    assert_eq!(error(daemon.prepare_exit().await), DAEMON_BUSY);
+    legacy.configure(json!({"activityStatus": 503}));
+    assert_eq!(
+        error(daemon.restart_daemon().await),
+        "无法确认旧版守护进程中是否有任务，请重试"
+    );
+    legacy.configure(json!({"tasks": {}}));
+    assert_eq!(error(daemon.restart_daemon().await), "无法读取本机任务状态");
+    legacy.configure(json!({"conversations": {}}));
+    assert_eq!(error(daemon.restart_daemon().await), "无法读取本机对话状态");
+    legacy.configure(json!({"tasks": {"tasks": [{"status":"COMPLETED"}]}, "conversations": {"conversations": [{"activeRunId":"running"}]}}));
+    assert_eq!(error(daemon.restart_daemon().await), DAEMON_BUSY);
+    legacy.configure(json!({"tasks": {"tasks": [{"status":"COMPLETED"}]}, "conversations": {"conversations": [{"activeRunId":null}]}, "version":"1.2.0-fixture"}));
+    let status = daemon.restart_daemon().await.unwrap();
+    assert!(!status.can_restart);
+    assert_eq!(status.version.as_deref(), Some("1.2.0-fixture"));
+    assert!(daemon.lifecycle.lock().await.managed.is_some());
+    drop(child);
+    daemon.prepare_exit().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replaces_an_idle_legacy_process_when_connecting_and_recovers_a_stopped_port() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let legacy = Fixture::new(temp.path());
+    let port = unused_port().await;
+    let child = legacy.start_legacy(port).await;
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(legacy.launch()),
+        Some(&port.to_string()),
+        Some(legacy.workspace.clone()),
+    )
+    .unwrap();
+    assert!(!daemon.connect(port, None).await.unwrap().can_restart);
+    let (_, mut process) = daemon.lifecycle.lock().await.managed.take().unwrap();
+    process.stop().await.unwrap();
+    assert_eq!(
+        daemon.restart_daemon().await.unwrap().version.as_deref(),
+        Some("1.2.0-fixture")
+    );
+    drop(child);
+    daemon.prepare_exit().await.unwrap();
+}
+
+#[cfg(unix)]
+pub(crate) async fn connected_bundled(
+    bundled: &crate::daemon_launch::mock_daemon::Fixture,
+    config: &Path,
+) -> Daemon {
+    let port = unused_port().await;
+    let daemon = Daemon::with_environment(
+        config.to_owned(),
+        Some(bundled.launch()),
+        Some(&port.to_string()),
+        None,
+    )
+    .unwrap();
+    daemon.connect(port, None).await.unwrap();
+    daemon
+}
+
+#[test]
+fn loads_local_token_from_environment_or_workspace_only_when_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = || Err(env::VarError::NotPresent);
+    assert_eq!(
+        error(workspace_token(temp.path(), missing())),
+        "请填写守护进程数据目录中的 local-token"
+    );
+    fs::write(temp.path().join("local-token"), "file-fixture \n").unwrap();
+    assert_eq!(
+        workspace_token(temp.path(), missing()).unwrap(),
+        "file-fixture"
+    );
+    assert_eq!(
+        workspace_token(temp.path(), Ok(" environment-fixture\r\n".into())).unwrap(),
+        "environment-fixture"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closes_idle_legacy_workspace_and_recovers_it_with_the_bundled_daemon() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(temp.path());
+    let port = unused_port().await;
+    let token = "legacy-protocol-fixture-token";
+    fs::write(fixture.workspace.join("local-token"), token).unwrap();
+    fixture.configure(json!({"token": token, "tasks": {"tasks": [{"status": "RUNNING"}]}}));
+    let child = fixture.start_legacy(port).await;
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(fixture.launch()),
+        Some(&port.to_string()),
+        None,
+    )
+    .unwrap();
+    assert!(daemon.connect(port, None).await.unwrap().can_restart);
+    fixture.configure(json!({"token": token}));
+    daemon.prepare_exit().await.unwrap();
+    assert!(!fixture.workspace.join(".daemon.lock").exists());
+    drop(child);
+    daemon.recover_after_update_failure().await.unwrap();
+    assert!(fixture.workspace.join(".daemon.lock").exists());
+    daemon.prepare_exit().await.unwrap();
+}
+
+#[tokio::test]
+async fn preserves_an_authenticated_session_when_the_daemon_disconnects_during_reconnect() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = Loopback::serve(|request| {
+        if request.path == "/health" {
+            return HttpReply::json(200, json!({"version": "1.2.0-fixture"}));
+        }
+        match request.authorization.as_deref() {
+            None => HttpReply::raw(401, "requires authentication"),
+            Some("Bearer established-fixture-token") => HttpReply::json(200, json!({"agents": []})),
+            Some("Bearer lost-fixture-token") => HttpReply::raw(0, ""),
+            _ => panic!("unexpected authorization header"),
+        }
+    })
+    .await;
+    let daemon = daemon(temp.path(), server.port, None);
+    daemon
+        .connect(server.port, Some("established-fixture-token".into()))
+        .await
+        .unwrap();
+    daemon.session.lock().unwrap().token = Some("lost-fixture-token".into());
+    assert_eq!(
+        error(daemon.connect(server.port, None).await),
+        "无法连接 ENTRA 守护进程，请检查端口"
+    );
+    assert_eq!(
+        daemon.credentials().unwrap(),
+        (server.port, Some("lost-fixture-token".into()))
+    );
+}

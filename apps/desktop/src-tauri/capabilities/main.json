@@ -10,6 +10,7 @@
     "core:app:allow-version",
     "allow-connection-info",
     "allow-connect",
+    "allow-restart-daemon",
     "allow-api-request",
     "allow-save-artifact",
     "allow-pick-runner-executable",

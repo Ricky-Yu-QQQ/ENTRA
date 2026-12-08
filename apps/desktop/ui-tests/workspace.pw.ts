@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 import { fixtureLoginUrl } from "../../server/test/fixtures/workspace-tailnet.js";
+import { expect, test } from "./fixtures.js";
 
 type Host = { url: string; token: string; conversationId: string };
 
@@ -26,7 +27,7 @@ async function startPairedWorkspaceFixture() {
   const service = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./workspace-server.mts", import.meta.url))],
     { stdio: ["ignore", "pipe", "inherit", "ipc"] });
   const exited = once(service, "exit");
-  const output = createInterface({ input: service.stdout });
+  const output = createInterface({ input: service.stdout! });
   const close = async () => {
     output.close();
     service.kill("SIGTERM");
@@ -86,6 +87,8 @@ test("imports an invitation and keeps peer chats working after the first host st
       await read(right.tab, "加入工作区").click();
       const join = right.tab.getByRole("dialog", { name: "加入工作区" });
       const picker = right.tab.getByLabel("二维码图片");
+      await picker.setInputFiles({ name: "workspace-notes.txt", mimeType: "text/plain", buffer: Buffer.from("not an image") });
+      await expect(join.getByRole("alert")).toHaveText("请选择 12 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。");
       await picker.setInputFiles({ name: "invalid.png", mimeType: "image/png", buffer: Buffer.from("not a PNG") });
       await expect(join.getByRole("alert")).toBeVisible();
       await picker.setInputFiles({ name: "workspace-invite.png", mimeType: "image/png", buffer: image });
@@ -197,11 +200,248 @@ test("imports an invitation and keeps peer chats working after the first host st
         await read(right.tab, "发送").click();
         const panel = right.tab.getByRole("tabpanel", { name: "备用机 Bot" });
         await expect(panel.getByText("Check after Mac goes offline", { exact: true })).toBeVisible();
-        await expect(panel.getByText(/The simulated review is complete/u)).toBeVisible();
+        await expect(panel.locator("article.message-turn.assistant").getByText(/The simulated review is complete/u)).toBeVisible();
         await right.tab.screenshot({ path: info.outputPath("workspace-peer-chat-after-outage.png") });
+
+        await read(right.tab, "Linux 测试 Bot").click();
+        await read(right.tab, "委派任务").click();
+        const offlineDelegation = right.tab.getByRole("dialog", { name: "委派任务" });
+        await offlineDelegation.getByRole("combobox", { name: "接收 Bot" }).click();
+        await right.tab.getByRole("option", { name: /Mac 开发 Bot.*离线/u }).click();
+        await offlineDelegation.getByRole("textbox", { name: "任务说明" }).fill("Queue a review on the offline Mac");
+        await offlineDelegation.getByRole("button", { name: "委派", exact: true }).click();
+        const queued = right.tab.locator(".workspace-delegation").filter({ hasText: "Queue a review on the offline Mac" });
+        await expect(queued.getByRole("status")).toContainText(/等待送达.*主机离线/u);
+        await queued.getByRole("button", { name: "取消任务" }).click();
+        await expect(queued.getByRole("status")).toContainText("等待确认取消");
+        await expect(queued.getByRole("button", { name: "取消任务" })).toBeHidden();
+
+        await right.tab.goto(linux.url + "/#devices");
+        const hosts = right.tab.locator(".workspace-host-list");
+        const oldHost = hosts.locator("li").filter({ hasText: "Mac 开发台" });
+        await oldHost.getByRole("button", { name: "移除", exact: true }).click();
+        const remove = right.tab.getByRole("dialog", { name: "移除工作区主机 · Mac 开发台" });
+        await remove.getByRole("button", { name: "移除", exact: true }).click();
+        await expect(oldHost).toHaveCount(0);
+        await expect(hosts).toContainText("备用机 fixture");
+        await read(right.tab, "退出工作区").click();
+        const leave = right.tab.getByRole("dialog", { name: "退出工作区" });
+        await leave.getByRole("button", { name: "退出", exact: true }).click();
+        await expect(read(right.tab, "加入工作区")).toBeVisible();
+        await expect(hosts.locator("li")).toHaveCount(1);
+        await expect(hosts).toContainText("Linux 回归机");
+        await expect(read(right.tab, "退出工作区")).toBeHidden();
+        await right.tab.screenshot({ path: info.outputPath("workspace-after-leaving.png") });
       } finally { await third.context.close(); }
     } finally {
       await Promise.all([left.context.close(), right.context.close()]);
+    }
+  } finally {
+    await close();
+  }
+});
+
+test("reports expired invitations and allows the host to generate a fresh invitation", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  try {
+    const owner = await openHost(browser, mac, "devices");
+    const guest = await openHost(browser, linux, "devices");
+    try {
+      await owner.tab.clock.install();
+      await owner.tab.getByRole("button", { name: "邀请主机", exact: true }).click();
+      const dialog = owner.tab.getByRole("dialog", { name: "邀请主机" });
+      const generate = dialog.getByRole("button", { name: "生成邀请二维码" });
+      const address = dialog.getByRole("textbox", { name: "工作区地址" });
+      await address.fill(mac.url);
+      await owner.tab.route("**/api/workspace/invites", (route) => route.fulfill({
+        status: 503, json: { message: "暂时无法创建邀请" },
+      }), { times: 1 });
+      await generate.click();
+      await expect(dialog.getByRole("alert")).toHaveText("暂时无法创建邀请");
+      await expect(address).toHaveValue(mac.url);
+      await generate.click();
+      const contents = dialog.getByRole("textbox", { name: "邀请内容" });
+      await expect(contents).toBeVisible();
+      const first = JSON.parse(await contents.inputValue());
+      const expiresIn = Date.parse(first.expiresAt) - await owner.tab.evaluate(() => Date.now());
+      const downloaded = owner.tab.waitForEvent("download");
+      await dialog.getByRole("link", { name: "保存二维码图片" }).click();
+      expect((await downloaded).suggestedFilename()).toBe("entra-workspace-invite.png");
+      await owner.tab.clock.fastForward(expiresIn + 1000);
+      await expect(dialog.getByRole("alert")).toHaveText("邀请码已过期，请重新生成。");
+      await owner.tab.screenshot({ path: info.outputPath("workspace-invite-expired.png") });
+
+      await guest.tab.getByRole("button", { name: "加入工作区", exact: true }).click();
+      const join = guest.tab.getByRole("dialog", { name: "加入工作区" });
+      const text = join.getByRole("textbox", { name: "邀请内容" });
+      const read = join.getByRole("button", { name: "读取邀请" });
+      await expect(read).toBeDisabled();
+      await text.fill("malformed fixture invitation");
+      await read.click();
+      await expect(join.getByRole("alert")).toHaveText("需要 ENTRA 的工作区邀请。");
+      await text.fill(JSON.stringify({ ...first, expiresAt: new Date(Date.now() - 10_000).toISOString() }));
+      await read.click();
+      await expect(join.getByRole("alert")).toHaveText("邀请码已过期，请让工作区主机重新生成。");
+
+      await owner.tab.clock.setSystemTime(Date.now());
+      await generate.click();
+      await expect(contents).toBeVisible();
+      const renewed = JSON.parse(await contents.inputValue());
+      expect(renewed.pairCode).not.toBe(first.pairCode);
+      await text.fill(JSON.stringify(renewed));
+      await read.click();
+      await expect(join.getByText(renewed.name, { exact: true })).toBeVisible();
+      const confirm = join.getByRole("button", { name: "确认加入" });
+      const failures = [
+        { code: "WORKSPACE_JOIN_EXPIRED", message: "邀请码无效或已过期，请让工作区主机重新生成" },
+        { code: "WORKSPACE_TAILNET_DOWNLOAD", message: "无法下载或验证 Tailscale 组件" },
+        { code: "WORKSPACE_TAILNET_LOGIN", message: "ENTRA 内置 Tailscale 暂未就绪" },
+        { code: "WORKSPACE_TAILNET_SERVE", message: "内置 Tailscale 无法提供本机的 ENTRA 端口" },
+        { code: "WORKSPACE_JOIN_REDEEM_INVALID_CODE", message: "邀请兑换失败。 邀请码无效、已过期或已使用" },
+        { code: "WORKSPACE_JOIN_REDEEM_INVALID_RESPONSE", message: "邀请地址返回的内容无法识别" },
+        { code: "WORKSPACE_JOIN_REDEEM_DECLINED", message: "邀请主机拒绝了请求（HTTP 503）" },
+        { code: "WORKSPACE_JOIN_IDENTITY_IDENTITY_MISMATCH", message: "服务器身份与邀请不符" },
+        { code: "WORKSPACE_JOIN_UNKNOWN", message: "Fixture join failure" },
+        { code: "WORKSPACE_JOIN_IDENTITY_REFUSED", message: "主机身份校验失败。 目标端口拒绝连接", canSwitchTailnet: true },
+      ];
+      for (const { code, message, canSwitchTailnet } of failures) {
+        await guest.tab.route("**/api/workspace/join/attempts", (route) => route.fulfill({
+          status: 202, json: { id: randomUUID(), phase: "failed", canSwitchTailnet, failure: { status: 503, code, message: "Fixture join failure" } },
+        }), { times: 1 });
+        await confirm.click();
+        await expect(join.getByRole("alert")).toContainText(message);
+      }
+      const signIn = join.getByRole("button", { name: "重新登录 Tailscale" });
+      await expect(signIn).toBeVisible();
+      await expect(join.getByRole("alert")).toContainText("请确认 Tailscale 登录时选中了邀请主机所在的 Tailnet");
+      const id = randomUUID();
+      await guest.tab.route("**/api/workspace/join/attempts", (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({ switchTailnet: true });
+        return route.fulfill({ status: 202, json: { id, phase: "preparing_tailnet" } });
+      }, { times: 1 });
+      let cancelAttempts = 0;
+      await guest.tab.route(`**/api/workspace/join/attempts/${id}`, (route) => {
+        if (route.request().method() === "GET") return route.fulfill({ json: { id, phase: "approval" } });
+        if (++cancelAttempts === 1) return route.fulfill({ status: 503, json: { message: "暂时无法取消加入" } });
+        return route.fulfill({ status: 204 });
+      });
+      await signIn.click();
+      await expect(join.getByRole("status")).toHaveText("正在准备 ENTRA 内置 Tailscale…");
+      await expect(join.getByRole("status")).toContainText("正在等待 Tailnet 管理员批准这台电脑");
+      const cancel = join.getByRole("button", { name: "取消加入" });
+      await cancel.click();
+      await expect(join.getByRole("alert")).toHaveText("暂时无法取消加入");
+      await cancel.click();
+      await expect(join).toBeHidden();
+      expect(cancelAttempts).toBe(2);
+
+      await guest.tab.getByRole("button", { name: "加入工作区", exact: true }).click();
+      await text.fill(JSON.stringify(renewed));
+      await read.click();
+      const delayedId = randomUUID();
+      const delivered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      await guest.tab.route("**/api/workspace/join/attempts", async (route) => {
+        delivered.resolve();
+        await release.promise;
+        await route.fulfill({ status: 202, json: { id: delayedId, phase: "checking" } });
+      }, { times: 1 });
+      await guest.tab.route(`**/api/workspace/join/attempts/${delayedId}`, (route) => route.fulfill({ status: 204 }));
+      const discarded = guest.tab.waitForRequest((request) => request.method() === "DELETE" && request.url().endsWith(delayedId));
+      try {
+        await confirm.click();
+        await delivered.promise;
+        await cancel.click();
+        await expect(join).toBeHidden();
+      } finally { release.resolve(); }
+      await discarded;
+      await expect(join).toBeHidden();
+
+      await guest.tab.getByRole("button", { name: "加入工作区", exact: true }).click();
+      await text.fill(JSON.stringify(renewed));
+      await read.click();
+      await guest.tab.route("**/api/workspace/join/attempts", (route) => route.fulfill({ status: 404 }), { times: 1 });
+      const fallback = guest.tab.waitForResponse((response) => response.url().endsWith("/api/workspace/join"));
+      await confirm.click();
+      expect((await fallback).status()).toBe(204);
+      await expect(join).toBeHidden();
+      await expect(guest.tab.locator(".workspace-host-list")).toContainText(renewed.name);
+    } finally {
+      await Promise.all([owner.context.close(), guest.context.close()]);
+    }
+  } finally {
+    await close();
+  }
+});
+
+test("retries a rejected delegation request, follows up, and restarts a cancelled task across hosts", async ({ browser }, info) => {
+  test.setTimeout(45_000);
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  try {
+    const owner = await openHost(browser, mac);
+    const peer = await openHost(browser, linux);
+    const tab = peer.tab;
+    const button = (name: string) => tab.getByRole("button", { name, exact: true });
+    try {
+      const invited = await owner.context.request.post(mac.url + "/api/workspace/invites", { data: { endpoint: mac.url } });
+      await expect(invited).toBeOK();
+      const paired = await peer.context.request.post(linux.url + "/api/workspace/join", { data: (await invited.json()).invite });
+      expect(paired.status()).toBe(204);
+      await button("Mac 开发 Bot").click();
+
+      let failed = false;
+      await tab.route("**/api/workspace/hosts/*/relay", (route) => {
+        const request = route.request().postDataJSON();
+        if (failed || request.resource !== "workspace/delegations" || request.method !== "POST") return route.continue();
+        failed = true;
+        return route.fulfill({ status: 503, json: { message: "对端暂时无法接收任务" } });
+      });
+      await button("委派任务").click();
+      const form = tab.getByRole("dialog", { name: "委派任务" });
+      const submit = form.getByRole("button", { name: "委派", exact: true });
+      await expect(submit).toBeDisabled();
+      await form.getByRole("combobox", { name: "接收 Bot" }).click();
+      await tab.getByRole("option", { name: /Linux 测试 Bot/u }).click();
+      const brief = "Review the handover after approval";
+      await form.getByRole("textbox", { name: "任务说明" }).fill(brief);
+      await submit.click();
+      await expect(form.getByRole("alert")).toHaveText("对端暂时无法接收任务");
+      await expect(form.getByRole("textbox", { name: "任务说明" })).toHaveValue(brief);
+      await submit.click();
+      await expect(form).toBeHidden();
+
+      const card = tab.locator(".workspace-delegation").filter({ hasText: brief });
+      await expect(card.getByRole("status")).toContainText("等待审批");
+      const peerEvents = (url: URL) => /^\/api\/workspace\/hosts\/[^/]+\/events$/u.test(url.pathname);
+      let resetSent = false;
+      const refresh = tab.waitForResponse((response) => resetSent && response.url().endsWith("/relay") &&
+        response.request().postDataJSON()?.resource?.includes("&cursor=1"));
+      await tab.route(peerEvents, (route) => {
+        resetSent = true;
+        return route.fulfill({ json: { reset: true, events: [] } });
+      }, { times: 1 });
+      expect((await refresh).ok()).toBe(true);
+      await expect(card.getByRole("status")).toContainText("等待审批");
+      await card.getByRole("button", { name: "补充说明" }).click();
+      const send = card.getByRole("button", { name: "发送补充" });
+      await expect(send).toBeDisabled();
+      await card.getByRole("textbox", { name: "补充说明" }).fill("Include the latest summary in the handover.");
+      const followUp = tab.waitForResponse((response) => response.url().endsWith("/relay") &&
+        response.request().postDataJSON()?.resource?.endsWith("/follow-up"));
+      await send.click();
+      expect((await followUp).ok()).toBe(true);
+      await expect(send).toBeHidden();
+
+      await card.getByRole("button", { name: "取消任务" }).click();
+      await expect(card.getByRole("status")).toContainText("已取消", { timeout: 12_000 });
+      await expect(card.getByRole("button", { name: "补充说明" })).toBeHidden();
+      await card.getByRole("button", { name: "重试" }).click();
+      await expect(card.getByRole("status")).toContainText("等待审批", { timeout: 12_000 });
+      await card.getByRole("button", { name: "拒绝" }).click();
+      await expect(card.getByRole("status")).toContainText("已完成", { timeout: 12_000 });
+      await tab.screenshot({ path: info.outputPath("workspace-delegation-retried.png") });
+    } finally {
+      await Promise.all([owner.context.close(), peer.context.close()]);
     }
   } finally {
     await close();
@@ -246,7 +486,7 @@ test("keeps remote profile editors usable during slow saves and failed requests"
     const name = details.getByRole("textbox", { name: "助手名称" });
     const editDescription = details.getByRole("button", { name: "修改描述" });
     const editAvatar = details.getByRole("button", { name: "编辑助手形象" });
-    const avatar = tab.getByRole("dialog", { name: "编辑助手形象" });
+    const avatar = details.getByRole("region", { name: "编辑助手形象" });
     const save = avatar.getByRole("button", { name: "保存", exact: true });
     const cat = avatar.getByRole("button", { name: "猫头", exact: true });
 
@@ -297,8 +537,16 @@ test("keeps remote profile editors usable during slow saves and failed requests"
       await name.press("Escape");
       await expect(name).toBeHidden();
       await expect(editName).toBeFocused();
+      const avatarOpened = tab.waitForResponse((response) => {
+        if (!response.url().endsWith("/api/workspace/diagnostics/profile-editor")) return false;
+        const data = response.request().postDataJSON();
+        return data?.field === "avatar" && data.phase === "opened";
+      });
       await editAvatar.click();
       await expect(avatar).toBeVisible();
+      const openedDiagnostic = await avatarOpened;
+      expect(openedDiagnostic.status()).toBe(204);
+      expect(openedDiagnostic.request().postDataJSON()).toMatchObject({ focused: true, visible: true });
       releaseName.resolve();
       await expect(avatar).toBeVisible();
       await cat.click();
@@ -342,6 +590,24 @@ test("keeps remote profile editors usable during slow saves and failed requests"
       } finally { releaseRefresh.resolve(); }
       const { agents } = await (await owner.context.request.get(mac.url + "/api/agents")).json();
       expect(agents).toEqual(expect.arrayContaining([expect.objectContaining({ name: "Mac 资料管家", avatarDesign: expect.objectContaining({ shape: "cat" }) })]));
+      const hiddenStyle = await tab.addStyleTag({ content: ".context-avatar-editor { visibility: hidden }" });
+      const invisibleEditorOpened = tab.waitForRequest((request) => request.url().endsWith("/api/workspace/diagnostics/profile-editor") &&
+        request.postDataJSON()?.field === "avatar" && request.postDataJSON()?.phase === "opened");
+      await editAvatar.click();
+      await expect(editAvatar).toHaveAttribute("aria-expanded", "true");
+      expect((await invisibleEditorOpened).postDataJSON()).toMatchObject({ focused: false, visible: false });
+      const avatarClosed = tab.waitForRequest((request) => request.url().endsWith("/api/workspace/diagnostics/profile-editor") &&
+        request.postDataJSON()?.field === "avatar" && request.postDataJSON()?.phase === "closed");
+      const attachments = details.getByRole("button", { name: "附件", exact: true });
+      await attachments.click();
+      await expect(details.getByText("暂无附件")).toBeVisible();
+      await expect(details.locator(".context-avatar-editor")).toHaveCount(0);
+      expect((await avatarClosed).postDataJSON()).toMatchObject({ focused: false, visible: false });
+      await hiddenStyle.evaluate((style) => { style.parentNode?.removeChild(style); });
+      await details.getByRole("button", { name: "信息", exact: true }).click();
+      await editName.click();
+      await expect(name).toBeFocused();
+      await name.press("Escape");
       await details.getByRole("button", { name: "收起助手资料" }).click();
       await expect(details).toBeHidden();
       await tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();

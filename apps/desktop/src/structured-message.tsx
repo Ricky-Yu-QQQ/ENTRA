@@ -237,23 +237,25 @@ export function StructuredMessage(p: { value: A2uiSurface; onAction(action: Mess
             </div>
           </section>
         );
-      case "Progress":
+      case "Progress": {
+        const progress = typeof v.value === "number" && Number.isFinite(v.value)
+          ? Math.max(0, Math.min(1, v.value))
+          : undefined;
         return (
           <label class="structured-progress">
             <span>
               {s("label", t("进度", "Progress"))}
               <b>
-                {typeof v.value === "number"
-                  ? Math.round(Math.max(0, Math.min(1, v.value)) * 100) + "%"
-                  : s("status")}
+                {progress === undefined ? s("status") : Math.round(progress * 100) + "%"}
               </b>
             </span>
-            <progress max={1} value={typeof v.value === "number" ? v.value : undefined} />
-            <Show when={s("status") && typeof v.value === "number"}>
+            {progress === undefined ? <progress max={1} /> : <progress max={1} value={progress} />}
+            <Show when={s("status") && progress !== undefined}>
               <small>{s("status")}</small>
             </Show>
           </label>
         );
+      }
       case "Table": {
         const cols = Array.isArray(v.columns) ? v.columns.map(String) : [];
         return (

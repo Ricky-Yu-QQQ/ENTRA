@@ -368,9 +368,12 @@
 .runner-picker-dialog { width: min(585px, calc(100vw - 28px)); }
 .runner-executable-dialog { width: min(495px, calc(100vw - 28px)); }
 .runner-executable-dialog .actions { align-items: center; }
-.avatar-editor-dialog { width: min(650px, calc(100vw - 28px)); }
-.avatar-editor-dialog .agent-look { padding: 0; border: 0; margin: 0; }
-.avatar-editor-dialog .form-footer { justify-content: flex-end; margin-top: 16px; }
+.context-avatar-editor { margin-bottom: 14px; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.context-avatar-editor .modal-head { margin-bottom: 8px; }
+.context-avatar-editor h3 { margin: 0; font-size: 13px; }
+.context-avatar-editor .agent-look { padding: 0; border: 0; margin: 0; }
+.context-avatar-editor .form-footer { justify-content: flex-end; margin-top: 12px; }
+.context-avatar-editor button[aria-disabled="true"] { opacity: .65; cursor: default; }
 .provider-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 6px; }
 .actions .provider-actions { justify-content: start; }
 

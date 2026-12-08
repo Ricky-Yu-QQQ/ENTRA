@@ -1,0 +1,6 @@
+{
+  "productName": "ENTRA Native Tests",
+  "identifier": "dev.entra.desktop.native-tests",
+  "app": { "appDirectoriesOverride": "app-data" },
+  "plugins": { "updater": { "endpoints": [] } }
+}

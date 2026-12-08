@@ -39,7 +39,7 @@ const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
 function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: DesktopUpdates }) {
-  const w = createWorkspace(p.scope);
+  const w = createWorkspace(p.scope, p.desktopUpdates.restartingDaemon);
   const parse = (): Route => {
     const [name, raw, section, record] = location.hash.slice(1).split("/");
     const page = Object.hasOwn(pages, name) && (name !== "desktop-updates" || native) ? (name as Page) : "chat";
@@ -692,16 +692,25 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <div class="toast" role="alert">
           {w.error()}
           <Show when={!w.loaded()}>
-            <button onClick={() => void w.start().catch(w.report)}>{t("重试", "Retry")}</button>
+            <button onClick={() => {
+              w.setError("");
+              void w.start().catch(w.report);
+            }}>{t("重试", "Retry")}</button>
           </Show>
           <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
         </div>
       </Show>
-      <Show when={!w.error() && !settingsOpen() && p.desktopUpdates.reminder()}>
+      <Show when={!w.error() && !settingsOpen() && p.desktopUpdates.daemonNeedsAttention()}>
+        <div class="toast" role="status">
+          <span>{t("请检查本机守护进程版本", "Check the local daemon version")}</span>
+          <button type="button" onClick={() => route("desktop-updates")}>{t("查看版本", "View versions")}</button>
+        </div>
+      </Show>
+      <Show when={!w.error() && !settingsOpen() && !p.desktopUpdates.daemonNeedsAttention() && p.desktopUpdates.reminder()}>
         {(version) => <DesktopUpdateNotice version={version()} open={() => route("desktop-updates")}
           dismiss={() => p.desktopUpdates.dismiss(version())} />}
       </Show>
-      <Show when={w.loaded() && !w.error() && !settingsOpen() && !p.desktopUpdates.reminder() && runnerReminder()}>{(update) => {
+      <Show when={w.loaded() && !w.error() && !settingsOpen() && !p.desktopUpdates.daemonNeedsAttention() && !p.desktopUpdates.reminder() && runnerReminder()}>{(update) => {
         const name = () => runnerName(w.providers().find(({ id }) => id === update().id) ?? { kind: update().id, name: update().id });
         return <div class="toast" role="status">
           <span>{t(`${name()} ${update().latestVersion} 可更新`, `${name()} ${update().latestVersion} is available`)}</span>
@@ -745,7 +754,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   <Dynamic component={pages[item]} size={18} aria-hidden="true" />{pageLabel(item)}
                   <Show when={
                     (item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)) ||
-                    (item === "desktop-updates" && p.desktopUpdates.available())
+                    (item === "desktop-updates" && (p.desktopUpdates.available() || p.desktopUpdates.daemonNeedsAttention()))
                   }>
                     <i class="unread-dot" title={t("有更新", "Update available")} aria-hidden="true" />
                   </Show>
@@ -800,7 +809,7 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      await connect(port(), secret);
+      desktopUpdates.setDaemon(await connect(port(), secret));
       if (!native) await api("agents");
       const key = (await api<{ serverPubKey: string }>(`pairing/identity?nonce=${crypto.randomUUID()}`))
         .serverPubKey;

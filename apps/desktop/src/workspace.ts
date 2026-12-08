@@ -1,4 +1,4 @@
-import { batch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { createRuntimeCatalog } from "./runtime-catalog";
 import {
   A2uiSurfaceSchema,
@@ -67,7 +67,7 @@ function readReplyMarks(key: string): Record<string, number> | undefined {
   }
 }
 
-export function createWorkspace(scope: string) {
+export function createWorkspace(scope: string, restartingDaemon: () => boolean) {
   const [directory, setDirectory] = createSignal<WorkspaceDirectory>();
   const remoteIndexes = new Map<string, ChatIndex>();
   const remoteReads = new Map<string, Promise<ChatIndex>>();
@@ -390,13 +390,19 @@ export function createWorkspace(scope: string) {
     } finally { remotePoll = false; }
   }
   function queueRefresh() {
-    if (refreshTimer) return;
+    if (refreshTimer || restartingDaemon()) return;
     refreshTimer = setTimeout(() => {
       refreshTimer = undefined;
-      void refresh().then(history).catch(report);
+      if (restartingDaemon()) return;
+      void refresh().then(history).catch((error) => {
+        if (!restartingDaemon()) report(error);
+      });
       setRevision((v) => v + 1);
     }, 50);
   }
+  createEffect(on(restartingDaemon, (restarting) => {
+    if (!restarting && loaded()) queueRefresh();
+  }, { defer: true }));
   function apply(event: TaskEvent, replay: boolean) {
     const { type, payload, conversationId, runId } = event;
     if (type === "approval_requested" || type === "human_interrupt" || type === "approval_resolved") {

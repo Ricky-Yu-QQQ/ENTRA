@@ -10,7 +10,7 @@ const dataDir = join(root, "data");
 const bin = join(root, "bin");
 const localGrok = join(root, "local-grok");
 const localCodex = join(root, "local-codex");
-const webDir = fileURLToPath(new URL("../dist/", import.meta.url));
+const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
 const fixtureFile = new URL("../../server/test/fixtures/runner-device-login.cjs", import.meta.url);
 const runtimes = ["codex", "grok", "opencode"];
 const port = Number(process.env.ENTRA_UI_TEST_PORT || "33727");
@@ -18,6 +18,7 @@ const app = createEntraServer({
   dataDir, webDir, port, localDebug: true, simulatedProviders: process.env.ENTRA_UI_TEST_SIMULATED === "1", acpProviders: [],
   worktrees: false, dreamProvider: new RuleAssistedDreamProvider(), dreamOnRunFinished: false,
   dreamIntervalMs: 0, routinePollIntervalMs: 0,
+  runnerFetch: async () => new Response(null, { status: 404 }),
 });
 
 try {
@@ -32,12 +33,14 @@ try {
   process.env.CODEX_HOME = localCodex;
   process.env.GROK_HOME = localGrok;
   process.env.XDG_DATA_HOME = join(root, "xdg-data");
-  await app.listen({ host: "127.0.0.1", port });
+  const url = await app.listen({ host: "127.0.0.1", port });
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);
     process.once("SIGINT", resolve);
+    process.send?.(url);
   });
 } finally {
   await app.close();
   await rm(root, { recursive: true, force: true });
+  if (process.connected) process.disconnect();
 }

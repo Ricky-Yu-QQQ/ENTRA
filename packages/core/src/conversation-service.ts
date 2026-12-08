@@ -550,6 +550,12 @@ export class ExecutionCoordinator {
     return approval;
   }
 
+  beginIdleShutdown(): boolean {
+    if (this.active.size > 0) return false;
+    this.stopping = true;
+    return true;
+  }
+
   async shutdown(): Promise<void> {
     this.stopping = true;
     await Promise.all([...this.active.values()].map(async (execution) => {

@@ -151,17 +151,28 @@ if (grok && process.argv[2] === "--version") {
         const turn = { id: randomUUID(), text: params.prompt.find((item) => item.type === "text")?.text ?? "" };
         if (nativeForks) writeTurns(params.sessionId, [...readTurns(params.sessionId), turn]);
         const update = (value) => notify("session/update", { sessionId: params.sessionId, update: value });
-        const review = turn.text.split("\n").includes("打开发布确认表单。");
+        const lines = turn.text.split("\n");
+        const detailedReview = lines.includes("打开带检查记录的发布确认表单。");
+        const review = detailedReview || lines.includes("打开发布确认表单。");
         if (review) {
           const a2ui = (operation) => update({ sessionUpdate: "_a2ui", message: { version: "v0.9.1", ...operation } });
           const surfaceId = "release-review";
           a2ui({ createSurface: { surfaceId, title: "确认发布信息" } });
           a2ui({ updateComponents: { surfaceId, components: [
-            { id: "root", component: "Form", children: ["version", "decision"], submitLabel: "确认发布",
+            { id: "root", component: "Form", children: ["version", "decision", ...(detailedReview ? ["audit"] : [])], submitLabel: "确认发布",
               action: { event: { name: "confirm_release" } } },
             { id: "version", component: "Input", name: "releaseVersion", label: "版本", initialValue: "1.2.3" },
             { id: "decision", component: "Select", name: "scope", label: "发布范围", initialValue: "preview",
-              options: [{ value: "preview", label: "预览" }, { value: "stable", label: "正式" }] },
+              options: detailedReview ? ["preview", "stable"] : [{ value: "preview", label: "预览" }, { value: "stable", label: "正式" }] },
+            ...(detailedReview ? [
+              { id: "audit", component: "Card", title: "检查记录", children: ["progress", "details", "trend", "empty", "files", "send"] },
+              { id: "progress", component: "Progress", status: "等待复核" },
+              { id: "details", component: "Table", columns: ["系统", "结果"], rows: [{ 系统: "macOS", 结果: null }] },
+              { id: "trend", component: "Chart", chartType: "line", data: [{ label: "已完成", value: 0 }] },
+              { id: "empty", component: "Chart", chartType: "bar", data: [] },
+              { id: "files", component: "FileList", files: [{ path: "audit.log", status: "待复核" }, { name: "manifest.json", path: "manifest.json" }] },
+              { id: "send", component: "Button", label: "提交复核", action: { event: { name: "confirm_release", context: { kind: "audit" } } } },
+            ] : []),
           ] } });
         }
         const text = review ? "请确认这次发布的版本和范围。"
@@ -197,6 +208,22 @@ if (grok && process.argv[2] === "--version") {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        const usagePrompt = "Fixture metered reply: ";
+        const metered = lines.findLast((line) => line.startsWith(usagePrompt));
+        if (metered) {
+          const { reply: message, ...last } = JSON.parse(metered.slice(usagePrompt.length));
+          notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: turn.id, tokenUsage: { last } });
+          complete(message);
+          break;
+        }
+        const failurePrefix = "Fixture failed reply: ";
+        const failed = lines.findLast((line) => line.startsWith(failurePrefix));
+        if (failed) {
+          notify("turn/completed", { threadId: params.threadId, turn: {
+            ...turn, status: "failed", error: { message: failed.slice(failurePrefix.length) },
+          } });
+          break;
+        }
         const approval = lines.findLast((line) => line.startsWith("Fixture approval: "));
         if (approval) {
           const split = lines.includes("Fixture streaming replies");

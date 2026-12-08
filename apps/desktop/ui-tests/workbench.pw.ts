@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
+import { expect, test } from "./fixtures.js";
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "主导航" });
 const form = (page: Page) => page.locator(".agent-create-form");
@@ -40,7 +41,7 @@ async function select(page: Page, trigger: Locator, label: string) {
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
-test("creates an agent inline and preserves drafts and chat state across navigation", async ({ page, request }, info) => {
+test("creates an agent inline and preserves drafts and chat state across navigation", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const modelReads: string[] = [];
@@ -916,7 +917,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(panel).toContainText("Sources");
   await expect(description).toHaveCount(0);
 
-  const look = page.getByRole("dialog", { name: "编辑助手形象" });
+  const look = panel.getByRole("region", { name: "编辑助手形象" });
   const portrait = look.locator(".avatar-preview");
   await action("编辑助手形象").click();
   await expect(look.getByRole("button", { name: "海蓝", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -976,7 +977,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   }
   await openSettings(page);
   await settings(page).getByRole("button", { name: "用量", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "用量明细", exact: true })).toBeVisible();
+  await expect(settings(page).getByRole("heading", { name: "用量", exact: true })).toBeVisible();
   await expect(settings(page).getByRole("button", { name: "用量", exact: true })).toHaveAttribute("aria-current", "page");
   await screenshot(page, info, "usage-in-settings");
   await settings(page).getByRole("button", { name: "关闭", exact: true }).click();
@@ -988,7 +989,16 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   const picker = page.getByRole("dialog", { name: "切换运行时" });
   await expect(picker.getByRole("button", { name: "Codex Fast", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
-  await picker.getByRole("button", { name: "应用", exact: true }).click();
+  await page.route(`**/api/agents/${agent.id}/provider`, (route) => route.fulfill({
+    status: 503, json: { message: "运行时暂时无法切换" },
+  }), { times: 1 });
+  const apply = picker.getByRole("button", { name: "应用", exact: true });
+  await apply.click();
+  await expect(picker.getByRole("alert")).toHaveText("运行时暂时无法切换");
+  await expect(picker.getByRole("button", { name: "Codex Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(hash);
+  await expect(draft).toHaveValue("这条对话草稿要保留");
+  await apply.click();
   await expect(picker).toHaveCount(0);
   const titleRunner = page.getByRole("button", { name: "切换运行时", exact: true });
   await expect(titleRunner).toContainText("codex-deep");
@@ -1053,7 +1063,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect.poll(() => panel.locator(".context-scroll").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
   await screenshot(page, info, "bot-directories-narrow-light");
   await action("编辑助手形象").click();
-  await expect(look).toBeInViewport({ ratio: 1 });
+  await expect(look.getByRole("heading", { name: "编辑助手形象" })).toBeInViewport({ ratio: 1 });
   await expect(portrait).toHaveAttribute("data-shape", "cat");
   await expect(look.getByRole("button", { name: "翡翠", exact: true })).toHaveAttribute("aria-pressed", "true");
   await screenshot(page, info, "edit-bot-avatar-narrow-light");
@@ -1208,9 +1218,28 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await action("复制消息").click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("签名检查通过。");
 
+  const releaseTrace = Promise.withResolvers<void>();
+  const traceId = record.runId ?? record.assistantInteraction.traceRunId;
+  await page.route(`**/api/runs/${traceId}/trace`, async (route) => {
+    await releaseTrace.promise;
+    await route.fulfill({ status: 502, contentType: "text/plain", body: "upstream unavailable" });
+  }, { times: 1 });
   await menu();
   await action("查看 Trace").click();
   const trace = page.getByRole("dialog", { name: "运行轨迹" });
+  try { await expect(trace.getByRole("status")).toHaveText("正在加载轨迹…"); }
+  finally { releaseTrace.resolve(); }
+  await expect(trace.getByRole("alert")).toHaveText("HTTP 502");
+  await page.route(`**/api/runs/${traceId}/trace`, (route) => route.fulfill({ json: {
+    run: { id: traceId, startedAt: "2026-12-08T01:00:00Z", finishedAt: "2026-12-08T01:01:06Z" },
+    traceSteps: [], traceMetrics: null,
+  } }), { times: 1 });
+  await trace.getByRole("button", { name: "重试" }).click();
+  await expect(trace.getByText("此运行没有记录步骤。")).toBeVisible();
+  await expect(trace.getByText("1 分 6 秒", { exact: true })).toBeVisible();
+  await trace.getByRole("button", { name: "关闭" }).click();
+  await menu();
+  await action("查看 Trace").click();
   await expect(trace.getByText("verify_signature")).toBeVisible();
   await trace.getByText("verify_signature").click();
   await expect(trace.getByText(/"verified":true/u)).toBeVisible();
@@ -1490,6 +1519,7 @@ test("branches a conversation and manages a channel with directed messages from 
   const { agent } = await post("agents", { name: "分支策划", providerId: "codex-app-server" });
   await post("agents", { name: "群聊验收", providerId: "codex-app-server" });
   await post("agents", { name: "协作校对", providerId: "codex-app-server" });
+  await post("agents", { name: "旁听助手", providerId: "codex-app-server" });
   const { conversation } = await post("conversations", { agentId: agent.id, title: "发布计划" });
   await page.goto(`/#chat/${conversation.id}`);
   const mainTab = conversationTab(page, conversation.id);

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { createEntraServer } from "./app.js";
 import { readEdgeRelayTaskMap } from "./edge-relay-adapter.js";
@@ -17,7 +18,12 @@ async function main(): Promise<void> {
   const desktop = new URL("../../desktop/dist/", import.meta.url);
   const webDir = process.env.ENTRA_WEB_DIR ?? (existsSync(new URL("index.html", desktop)) ? fileURLToPath(desktop) : undefined);
   const app = createEntraServer({ logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
+  let control: Socket | undefined;
+  app.addHook("onClose", async () => { control?.destroy(); });
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     void app.close().catch((error: unknown) => {
       app.log.error(error);
       process.exitCode = 1;
@@ -27,6 +33,23 @@ async function main(): Promise<void> {
   process.once("SIGTERM", stop);
   try {
     await app.listen({ port, host });
+    if (process.argv.includes("--desktop-control")) {
+      // FD 3 is a private socket shared only with the Tauri process that launched us.
+      // Stdin continues to keep the installed runtime lease open.
+      const socket = control = new Socket({ fd: 3, readable: true, writable: true });
+      socket.on("data", (request) => {
+        if (request.length !== 1 || request[0] !== 0) return socket.destroy();
+        if (!app.beginDesktopShutdown()) return socket.write(Buffer.from([1]));
+        socket.end(Buffer.from([0]));
+        stop();
+      });
+      socket.on("error", (error) => app.log.warn({ err: error }, "Desktop control socket closed"));
+      socket.once("close", function stopAfterDesktopExit() {
+        if (stopping) return;
+        if (app.beginDesktopShutdown()) stop();
+        else setTimeout(stopAfterDesktopExit, 1_000).unref();
+      });
+    }
   } catch (error) {
     await app.close();
     throw error;

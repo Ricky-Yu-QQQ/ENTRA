@@ -1,9 +1,10 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { parseWorkspaceItemId, type Agent } from "@entra/contracts";
 import { api } from "./api";
 import { AvatarPicker } from "./avatar-picker";
 import { defaultAvatarDesign, resolveAvatarColor, studioDesign, type StudioDesign } from "./avatar";
-import { Modal } from "./ui";
+import { X } from "./icons";
+import { IconButton } from "./ui";
 import { t } from "./preferences";
 import type { Workspace } from "./workspace";
 
@@ -187,8 +188,12 @@ export function AgentProfileText(p: {
   );
 }
 
-export function EditAgentAvatar(p: { agent: Agent; save: Workspace["updateAgentProfile"]; report(error: unknown): void; close(): void }) {
+export function EditAgentAvatar(p: {
+  agent: Agent; trigger: HTMLButtonElement; save: Workspace["updateAgentProfile"]; report(error: unknown): void; close(): void;
+}) {
   const agentId = p.agent.id;
+  const remote = Boolean(parseWorkspaceItemId(agentId));
+  const openedAt = performance.now();
   const initialColor = resolveAvatarColor(p.agent.avatarId, agentId);
   const initialDesign = studioDesign(p.agent.avatarDesign ?? defaultAvatarDesign);
   const designFields = Object.keys(initialDesign) as (keyof StudioDesign)[];
@@ -197,12 +202,42 @@ export function EditAgentAvatar(p: { agent: Agent; save: Workspace["updateAgentP
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   let disposed = false;
-  onCleanup(() => { disposed = true; });
+  let panel!: HTMLElement;
+  let heading!: HTMLHeadingElement;
+  let saveButton!: HTMLButtonElement;
+  let frame: number | undefined;
+  function diagnose(phase: "opened" | "closed", focused: boolean, visible: boolean) {
+    void api("workspace/diagnostics/profile-editor", "POST", {
+      field: "avatar", phase, focused, visible,
+      durationMs: Math.min(3_600_000, Math.round(performance.now() - openedAt)),
+    }).catch(() => undefined);
+  }
+  onMount(() => {
+    heading.focus();
+    if (!remote) return;
+    frame = requestAnimationFrame(() => {
+      const bounds = heading.getBoundingClientRect();
+      const hit = bounds.width > 0 && bounds.height > 0 &&
+        document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+      diagnose("opened", panel.contains(document.activeElement), !!hit && heading.contains(hit));
+    });
+  });
+  onCleanup(() => {
+    disposed = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (remote) queueMicrotask(() => diagnose("closed", document.activeElement === p.trigger, false));
+  });
+  function close() {
+    const restoreFocus = panel.contains(document.activeElement);
+    p.close();
+    if (restoreFocus && p.trigger.isConnected) p.trigger.focus();
+  }
   const changedDesign = () => designFields.some((field) => design()[field] !== initialDesign[field]);
   const changed = () => changedDesign() || color() !== initialColor;
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (!changed() || busy()) return;
+    saveButton.focus({ preventScroll: true });
     setBusy(true);
     setError("");
     try {
@@ -210,7 +245,7 @@ export function EditAgentAvatar(p: { agent: Agent; save: Workspace["updateAgentP
         ...(color() !== initialColor ? { avatarId: color() } : {}),
         ...(changedDesign() ? { avatarDesign: design() } : {}),
       });
-      if (!disposed) p.close();
+      if (!disposed) close();
     } catch (err) {
       if (disposed) p.report(err);
       else setError(err instanceof Error ? err.message : String(err));
@@ -219,21 +254,31 @@ export function EditAgentAvatar(p: { agent: Agent; save: Workspace["updateAgentP
     }
   }
 
+  const title = () => t("编辑助手形象", "Edit avatar");
   return (
-    <Modal class="avatar-editor-dialog" title={t("编辑助手形象", "Edit avatar")} close={p.close}>
+    <section ref={panel} class="context-avatar-editor" aria-label={title()} onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }}>
+      <div class="modal-head">
+        <h3 ref={heading} tabIndex={-1}>{title()}</h3>
+        <IconButton icon={X} label={t("关闭头像编辑", "Close avatar editor")} onClick={close} />
+      </div>
       <form onSubmit={(event) => void submit(event)}>
         <AvatarPicker design={design()} color={color()} disabled={busy()} showLegend={false}
           changeDesign={setDesign} changeColor={setColor} />
         <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
         <div class="form-footer">
-          <button type="button" onClick={p.close}>
+          <button type="button" onClick={close}>
             {busy() ? t("关闭编辑器", "Close editor") : t("取消", "Cancel")}
           </button>
-          <button type="submit" class="primary" disabled={busy() || !changed()}>
+          <button type="submit" ref={saveButton} class="primary" aria-disabled={busy() || !changed()}>
             {busy() ? t("正在保存…", "Saving…") : t("保存", "Save")}
           </button>
         </div>
       </form>
-    </Modal>
+    </section>
   );
 }

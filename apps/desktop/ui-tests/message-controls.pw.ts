@@ -1,0 +1,163 @@
+import { expect, test } from "./fixtures.js";
+
+test("supports keyboard transcript actions and preserves a file draft across a failed send", async ({ page, request, context }, info) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const created = await request.post("/api/agents", { data: {
+    name: "交接测试助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "en",
+  } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  const greeting = "Hi! What can I help you with?";
+  await page.goto(`/#chat/${conversation.id}`);
+  const row = page.getByRole("article").filter({ hasText: greeting });
+  const trigger = row.getByRole("button", { name: "消息操作" });
+  const menu = page.getByRole("menu", { name: "消息操作" });
+  await expect(row).toBeVisible();
+  await trigger.focus();
+  await trigger.press("ArrowDown");
+  const items = menu.getByRole("menuitem");
+  await expect(items.first()).toBeFocused();
+  await items.first().press("End");
+  await expect(items.last()).toBeFocused();
+  await items.last().press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await items.first().press("ArrowUp");
+  await expect(items.last()).toBeFocused();
+  await items.last().press("Home");
+  await expect(items.first()).toBeFocused();
+  await items.first().press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  const bubble = row.getByText(greeting, { exact: true });
+  await bubble.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    getSelection()?.addRange(range);
+  });
+  await bubble.click({ button: "right" });
+  await expect(menu).toBeHidden();
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  await bubble.click({ button: "right" });
+  await expect(menu).toBeVisible();
+  await page.setViewportSize({ width: 960, height: 850 });
+  await expect(menu).toBeHidden();
+  await bubble.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "复制消息" }).click();
+  await expect(row.getByRole("status")).toHaveText("已复制");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(greeting);
+
+  await page.evaluate(async () => {
+    await navigator.clipboard.writeText("prior fixture clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const execute = document.execCommand.bind(document);
+    let denied = false;
+    document.execCommand = (command, showUI, value) => {
+      if (command === "copy" && !denied) { denied = true; return false; }
+      return execute(command, showUI, value);
+    };
+  });
+  await bubble.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "复制消息" }).click();
+  await expect(page.getByRole("alert")).toHaveText("无法访问剪贴板");
+  await page.getByRole("button", { name: "关闭提示" }).click();
+  await bubble.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "复制消息" }).click();
+  expect(await page.evaluate(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+    return navigator.clipboard.readText();
+  })).toBe(greeting);
+
+  await bubble.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "置顶消息", exact: true }).click();
+  const pins = page.getByRole("region", { name: "置顶消息" });
+  await expect(pins).toContainText(greeting);
+  await pins.getByRole("button", { name: "取消置顶" }).click();
+  await expect(pins).toBeHidden();
+  await bubble.click({ button: "right" });
+  await menu.getByRole("menuitem", { name: "标为未读" }).click();
+  await expect(page.getByText("从这里未读")).toBeVisible();
+  await page.getByRole("button", { name: "标为已读" }).click();
+  await expect(page.getByText("从这里未读")).toBeHidden();
+
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const attach = page.getByRole("button", { name: "附加文本文件" });
+  await editor.fill("请核对交接记录。");
+  async function pick(name: string, data: Buffer) {
+    const chooser = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await chooser).setFiles({ name, mimeType: "text/plain", buffer: data });
+  }
+  await pick("large.txt", Buffer.alloc(256 * 1024 + 1, "a"));
+  await expect(page.getByRole("alert")).toContainText("请选择 256 KB 以内的文本文件");
+  await expect(editor).toHaveValue("请核对交接记录。");
+  await pick("binary.txt", Buffer.from([0, 1, 2]));
+  await expect(page.getByRole("alert")).toContainText("只支持文本文件");
+  await pick("交接记录.txt", Buffer.from("完成常规检查。"));
+  const draft = "请核对交接记录。\n\n交接记录.txt\n\n完成常规检查。";
+  await expect(editor).toHaveValue(draft);
+  await expect(editor).toBeFocused();
+  await page.route(`**/api/conversations/${conversation.id}/prompt`, (route) => route.fulfill({
+    status: 503, json: { message: "发送暂时失败" },
+  }), { times: 1 });
+  await editor.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("发送暂时失败");
+  await expect(editor).toHaveValue(draft);
+  await page.screenshot({ path: info.outputPath("file-draft-on-send-error.png") });
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByRole("article").filter({ hasText: "请核对交接记录。" })).toContainText("完成常规检查。");
+  await expect(editor).toBeEmpty();
+});
+
+test("opens an archived thread from the conversation menu and restores its draft", async ({ page, request }, info) => {
+  const name = "线程测试助手";
+  const response = await request.post("/api/agents", { data: {
+    name, providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await expect(response).toBeOK();
+  const { conversation } = await response.json();
+  await page.goto(`/#chat/${conversation.id}`);
+  const tabs = page.getByRole("tablist", { name: `${name}的会话` });
+  const main = tabs.getByRole("tab", { name });
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ControlOrMeta+n");
+  const create = page.getByRole("dialog", { name: "新建侧线程" });
+  await create.getByRole("textbox", { name: "名称" }).fill("等待评审的线程");
+  await create.getByRole("button", { name: "创建侧线程" }).click();
+  const side = tabs.getByRole("tab", { name: "等待评审的线程" });
+  await expect(side).toHaveAttribute("aria-selected", "true");
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("留给下次评审的草稿。");
+  await side.press("Home");
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await main.press("End");
+  await expect(side).toHaveAttribute("aria-selected", "true");
+  await side.press("ArrowLeft");
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await main.press("ArrowLeft");
+  await expect(side).toHaveAttribute("aria-selected", "true");
+  await expect(editor).toHaveValue("留给下次评审的草稿。");
+
+  const menu = page.getByRole("menu", { name: "会话操作" });
+  await side.press("Shift+F10");
+  await expect(menu.getByRole("menuitem", { name: "归档线程" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(side).toBeFocused();
+  await side.press("Shift+F10");
+  await menu.getByRole("menuitem", { name: "归档线程" }).click();
+  await expect(page.getByText("恢复线程后可以继续发消息。")).toBeVisible();
+  await main.click();
+  await expect(side).toBeHidden();
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await page.locator(".workspace-popover-panel").getByRole("button", { name: "已归档线程" }).click();
+  const archives = page.getByRole("dialog", { name: "已归档线程" });
+  await archives.getByRole("button", { name: "等待评审的线程" }).click();
+  await expect(archives).toBeHidden();
+  await expect(side).toHaveAttribute("aria-selected", "true");
+  await expect(editor).toBeHidden();
+  await side.press("Shift+F10");
+  await menu.getByRole("menuitem", { name: "恢复线程" }).click();
+  await expect(editor).toHaveValue("留给下次评审的草稿。");
+  await page.screenshot({ path: info.outputPath("reopened-thread-draft.png") });
+});

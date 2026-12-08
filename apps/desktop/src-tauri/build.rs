@@ -2,6 +2,7 @@ fn main() {
     const COMMANDS: &[&str] = &[
         "connection_info",
         "connect",
+        "restart_daemon",
         "api_request",
         "save_artifact",
         "pick_runner_executable",

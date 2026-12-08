@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { access } from "node:fs/promises";
+import { test, before, after } from "node:test";
+import { prepare, removeScratch, scratch, waitFor, workspace } from "./fixtures.mjs";
+import { nativeWindow } from "./window.mjs";
+
+const details = "#bot-details";
+const composer = ".composer textarea";
+const settings = ".workspace-settings-dialog";
+const busy = "本机仍有任务或对话在运行。请完成或取消后重试。";
+let root;
+let fixture;
+
+before(async () => {
+  root = await scratch();
+  fixture = await prepare(root);
+});
+after(async () => { if (root) await removeScratch(root); });
+
+function bot(host, name) {
+  return host.api("agents", { body: {
+    name, description: "Original description", avatarId: "ocean", providerId: "simulated", greetingLanguage: "zh-CN",
+  } });
+}
+
+async function prompt(host, conversation, content, status) {
+  const { runId } = await host.api(`conversations/${conversation.id}/prompt`, { body: { content } });
+  await waitFor(`${content} to become ${status}`, async () =>
+    (await host.api(`runs/${runId}/trace`)).run.status === status);
+  return runId;
+}
+
+async function openBot(win, name) {
+  await win.click(name, { root: ".chat-list" });
+  await win.click(`查看助手资料：${name}`, { selector: ".bot-details-toggle" });
+}
+
+async function showVersion(win, version) {
+  await win.text(settings, `本机守护进程 ${version}`);
+}
+
+async function openUpdates(win) {
+  await win.click("设置", { selector: ".workspace-settings-button" });
+  await win.click("桌面更新", { root: `${settings} nav` });
+}
+
+test("macOS clicks focus and save Bot profile fields, isolate avatar changes and browse real attachments", async (t) => {
+  const host = await workspace(fixture, `${root}/profile`, "Mac profile fixture");
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("Tauri WKWebView", () => win.evaluate(() =>
+    !!window.__TAURI_INTERNALS__ && navigator.userAgent.includes("AppleWebKit")));
+  await waitFor("bundled daemon", async () => (await host.api("health")).version === fixture.version);
+  const { agent, conversation } = await bot(host, "Native Profile Bot");
+  await prompt(host, conversation, "Create a diff for the attachments click test", "COMPLETED");
+  await openBot(win, agent.name);
+  const name = `${details} input[aria-label="助手名称"]`;
+  const description = `${details} textarea[aria-label="描述"]`;
+
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Unsent native draft");
+  await win.click("修改助手名称", { root: details });
+  await win.replaceText(name, "  Renamed Native Bot  ");
+  await win.key("\r", 36);
+  await win.text(".bot-details-toggle", "Renamed Native Bot");
+  assert.equal(await win.read(composer, "value"), "Unsent native draft");
+
+  await win.click("修改描述", { root: details });
+  await win.replaceText(description, "First version");
+  await win.key("\u001b", 53);
+  await win.text(details, "Original description");
+  await win.click("修改描述", { root: details });
+  await win.replaceText(description, "Native description");
+  await win.key("\r", 36, { shift: true });
+  await win.type("Second line");
+  await waitFor("Shift+Return makes a newline", async () =>
+    (await win.read(description, "value")) === "Native description\nSecond line");
+  await win.click("附件", { root: details });
+  await win.text(`${details} .context-files`, "Workspace notes.diff");
+  await win.click("媒体", { root: details });
+  await win.text(details, "没有此类附件");
+  await win.click("文件", { root: details });
+  await win.click(null, { root: details, selector: ".context-file[title='Workspace notes.diff']" });
+  await win.text("dialog", "Workspace notes.diff");
+  await win.click("保存文件", { root: ".artifact-dialog" });
+  await win.cancelFilePanel();
+  await assert.rejects(access(`${host.data}/Workspace notes.diff`), { code: "ENOENT" });
+  await win.click("关闭", { root: "dialog" });
+  await win.click("信息", { root: details });
+  await win.text(details, "Second line");
+
+  const avatar = `${details} [aria-label="编辑助手形象"]:not(button)`;
+  const portrait = `${avatar} .avatar-preview`;
+  await win.click("编辑助手形象", { root: details });
+  await win.click("猫头", { root: avatar });
+  assert.equal(await win.read(portrait, "data-shape"), "cat");
+  await win.click("取消", { root: avatar });
+  assert.notEqual(await win.read(".bot-details-toggle .avatar", "data-shape"), "cat");
+  await win.click("编辑助手形象", { root: details });
+  await win.click("猫头", { root: avatar });
+  await win.click("翡翠", { root: avatar });
+  await win.screenshot("native-bot-avatar");
+  await win.click("保存", { root: avatar });
+  await waitFor("saved avatar in chat", async () =>
+    (await win.read(".bot-details-toggle .avatar", "data-shape")) === "cat");
+  const { agents } = await host.api("agents");
+  const saved = agents.find(({ id }) => id === agent.id);
+  assert.equal(saved.name, "Renamed Native Bot");
+  assert.equal(saved.description, "Native description\nSecond line");
+  assert.equal(saved.avatarId, "jade");
+  assert.equal(saved.avatarDesign.shape, "cat");
+  assert.equal(await win.read(composer, "value"), "Unsent native draft");
+
+  await win.exit("close");
+  await host.stopped();
+});
+
+test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its successor", async (t) => {
+  const host = await workspace(fixture, `${root}/idle`, "Mac idle upgrade fixture");
+  t.after(host.dispose);
+  const { daemon, runtime } = await host.startLegacy();
+  assert.equal((await host.api("health")).version, "1.1.0");
+  const { agent, conversation } = await bot(host, "Idle Legacy Bot");
+  const win = nativeWindow(await host.open());
+  await waitFor("the automatically replaced local daemon", async () =>
+    (await host.api("health")).version === fixture.version);
+  await openUpdates(win);
+  await win.text(settings, `桌面端 ${fixture.version}`);
+  await showVersion(win, fixture.version);
+  await win.click("检查更新", { root: settings });
+  await win.text(settings, "检查更新失败。");
+  await win.click("运行时", { root: `${settings} nav` });
+  await win.click(null, { root: settings, selector: ".provider-record[href$='codex-app-server']" });
+  await win.click("配置 CLI", { root: "dialog:not(.workspace-settings-dialog)" });
+  await win.click("浏览文件", { root: ".runner-executable-dialog" });
+  await win.cancelFilePanel();
+  assert.equal(await win.read(".runner-executable-dialog input", "value"), "");
+  await win.click("关闭", { root: ".runner-executable-dialog" });
+  await win.click("关闭", { root: "dialog:not(.workspace-settings-dialog)" });
+  assert.notEqual(await host.marker(), daemon.pid);
+  assert.equal(daemon.exitCode, 0);
+  await assert.rejects(access(runtime), { code: "ENOENT" });
+  await win.click("关闭", { root: settings });
+  await openBot(win, agent.name);
+  assert.equal((await host.api("conversations")).conversations.some(({ id }) => id === conversation.id), true);
+  await win.exit("quit");
+  await host.stopped();
+});
+
+test("macOS busy upgrade keeps the daemon until an actual Stop click, then retains Bot, history and paired connections", async (t) => {
+  const host = await workspace(fixture, `${root}/busy`, "Mac busy upgrade fixture");
+  const peer = await workspace(fixture, `${root}/peer`, "Peer fixture");
+  t.after(() => Promise.all([host.dispose(), peer.dispose()]));
+  const { daemon, runtime } = await host.startLegacy();
+  await peer.startPeer();
+  const { agent, conversation } = await bot(host, "Busy Legacy Bot");
+  const { agent: peerBot } = await bot(peer, "Paired Peer Bot");
+  await prompt(host, conversation, "History before native upgrade", "COMPLETED");
+  const workspaceId = (await host.api("workspace")).workspaceId;
+  const peerId = (await peer.api("workspace")).hostId;
+  const { invite } = await host.api("workspace/invites", { body: { endpoint: host.url } });
+  await peer.api("workspace/join", { body: invite });
+  const { pairing } = await host.api("pairing/sessions", { body: { tailnetEndpoint: `100.64.0.2:${host.port}` } });
+  const { deviceToken, device } = await host.api("pairing/redeem", { token: null, body: {
+    pairCode: pairing.pairCode, name: "Paired Android fixture", platform: "android",
+  } });
+  const online = () => host.api("workspace").then(({ hosts }) => hosts.some(host => host.id === peerId && host.online));
+  await waitFor("paired workspace host to come online", online);
+  const runId = await prompt(host, conversation, "Keep busy for approval during native upgrade", "WAITING_APPROVAL");
+
+  let win = nativeWindow(await host.open());
+  await win.click("查看版本", { root: ".toast" });
+  await showVersion(win, "1.1.0");
+  await win.text(settings, busy);
+  await win.click("重启守护进程", { root: settings });
+  await win.text(settings, busy);
+  assert.equal(await host.marker(), daemon.pid);
+  await win.requestClose();
+  await win.dismissNativeDialog("\r", 36);
+  assert.equal(await host.marker(), daemon.pid);
+  await win.screenshot("native-legacy-busy");
+  await win.click("关闭", { root: settings });
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click("停止生成", { root: ".composer" });
+  await waitFor("legacy run cancellation", async () => (await host.api(`runs/${runId}/trace`)).run.status === "CANCELLED");
+
+  await openUpdates(win);
+  await win.click("重启守护进程", { root: settings });
+  await showVersion(win, fixture.version);
+  await win.screenshot("native-daemon-converged");
+  assert.notEqual(await host.marker(), daemon.pid);
+  assert.equal(daemon.exitCode, 0);
+  await assert.rejects(access(runtime), { code: "ENOENT" });
+  await waitFor("paired peer reconnection after daemon restart", online);
+  assert.equal((await host.api("workspace")).workspaceId, workspaceId);
+  assert.equal((await host.api("devices", { token: deviceToken })).devices.some(({ id }) => id === device.id), true);
+
+  await win.click("关闭", { root: settings });
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.text(".transcript", "History before native upgrade");
+  await openBot(win, peerBot.name);
+  const remoteName = `${details} input[aria-label="助手名称"]`;
+  await win.click("修改助手名称", { root: details });
+  await win.replaceText(remoteName, "Renamed Peer Bot");
+  await win.key("\r", 36);
+  await win.text(".bot-details-toggle", "Renamed Peer Bot");
+  assert.equal((await peer.api("agents")).agents.find(({ id }) => id === peerBot.id).name, "Renamed Peer Bot");
+
+  await win.exit("close");
+  await host.stopped();
+  assert.equal((await peer.api("health")).version, fixture.version);
+  win = nativeWindow(await host.open());
+  await waitFor("the bundled daemon after reopening the window", async () =>
+    (await host.api("health")).version === fixture.version);
+  await openUpdates(win);
+  await showVersion(win, fixture.version);
+  await win.click("关闭", { root: settings });
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.text(".transcript", "History before native upgrade");
+  await win.exit("quit");
+  await host.stopped();
+});

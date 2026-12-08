@@ -19,7 +19,10 @@
     "build:desktop": "npm run build -w @entra/desktop",
     "build:web": "npm run build:web -w @entra/desktop",
     "android:publish": "tsx apps/android/scripts/publish-update.ts",
-    "test:desktop-ui": "npm run test:ui -w @entra/desktop"
+    "test:desktop-ui": "npm run test:ui -w @entra/desktop",
+    "test:desktop-ui:coverage": "npm run test:ui:coverage -w @entra/desktop",
+    "test:desktop-native": "node apps/desktop/native-tests/run.mjs",
+    "test:desktop-native:coverage": "node apps/desktop/scripts/tauri-coverage.mjs --native --min-lines 95 --min-branches 85"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

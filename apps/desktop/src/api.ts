@@ -17,8 +17,10 @@ export const checkDesktopUpdate = () => invoke<DesktopUpdateCheck>("desktop_upda
 export function installDesktopUpdate(version: string, onProgress: (progress: DesktopUpdateProgress) => void) {
   return invoke<void>("desktop_update_install", { version, progress: new Channel(onProgress) });
 }
+export type DaemonStatus = { version: string | null; canRestart: boolean; restartError: string | null };
+export const restartLocalDaemon = () => invoke<DaemonStatus>("restart_daemon");
 export async function connect(port: number, token?: string) {
-  if (native) return invoke<void>("connect", { port, token: token ?? null });
+  if (native) return invoke<DaemonStatus>("connect", { port, token: token ?? null });
   if (token) await api("auth/session", "POST", { token });
 }
 export class ApiError extends Error {

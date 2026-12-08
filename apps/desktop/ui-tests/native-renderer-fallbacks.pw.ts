@@ -1,0 +1,254 @@
+import type { ProviderProfile } from "@entra/contracts";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures.js";
+
+type Connection = { port: number; token: string | null };
+type NativeControls = {
+  interruptStream(): void;
+  resumeStream(): void;
+  sendLateFrame(): void;
+  openedStreams: number[];
+  closedStreams: number[];
+};
+type NativeTestWindow = Window & {
+  nativeRenderer: NativeControls;
+  tryNativeConnect(args: Connection): Promise<void>;
+  pickNativeCli(title: string): Promise<{ path?: string; error?: string }>;
+  openNativeUrl(url: string): Promise<string | undefined>;
+};
+
+async function mockNativeBridge(page: Page) {
+  await page.addInitScript(() => {
+    const testWindow = window as unknown as NativeTestWindow;
+    let endStream: () => void;
+    let sendPrevious: (frame: string) => void;
+    let holdJournal = false;
+    let callbackId = 0;
+    const journal = JSON.stringify({ type: "journal", journalGeneration: "native-renderer-fixture", maxSeq: 0 });
+    testWindow.nativeRenderer = {
+      interruptStream() {
+        holdJournal = true;
+        endStream();
+      },
+      resumeStream() {
+        holdJournal = false;
+        sendPrevious(journal);
+      },
+      sendLateFrame: () => sendPrevious(journal), openedStreams: [], closedStreams: [],
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        transformCallback: () => ++callbackId,
+        async invoke(command: string, args: Connection & {
+          path: string; method: string; body: object | null; title: string; id: number; url: string;
+          frames: { onmessage(frame: string): void };
+        }) {
+          switch (command) {
+            case "connection_info": return [Number(location.port), true];
+            case "connect": {
+              await testWindow.tryNativeConnect({ port: args.port, token: args.token });
+              return { version: "1.1.2", canRestart: false, restartError: null };
+            }
+            case "plugin:app|version": return "1.1.2";
+            case "api_request": {
+              const response = await fetch(args.path, {
+                method: args.method,
+                headers: args.body === null ? undefined : { "Content-Type": "application/json" },
+                body: args.body === null ? undefined : JSON.stringify(args.body),
+              });
+              return { status: response.status, body: await response.text() };
+            }
+            case "stream_events":
+              testWindow.nativeRenderer.openedStreams.push(args.id);
+              sendPrevious = args.frames.onmessage;
+              if (!holdJournal) sendPrevious(journal);
+              return new Promise((resolve) => { endStream = () => resolve(undefined); });
+            case "close_stream":
+              testWindow.nativeRenderer.closedStreams.push(args.id);
+              endStream();
+              return;
+            case "pick_runner_executable": {
+              const picked = await testWindow.pickNativeCli(args.title);
+              if (picked.error) throw picked.error;
+              return picked.path ?? null;
+            }
+            case "desktop_update_check": return { status: "current" };
+            case "plugin:opener|open_url": {
+              const error = await testWindow.openNativeUrl(args.url);
+              if (error) throw error;
+              return;
+            }
+          }
+          throw new Error(`Unexpected native command: ${command}`);
+        },
+      },
+    });
+  });
+}
+
+test("reconnects the native event stream and restores sign-in after token expiry", async ({ page }, info) => {
+  const attempts: Connection[] = [];
+  const token = "fixture-access-token";
+  await page.exposeFunction("tryNativeConnect", (args: Connection) => {
+    attempts.push(args);
+  });
+  let expired = false;
+  await page.route("**/api/providers/local-auth", (route) => expired
+    ? route.fulfill({ status: 401, json: { code: "SESSION_EXPIRED", message: "连接已失效" } })
+    : route.continue());
+  await mockNativeBridge(page);
+  await page.goto("/#chat");
+
+  const port = page.getByRole("spinbutton", { name: "守护进程端口" });
+  const secret = page.getByLabel("本地访问令牌");
+  const connect = page.getByRole("button", { name: "连接", exact: true });
+  const daemonPort = Number(new URL(page.url()).port);
+
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  const indicator = settings.locator(".settings-daemon .status-dot.online");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(settings.locator(".settings-daemon")).toContainText(`127.0.0.1:${daemonPort}`);
+  await expect(indicator).toHaveCount(1);
+  await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.interruptStream());
+  await expect(indicator).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("native-stream-disconnected.png") });
+  await expect.poll(() => page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.openedStreams)).toEqual([1, 2]);
+  await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.resumeStream());
+  await expect(indicator).toHaveCount(1);
+
+  expired = true;
+  await settings.getByRole("button", { name: "运行时", exact: true }).click();
+  await expect(connect).toBeVisible();
+  await expect(port).toHaveValue(String(daemonPort));
+  await expect(secret).toBeEmpty();
+  await page.screenshot({ path: info.outputPath("native-session-expired.png") });
+  await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.sendLateFrame());
+  expect(await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.closedStreams)).toEqual([2]);
+  expired = false;
+  await secret.fill(token);
+  await secret.press("Enter");
+  await expect(page.getByRole("button", { name: "设置", exact: true })).toBeVisible();
+  expect(attempts).toEqual([{ port: daemonPort, token: null }, { port: daemonPort, token }]);
+});
+
+test("retries the native CLI picker and preserves its selection until the daemon saves it", async ({ page }, info) => {
+  const selected = "/fixture/bin/codex";
+  const attempts: string[] = [];
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await page.exposeFunction("pickNativeCli", (title: string) => {
+    attempts.push(title);
+    if (attempts.length === 1) return {};
+    if (attempts.length === 2) return { error: "系统文件选择器暂不可用" };
+    return { path: selected };
+  });
+  let saved = false;
+  await page.route("**/api/providers", async (route) => {
+    const response = await route.fetch();
+    const { providers }: { providers: ProviderProfile[] } = await response.json();
+    await route.fulfill({ response, json: { providers: providers.map((runner) => runner.id === "codex-app-server"
+      ? { ...runner, command: saved ? selected : "codex", executableSource: saved ? "configured" : "path" }
+      : runner) } });
+  });
+  const requests: unknown[] = [];
+  const finish = Promise.withResolvers<void>();
+  await page.route("**/api/providers/codex-app-server/executable", async (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.fulfill({ status: 503, json: { message: "守护进程暂时无法检查文件" } });
+    await finish.promise;
+    saved = true;
+    await route.fulfill({ status: 204 });
+  });
+  await mockNativeBridge(page);
+  await page.goto("/#providers");
+  await page.getByRole("link", { name: /^Codex/u }).click();
+  const provider = page.getByRole("dialog", { name: "Codex", exact: true });
+  await provider.getByRole("button", { name: "配置 CLI", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "配置 Codex CLI", exact: true });
+  const path = dialog.getByRole("textbox", { name: "守护进程主机上的可执行文件路径" });
+  const browse = dialog.getByRole("button", { name: "浏览文件" });
+  const save = dialog.getByRole("button", { name: "保存并检查" });
+
+  await browse.click();
+  await expect.poll(() => attempts.length).toBe(1);
+  await expect(path).toBeEmpty();
+  await expect(save).toBeDisabled();
+  await browse.click();
+  await expect(dialog.getByRole("alert")).toHaveText("系统文件选择器暂不可用");
+  await page.screenshot({ path: info.outputPath("native-cli-picker-retry.png") });
+  await browse.click();
+  await expect(path).toHaveValue(selected);
+  await path.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText("守护进程暂时无法检查文件");
+  await expect(path).toHaveValue(selected);
+
+  try {
+    await save.click();
+    await expect(dialog.getByRole("status")).toHaveText("正在配置并检查运行时…");
+    await expect(browse).toBeDisabled();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(dialog).toBeVisible();
+  } finally {
+    finish.resolve();
+  }
+  await expect(dialog).toBeHidden();
+  await expect(provider.getByText("指定的可执行文件", { exact: true })).toBeVisible();
+  expect(requests).toEqual([{ command: selected }, { command: selected }]);
+  expect(attempts).toEqual(Array(3).fill("选择 CLI 可执行文件"));
+});
+
+test("lets a native Grok device-code sign-in continue after clipboard and browser failures", async ({ page }, info) => {
+  const login = { status: "pending", verificationUrl: "https://signin.example.test/device", userCode: "FIXTURE-CODE" };
+  const opened: string[] = [];
+  const cancelled: string[] = [];
+  const copied: string[] = [];
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await page.exposeFunction("openNativeUrl", (url: string) => {
+    opened.push(url);
+    return opened.length === 1 ? "系统浏览器暂不可用" : undefined;
+  });
+  await page.exposeFunction("copyNativeCode", (code: string) => { copied.push(code); });
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }));
+  await page.route("**/api/providers", async (route) => {
+    const response = await route.fetch();
+    const { providers }: { providers: ProviderProfile[] } = await response.json();
+    await route.fulfill({ response, json: { providers: providers.map((runner) => runner.id === "grok-acp"
+      ? { ...runner, isolationMode: "host", status: "auth_required" }
+      : runner) } });
+  });
+  await page.route("**/api/providers/grok-acp/login", (route) => {
+    if (route.request().method() === "DELETE") {
+      cancelled.push(route.request().method());
+      return route.fulfill({ json: { status: "idle" } });
+    }
+    return route.fulfill({ json: login });
+  });
+  await mockNativeBridge(page);
+  await page.goto("/#providers");
+  await page.getByRole("button", { name: "连接 Grok", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "连接 Grok", exact: true });
+  const code = dialog.getByText(login.userCode, { exact: true });
+  await expect(code).toBeVisible();
+  const copy = dialog.getByRole("button", { name: "复制设备码" });
+  const openBrowser = dialog.getByRole("link", { name: "在浏览器继续" });
+  await copy.click();
+  await expect(dialog.getByRole("alert")).toHaveText("复制失败，可以选中设备码手动复制。");
+  await openBrowser.click();
+  await expect(dialog.getByRole("alert")).toHaveText("系统浏览器暂不可用");
+  await page.screenshot({ path: info.outputPath("native-device-browser-retry.png"), mask: [code] });
+
+  await page.evaluate(() => {
+    const testWindow = window as unknown as Window & { copyNativeCode(code: string): Promise<void> };
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: testWindow.copyNativeCode } });
+  });
+  await copy.click();
+  await expect(dialog.getByRole("button", { name: "已复制" })).toBeVisible();
+  expect(copied).toEqual([login.userCode]);
+  await openBrowser.click();
+  await expect.poll(() => opened).toEqual([login.verificationUrl, login.verificationUrl]);
+  expect(page.context().pages()).toHaveLength(1);
+  await dialog.getByRole("button", { name: "取消登录" }).click();
+  await expect(dialog).toBeHidden();
+  expect(cancelled).toEqual(["DELETE"]);
+});

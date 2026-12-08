@@ -991,9 +991,16 @@ name = "entra-desktop"
 version = "1.1.2"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "ed25519-dalek",
  "futures-util",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

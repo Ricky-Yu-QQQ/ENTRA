@@ -1,4 +1,4 @@
-use crate::daemon_launch::{self, DaemonLaunch};
+use crate::daemon_launch::{self, DaemonLaunch, LegacyDaemon, ManagedDaemon, DAEMON_BUSY};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::StreamExt;
@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tauri::{ipc::Channel, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 use tokio::sync::oneshot;
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 use uuid::Uuid;
@@ -25,17 +25,33 @@ struct Workspace {
     data_dir: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 struct Session {
     workspace: Workspace,
     connected: bool,
     token: Option<String>,
 }
 
+#[derive(Default)]
+struct Lifecycle {
+    managed: Option<(Workspace, ManagedDaemon)>,
+    exiting: bool,
+    stopped_for_exit: Option<Workspace>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatus {
+    version: Option<String>,
+    can_restart: bool,
+    restart_error: Option<String>,
+}
+
 pub struct Daemon {
     client: Client,
     config_path: PathBuf,
     launch: Option<DaemonLaunch>,
-    connect_lock: tokio::sync::Mutex<()>,
+    lifecycle: tokio::sync::Mutex<Lifecycle>,
     session: Mutex<Session>,
     stream: Mutex<Option<(u32, oneshot::Sender<()>)>>,
 }
@@ -45,6 +61,20 @@ impl Daemon {
         config_dir: PathBuf,
         launch: Option<DaemonLaunch>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_environment(
+            config_dir,
+            launch,
+            env::var("ENTRA_DESKTOP_PORT").ok().as_deref(),
+            env::var_os("ENTRA_DATA_DIR").map(PathBuf::from),
+        )
+    }
+
+    fn with_environment(
+        config_dir: PathBuf,
+        launch: Option<DaemonLaunch>,
+        port: Option<&str>,
+        data_dir: Option<PathBuf>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let config_path = config_dir.join("workspace.json");
         let saved = fs::read(&config_path)
             .ok()
@@ -53,7 +83,7 @@ impl Daemon {
             port: 3192,
             data_dir: None,
         });
-        if let Ok(value) = env::var("ENTRA_DESKTOP_PORT") {
+        if let Some(value) = port {
             let port = value.parse::<u16>()?;
             if port == 0 {
                 return Err("ENTRA_DESKTOP_PORT must be positive".into());
@@ -63,8 +93,8 @@ impl Daemon {
             }
             workspace.port = port;
         }
-        if let Some(dir) = env::var_os("ENTRA_DATA_DIR") {
-            workspace.data_dir = Some(PathBuf::from(dir));
+        if let Some(dir) = data_dir {
+            workspace.data_dir = Some(dir);
         }
         let client = Client::builder()
             .no_proxy()
@@ -76,7 +106,7 @@ impl Daemon {
             client,
             config_path,
             launch,
-            connect_lock: tokio::sync::Mutex::new(()),
+            lifecycle: tokio::sync::Mutex::new(Lifecycle::default()),
             session: Mutex::new(Session {
                 workspace,
                 connected: false,
@@ -106,6 +136,356 @@ impl Daemon {
             Some(value) => request.bearer_auth(value),
             None => request,
         })
+    }
+
+    async fn start(&self, lifecycle: &mut Lifecycle, workspace: &Workspace) -> Result<(), String> {
+        if lifecycle
+            .managed
+            .as_ref()
+            .is_some_and(|(_, process)| !process.exited())
+        {
+            return Err("桌面已启动一个工作区守护进程".into());
+        }
+        let launch = self.launch.as_ref().ok_or("未找到内置守护进程")?;
+        let dir = workspace.data_dir.as_ref().ok_or("缺少工作区目录")?;
+        let process = launch.start(&self.client, workspace.port, dir).await?;
+        lifecycle.managed = Some((workspace.clone(), process));
+        Ok(())
+    }
+
+    fn legacy_daemon(&self, session: &Session) -> Option<LegacyDaemon> {
+        self.launch
+            .as_ref()?
+            .legacy_daemon(session.workspace.data_dir.as_ref()?)
+    }
+
+    async fn stop_legacy(&self, session: &Session, owner: &LegacyDaemon) -> Result<(), String> {
+        let launch = self.launch.as_ref().ok_or("未找到内置守护进程")?;
+        let dir = session
+            .workspace
+            .data_dir
+            .as_ref()
+            .ok_or("缺少工作区目录")?;
+        let port = session.workspace.port;
+        verify_workspace(&self.client, port, dir).await?;
+
+        // Released daemons expose their execution state through the regular authenticated APIs.
+        let read = |path| async move {
+            let mut request = self
+                .client
+                .get(format!("http://127.0.0.1:{port}/api/{path}"))
+                .timeout(Duration::from_secs(5));
+            if let Some(token) = &session.token {
+                request = request.bearer_auth(token);
+            }
+            request
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await
+        };
+        let (tasks, conversations) = tokio::try_join!(read("tasks"), read("conversations"))
+            .map_err(|_| "无法确认旧版守护进程中是否有任务，请重试")?;
+        let tasks = tasks
+            .get("tasks")
+            .and_then(Value::as_array)
+            .ok_or("无法读取本机任务状态")?;
+        let conversations = conversations
+            .get("conversations")
+            .and_then(Value::as_array)
+            .ok_or("无法读取本机对话状态")?;
+        if tasks.iter().any(|task| {
+            matches!(
+                task.get("status").and_then(Value::as_str),
+                Some("RUNNING" | "WAITING_USER" | "WAITING_APPROVAL" | "WAITING_EXTERNAL")
+            )
+        }) || conversations.iter().any(|conversation| {
+            conversation
+                .get("activeRunId")
+                .and_then(Value::as_str)
+                .is_some()
+        }) {
+            return Err(DAEMON_BUSY.into());
+        }
+        launch.stop_legacy(dir, owner).await
+    }
+
+    async fn daemon_status(&self, port: u16, restart_error: Option<String>) -> DaemonStatus {
+        let version = async {
+            let health = daemon_launch::health(&self.client, port)
+                .await?
+                .error_for_status()?;
+            let data = health.json::<Value>().await?;
+            Ok::<_, reqwest::Error>(
+                data.get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+        }
+        .await
+        .ok()
+        .flatten();
+        DaemonStatus {
+            version,
+            can_restart: restart_error.is_some(),
+            restart_error,
+        }
+    }
+
+    pub(crate) async fn prepare_exit(&self) -> Result<(), String> {
+        let mut lifecycle = self.lifecycle.lock().await;
+        if lifecycle.exiting {
+            return Err("ENTRA 正在退出或更新".into());
+        }
+        let session = self.session.lock().unwrap().clone();
+        lifecycle.stopped_for_exit = if let Some((workspace, process)) = lifecycle
+            .managed
+            .as_mut()
+            .filter(|(_, process)| !process.exited())
+        {
+            process.stop().await?;
+            Some(workspace.clone())
+        } else if session.connected {
+            if let Some(legacy) = self.legacy_daemon(&session) {
+                self.stop_legacy(&session, &legacy).await?;
+                Some(session.workspace)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        lifecycle.exiting = true;
+        Ok(())
+    }
+
+    pub(crate) async fn recover_after_update_failure(&self) -> Result<(), String> {
+        let mut lifecycle = self.lifecycle.lock().await;
+        lifecycle.exiting = false;
+        if let Some(workspace) = lifecycle.stopped_for_exit.take() {
+            self.start(&mut lifecycle, &workspace).await?;
+        }
+        Ok(())
+    }
+
+    fn connection_info(&self) -> (u16, bool) {
+        let session = self.session.lock().unwrap();
+        (
+            session.workspace.port,
+            session.workspace.data_dir.is_some() || session.connected,
+        )
+    }
+
+    async fn connect(&self, port: u16, token: Option<String>) -> Result<DaemonStatus, String> {
+        if port == 0 {
+            return Err("端口无效".into());
+        }
+        let mut lifecycle = self.lifecycle.lock().await;
+        if lifecycle.exiting {
+            return Err("ENTRA 正在退出或更新".into());
+        }
+        let (mut workspace, existing_token) = {
+            let session = self.session.lock().unwrap();
+            (session.workspace.clone(), session.token.clone())
+        };
+        let same_port = workspace.port == port;
+        if workspace.port != port {
+            workspace = Workspace {
+                port,
+                data_dir: None,
+            };
+        }
+        let mut secret = token;
+        if secret
+            .as_ref()
+            .is_some_and(|value| value.is_empty() || value.len() > 4096)
+        {
+            return Err("访问令牌无效".into());
+        }
+        if secret.is_none() {
+            if let Some(launch) = self.launch.as_ref().filter(|_| {
+                same_port && (workspace.data_dir.is_some() || !self.config_path.is_file())
+            }) {
+                let default = launch.default_workspace();
+                if workspace.data_dir.is_none() && default.join("server-identity.json").is_file() {
+                    workspace.data_dir = Some(default.clone());
+                }
+                if daemon_launch::health(&self.client, port)
+                    .await
+                    .is_err_and(|error| error.is_connect())
+                {
+                    workspace.data_dir.get_or_insert(default);
+                    self.start(&mut lifecycle, &workspace).await?;
+                }
+            }
+            if let Some(dir) = workspace.data_dir.as_mut() {
+                *dir = fs::canonicalize(&*dir).map_err(|_| "无法打开工作区目录")?;
+                verify_workspace(&self.client, port, dir).await?;
+            }
+        }
+        let url = format!("http://127.0.0.1:{port}/api/agents");
+        let probe = |credential: Option<&str>| {
+            let request = self.client.get(&url);
+            match credential {
+                Some(value) => request.bearer_auth(value),
+                None => request,
+            }
+        };
+        let mut status = probe(secret.as_deref())
+            .send()
+            .await
+            .map_err(|_| "无法连接 ENTRA 守护进程，请检查端口")?;
+        if status.status() == reqwest::StatusCode::UNAUTHORIZED && secret.is_none() {
+            secret = Some(match workspace.data_dir.as_ref() {
+                Some(dir) => workspace_token(dir, env::var("ENTRA_LOCAL_TOKEN"))?,
+                None if same_port => existing_token.ok_or("该工作区需要访问令牌")?,
+                None => return Err("该工作区需要访问令牌".into()),
+            });
+            status = probe(secret.as_deref())
+                .send()
+                .await
+                .map_err(|_| "无法连接 ENTRA 守护进程，请检查端口")?;
+        }
+        if !status.status().is_success() {
+            return Err("守护进程拒绝连接，请检查端口和访问令牌".into());
+        }
+        let response: Value = status.json().await.map_err(|_| "该端口未返回 ENTRA 数据")?;
+        if !response.get("agents").is_some_and(Value::is_array) {
+            return Err("该服务不是 ENTRA 守护进程".into());
+        }
+        fs::create_dir_all(self.config_path.parent().unwrap()).map_err(|_| "无法保存工作区设置")?;
+        let temp = self
+            .config_path
+            .with_extension(format!("{}.tmp", Uuid::new_v4()));
+        fs::write(&temp, serde_json::to_vec(&workspace).unwrap())
+            .and_then(|_| fs::rename(&temp, &self.config_path))
+            .map_err(|_| "无法保存工作区设置")?;
+        let session = Session {
+            workspace,
+            connected: true,
+            token: secret,
+        };
+        let mut restart_error = None;
+        if let Some(legacy) = self.legacy_daemon(&session) {
+            match self.stop_legacy(&session, &legacy).await {
+                Ok(()) => self.start(&mut lifecycle, &session.workspace).await?,
+                Err(error) => restart_error = Some(error),
+            }
+        }
+        let status = self.daemon_status(port, restart_error).await;
+        self.stream.lock().unwrap().take();
+        *self.session.lock().unwrap() = session;
+        Ok(status)
+    }
+
+    async fn restart_daemon(&self) -> Result<DaemonStatus, String> {
+        let mut lifecycle = self.lifecycle.lock().await;
+        if lifecycle.exiting {
+            return Err("ENTRA 正在退出或更新".into());
+        }
+        let session = self.session.lock().unwrap().clone();
+        if !session.connected {
+            return Err("请先连接本地工作区".into());
+        }
+        let directory = session
+            .workspace
+            .data_dir
+            .as_deref()
+            .ok_or("缺少工作区目录")?;
+        if let Some(legacy) = self.legacy_daemon(&session) {
+            self.stop_legacy(&session, &legacy).await?;
+        } else if !daemon_launch::health(&self.client, session.workspace.port)
+            .await
+            .is_err_and(|error| error.is_connect())
+        {
+            return Err("当前端口没有需要替换的内置守护进程".into());
+        }
+        self.start(&mut lifecycle, &session.workspace).await?;
+        verify_workspace(&self.client, session.workspace.port, directory).await?;
+        Ok(self.daemon_status(session.workspace.port, None).await)
+    }
+
+    async fn api_request(
+        &self,
+        method: String,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<Reply, String> {
+        if !path.starts_with("/api/") || path.contains(['#', '\\']) || path.contains("..") {
+            return Err("无效的 ENTRA API 路径".into());
+        }
+        let verb = match method.as_str() {
+            "GET" => Method::GET,
+            "POST" => Method::POST,
+            "PATCH" => Method::PATCH,
+            "DELETE" => Method::DELETE,
+            _ => return Err("不支持的请求方法".into()),
+        };
+        let mut request = self.workspace_request(verb, &path)?;
+        if let Some(value) = body {
+            request = request.json(&value);
+        }
+        let response = request.send().await.map_err(|_| "守护进程连接中断")?;
+        Ok(Reply {
+            status: response.status().as_u16(),
+            body: response.text().await.map_err(|_| "读取响应失败")?,
+        })
+    }
+
+    async fn stream_events(
+        &self,
+        id: u32,
+        cursor: Cursor,
+        frames: Channel<String>,
+    ) -> Result<(), String> {
+        let (port, token) = self.credentials()?;
+        let mut url = Url::parse(&format!("ws://127.0.0.1:{port}/ws")).unwrap();
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("lastSeq", &cursor.last_seq.to_string());
+            if let Some(value) = cursor.journal_generation {
+                query.append_pair("journalGeneration", &value);
+            }
+            if let Some(value) = cursor.last_event_id {
+                query.append_pair("lastEventId", &value);
+            }
+        }
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| "无效的事件请求")?;
+        if let Some(value) = token {
+            request.headers_mut().insert(
+                "Authorization",
+                format!("Bearer {value}")
+                    .parse()
+                    .map_err(|_| "令牌格式无效")?,
+            );
+        }
+        let (end, mut stop) = oneshot::channel();
+        *self.stream.lock().unwrap() = Some((id, end));
+        let pump = async {
+            let (mut socket, _) = connect_async(request).await.map_err(|_| "事件流连接失败")?;
+            while let Some(result) = socket.next().await {
+                let frame = result.map_err(|_| "事件流已断开")?;
+                if frame.is_close() {
+                    break;
+                }
+                if frame.is_text() && frames.send(frame.into_text().unwrap().to_string()).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        tokio::select! { result = pump => result, _ = &mut stop => Ok(()) }
+    }
+
+    fn close_stream(&self, id: u32) {
+        let mut stream = self.stream.lock().unwrap();
+        if stream.as_ref().is_some_and(|current| current.0 == id) {
+            stream.take();
+        }
     }
 }
 
@@ -159,115 +539,14 @@ async fn verify_workspace(client: &Client, port: u16, dir: &Path) -> Result<(), 
     Ok(())
 }
 
-fn workspace_token(dir: &Path) -> Result<String, String> {
-    let token = env::var("ENTRA_LOCAL_TOKEN")
+fn workspace_token(
+    dir: &Path,
+    environment: Result<String, env::VarError>,
+) -> Result<String, String> {
+    let token = environment
         .or_else(|_| fs::read_to_string(dir.join("local-token")))
         .map_err(|_| "请填写守护进程数据目录中的 local-token")?;
     Ok(token.trim().to_owned())
-}
-
-#[tauri::command]
-pub fn connection_info(daemon: State<'_, Daemon>) -> (u16, bool) {
-    let session = daemon.session.lock().unwrap();
-    (
-        session.workspace.port,
-        session.workspace.data_dir.is_some() || session.connected,
-    )
-}
-
-#[tauri::command]
-pub async fn connect(
-    daemon: State<'_, Daemon>,
-    port: u16,
-    token: Option<String>,
-) -> Result<(), String> {
-    if port == 0 {
-        return Err("端口无效".into());
-    }
-    let _connecting = daemon.connect_lock.lock().await;
-    let (mut workspace, existing_token) = {
-        let session = daemon.session.lock().unwrap();
-        (session.workspace.clone(), session.token.clone())
-    };
-    let same_port = workspace.port == port;
-    if workspace.port != port {
-        workspace = Workspace {
-            port,
-            data_dir: None,
-        };
-    }
-    let mut secret = token;
-    if secret
-        .as_ref()
-        .is_some_and(|value| value.is_empty() || value.len() > 4096)
-    {
-        return Err("访问令牌无效".into());
-    }
-    if secret.is_none() {
-        if let Some(launch) = daemon.launch.as_ref().filter(|_| {
-            same_port && (workspace.data_dir.is_some() || !daemon.config_path.is_file())
-        }) {
-            let default = launch.default_workspace();
-            if workspace.data_dir.is_none() && default.join("server-identity.json").is_file() {
-                workspace.data_dir = Some(default.clone());
-            }
-            if daemon_launch::health(&daemon.client, port)
-                .await
-                .is_err_and(|error| error.is_connect())
-            {
-                let dir = workspace.data_dir.get_or_insert(default);
-                launch.start(&daemon.client, port, dir).await?;
-            }
-        }
-        if let Some(dir) = workspace.data_dir.as_mut() {
-            *dir = fs::canonicalize(&*dir).map_err(|_| "无法打开工作区目录")?;
-            verify_workspace(&daemon.client, port, dir).await?;
-        }
-    }
-    let url = format!("http://127.0.0.1:{port}/api/agents");
-    let probe = |credential: Option<&str>| {
-        let request = daemon.client.get(&url);
-        match credential {
-            Some(value) => request.bearer_auth(value),
-            None => request,
-        }
-    };
-    let mut status = probe(secret.as_deref())
-        .send()
-        .await
-        .map_err(|_| "无法连接 ENTRA 守护进程，请检查端口")?;
-    if status.status() == reqwest::StatusCode::UNAUTHORIZED && secret.is_none() {
-        secret = Some(match workspace.data_dir.as_ref() {
-            Some(dir) => workspace_token(dir)?,
-            None if same_port => existing_token.ok_or("该工作区需要访问令牌")?,
-            None => return Err("该工作区需要访问令牌".into()),
-        });
-        status = probe(secret.as_deref())
-            .send()
-            .await
-            .map_err(|_| "无法连接 ENTRA 守护进程，请检查端口")?;
-    }
-    if !status.status().is_success() {
-        return Err("守护进程拒绝连接，请检查端口和访问令牌".into());
-    }
-    let response: Value = status.json().await.map_err(|_| "该端口未返回 ENTRA 数据")?;
-    if !response.get("agents").is_some_and(Value::is_array) {
-        return Err("该服务不是 ENTRA 守护进程".into());
-    }
-    fs::create_dir_all(daemon.config_path.parent().unwrap()).map_err(|_| "无法保存工作区设置")?;
-    let temp = daemon
-        .config_path
-        .with_extension(format!("{}.tmp", Uuid::new_v4()));
-    fs::write(&temp, serde_json::to_vec(&workspace).unwrap())
-        .and_then(|_| fs::rename(&temp, &daemon.config_path))
-        .map_err(|_| "无法保存工作区设置")?;
-    daemon.stream.lock().unwrap().take();
-    *daemon.session.lock().unwrap() = Session {
-        workspace,
-        connected: true,
-        token: secret,
-    };
-    Ok(())
 }
 
 #[derive(Serialize)]
@@ -277,36 +556,37 @@ pub struct Reply {
 }
 
 #[tauri::command]
+pub fn connection_info(daemon: State<'_, Daemon>) -> (u16, bool) {
+    daemon.connection_info()
+}
+
+#[tauri::command]
+pub async fn connect(
+    daemon: State<'_, Daemon>,
+    port: u16,
+    token: Option<String>,
+) -> Result<DaemonStatus, String> {
+    daemon.connect(port, token).await
+}
+
+#[tauri::command]
+pub async fn restart_daemon(daemon: State<'_, Daemon>) -> Result<DaemonStatus, String> {
+    daemon.restart_daemon().await
+}
+
+#[tauri::command]
 pub async fn api_request(
     daemon: State<'_, Daemon>,
     method: String,
     path: String,
     body: Option<Value>,
 ) -> Result<Reply, String> {
-    if !path.starts_with("/api/") || path.contains(['#', '\\']) || path.contains("..") {
-        return Err("无效的 ENTRA API 路径".into());
-    }
-    let verb = match method.as_str() {
-        "GET" => Method::GET,
-        "POST" => Method::POST,
-        "PATCH" => Method::PATCH,
-        "DELETE" => Method::DELETE,
-        _ => return Err("不支持的请求方法".into()),
-    };
-    let mut request = daemon.workspace_request(verb, &path)?;
-    if let Some(value) = body {
-        request = request.json(&value);
-    }
-    let response = request.send().await.map_err(|_| "守护进程连接中断")?;
-    Ok(Reply {
-        status: response.status().as_u16(),
-        body: response.text().await.map_err(|_| "读取响应失败")?,
-    })
+    daemon.api_request(method, path, body).await
 }
 
 #[tauri::command]
-pub async fn pick_runner_executable(
-    window: tauri::Window,
+pub async fn pick_runner_executable<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     title: String,
 ) -> Result<Option<String>, String> {
     let (selected, choice) = oneshot::channel();
@@ -318,7 +598,13 @@ pub async fn pick_runner_executable(
         .pick_file(move |path| {
             let _ = selected.send(path);
         });
-    let Some(path) = choice.await.map_err(|_| "Unable to open the file picker")? else {
+    runner_selection(choice.await)
+}
+
+fn runner_selection(
+    choice: Result<Option<FilePath>, oneshot::error::RecvError>,
+) -> Result<Option<String>, String> {
+    let Some(path) = choice.map_err(|_| "Unable to open the file picker")? else {
         return Ok(None);
     };
     let file = path
@@ -332,12 +618,27 @@ pub async fn pick_runner_executable(
 }
 
 #[tauri::command]
-pub async fn save_artifact(
+pub async fn save_artifact<R: tauri::Runtime>(
     daemon: State<'_, Daemon>,
-    window: tauri::Window,
+    window: tauri::Window<R>,
     id: String,
     name: String,
 ) -> Result<bool, String> {
+    let bytes = download_artifact(&daemon, &id).await?;
+    let file_name = artifact_file_name(&name);
+    let (selected, choice) = oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(file_name)
+        .save_file(move |path| {
+            let _ = selected.send(path);
+        });
+    write_artifact(choice.await, &bytes)
+}
+
+async fn download_artifact(daemon: &Daemon, id: &str) -> Result<Vec<u8>, String> {
     const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
     let path = if let Some((host, artifact)) = id.split_once('~') {
         if host.len() != 64 || !host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -346,7 +647,7 @@ pub async fn save_artifact(
         let artifact = Uuid::parse_str(artifact).map_err(|_| "附件编号无效")?;
         format!("/api/workspace/hosts/{host}/artifacts/{artifact}")
     } else {
-        let artifact = Uuid::parse_str(&id).map_err(|_| "附件编号无效")?;
+        let artifact = Uuid::parse_str(id).map_err(|_| "附件编号无效")?;
         format!("/api/artifacts/{artifact}")
     };
     let mut response = daemon
@@ -363,6 +664,10 @@ pub async fn save_artifact(
         }
         bytes.extend_from_slice(&chunk);
     }
+    Ok(bytes)
+}
+
+fn artifact_file_name(name: &str) -> String {
     let mut file_name: String = name
         .rsplit(['/', '\\'])
         .next()
@@ -371,19 +676,17 @@ pub async fn save_artifact(
         .filter(|ch| !ch.is_control())
         .collect();
     file_name.truncate(file_name.floor_char_boundary(240));
-    let (selected, choice) = oneshot::channel();
-    window
-        .dialog()
-        .file()
-        .set_parent(&window)
-        .set_file_name(match file_name.trim() {
-            "" | "." | ".." => "entra-attachment",
-            value => value,
-        })
-        .save_file(move |path| {
-            let _ = selected.send(path);
-        });
-    let Some(path) = choice.await.map_err(|_| "无法打开保存对话框")? else {
+    match file_name.trim() {
+        "" | "." | ".." => "entra-attachment".into(),
+        value => value.to_owned(),
+    }
+}
+
+fn write_artifact(
+    choice: Result<Option<FilePath>, oneshot::error::RecvError>,
+    bytes: &[u8],
+) -> Result<bool, String> {
+    let Some(path) = choice.map_err(|_| "无法打开保存对话框")? else {
         return Ok(false);
     };
     let path = path.into_path().map_err(|_| "保存位置无效")?;
@@ -393,7 +696,7 @@ pub async fn save_artifact(
         .create_new(true)
         .open(&temporary)
         .map_err(|_| "保存附件失败")?;
-    let written = file.write_all(&bytes);
+    let written = file.write_all(bytes);
     drop(file);
     if written.and_then(|_| fs::rename(&temporary, &path)).is_err() {
         let _ = fs::remove_file(temporary);
@@ -417,52 +720,18 @@ pub async fn stream_events(
     cursor: Cursor,
     frames: Channel<String>,
 ) -> Result<(), String> {
-    let (port, token) = daemon.credentials()?;
-    let mut url = Url::parse(&format!("ws://127.0.0.1:{port}/ws")).unwrap();
-    {
-        let mut query = url.query_pairs_mut();
-        query.append_pair("lastSeq", &cursor.last_seq.to_string());
-        if let Some(value) = cursor.journal_generation {
-            query.append_pair("journalGeneration", &value);
-        }
-        if let Some(value) = cursor.last_event_id {
-            query.append_pair("lastEventId", &value);
-        }
-    }
-    let mut request = url
-        .as_str()
-        .into_client_request()
-        .map_err(|_| "无效的事件请求")?;
-    if let Some(value) = token {
-        request.headers_mut().insert(
-            "Authorization",
-            format!("Bearer {value}")
-                .parse()
-                .map_err(|_| "令牌格式无效")?,
-        );
-    }
-    let (end, mut stop) = oneshot::channel();
-    *daemon.stream.lock().unwrap() = Some((id, end));
-    let pump = async {
-        let (mut socket, _) = connect_async(request).await.map_err(|_| "事件流连接失败")?;
-        while let Some(result) = socket.next().await {
-            let frame = result.map_err(|_| "事件流已断开")?;
-            if frame.is_close() {
-                break;
-            }
-            if frame.is_text() && frames.send(frame.into_text().unwrap().to_string()).is_err() {
-                break;
-            }
-        }
-        Ok(())
-    };
-    tokio::select! { result = pump => result, _ = &mut stop => Ok(()) }
+    daemon.stream_events(id, cursor, frames).await
 }
 
 #[tauri::command]
 pub fn close_stream(daemon: State<'_, Daemon>, id: u32) {
-    let mut stream = daemon.stream.lock().unwrap();
-    if stream.as_ref().is_some_and(|current| current.0 == id) {
-        stream.take();
-    }
+    daemon.close_stream(id);
 }
+
+#[cfg(test)]
+#[path = "tests/daemon.rs"]
+pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "tests/http.rs"]
+pub(crate) mod test_http;

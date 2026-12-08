@@ -1,0 +1,153 @@
+import type { ProviderProfile } from "@entra/contracts";
+import { expect, test } from "./fixtures.js";
+
+test("checks a runtime and recovers from an invalid CLI path", async ({ page }, info) => {
+  const selectedPath = "/fixture/bin/codex";
+  let command: string | null = null;
+  let checks = 0;
+  const submitted: Array<string | null> = [];
+  await page.route("**/api/providers", async (route) => {
+    const response = await route.fetch();
+    const { providers }: { providers: ProviderProfile[] } = await response.json();
+    await route.fulfill({ response, json: { providers: providers.map((runner) => runner.id === "codex-app-server"
+      ? { ...runner, command: command ?? "codex", executableSource: command ? "configured" : "path" }
+      : runner) } });
+  });
+  await page.route("**/api/providers/local-auth", (route) => route.fulfill({ json: { providerIds: [] } }));
+  await page.route("**/api/providers/codex-app-server/check", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    if (++checks === 1) return route.fulfill({ status: 404 });
+    await route.fulfill({ json: { provider: { id: "codex-app-server", status: "ready" } } });
+  });
+  await page.route("**/api/providers/codex-app-server/executable", async (route) => {
+    expect(route.request().method()).toBe("PATCH");
+    const { command: requested } = route.request().postDataJSON();
+    submitted.push(requested);
+    if (requested !== null && requested !== selectedPath) return route.fulfill({ status: 422 });
+    command = requested;
+    await route.fulfill({ status: 204 });
+  });
+
+  await page.goto("/#providers");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("searchbox", { name: "搜索运行时" }).fill("codex");
+  await settings.getByRole("link", { name: /^Codex/u }).click();
+  const details = page.getByRole("dialog", { name: "Codex", exact: true });
+  await expect(details.getByText("守护进程 PATH", { exact: true })).toBeVisible();
+  const check = details.getByRole("button", { name: "检查 Codex", exact: true });
+  await check.click();
+  await expect(page.getByText("请升级工作区的 ENTRA 守护进程后再连接运行时。")).toBeVisible();
+  const retry = page.waitForResponse((response) => response.url().endsWith("/codex-app-server/check") && response.ok());
+  await check.click();
+  await retry;
+
+  const configure = details.getByRole("button", { name: "配置 CLI", exact: true });
+  await configure.click();
+  const editor = page.getByRole("dialog", { name: "配置 Codex CLI" });
+  const path = editor.getByRole("textbox", { name: "守护进程主机上的可执行文件路径" });
+  const save = editor.getByRole("button", { name: "保存并检查" });
+  await expect(save).toBeDisabled();
+  await path.fill("/fixture/missing/codex");
+  await save.click();
+  await expect(editor.getByRole("alert")).toHaveText("请选择守护进程主机上的有效可执行文件。");
+  await path.fill(selectedPath);
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await save.click();
+  await expect(editor).toBeHidden();
+  await expect(details.getByText("指定的可执行文件", { exact: true })).toBeVisible();
+  await expect(details.locator(".runner-command")).toContainText(selectedPath);
+  await page.screenshot({ path: info.outputPath("configured-runtime.png") });
+  await configure.click();
+  await expect(path).toHaveValue(selectedPath);
+  await editor.getByRole("button", { name: "恢复自动查找" }).click();
+  await expect(editor).toBeHidden();
+  await expect(details.getByText("守护进程 PATH", { exact: true })).toBeVisible();
+  expect(submitted).toEqual(["/fixture/missing/codex", selectedPath, null]);
+});
+
+test("retries device-code login, cancels it, then observes a completed sign-in", async ({ page, context }, info) => {
+  let posts = 0, deletes = 0;
+  let ready = false;
+  const pending = { status: "pending", verificationUrl: "https://signin.example.test/device", userCode: "ENTR-TEST" };
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("**/api/providers", async (route) => {
+    const response = await route.fetch();
+    const { providers }: { providers: ProviderProfile[] } = await response.json();
+    await route.fulfill({ response, json: { providers: providers.map((runner) => runner.id === "codex-app-server"
+      ? { ...runner, isolationMode: "l1-home", status: ready ? "ready" : "auth_required" }
+      : runner) } });
+  });
+  await page.route("**/api/providers/local-auth", (route) => route.fulfill({ json: { providerIds: [] } }));
+  await page.route("**/api/providers/codex-app-server/login", (route) => {
+    switch (route.request().method()) {
+      case "POST": return route.fulfill({ json: ++posts === 1 ? { status: "idle" } : pending });
+      case "DELETE": return ++deletes === 1
+        ? route.fulfill({ status: 503, json: { message: "暂时无法取消登录" } })
+        : route.fulfill({ json: { status: "idle" } });
+      case "GET": return route.fulfill({ json: ready ? { status: "ready" } : pending });
+      default: return route.fulfill({ status: 405 });
+    }
+  });
+
+  await page.goto("/#providers");
+  const connect = page.getByRole("button", { name: "连接 Codex", exact: true });
+  await connect.click();
+  const dialog = page.getByRole("dialog", { name: "连接 Codex" });
+  await expect(dialog.getByText("在 ChatGPT 安全设置中启用设备码登录后重试。")).toBeVisible();
+  await dialog.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(dialog.getByText(pending.userCode)).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "在浏览器继续" })).toHaveAttribute("href", pending.verificationUrl);
+  await dialog.getByRole("button", { name: "复制设备码" }).click();
+  await expect(dialog.getByRole("button", { name: "已复制" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(pending.userCode);
+  await page.screenshot({ path: info.outputPath("runtime-device-login.png"), mask: [dialog.getByText(pending.userCode)] });
+  const cancel = dialog.getByRole("button", { name: "取消登录" });
+  await cancel.click();
+  await expect(dialog.getByRole("alert")).toHaveText("暂时无法取消登录");
+  await cancel.click();
+  await expect(dialog).toBeHidden();
+  expect(deletes).toBe(2);
+
+  await connect.click();
+  await expect(dialog.getByText(pending.userCode)).toBeVisible();
+  ready = true;
+  await expect(dialog.getByRole("status")).toHaveText("Codex 已连接。");
+  await dialog.getByRole("button", { name: "完成" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(connect).toBeHidden();
+  await expect(page.getByRole("link", { name: /Codex.*可用/u })).toBeVisible();
+});
+
+test("reports the daemon's runtime diagnostics after each check", async ({ page, request }) => {
+  const response = await request.get("/api/providers");
+  await expect(response).toBeOK();
+  const { providers }: { providers: ProviderProfile[] } = await response.json();
+  const codex = providers.find(({ id }) => id === "codex-app-server")!;
+  const cases = [
+    { diagnostic: "executable_missing", message: "守护进程找不到 CLI" },
+    { diagnostic: "executable_unusable", message: "CLI 无法执行" },
+    { diagnostic: "launcher_dependency_missing", message: "CLI 启动器缺少依赖" },
+    { diagnostic: "startup_timeout", message: "等待 CLI 握手超时" },
+    { diagnostic: "sandbox_missing", message: "缺少 L2 沙箱程序" },
+    { diagnostic: "sandbox_userns_denied", message: "系统拒绝创建 L2 用户命名空间" },
+    { diagnostic: "sandbox_setup_failed", message: "L2 沙箱启动失败" },
+    { diagnostic: "startup_failed", message: "CLI 启动或握手失败" },
+  ] as const;
+  let index = 0;
+  const profile = () => ({ ...codex, status: "unavailable", diagnostic: cases[index].diagnostic });
+  await page.route("**/api/providers", (route) => route.fulfill({ json: { providers: [profile()] } }));
+  await page.route("**/api/providers/updates", (route) => route.fulfill({ json: { updates: [] } }));
+  await page.route("**/api/providers/codex-app-server/check", (route) => {
+    index++;
+    return route.fulfill({ json: { provider: profile() } });
+  });
+
+  await page.goto("/#providers/codex-app-server");
+  const details = page.getByRole("dialog", { name: "Codex", exact: true });
+  await expect(details.getByText(/守护进程找不到 CLI/u)).toBeVisible();
+  const check = details.getByRole("button", { name: "检查 Codex", exact: true });
+  for (const { message } of cases.slice(1)) {
+    await check.click();
+    await expect(details.getByRole("status")).toContainText(message);
+  }
+});

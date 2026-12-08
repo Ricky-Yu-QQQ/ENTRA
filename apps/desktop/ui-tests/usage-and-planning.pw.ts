@@ -1,0 +1,261 @@
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
+import type { Agent, Conversation, DailyTokenUsage, Message, Outcome, Task } from "@entra/contracts";
+import { expect, test } from "./fixtures.js";
+
+async function post<T>(request: APIRequestContext, resource: string, data: object): Promise<T> {
+  const response = await request.post(`/api/${resource}`, { data });
+  await expect(response).toBeOK();
+  return response.json();
+}
+
+async function seedChat(request: APIRequestContext, name: string, title: string) {
+  const { agent } = await post<{ agent: Agent }>(request, "agents", {
+    name, providerId: "codex-app-server", modelName: "codex-fast",
+  });
+  const { conversation } = await post<{ conversation: Conversation }>(request, "conversations", { agentId: agent.id, title });
+  return { agent, conversation };
+}
+
+async function choose(scope: Page | Locator, name: string, option: string) {
+  await scope.getByRole("combobox", { name, exact: true }).click();
+  await scope.getByRole("option", { name: option, exact: true }).click();
+}
+
+async function openWorkspacePage(page: Page, name: string) {
+  await page.getByRole("button", { name: "本地工作区", exact: true }).click();
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name, exact: true }).click();
+}
+
+async function openUsage(page: Page) {
+  await page.locator(".workspace-account").getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "用量", exact: true }).click();
+  return settings;
+}
+
+async function sendMeteredReply(request: APIRequestContext, chat: Conversation) {
+  await post(request, `conversations/${chat.id}/prompt`, {
+    content: `Fixture metered reply: ${JSON.stringify({
+      reply: "用量核对完成", inputTokens: 240, cachedInputTokens: 60, outputTokens: 80,
+    })}`,
+  });
+  const messages = async () => {
+    const response = await request.get(`/api/conversations/${chat.id}/messages`);
+    await expect(response).toBeOK();
+    return (await response.json() as { messages: Message[] }).messages;
+  };
+  await expect.poll(async () => (await messages()).find((message) => message.content === "用量核对完成")?.traceMetrics)
+    .toMatchObject({ inputTokens: 240, cachedInputTokens: 60, outputTokens: 80 });
+}
+
+test("shows metered replies by date and navigates usage grouped by chat, bot and runtime", async ({ page, request }, info) => {
+  const { agent, conversation } = await seedChat(request, "用量复核助手", "用量复核对话");
+  await sendMeteredReply(request, conversation);
+  await page.goto(`/#chat/${conversation.id}`);
+
+  // Keep this report's membership stable when the shared fixture contains other test conversations.
+  // The totals for this conversation are calculated by the real daemon from the recorded run.
+  await page.route((url) => url.pathname === "/api/usage", async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json() as { usage: DailyTokenUsage[] };
+    await route.fulfill({ response, json: { ...payload, usage: payload.usage.filter((row) => row.conversationId === conversation.id) } });
+  });
+
+  const usage = await openUsage(page);
+  await expect(usage.getByRole("heading", { name: "用量明细", exact: true })).toBeVisible();
+  await expect(usage.locator(".usage-totals")).toContainText("320");
+  await expect(usage.locator(".usage-totals")).toContainText("25%");
+  const chart = usage.getByRole("group", { name: "按 UTC 日期查看用量" });
+  await expect(chart.getByRole("button")).toHaveCount(30);
+  const bar = chart.getByRole("button", { name: /输入 240.*输出 80/u });
+  await bar.click();
+  await expect(bar).toHaveAttribute("aria-pressed", "true");
+  const firstDay = chart.getByRole("button").first();
+  await firstDay.hover();
+  await expect(usage.locator(".chart-readout")).toContainText("输入 0");
+  await firstDay.focus();
+  await bar.focus();
+  await expect(usage.locator(".chart-readout")).toContainText("输入 240");
+
+  const range = usage.getByRole("combobox", { name: "统计周期" });
+  await choose(usage, "统计周期", "近 90 天");
+  await expect(range).toHaveText("近 90 天");
+  await expect(chart.getByRole("button")).toHaveCount(13);
+  await expect(chart.getByRole("button", { name: /–.*输入 240.*输出 80/u })).toBeVisible();
+  await choose(usage, "统计周期", "近 7 天");
+  await expect(chart.getByRole("button")).toHaveCount(7);
+
+  await range.press("ArrowDown");
+  const periods = usage.getByRole("listbox", { name: "统计周期", exact: true });
+  await expect(periods).toBeVisible();
+  await range.press("Home");
+  await range.press("ArrowUp");
+  await expect(range).toHaveAttribute("aria-activedescendant", (await periods.getByRole("option", { name: "近 90 天" }).getAttribute("id"))!);
+  await range.press("ArrowDown");
+  await expect(range).toHaveAttribute("aria-activedescendant", (await periods.getByRole("option", { name: "近 7 天" }).getAttribute("id"))!);
+  await range.press("End");
+  await range.press("Escape");
+  await expect(periods).toBeHidden();
+  await expect(range).toHaveText("近 7 天");
+  await range.press(" ");
+  await range.press("ArrowDown");
+  await range.press("Enter");
+  await expect(range).toHaveText("近 30 天");
+  await expect(chart.getByRole("button")).toHaveCount(30);
+
+  await usage.getByRole("button", { name: "按助手", exact: true }).click();
+  await expect(usage.getByRole("row", { name: /用量复核助手/u })).toContainText("320");
+  await expect(usage.getByRole("link", { name: agent.name, exact: true })).toHaveAttribute("href", `#agents/${agent.id}`);
+  await usage.getByRole("button", { name: "按运行时", exact: true }).click();
+  await expect(usage.getByRole("link", { name: /Codex/u })).toHaveAttribute("href", "#providers/codex-app-server");
+  await usage.getByRole("button", { name: "按对话", exact: true }).click();
+  await page.screenshot({ path: info.outputPath("metered-usage.png"), animations: "disabled" });
+  await usage.getByRole("link", { name: conversation.title, exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`, "u"));
+  await expect(page.getByRole("tabpanel", { name: agent.name })).toContainText("用量核对完成");
+});
+
+test("recovers a failed report and groups historical messages without a runtime on older daemons", async ({ page, request }) => {
+  const { conversation } = await seedChat(request, "旧版用量助手", "旧版用量对话");
+  await sendMeteredReply(request, conversation);
+  await page.goto(`/#chat/${conversation.id}`);
+
+  await page.route((url) => url.pathname === "/api/conversations" && !url.search,
+    (route) => route.fulfill({ json: { conversations: [conversation] } }));
+  let reads = 0;
+  await page.route((url) => url.pathname === "/api/usage", (route) => {
+    reads++;
+    return route.fulfill(reads === 1
+      ? { status: 503, json: { message: "用量服务暂时不可用" } }
+      : { status: 404, json: { message: "旧版守护进程没有用量端点" } });
+  });
+
+  const usage = await openUsage(page);
+  const alert = usage.getByRole("alert");
+  await expect(alert).toContainText("用量服务暂时不可用");
+  await alert.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(usage.getByRole("row", { name: /旧版用量对话/u })).toContainText("320");
+  await usage.getByRole("button", { name: "按运行时", exact: true }).click();
+  const historical = usage.getByRole("row", { name: /未记录运行时/u });
+  await expect(historical).toContainText("320");
+  await expect(historical.getByRole("link")).toHaveCount(0);
+  const previous = reads;
+  await usage.getByRole("button", { name: "刷新用量", exact: true }).click();
+  await expect.poll(() => reads).toBeGreaterThan(previous);
+  await expect(historical).toBeVisible();
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("links outcomes, scheduled routines and executed tasks through their visible controls", async ({ page, request }, info) => {
+  const { agent, conversation } = await seedChat(request, "发布验收助手", "发布检查对话");
+  await page.goto(`/#chat/${conversation.id}`);
+  await openWorkspacePage(page, "目标");
+  await page.getByRole("button", { name: "新建目标", exact: true }).click();
+  const outcomeForm = page.getByRole("dialog", { name: "新建目标", exact: true });
+  await outcomeForm.getByRole("textbox", { name: "名称", exact: true }).fill("发布验收目标");
+  await outcomeForm.getByRole("textbox", { name: "目标说明" }).fill("确认发行包可安装。");
+  await outcomeForm.getByRole("textbox", { name: /所需条件/u }).fill("签名通过\n\n覆盖率通过");
+  await outcomeForm.getByRole("textbox", { name: /已记录结果/u }).fill("首次安装正常");
+  await outcomeForm.getByRole("button", { name: "保存", exact: true }).click();
+  const outcomeLink = page.getByRole("link", { name: /发布验收目标/u });
+  await expect(outcomeLink).toBeVisible();
+  const outcomes = await (await request.get("/api/outcomes")).json() as { outcomes: Outcome[] };
+  const outcome = outcomes.outcomes.find((item) => item.title === "发布验收目标")!;
+  expect(outcome.needs).toEqual(["签名通过", "覆盖率通过"]);
+
+  await page.getByRole("searchbox", { name: "搜索目标" }).fill("不存在的验收目标");
+  await expect(outcomeLink).toHaveCount(0);
+  await page.getByRole("button", { name: "清除筛选", exact: true }).click();
+  await outcomeLink.click();
+  const outcomeDetails = page.getByRole("dialog", { name: "发布验收目标", exact: true });
+  await expect(outcomeDetails).toContainText("暂无关联任务");
+  await expect(outcomeDetails).toContainText("暂无关联例程");
+  await outcomeDetails.getByRole("button", { name: "编辑目标", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "编辑目标", exact: true });
+  await choose(edit, "状态", "受阻");
+  await edit.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(outcomeDetails.locator(".detail-meta")).toContainText("受阻");
+  await outcomeDetails.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: /受阻\s+1/u }).click();
+  await expect(outcomeLink).toBeVisible();
+
+  await openWorkspacePage(page, "例程");
+  await page.getByRole("button", { name: "新建例程", exact: true }).click();
+  const routineForm = page.getByRole("dialog", { name: "新建例程", exact: true });
+  await choose(routineForm, "助手", agent.name);
+  await choose(routineForm, "目标", outcome.title);
+  await routineForm.getByRole("textbox", { name: "名称", exact: true }).fill("发布包校验例程");
+  await routineForm.getByRole("textbox", { name: "执行指令" }).fill("Fixture reply: 校验完成");
+  await routineForm.getByRole("spinbutton", { name: "间隔（分钟）" }).fill("1440");
+  await routineForm.getByRole("button", { name: "保存", exact: true }).click();
+  const routineLink = page.getByRole("link", { name: /发布包校验例程/u });
+  await expect(routineLink).toContainText("每天");
+  const schedule = page.getByRole("switch", { name: "调度 · 发布包校验例程" });
+  await expect(schedule).toHaveAttribute("aria-checked", "true");
+  await schedule.click();
+  await expect(schedule).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("button", { name: /已暂停\s+1/u }).click();
+  await routineLink.click();
+  const routineDetails = page.getByRole("dialog", { name: "发布包校验例程", exact: true });
+  await expect(routineDetails).toContainText("尚未运行");
+  await expect(routineDetails.getByRole("link", { name: "查看目标" })).toHaveAttribute("href", `#outcomes/${outcome.id}`);
+  await routineDetails.getByRole("button", { name: "编辑", exact: true }).click();
+  const editRoutine = page.getByRole("dialog", { name: "编辑例程", exact: true });
+  await editRoutine.getByRole("spinbutton", { name: "间隔（分钟）" }).fill("10080");
+  await editRoutine.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(routineDetails).toContainText("每周");
+  await routineDetails.getByRole("button", { name: "启用", exact: true }).click();
+  await expect(routineDetails.getByRole("button", { name: "暂停", exact: true })).toBeEnabled();
+  await routineDetails.getByRole("button", { name: "立即运行", exact: true }).click();
+
+  const details = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const task = details.locator(".context-record");
+  await expect(task.getByRole("heading", { name: "发布包校验例程", exact: true })).toBeVisible();
+  await expect(task.locator(".task-state")).toHaveText("已完成");
+  const timeline = task.locator(".task-timeline");
+  await expect(timeline).toContainText("运行完成");
+  await expect(timeline.getByText("run_finished", { exact: true })).toBeHidden();
+  await timeline.getByRole("checkbox", { name: "全部事件" }).check();
+  await expect(timeline.getByText("run_finished", { exact: true })).toBeVisible();
+  await task.getByRole("link", { name: "查看目标", exact: true }).click();
+  await expect(outcomeDetails.getByRole("link", { name: /发布包校验例程.*已完成/u })).toBeVisible();
+  await expect(outcomeDetails.getByRole("link", { name: "发布包校验例程", exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("linked-outcome-with-results.png"), animations: "disabled" });
+});
+
+test("starts, filters and cancels an approval task and retries it from its activity panel", async ({ page, request }) => {
+  const { agent, conversation } = await seedChat(request, "任务回归助手", "任务审批入口");
+  const { task: seeded } = await post<{ task: Task }>(request, "tasks", {
+    agentId: agent.id, title: "等待审批的验收", description: "Fixture approval: 确认发布条件", maxAttempts: 2,
+  });
+  await page.goto(`/#chat/${conversation.id}`);
+  await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
+  const details = page.getByRole("complementary", { name: "助手资料", exact: true });
+  await details.getByRole("button", { name: "任务", exact: true }).click();
+  const search = details.getByRole("searchbox", { name: "搜索任务", exact: true });
+  await search.fill("不匹配的任务");
+  await expect(details.getByRole("button", { name: /等待审批的验收/u })).toHaveCount(0);
+  await details.getByRole("button", { name: "清除筛选", exact: true }).click();
+  await details.getByRole("button", { name: /等待审批的验收/u }).click();
+  const task = details.locator(".context-record");
+  await expect(task.locator(".task-state")).toHaveText("待开始");
+  await task.getByRole("button", { name: "开始", exact: true }).click();
+  await expect(task.locator(".task-state")).toHaveText("等待审批");
+  await expect(task.locator(".task-timeline")).toContainText("发起审批");
+  await expect(task.getByRole("button", { name: "恢复", exact: true })).toBeVisible();
+  await task.getByRole("button", { name: "取消任务", exact: true }).click();
+  await expect(task.locator(".task-state")).toHaveText("已取消");
+  await details.getByRole("button", { name: "返回列表", exact: true }).click();
+  await details.getByRole("button", { name: /已结束\s+1/u }).click();
+  await details.getByRole("button", { name: /等待审批的验收/u }).click();
+  await task.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(task.locator(".task-state")).toHaveText("等待审批");
+  await task.getByRole("button", { name: "取消任务", exact: true }).click();
+  await expect(task.locator(".task-state")).toHaveText("已取消");
+  await expect(task.getByRole("button", { name: "重试", exact: true })).toHaveCount(0);
+  await expect.poll(async () => {
+    const response = await request.get(`/api/tasks?agentId=${agent.id}`);
+    const { tasks } = await response.json() as { tasks: Task[] };
+    return tasks.find(({ id }) => id === seeded.id)?.attemptCount;
+  }).toBe(2);
+});

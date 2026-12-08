@@ -14,12 +14,16 @@ const hostParams = z.object({ id: WorkspaceHostIdSchema });
 const delegationParams = z.object({ id });
 const joinAttemptInput = z.object({ invite: WorkspaceInviteSchema, switchTailnet: z.boolean().default(false) }).strict();
 const brief = z.string().trim().min(1).max(4000);
-const profileDiagnostic = z.object({
-  field: z.enum(["name", "description"]),
-  phase: z.enum(["focused", "focus_retried", "focus_failed", "unmounted"]),
+const profileDiagnosticTiming = {
   durationMs: z.number().int().min(0).max(3_600_000),
   focused: z.boolean(),
-}).strict();
+};
+const profileDiagnostic = z.union([
+  z.object({ ...profileDiagnosticTiming, field: z.enum(["name", "description"]),
+    phase: z.enum(["focused", "focus_retried", "focus_failed", "unmounted"]) }).strict(),
+  z.object({ ...profileDiagnosticTiming, field: z.literal("avatar"), phase: z.enum(["opened", "closed"]),
+    visible: z.boolean() }).strict(),
+]);
 const attachmentIds = z.array(id).max(4).default([]);
 const cursor = z.object({
   lastSeq: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),

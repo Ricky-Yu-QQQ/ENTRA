@@ -8,7 +8,7 @@ import { createTailnetFixture } from "../../server/test/fixtures/workspace-tailn
 
 const root = await mkdtemp(join(tmpdir(), "entra-paired-workspaces-ui-"));
 const tailnet = await createTailnetFixture(join(root, "tailnet"));
-const webDir = fileURLToPath(new URL("../dist/", import.meta.url));
+const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
 const macDns = "workspace-fixture-0.example.ts.net";
 const send = globalThis.fetch;
 globalThis.fetch = (input, init) => {

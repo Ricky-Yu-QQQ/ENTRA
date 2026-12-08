@@ -5,9 +5,74 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use tokio::{sync::oneshot, time};
+use tokio::{sync::watch, time};
+#[cfg(unix)]
+use {
+    std::os::unix::{
+        io::{AsRawFd, RawFd},
+        net::UnixStream,
+        process::CommandExt,
+    },
+    tokio::io::{AsyncReadExt, AsyncWriteExt},
+};
 
 const RUNTIME_LEASE: &str = ".in-use";
+pub(crate) const DAEMON_BUSY: &str = "local-daemon-busy";
+
+pub(crate) struct ManagedDaemon {
+    exited: watch::Receiver<bool>,
+    #[cfg(unix)]
+    control: tokio::net::UnixStream,
+    #[cfg(unix)]
+    stop_requested: bool,
+    #[cfg(unix)]
+    stopping: bool,
+}
+
+impl ManagedDaemon {
+    pub(crate) fn exited(&self) -> bool {
+        *self.exited.borrow()
+    }
+
+    pub(crate) async fn stop(&mut self) -> Result<(), String> {
+        if self.exited() {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        if !self.stopping {
+            if !self.stop_requested {
+                let result = time::timeout(Duration::from_secs(5), self.control.write_u8(0))
+                    .await
+                    .map_err(|_| "守护进程没有响应退出请求")?;
+                self.stop_requested = result.is_ok();
+            }
+            if self.stop_requested {
+                let reply = time::timeout(Duration::from_secs(5), self.control.read_u8())
+                    .await
+                    .map_err(|_| "守护进程没有响应退出请求")?;
+                if matches!(reply, Ok(1)) {
+                    self.stop_requested = false;
+                    return Err(DAEMON_BUSY.into());
+                }
+            }
+            self.stopping = true;
+        }
+        time::timeout(
+            Duration::from_secs(20),
+            self.exited.wait_for(|exited| *exited),
+        )
+        .await
+        .map_err(|_| "守护进程正在退出，请稍后重试")?
+        .map_err(|_| "无法确认守护进程已退出")?;
+        Ok(())
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct LegacyDaemon {
+    pid: i32,
+    marker: PathBuf,
+}
 
 pub(crate) struct DaemonLaunch {
     source: LaunchSource,
@@ -25,8 +90,21 @@ enum LaunchSource {
 
 impl DaemonLaunch {
     pub(crate) fn discover(resources: PathBuf, app_data: PathBuf) -> Option<Self> {
+        Self::discover_at(
+            resources,
+            app_data,
+            #[cfg(debug_assertions)]
+            env::var_os("ENTRA_DESKTOP_DEV_NODE"),
+        )
+    }
+
+    fn discover_at(
+        resources: PathBuf,
+        app_data: PathBuf,
+        #[cfg(debug_assertions)] node: Option<std::ffi::OsString>,
+    ) -> Option<Self> {
         #[cfg(debug_assertions)]
-        if let Some(node) = env::var_os("ENTRA_DESKTOP_DEV_NODE") {
+        if let Some(node) = node {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
             return Some(Self {
                 source: LaunchSource::Checkout {
@@ -51,12 +129,13 @@ impl DaemonLaunch {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) async fn start(
         &self,
         client: &Client,
         port: u16,
         directory: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<ManagedDaemon, String> {
         private_directory(directory).map_err(|err| format!("无法创建工作区目录：{err}"))?;
         let directory =
             fs::canonicalize(directory).map_err(|err| format!("无法打开工作区目录：{err}"))?;
@@ -77,38 +156,55 @@ impl DaemonLaunch {
         let mut command = self
             .command(&directory)
             .map_err(|err| format!("无法准备 ENTRA 守护进程：{err}"))?;
+        let (control, child_control) = UnixStream::pair().map_err(|err| err.to_string())?;
+        control
+            .set_nonblocking(true)
+            .map_err(|err| err.to_string())?;
+        let control = tokio::net::UnixStream::from_std(control).map_err(|err| err.to_string())?;
+        let fd = child_control.as_raw_fd();
+        // Keep the runtime's stdin lease. The daemon only uses FD 3 for lifecycle requests.
+        unsafe {
+            command.pre_exec(move || expose_control_socket(fd, 3));
+        }
         command
+            .arg("--desktop-control")
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())
             .env("ENTRA_DATA_DIR", &directory)
             .stdout(log)
             .stderr(stderr);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // An interrupt sent to the desktop must not cancel background tasks.
-            command.process_group(0);
-        }
+        // The control socket coordinates shutdown even when a terminal interrupts the desktop.
+        command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|err| format!("无法启动 ENTRA 守护进程：{err}"))?;
         drop(command);
-        let (completed, exited) = oneshot::channel();
+        drop(child_control);
+        let pid = child.id();
+        let (completed, exited) = watch::channel(false);
         std::thread::spawn(move || {
-            let _ = completed.send(child.wait());
+            if child.wait().is_ok() {
+                let _ = completed.send(true);
+            }
         });
+        let process = ManagedDaemon {
+            exited,
+            control,
+            stop_requested: false,
+            stopping: false,
+        };
 
         let deadline = time::Instant::now() + Duration::from_secs(20);
         loop {
             if let Ok(response) = health(client, port).await {
-                return response
-                    .error_for_status()
-                    .map(|_| ())
-                    .map_err(|_| "该端口未运行 ENTRA 守护进程".into());
+                if response.status().is_success()
+                    && lock_owner(&directory).is_some_and(|owner| owner.pid as u32 == pid)
+                {
+                    return Ok(process);
+                }
+                return Err("端口已由另一个进程占用".into());
             }
-            // Two windows can try to start the same workspace. The losing process exits
-            // on the data lock while the other may still be preparing its listener.
-            if !exited.is_empty() && !directory.join(".daemon.lock").is_dir() {
+            if process.exited() {
                 return Err(format!("守护进程启动失败，日志位于 {}", log_path.display()));
             }
             if time::Instant::now() >= deadline {
@@ -119,6 +215,53 @@ impl DaemonLaunch {
             }
             time::sleep(Duration::from_millis(150)).await;
         }
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) async fn start(
+        &self,
+        _: &Client,
+        _: u16,
+        _: &Path,
+    ) -> Result<ManagedDaemon, String> {
+        Err("This platform cannot start the bundled ENTRA daemon".into())
+    }
+
+    pub(crate) fn legacy_daemon(&self, workspace: &Path) -> Option<LegacyDaemon> {
+        let owner = lock_owner(workspace)?;
+        let process = Command::new("/bin/ps")
+            .args(["-ww", "-p", &owner.pid.to_string(), "-o", "command="])
+            .output()
+            .ok()?;
+        if !process.status.success() {
+            return None;
+        }
+        let command = std::str::from_utf8(&process.stdout).ok()?.trim_end();
+        let cache = self.app_data.join("daemon-runtime");
+        legacy_command_matches(command, &cache)?;
+        Some(owner)
+    }
+
+    pub(crate) async fn stop_legacy(
+        &self,
+        workspace: &Path,
+        owner: &LegacyDaemon,
+    ) -> Result<(), String> {
+        if self.legacy_daemon(workspace).as_ref() != Some(owner) {
+            return Err("守护进程已经变化，请重试".into());
+        }
+        #[cfg(unix)]
+        if unsafe { libc::kill(owner.pid, libc::SIGTERM) } == 0 {
+            let deadline = time::Instant::now() + Duration::from_secs(20);
+            while owner.marker.exists() {
+                if time::Instant::now() >= deadline {
+                    return Err("守护进程正在退出，请稍后重试".into());
+                }
+                time::sleep(Duration::from_millis(100)).await;
+            }
+            return Ok(());
+        }
+        Err("无法安全停止旧版守护进程".into())
     }
 
     fn command(&self, workspace: &Path) -> io::Result<Command> {
@@ -134,7 +277,7 @@ impl DaemonLaunch {
                 Ok(command)
             }
             LaunchSource::Bundle(resources) => {
-                // The desktop package can be replaced or unmounted while the daemon is running.
+                // AppImage mounts and app bundles can be replaced independently of a running process.
                 let (directory, lease) =
                     install_runtime(resources, &self.app_data.join("daemon-runtime"))?;
                 let mut command = Command::new(directory.join("node"));
@@ -155,6 +298,57 @@ impl DaemonLaunch {
             }
         }
     }
+}
+
+#[cfg(unix)]
+// In the child, keep the runtime's stdin lease and pass lifecycle requests on a separate socket.
+unsafe fn expose_control_socket(source: RawFd, destination: RawFd) -> io::Result<()> {
+    let result = if source == destination {
+        unsafe { libc::fcntl(source, libc::F_SETFD, 0) }
+    } else {
+        unsafe { libc::dup2(source, destination) }
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn legacy_command_matches(command: &str, cache: &Path) -> Option<()> {
+    let args = command.strip_prefix(cache.to_str()?)?.strip_prefix('/')?;
+    let (id, _) = args.split_once('/')?;
+    if !is_build_id(id) {
+        return None;
+    }
+    let runtime = cache.join(id);
+    // Previous desktop releases spawned this exact command. Source and user-managed
+    // daemons, and children of another current desktop instance, have different arguments.
+    let expected = format!(
+        "{} --no-global-search-paths {}",
+        runtime.join("node").display(),
+        runtime.join("server.mjs").display()
+    );
+    (command == expected).then_some(())
+}
+
+fn lock_owner(workspace: &Path) -> Option<LegacyDaemon> {
+    let lock = workspace.join(".daemon.lock");
+    if !fs::symlink_metadata(&lock).ok()?.is_dir() {
+        return None;
+    }
+    let mut entries = fs::read_dir(lock).ok()?;
+    let entry = entries.next()?.ok()?;
+    if entries.next().is_some() || !entry.file_type().ok()?.is_file() {
+        return None;
+    }
+    let name = entry.file_name();
+    let (pid, nonce) = name.to_str()?.strip_suffix(".pid")?.split_once('-')?;
+    uuid::Uuid::parse_str(nonce).ok()?;
+    let pid = pid.parse::<i32>().ok()?;
+    (pid > 1).then(|| LegacyDaemon {
+        pid,
+        marker: entry.path(),
+    })
 }
 
 pub(crate) async fn health(client: &Client, port: u16) -> reqwest::Result<Response> {
@@ -271,38 +465,9 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
+#[path = "tests/daemon_launch.rs"]
+mod tests;
 
-    #[test]
-    fn removes_unused_versions_after_daemon_exits() -> io::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let resources = temp.path().join("resources");
-        let cache = temp.path().join("cache");
-        fs::create_dir(&resources)?;
-        let first_version = "a".repeat(64);
-        let second_version = "b".repeat(64);
-        let legacy_version = "c".repeat(64);
-        fs::create_dir_all(cache.join(&legacy_version))?;
-        fs::create_dir(cache.join(".staging"))?;
-        fs::write(resources.join("build-id"), &first_version)?;
-
-        let (first, lease) = install_runtime(&resources, &cache)?;
-        assert!(!cache.join(".staging").exists());
-        let mut daemon = Command::new("/bin/sleep").arg("30").stdin(lease).spawn()?;
-        let while_running = (|| {
-            fs::write(resources.join("build-id"), &second_version)?;
-            install_runtime(&resources, &cache)?;
-            Ok::<_, io::Error>(first.is_dir())
-        })();
-        daemon.kill()?;
-        daemon.wait()?;
-        assert!(while_running?);
-
-        let (current, _) = install_runtime(&resources, &cache)?;
-        assert!(current.is_dir());
-        assert!(!first.exists());
-        assert!(cache.join(legacy_version).is_dir());
-        Ok(())
-    }
-}
+#[cfg(all(test, unix))]
+#[path = "tests/mock_daemon.rs"]
+pub(crate) mod mock_daemon;

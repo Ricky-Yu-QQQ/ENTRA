@@ -85,31 +85,24 @@ function AgentFiles(p: { agentId: string; revision: number }) {
   );
 }
 
-function AgentProfileHeader(p: { w: Workspace; agent: Agent; running: boolean }) {
-  const [editingAvatar, setEditingAvatar] = createSignal(false);
-  let avatarButton!: HTMLButtonElement;
+function AgentProfileHeader(p: {
+  w: Workspace; agent: Agent; running: boolean;
+  editingAvatar: boolean; toggleAvatar(trigger: HTMLButtonElement): void;
+}) {
   const editLabel = () => t("编辑助手形象", "Edit avatar");
   return (
-    <>
-      <div class="context-profile">
-        <button type="button" ref={avatarButton} class="context-portrait-button"
-          aria-label={editLabel()} title={editLabel()} onClick={() => setEditingAvatar(true)}>
-          <Avatar agent={p.agent} gaze="nearby" />
-          <span class="context-portrait-pencil"><Pencil size={12} aria-hidden="true" /></span>
-        </button>
-        <AgentProfileText agent={p.agent} field="name" save={p.w.updateAgentProfile} report={p.w.report} />
-        <span class="context-status">
-          <Show when={p.running}><i class="status-dot online" aria-hidden="true" /></Show>
-          {p.running ? t("运行中", "Running") : p.agent.status === "paused" ? t("已暂停", "Paused") : t("空闲", "Idle")}
-        </span>
-      </div>
-      <Show when={editingAvatar()}>
-        <EditAgentAvatar agent={p.agent} save={p.w.updateAgentProfile} report={p.w.report} close={() => {
-          setEditingAvatar(false);
-          avatarButton.focus({ preventScroll: true });
-        }} />
-      </Show>
-    </>
+    <div class="context-profile">
+      <button type="button" class="context-portrait-button" aria-expanded={p.editingAvatar}
+        aria-label={editLabel()} title={editLabel()} onClick={(event) => p.toggleAvatar(event.currentTarget)}>
+        <Avatar agent={p.agent} gaze="nearby" />
+        <span class="context-portrait-pencil"><Pencil size={12} aria-hidden="true" /></span>
+      </button>
+      <AgentProfileText agent={p.agent} field="name" save={p.w.updateAgentProfile} report={p.w.report} />
+      <span class="context-status">
+        <Show when={p.running}><i class="status-dot online" aria-hidden="true" /></Show>
+        {p.running ? t("运行中", "Running") : p.agent.status === "paused" ? t("已暂停", "Paused") : t("空闲", "Idle")}
+      </span>
+    </div>
   );
 }
 
@@ -162,6 +155,11 @@ function AgentSummary(p: {
   switchRunner(): void;
 }) {
   const [tab, setTab] = createSignal("info");
+  const [avatarEdit, setAvatarEdit] = createSignal<{ agentId: string; trigger: HTMLButtonElement }>();
+  const editingAvatar = () => {
+    const edit = avatarEdit();
+    return edit?.agentId === p.agent.id ? edit : undefined;
+  };
   const runtime = () => [
     p.provider ? runnerName(p.provider) : p.agent.providerId,
     p.agent.modelName,
@@ -170,16 +168,27 @@ function AgentSummary(p: {
   return (
     <>
       <Show when={p.agent.id} keyed>
-        {(_id) => <AgentProfileHeader w={p.w} agent={p.agent} running={p.running} />}
+        {(id) => <AgentProfileHeader w={p.w} agent={p.agent} running={p.running} editingAvatar={!!editingAvatar()}
+          toggleAvatar={(trigger) => {
+            setTab("info");
+            setAvatarEdit(editingAvatar() ? undefined : { agentId: id, trigger });
+          }} />}
       </Show>
       <div class="context-tabs" role="group" aria-label={t("资料栏目", "Agent details sections")}>
         <For each={navigation.assistantTabs}>{({ id, zh, en }) =>
-          <button type="button" aria-pressed={tab() === id} onClick={() => setTab(id)}>{t(zh, en)}</button>}
+          <button type="button" aria-pressed={tab() === id} onClick={() => {
+            if (id !== "info") setAvatarEdit(undefined);
+            setTab(id);
+          }}>{t(zh, en)}</button>}
         </For>
       </div>
       <Show when={tab() === "info"} fallback={
         <Show when={p.agent.id} keyed>{(id) => <AgentFiles agentId={id} revision={p.w.revision()} />}</Show>
       }>
+        <Show when={editingAvatar()} keyed>{({ trigger }) => (
+          <EditAgentAvatar agent={p.agent} trigger={trigger} save={p.w.updateAgentProfile} report={p.w.report}
+            close={() => setAvatarEdit(undefined)} />
+        )}</Show>
         <Show when={p.agent.id} keyed>
           {(_id) => <AgentProfileText agent={p.agent} field="description" save={p.w.updateAgentProfile} report={p.w.report} />}
         </Show>

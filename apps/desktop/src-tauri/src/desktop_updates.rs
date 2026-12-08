@@ -1,8 +1,10 @@
-#[cfg(target_os = "macos")]
-use std::ffi::OsStr;
+use crate::daemon::Daemon;
+use semver::Version;
 use std::time::Duration;
-use tauri::{ipc::Channel, AppHandle, State};
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+#[cfg(target_os = "macos")]
+use std::{ffi::OsStr, path::Path};
+use tauri::{ipc::Channel, utils::config::Config, AppHandle, Runtime, State};
+use tauri_plugin_updater::{Error, RemoteRelease, Update, Updater, UpdaterExt};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -28,59 +30,59 @@ pub(crate) enum DesktopUpdateProgress {
     Installing,
 }
 
-fn can_install(app: &AppHandle) -> bool {
-    let has_key = app
-        .config()
+fn allows_install(config: &Config, dev: bool, packaged: impl FnOnce() -> bool) -> bool {
+    let has_key = config
         .plugins
         .0
         .get("updater")
         .and_then(|config| config.get("pubkey"))
         .and_then(|key| key.as_str())
         .is_some_and(|key| !key.trim().is_empty());
-    if tauri::is_dev() || !has_key {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::path::Path;
-        use tauri::utils::{config::BundleType, platform::bundle_type};
-        use tauri::Manager;
-        bundle_type() == Some(BundleType::AppImage)
-            && app
-                .env()
-                .appimage
-                .as_ref()
-                .is_some_and(|path| Path::new(path).is_file())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        tauri::utils::platform::current_exe()
-            .ok()
-            .is_some_and(|path| {
-                let mut parents = path.ancestors().skip(1);
-                parents.next().and_then(|path| path.file_name()) == Some(OsStr::new("MacOS"))
-                    && parents.next().and_then(|path| path.file_name())
-                        == Some(OsStr::new("Contents"))
-                    && parents.next().and_then(|path| path.extension()) == Some(OsStr::new("app"))
-            })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        false
-    }
+    !dev && has_key && packaged()
 }
 
-#[tauri::command]
-pub(crate) async fn desktop_update_check(
-    app: AppHandle,
-    updates: State<'_, DesktopUpdates>,
-) -> Result<DesktopUpdateCheck, String> {
-    let mut selected = updates.0.try_lock().map_err(|error| error.to_string())?;
-    let updater = app
-        .updater_builder()
-        .version_comparator(|current, release| {
-            release.version.pre.is_empty() && release.version > current
-        })
+#[cfg(target_os = "macos")]
+fn macos_bundle(executable: &Path) -> bool {
+    let mut parents = executable.ancestors().skip(1);
+    parents.next().and_then(|path| path.file_name()) == Some(OsStr::new("MacOS"))
+        && parents.next().and_then(|path| path.file_name()) == Some(OsStr::new("Contents"))
+        && parents.next().and_then(|path| path.extension()) == Some(OsStr::new("app"))
+}
+
+fn can_install(app: &AppHandle<impl Runtime>) -> bool {
+    allows_install(app.config(), tauri::is_dev(), || {
+        #[cfg(target_os = "linux")]
+        {
+            use std::path::Path;
+            use tauri::utils::{config::BundleType, platform::bundle_type};
+            use tauri::Manager;
+            bundle_type() == Some(BundleType::AppImage)
+                && app
+                    .env()
+                    .appimage
+                    .as_ref()
+                    .is_some_and(|path| Path::new(path).is_file())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            tauri::utils::platform::current_exe()
+                .ok()
+                .is_some_and(|path| macos_bundle(&path))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            false
+        }
+    })
+}
+
+fn stable_upgrade(current: Version, release: RemoteRelease) -> bool {
+    release.version.pre.is_empty() && release.version > current
+}
+
+fn updater(app: &AppHandle<impl Runtime>) -> Result<Updater, Error> {
+    app.updater_builder()
+        .version_comparator(stable_upgrade)
         .timeout(Duration::from_secs(15))
         .configure_client(|client| {
             client
@@ -89,12 +91,31 @@ pub(crate) async fn desktop_update_check(
                 .read_timeout(Duration::from_secs(30))
         })
         .build()
-        .map_err(|error| error.to_string())?;
-    match updater.check().await {
+}
+
+#[tauri::command]
+pub(crate) async fn desktop_update_check<R: Runtime>(
+    app: AppHandle<R>,
+    updates: State<'_, DesktopUpdates>,
+) -> Result<DesktopUpdateCheck, String> {
+    let mut selected = updates.0.try_lock().map_err(|error| error.to_string())?;
+    let result = updater(&app)
+        .map_err(|error| error.to_string())?
+        .check()
+        .await;
+    record_check(&mut selected, result, || can_install(&app))
+}
+
+fn record_check(
+    selected: &mut Option<Update>,
+    result: Result<Option<Update>, Error>,
+    can_install: impl FnOnce() -> bool,
+) -> Result<DesktopUpdateCheck, String> {
+    match result {
         Ok(Some(update)) => {
             let available = DesktopUpdateCheck::Available {
                 version: update.version.clone(),
-                can_install: can_install(&app),
+                can_install: can_install(),
             };
             *selected = Some(update);
             Ok(available)
@@ -112,47 +133,108 @@ pub(crate) async fn desktop_update_check(
 }
 
 #[tauri::command]
-pub(crate) async fn desktop_update_install(
-    app: AppHandle,
+pub(crate) async fn desktop_update_install<R: Runtime>(
+    app: AppHandle<R>,
     updates: State<'_, DesktopUpdates>,
+    daemon: State<'_, Daemon>,
     version: String,
     progress: Channel<DesktopUpdateProgress>,
 ) -> Result<(), String> {
     if !can_install(&app) {
         return Err("In-app installation requires a signed macOS app or Linux AppImage".into());
     }
-    let selected = updates.0.try_lock().map_err(|error| error.to_string())?;
-    let update = selected
-        .as_ref()
-        .filter(|update| update.version == version)
-        .ok_or("Check for updates again before installing")?;
+    updates
+        .install(&daemon, &version, &progress, || app.request_restart())
+        .await
+}
+
+impl DesktopUpdates {
+    async fn install(
+        &self,
+        daemon: &Daemon,
+        version: &str,
+        progress: &Channel<DesktopUpdateProgress>,
+        restart: impl FnOnce(),
+    ) -> Result<(), String> {
+        let selected = self.0.try_lock().map_err(|error| error.to_string())?;
+        let update = selected_update(selected.as_ref(), version)?;
+        let bytes = download_update(update, progress).await?;
+        let update = update.clone();
+        finish_install(
+            daemon,
+            progress,
+            move || update.install(bytes).map_err(|error| error.to_string()),
+            restart,
+        )
+        .await
+    }
+}
+
+async fn download_update(
+    update: &Update,
+    progress: &Channel<DesktopUpdateProgress>,
+) -> Result<Vec<u8>, String> {
     let mut received = 0u64;
     let mut last_percent = None;
     let _ = progress.send(DesktopUpdateProgress::Downloading { percent: None });
-    let bytes = update
+    update
         .download(
             |chunk, total| {
-                received = received.saturating_add(chunk as u64);
-                let percent = total
-                    .filter(|total| *total > 0)
-                    .map(|total| (received.saturating_mul(100) / total).min(100) as u8);
-                if percent != last_percent {
-                    last_percent = percent;
-                    let _ = progress.send(DesktopUpdateProgress::Downloading { percent });
-                }
+                report_download(progress, &mut received, &mut last_percent, chunk, total)
             },
             || {
                 let _ = progress.send(DesktopUpdateProgress::Verifying);
             },
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+fn selected_update<'a>(update: Option<&'a Update>, version: &str) -> Result<&'a Update, String> {
+    update
+        .filter(|update| update.version == version)
+        .ok_or_else(|| "Check for updates again before installing".into())
+}
+
+fn report_download(
+    progress: &Channel<DesktopUpdateProgress>,
+    received: &mut u64,
+    last_percent: &mut Option<u8>,
+    chunk: usize,
+    total: Option<u64>,
+) {
+    *received = received.saturating_add(chunk as u64);
+    let percent = total
+        .filter(|total| *total > 0)
+        .map(|total| (received.saturating_mul(100) / total).min(100) as u8);
+    if percent != *last_percent {
+        *last_percent = percent;
+        let _ = progress.send(DesktopUpdateProgress::Downloading { percent });
+    }
+}
+
+async fn finish_install(
+    daemon: &Daemon,
+    progress: &Channel<DesktopUpdateProgress>,
+    install: impl FnOnce() -> Result<(), String> + Send + 'static,
+    restart: impl FnOnce(),
+) -> Result<(), String> {
+    daemon.prepare_exit().await?;
     let _ = progress.send(DesktopUpdateProgress::Installing);
-    let update = update.clone();
-    tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+    let installed = tauri::async_runtime::spawn_blocking(install)
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-    app.request_restart();
+        .map_err(|error| error.to_string())
+        .and_then(std::convert::identity);
+    if let Err(error) = installed {
+        if let Err(recovery) = daemon.recover_after_update_failure().await {
+            return Err(format!("{error}\n守护进程恢复失败：{recovery}"));
+        }
+        return Err(error);
+    }
+    restart();
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/desktop_updates.rs"]
+mod tests;

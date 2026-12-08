@@ -63,6 +63,7 @@ export interface EntraServerOptions {
 declare module "fastify" {
   interface FastifyInstance {
     readonly authToken: string;
+    beginDesktopShutdown(): boolean;
   }
   interface FastifyRequest {
     authPrincipal: AuthPrincipal | null;
@@ -284,6 +285,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let workspaceDelegations: WorkspaceDelegations;
   let runnerUpdates: RunnerUpdates;
   app.decorate("authToken", { getter: () => auth?.token ?? "" });
+  app.decorate("beginDesktopShutdown", () => {
+    if (dreamJobs.size > 0 || database?.sqlite.prepare(`
+      SELECT 1 FROM conversations WHERE active_run_id IS NOT NULL
+      UNION ALL
+      SELECT 1 FROM tasks WHERE status IN ('RUNNING', 'WAITING_USER', 'WAITING_APPROVAL', 'WAITING_EXTERNAL')
+      LIMIT 1
+    `).get() || execution?.beginIdleShutdown() === false) return false;
+    tasks?.stop();
+    clearInterval(dreamTimer);
+    return true;
+  });
   app.decorateRequest("authPrincipal", null);
   app.setErrorHandler((error, _request, reply) => {
     // Service errors, including CognitionServiceError subclasses, expose an HTTP statusCode.
