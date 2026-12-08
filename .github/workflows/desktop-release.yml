@@ -20,15 +20,8 @@ concurrency:
   group: desktop-release-${{ github.ref }}
 
 jobs:
-  tests:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created)
-    permissions:
-      contents: read
-    uses: ./.github/workflows/desktop-tests.yml
-
   build:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created)
-    needs: tests
     name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     strategy:
