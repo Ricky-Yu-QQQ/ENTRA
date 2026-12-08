@@ -1684,11 +1684,13 @@ test("branches a conversation and manages a channel with directed messages from 
   const mobile = await page.context().newPage();
   try {
     await mobile.setViewportSize({ width: 390, height: 844 });
-    await mobile.goto("/#channels");
+    await mobile.goto(`/#channels/${encodeURIComponent(channelId)}`);
+    const mobileTitle = mobile.getByRole("button", { name: "查看群聊资料：发布验收群", exact: true });
+    await expect(mobileTitle).toBeVisible();
     await expect(mobile.getByRole("textbox", { name: "群聊消息" })).toBeVisible();
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await screenshot(mobile, info, "channel-mobile");
-    await mobile.getByRole("button", { name: /^查看群聊资料：/u }).click();
+    await mobileTitle.click();
     const mobilePanel = mobile.getByRole("complementary", { name: "群聊资料", exact: true });
     await mobilePanel.getByRole("button", { name: "成员", exact: true }).click();
     await expect(mobilePanel.getByRole("link", { name: "协作校对", exact: true })).toBeVisible();
