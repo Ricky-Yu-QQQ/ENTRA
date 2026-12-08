@@ -151,7 +151,7 @@ mkdirSync(unitDir);
 const rawApp = values.native ? (() => {
   run('npm', ['run', 'build:web', '-w', '@entra/desktop']);
   return compile(['--bin', 'entra-desktop', '--features', 'tauri/custom-protocol,native-ui-tests'], {
-    TAURI_CONFIG: readFileSync(join(nativeTests, 'tauri.conf.json'), 'utf8'),
+    TAURI_CONFIG: readFileSync(join(nativeTests, 'tauri-test-config.json'), 'utf8'),
   });
 })() : compile(['--bin', 'entra-desktop']);
 const unit = compile(['--tests']);

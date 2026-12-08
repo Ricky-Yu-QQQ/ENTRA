@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const desktop = resolve(import.meta.dirname, "..");
 const repository = resolve(desktop, "../..");
 const manifest = join(desktop, "src-tauri/Cargo.toml");
-const buildConfig = await readFile(new URL("tauri.conf.json", import.meta.url), "utf8");
+const buildConfig = await readFile(new URL("tauri-test-config.json", import.meta.url), "utf8");
 const legacyRevision = "e4ad8711b89715a0196b4c0b5955332068d9958d"; // ENTRA v1.1.0
 const { version } = JSON.parse(await readFile(join(desktop, "src-tauri/tauri.conf.json"), "utf8"));
 const artifactDirectory = join(desktop, "build/ui-review/native-regression");
