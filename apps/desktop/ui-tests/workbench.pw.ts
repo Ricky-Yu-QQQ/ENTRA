@@ -1696,6 +1696,21 @@ test("branches a conversation and manages a channel with directed messages from 
     await expect(mobilePanel.getByRole("link", { name: "协作校对", exact: true })).toBeVisible();
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await screenshot(mobile, info, "channel-members-mobile");
+
+    await mobilePanel.getByRole("button", { name: "资料库", exact: true }).click();
+    await mobilePanel.getByRole("button", { name: /签名检查通过。验收结果/ }).click();
+    await expect(mobilePanel).toHaveCount(0);
+    await expect(mobile.getByRole("log", { name: "群聊消息", exact: true }).locator("article")
+      .filter({ hasText: "签名检查通过。验收结果已记入发布清单。" })).toBeFocused();
+
+    await mobileTitle.click();
+    await mobilePanel.getByRole("button", { name: "资料库", exact: true }).click();
+    await mobilePanel.getByRole("button", { name: "取消置顶", exact: true }).click();
+    await expect(mobilePanel.getByText("暂无置顶消息", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "置顶消息", exact: true })).toHaveCount(0);
+    await mobilePanel.getByRole("button", { name: "资料库", exact: true }).press("Escape");
+    await expect(mobilePanel).toHaveCount(0);
+    await expect(mobileTitle).toBeFocused();
   } finally {
     await mobile.close();
   }
