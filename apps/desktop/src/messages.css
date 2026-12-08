@@ -95,7 +95,6 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   opacity: 0;
-  transition: opacity var(--message-motion);
 }
 .message-actions time { min-inline-size: var(--message-time-width); text-align: center; }
 .message-turn.user .message-actions,
