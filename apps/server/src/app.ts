@@ -23,6 +23,7 @@ import serveStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
+import serverPackage from "../package.json" with { type: "json" };
 import { A2uiActionJournal } from "./a2ui-actions.js";
 import { registerAndroidUpdateRoutes } from "./android-updates.js";
 import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
@@ -566,7 +567,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return endpoint;
       },
     });
-    routes.get("/health", () => ({ ok: true, status: "ok", version: "1.1.2" }));
+    routes.get("/health", () => ({ ok: true, status: "ok", version: serverPackage.version }));
     routes.post(authSessionPath, (request, reply) => {
       reply.header("Cache-Control", "no-store");
       const { token } = parseBody(establishSessionBody, request.body);

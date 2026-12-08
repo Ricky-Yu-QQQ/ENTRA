@@ -15,6 +15,7 @@ import { AcpDriver, DockerSandboxExecutor, SimulatedProviderDriver } from "@entr
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import serverPackage from "../package.json" with { type: "json" };
 import { createEntraServer, type EntraServerOptions } from "../src/app.js";
 import { writeApkDelta } from "../../android/scripts/apk-delta.js";
 
@@ -1342,7 +1343,7 @@ describe("Entra server", () => {
   it("streams runs over real WebSockets and replays missed events after reconnect", async () => {
     const app = await setup();
     const { http, connect } = await startTransport(app);
-    expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: "1.1.2" });
+    expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: serverPackage.version });
     const providers = ProviderProfileSchema.array().parse((await http("/api/providers", 200)).providers);
     expect(providers.map((profile) => profile.kind)).toEqual(["codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
     expect(providers.find((profile) => profile.id === "simulated")?.status).toBe("ready");

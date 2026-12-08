@@ -84,6 +84,8 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await win.text("dialog", "Workspace notes.diff");
   await win.click("保存文件", { root: ".artifact-dialog" });
   await win.cancelFilePanel();
+  await waitFor("the artifact cancellation to finish", async () =>
+    (await win.read(".artifact-dialog .artifact-save", "disabled")) === false);
   await assert.rejects(access(`${host.data}/Workspace notes.diff`), { code: "ENOENT" });
   await win.click("关闭", { root: "dialog" });
   await win.click("信息", { root: details });

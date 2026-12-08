@@ -224,6 +224,7 @@ fn send_input(action: Action, view: &WKWebView, window: &NSWindow) -> Result<boo
             command,
             shift,
         } => {
+            let quitting = command && !shift && code == 12 && characters == "q";
             let modal = dialog_window(window);
             let number = modal.as_deref().unwrap_or(window).windowNumber();
             let characters = NSString::from_str(&characters);
@@ -234,7 +235,12 @@ fn send_input(action: Action, view: &WKWebView, window: &NSWindow) -> Result<boo
                 let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                     kind, NSPoint::new(0.0, 0.0), flags, timestamp, number, None, &characters, &characters, false, code,
                 ).ok_or("Could not create AppKit key event")?;
-                app.postEvent_atStart(&event, false);
+                if quitting {
+                    // Route the shortcut through the AppKit menu in this dispatch.
+                    app.sendEvent(&event);
+                } else {
+                    app.postEvent_atStart(&event, false);
+                }
             }
         }
         _ => unreachable!(),

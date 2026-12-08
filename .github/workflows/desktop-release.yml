@@ -58,15 +58,16 @@ jobs:
           if (!/^\d+\.\d+\.\d+$/.test(version) || process.env.GITHUB_REF_NAME !== `v${version}`) {
             throw new Error('The release tag must match the stable desktop version');
           }
+          if (JSON.parse(readFileSync('apps/server/package.json', 'utf8')).version !== version) {
+            throw new Error('The bundled daemon version must match the desktop release');
+          }
           if (!process.env.ENTRA_UPDATER_PUBLIC_KEY?.trim() || !process.env.TAURI_SIGNING_PRIVATE_KEY?.trim()) {
             throw new Error('Configure the ENTRA updater public and private signing keys');
           }
           JS
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf libfuse2t64
+        run: bash scripts/ci-install-desktop-linux-deps.sh patchelf libfuse2t64
       - run: npm ci
       - name: Build and upload to the release draft
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1

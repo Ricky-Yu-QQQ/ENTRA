@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { brotliCompressSync } from "node:zlib";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { ManagedRunnerIdSchema, ProviderProfileSchema, RunnerUpdateSchema, type ManagedRunnerId } from "@entra/contracts";
 import { EntraDatabase } from "@entra/storage";
 import type { FastifyInstance } from "fastify";
@@ -118,9 +118,7 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
       await mkdir(dirname(executable), { recursive: true });
       await writeFile(executable, id === "grok-acp" ? brotliCompressSync(source) : source, { mode: 0o700 });
       await writeFile(join(packageRoot, manifest), JSON.stringify({ name: npm?.[0], version }));
-      const archive = join(root, `${id}-${version}.tgz`);
-      execFileSync("/usr/bin/tar", ["-czf", archive, "-C", packageRoot, member, manifest]);
-      const bytes = await readFile(archive);
+      const bytes = gzipSync(execFileSync("/usr/bin/tar", ["-cf", "-", "-C", packageRoot, member, manifest]));
       const digest = createHash(npm ? "sha512" : "sha256").update(bytes).digest(npm ? "base64" : "hex");
       const url = npm ? `https://registry.npmjs.org/${npm[0]}/-/${npm[0].split("/")[1]}-${version}.tgz`
         : `https://github.com/openai/codex/releases/download/rust-v${version}/${codexAsset}`;

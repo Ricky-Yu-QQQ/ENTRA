@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 import { saveArtifact, waitFor } from "./fixtures.mjs";
 
 const prefix = "ENTRA_NATIVE_UI ";
+// The control socket and child-process waits in ManagedDaemon.stop can take up to 30 seconds.
+const shutdownTimeout = 35_000;
 
 export function nativeWindow(child) {
   let id = 0;
@@ -149,13 +151,24 @@ export function nativeWindow(child) {
   }
 
   async function exit(action) {
-    if (action === "close") await requestClose();
-    else await key("q", 12, { command: true });
-    const status = await waitFor(`AppKit ${action} to exit`, () => exitStatus);
+    if (action === "close") {
+      await requestClose();
+    } else {
+      await waitFor("AppKit window to receive Command+Q", () => call("focusWindow"));
+      await key("q", 12, { command: true });
+    }
+    let status;
+    try {
+      status = await waitFor(`AppKit ${action} to exit`, () => exitStatus, { timeout: shutdownTimeout });
+    } catch (error) {
+      const dialog = await call("nativeDialog").catch(() => "unavailable");
+      throw new Error(`${error.message}\nAppKit dialog open: ${dialog}\n${stderr}`, { cause: error });
+    }
     assert.deepEqual(status, { code: 0, signal: null }, stderr);
   }
 
-  function requestClose() {
+  async function requestClose() {
+    await waitFor("AppKit window to receive Close", () => call("focusWindow"));
     return call("close");
   }
 
@@ -169,6 +182,7 @@ export function nativeWindow(child) {
     await waitFor("native AppKit file panel", () => call("nativeDialog"));
     await call("cancelFilePanel");
     await waitFor("native AppKit file panel to close", async () => !(await call("nativeDialog")));
+    await waitFor("AppKit window to regain focus after the file panel", () => call("focusWindow"));
   }
 
   return {

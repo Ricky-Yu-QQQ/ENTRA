@@ -10,6 +10,7 @@ on:
       - "apps/edge-relay/**"
       - "apps/client/assets/**"
       - "packages/**"
+      - "scripts/ci-install-desktop-linux-deps.sh"
       - "package*.json"
       - "tsconfig*.json"
       - "vitest.config.ts"
@@ -23,6 +24,7 @@ on:
       - "apps/edge-relay/**"
       - "apps/client/assets/**"
       - "packages/**"
+      - "scripts/ci-install-desktop-linux-deps.sh"
       - "package*.json"
       - "tsconfig*.json"
       - "vitest.config.ts"
@@ -59,11 +61,10 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - name: Install WebKitGTK and X11 test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
-            xvfb xauth xdotool dbus at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 \
-            python3-pil tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim fonts-noto-cjk
+        run: >-
+          bash scripts/ci-install-desktop-linux-deps.sh --no-install-recommends
+          xvfb xauth xdotool dbus at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0
+          python3-pil tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim fonts-noto-cjk
       - run: npm ci
       - run: xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- npm run test:desktop-linux
 
