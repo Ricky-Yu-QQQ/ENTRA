@@ -1,0 +1,8 @@
+<resources>
+    <string name="startup_title">ENTRA 启动恢复</string>
+    <string name="startup_description">应用遇到异常。你可以复制诊断日志，然后重新打开工作台。</string>
+    <string name="startup_copy">复制诊断日志</string>
+    <string name="startup_copy_label">ENTRA 诊断日志</string>
+    <string name="startup_copied">已复制诊断日志</string>
+    <string name="startup_retry">重新打开工作台</string>
+</resources>

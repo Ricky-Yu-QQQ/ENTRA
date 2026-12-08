@@ -45,6 +45,11 @@ func Open(directory, hostname string, network Network) (*Client, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return nil, err
 	}
+	// tsnet initializes socket statistics even with log uploads disabled.
+	// Android's app process has no usable default directory for that state.
+	if err := os.Setenv("TS_LOGS_DIR", directory); err != nil {
+		return nil, err
+	}
 	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
 		var snapshots []struct {

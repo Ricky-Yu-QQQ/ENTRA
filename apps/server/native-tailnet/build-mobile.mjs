@@ -33,7 +33,9 @@ const staging = await mkdtemp(join(dirname(output), ".tailnet-"));
 try {
   const archive = join(staging, "entra-tailnet.aar");
   await run(join(toolDir, "gomobile"), [
-    "bind", "-target=android/arm64", "-androidapi=24", "-javapkg=run.entropyzero.tailnet", "-o", archive, "./mobile",
+    "bind", "-target=android/arm64", "-androidapi=24", "-javapkg=run.entropyzero.tailnet",
+    "-ldflags=-extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384",
+    "-o", archive, "./mobile",
   ]);
   const android = { ...env, GOOS: "android", GOARCH: "arm64", CGO_ENABLED: "0" };
   await writeNotices((args) => run(go, args, android), "./mobile", source, join(staging, "assets/entra-tailnet-licenses"));

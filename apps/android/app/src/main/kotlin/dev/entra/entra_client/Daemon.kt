@@ -156,14 +156,21 @@ internal class Daemon(private val context: Context) {
         }
     }
 
-    private fun tailnetStatus() = TailnetStatus.decode(tailnet.status(context))
+    private fun tailnetStatus() = tailnetCall { TailnetStatus.decode(tailnet.status(context)) }
+
+    private inline fun <T> tailnetCall(action: () -> T): T = try {
+        action()
+    } catch (error: LinkageError) {
+        (context.applicationContext as EntraApplication).startupDiagnostics.record("Tailscale native library", error)
+        throw IOException("内置 Tailscale 无法启动", error)
+    }
 
     private fun route(host: HttpUrl, token: String?): Connection {
         if (host.isLocal()) return Connection(host, token, baseClient)
         val initial = tailnetStatus()
         if (initial.state != "Running" && initial.loginUrl != null) throw TailnetLogin(initial.loginUrl)
         val port = try {
-            tailnet.startProxy(context, host.host, host.port).also { require(it in 1..65535) }
+            tailnetCall { tailnet.startProxy(context, host.host, host.port) }.also { require(it in 1..65535) }
         } catch (error: Exception) {
             val current = runCatching { tailnetStatus() }.getOrDefault(initial)
             val login = current.loginUrl

@@ -35,8 +35,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.core.content.FileProvider
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 
 class UpdateFileProvider : FileProvider()
@@ -56,6 +61,30 @@ class NativeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val diagnostics = (application as EntraApplication).startupDiagnostics
+        if (diagnostics.failure.value == null) {
+            try {
+                openWorkbench()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                diagnostics.record("Workbench startup", error)
+            } catch (error: LinkageError) {
+                diagnostics.record("Workbench startup", error)
+            }
+        }
+
+        lifecycleScope.launch {
+            val report = diagnostics.failure.filterNotNull().first()
+            viewModelStore.clear()
+            setContentView(startupRecovery(report) {
+                diagnostics.retry()
+                recreate()
+            })
+        }
+    }
+
+    private fun openWorkbench() {
+        val navigation = WorkbenchNavigation(assets)
         val model = ViewModelProvider(this)[WorkbenchViewModel::class.java].workbench
         val updates = model.updates
         val sources = activityResultRegistry.register("update-sources", this, ActivityResultContracts.StartActivityForResult()) {
@@ -64,7 +93,6 @@ class NativeActivity : ComponentActivity() {
         val installer = activityResultRegistry.register("update-installer", this, ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != RESULT_OK) updates.installIncomplete()
         }
-        val navigation = WorkbenchNavigation(assets)
         setContent {
             val dark = model.appearance.dark(isSystemInDarkTheme())
             val login = model.browserLogin

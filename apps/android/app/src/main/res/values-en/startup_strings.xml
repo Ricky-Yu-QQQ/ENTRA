@@ -1,0 +1,8 @@
+<resources>
+    <string name="startup_title">ENTRA recovery</string>
+    <string name="startup_description">The app encountered an error. You can copy the diagnostic report and reopen the workspace.</string>
+    <string name="startup_copy">Copy diagnostic report</string>
+    <string name="startup_copy_label">ENTRA diagnostic report</string>
+    <string name="startup_copied">Diagnostic report copied</string>
+    <string name="startup_retry">Reopen workspace</string>
+</resources>
