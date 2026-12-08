@@ -58,6 +58,7 @@ export class LocalRunMcp {
     const server: AcpMcpServer = {
       name: "entra", type: "http", optional: true, url: `${this.origin}/mcp`,
       headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+      approvalHandledTools: ["forget_memory"],
     };
     return { server, revoke: () => { this.runs.delete(token); } };
   }

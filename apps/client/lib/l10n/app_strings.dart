@@ -443,6 +443,8 @@ enum UiText {
   responseTitle('{0} response', '{0} 的回复'),
   waitingResponse('Waiting for a response…', '正在等待回复…'),
   approvalRequired('Approval required', '需要审批'),
+  forgetMemory('Forget memory', '遗忘记忆'),
+  loadingMemory('Loading memory…', '正在加载记忆…'),
   approvalStatus('Approval {0}', '审批：{0}'),
   riskLevel('{0} risk', '风险等级：{0}'),
   approve('Approve', '批准'),

@@ -5,7 +5,7 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
+  forgetMemoryApprovalTool, maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
   type ConversationThread, type Message, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
@@ -37,11 +37,21 @@ export interface ApprovalResolution {
 
 export const localUserId = "user";
 
+interface MemoryForgetRequest {
+  preview(): { title: string; content: string };
+  forget(): void;
+}
+
+interface PendingMemoryForget extends MemoryForgetRequest {
+  resolve(approved: boolean): void;
+}
+
 export interface RunMcpContext {
   run: TaskRun;
   userId: string;
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
+  requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
@@ -108,6 +118,7 @@ interface Execution {
   toolSkillReads?: Set<string>;
   mcpSkillReads?: Map<string, Skill>;
   mcp?: RunMcpBinding;
+  memoryApprovals?: Map<string, PendingMemoryForget>;
   assistantRequest?: AssistantMessageRecord;
   channelDelivery?: ChannelDelivery;
   disposeAssistantInbox?: () => void;
@@ -272,6 +283,10 @@ export class ConversationService {
 
   resolveApproval(id: string, resolution: ApprovalResolution): Promise<Approval> {
     return this.execution.resolveApproval(id, resolution);
+  }
+
+  getMemoryApprovalPreview(id: string) {
+    return this.execution.getMemoryApprovalPreview(id);
   }
 
   getRunTrace(id: string) {
@@ -526,6 +541,51 @@ export class ExecutionCoordinator {
     return execution.run.id;
   }
 
+  getMemoryApprovalPreview(id: string) {
+    const approval = this.database.getApproval(id);
+    const request = approval?.status === "pending"
+      ? this.active.get(approval.runId)?.memoryApprovals?.get(approval.idempotencyKey)
+      : undefined;
+    if (!request) throw new ServiceError(404, "No pending memory approval was found.");
+    return request.preview();
+  }
+
+  private async requestForgetMemory(execution: Execution, request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
+    const approvalId = randomUUID();
+    const key = `${execution.run.id}:${approvalId}`;
+    let resolve!: (approved: boolean) => void;
+    const decision = new Promise<boolean>((complete) => { resolve = complete; });
+    const requests = execution.memoryApprovals ??= new Map();
+    requests.set(key, { ...request, resolve });
+    try {
+      const approval = this.requestApproval(execution, {
+        approvalId, toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
+      }, new Date().toISOString());
+      if (!approval) return false;
+      const abort = () => {
+        try {
+          if (this.isActive(execution) && this.database.getApproval(approval.id)?.status === "pending") {
+            this.settleApproval(execution, approval, "rejected", "The tool call was cancelled", {});
+          }
+        } catch (error) {
+          console.error("Could not record the cancelled memory approval", error);
+        } finally {
+          resolve(false);
+        }
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        if (signal.aborted) abort();
+        return await decision;
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    } finally {
+      requests.delete(key);
+    }
+  }
+
   async resolveApproval(id: string, { approved, parameters, note }: ApprovalResolution): Promise<Approval> {
     const previous = this.database.getApproval(id);
     if (!previous) throw new ServiceError(404, `Approval ${id} was not found`);
@@ -533,11 +593,20 @@ export class ExecutionCoordinator {
 
     const execution = this.active.get(previous.runId);
     if (!execution?.handle || !this.isActive(execution) ||
-        execution.cancellation || execution.completion || !execution.provider.resolveApproval) {
+        execution.cancellation || execution.completion) {
       throw new ServiceError(409, "This approval has no available provider session");
     }
 
     const decision = approved ? "approved" : "rejected";
+    if (previous.toolName === forgetMemoryApprovalTool) {
+      const request = execution.memoryApprovals?.get(previous.idempotencyKey);
+      if (!request) throw new ServiceError(409, "The memory approval is no longer available.");
+      const approval = this.settleApproval(execution, previous, decision, note, {}, approved ? request.forget : undefined);
+      request.resolve(approved);
+      return approval;
+    }
+
+    if (!execution.provider.resolveApproval) throw new ServiceError(409, "This approval has no available provider session");
     const approval = this.settleApproval(execution, previous, decision, note, { parameters });
 
     try {
@@ -663,6 +732,7 @@ export class ExecutionCoordinator {
             }),
           }),
           authorize: (call) => this.canUseMcp(execution, accessKey, call),
+          requestForgetMemory: (request, signal) => this.requestForgetMemory(execution, request, signal),
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
           },
@@ -941,10 +1011,12 @@ export class ExecutionCoordinator {
     }
   }
 
-  private requestApproval(execution: Execution, event: Extract<ProviderEvent, { type: "approval_requested" }>, now: string) {
+  private requestApproval(execution: Execution,
+    event: Pick<Extract<ProviderEvent, { type: "approval_requested" }>,
+      "approvalId" | "toolName" | "summary" | "commandOrArgs" | "riskLevel" | "toolCallId">, now: string) {
     const { run } = execution;
     const idempotencyKey = `${run.id}:${event.approvalId}`;
-    this.journal.commit((append) => {
+    return this.journal.commit((append) => {
       if (!this.isActive(execution) || this.database.getApprovalByIdempotencyKey(idempotencyKey)) return;
       const { toolName, summary, commandOrArgs, riskLevel, toolCallId } = event;
       const approval = this.database.createApproval({
@@ -957,17 +1029,19 @@ export class ExecutionCoordinator {
       const waiting = { ...run, traceSteps, status: "WAITING_APPROVAL" } satisfies TaskRun;
       this.updateStatus(waiting, now, append);
       execution.run = waiting;
-      append(runEvent(run, event.type, { approvalId: approval.id, approval, toolCallId }, now));
+      append(runEvent(run, "approval_requested", { approvalId: approval.id, approval, toolCallId }, now));
+      return approval;
     });
   }
 
   private settleApproval(
     execution: Execution, previous: Approval, decision: "approved" | "rejected", note: string | undefined,
-    payload: TaskEvent["payload"],
+    payload: TaskEvent["payload"], apply?: () => void,
   ): Approval {
     const now = new Date().toISOString();
     return this.journal.commit((append) => {
       if (!this.isActive(execution)) throw new ServiceError(409, "This approval's run has expired");
+      apply?.();
       const approval = this.database.resolveApproval(previous.id, decision, note, now)!;
       const traceSteps = replaceSteps(execution.run.traceSteps, [{
         id: approval.id, kind: "approval", label: approval.summary, status: decision === "approved" ? "completed" : "failed",
@@ -1073,6 +1147,7 @@ export class ExecutionCoordinator {
       append(runEvent(run, type, { message, content, artifacts, error, stopReason }, now));
       this.database.afterCommit(() => {
         this.active.delete(run.id);
+        for (const request of execution.memoryApprovals?.values() ?? []) request.resolve(false);
         execution.settled?.();
         this.closeSession(execution, keepSession);
         try {

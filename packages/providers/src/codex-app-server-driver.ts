@@ -335,10 +335,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const file = method === "item/fileChange/requestApproval";
     const permissions = method === "item/permissions/requestApproval";
     const meta = record(params._meta);
-    const mcpTool = method === "mcpServer/elicitation/request" && params.mode === "form" &&
-      meta.codex_approval_kind === "mcp_tool_call" &&
-      session.config.mcpServers?.some(({ name }) => name === params.serverName) &&
-      asString(meta.tool_name);
+    const mcpServer = method === "mcpServer/elicitation/request" && params.mode === "form" &&
+      meta.codex_approval_kind === "mcp_tool_call"
+      ? session.config.mcpServers?.find(({ name }) => name === params.serverName)
+      : undefined;
+    const mcpTool = mcpServer && asString(meta.tool_name);
     if (!command && !file && !permissions && !mcpTool) {
       session.rpc.reject(id, -32601, `Unsupported Codex request: ${method}`);
       return;
@@ -361,6 +362,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     if (!run || run.interrupting || params.threadId !== session.handle.externalSessionId ||
       (run.turnId && params.turnId !== run.turnId)) {
       reply("cancelled");
+      return;
+    }
+    if (mcpTool && mcpServer?.approvalHandledTools?.includes(mcpTool)) {
+      // This server waits for ENTRA's approval before performing the operation.
+      reply("approved");
       return;
     }
     if (run.approvalRequests.has(id)) return;

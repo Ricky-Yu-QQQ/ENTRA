@@ -1084,6 +1084,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return reply.type(artifact.mimeType).header("Content-Disposition", "attachment")
         .header("X-Content-Type-Options", "nosniff").send(content);
     });
+    routes.get<{ Params: { id: string } }>("/api/approvals/:id/memory", ({ params }, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return conversations.getMemoryApprovalPreview(params.id);
+    });
     routes.post<{ Params: { id: string } }>("/api/approvals/:id/resolve", async (request) =>
       ({ approval: await conversations.resolveApproval(request.params.id, parseBody(resolveApprovalBody, request.body)) }));
 

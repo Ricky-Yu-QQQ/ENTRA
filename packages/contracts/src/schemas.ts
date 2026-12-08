@@ -448,6 +448,8 @@ export const TaskEventSchema = z.object({
 });
 export type TaskEvent = z.infer<typeof TaskEventSchema>;
 
+export const forgetMemoryApprovalTool = "entra.forget_memory";
+
 export const ApprovalSchema = z.object({
   id: z.string(),
   taskId: z.string(),

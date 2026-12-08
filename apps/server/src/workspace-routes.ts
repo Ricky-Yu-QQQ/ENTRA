@@ -36,6 +36,7 @@ const getRoutes = [
   /^agents(?:\/[\w.-]+\/(?:artifacts|instructions|skills|dream\/runs))?$/u,
   /^tasks(?:\/[\w.-]+\/events)?$/u,
   /^runs\/[\w.-]+\/trace$/u,
+  /^approvals\/[\w.-]+\/memory$/u,
   /^artifacts\/[\w.-]+$/u,
   /^providers(?:\/[\w.-]+\/models)?$/u,
   /^workspace\/delegations$/u,

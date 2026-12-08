@@ -678,7 +678,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await Reflect.apply(originalPrompt, this, [sessionId, input]);
     });
 
-    async function api(method: "GET" | "POST" | "DELETE", url: string, payload?: object, status = 200) {
+    async function api(method: "GET" | "POST" | "PATCH" | "DELETE", url: string, payload?: object, status = 200) {
       const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
       expect(response.statusCode, response.body).toBe(status);
       return response.json();
@@ -718,9 +718,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await api("POST", `/api/skills/${skill.id}/validate`, {})).toMatchObject({ passed: true });
       await api("POST", `/api/skills/${skill.id}/install`, { agentId: agent.id });
 
+      let taskId: string;
       const begin = async (content: string) => {
         scheduled = { mounted: Promise.withResolvers(), proceed: Promise.withResolvers() };
-        await api("POST", `${path}/prompt`, { content }, 202);
+        ({ taskId } = await api("POST", `${path}/prompt`, { content }, 202));
         return scheduled.mounted.promise;
       };
       const end = async (count: number) => {
@@ -794,8 +795,40 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         .toMatchObject({ version: revised.currentVersion, text: revised.markdownContent });
       expect(await tool(second, "forget_memory", { memoryId: remembered.id, expectedVersion: 2 })).toMatchObject({ isError: true });
       expect(await tool(second, "forget_memory", { memoryId: saved.memory.id, expectedVersion: 1 })).toMatchObject({ isError: true });
-      expect(await tool(second, "forget_memory", { memoryId: remembered.id, expectedVersion: 1 })).toEqual({ forgotten: remembered.id });
+      let approvalCount = 0;
+      async function requestForget(memoryId: string) {
+        const forgetting = tool(second, "forget_memory", { memoryId, expectedVersion: 1 });
+        const count = ++approvalCount;
+        const approval = await vi.waitFor(async () => {
+          const { events } = await api("GET", `/api/tasks/${taskId}/events`);
+          const requests = events.filter(({ type }: { type: string }) => type === "approval_requested");
+          expect(requests).toHaveLength(count);
+          expect(JSON.stringify(requests)).not.toContain(note.content);
+          return requests[count - 1].payload.approval;
+        }, { timeout: 2_000 });
+        expect(approval).toMatchObject({ toolName: "entra.forget_memory", status: "pending" });
+        const path = `/api/approvals/${approval.id}`;
+        return { forgetting, preview: `${path}/memory`, resolve: `${path}/resolve` };
+      }
+      for (const approved of [false, true]) {
+        const { forgetting, preview, resolve } = await requestForget(remembered.id);
+        expect(await api("GET", preview)).toEqual(note);
+        expect((await app.inject({ method: "GET", url: preview })).statusCode).toBe(401);
+        expect(await tool(second, "memory_search", { query: note.title })).toMatchObject({ memories: [{ id: remembered.id }] });
+        await api("POST", resolve, { approved });
+        expect(await forgetting).toMatchObject(approved ? { forgotten: remembered.id } : { isError: true });
+        await api("GET", preview, undefined, 404);
+      }
       expect(await tool(second, "memory_search", { query: "Alder fixture" })).toEqual({ memories: [] });
+      const edited = await tool(second, "remember", { title: "Editable fixture", content: "Before the edit." });
+      const stale = await requestForget(edited.id);
+      const content = "Edited while approval was pending.";
+      await api("PATCH", `/api/memories/${edited.id}`, { agentId: agent.id, expectedVersion: 1, content });
+      await api("GET", stale.preview, undefined, 409);
+      await api("POST", stale.resolve, { approved: true }, 409);
+      expect(await tool(second, "memory_search", { query: "Editable fixture" })).toMatchObject({ memories: [{ content, version: 2 }] });
+      await api("POST", stale.resolve, { approved: false });
+      expect(await stale.forgetting).toMatchObject({ isError: true });
       await end(4);
       expect((await mcp(second, "tools/list")).status).toBe(401);
 

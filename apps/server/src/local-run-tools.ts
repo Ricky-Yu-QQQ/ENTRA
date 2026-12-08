@@ -172,17 +172,32 @@ export function createRunToolServer(
   })));
 
   const forgetMemory = mcp.registerTool("forget_memory", {
-    description: "Delete a specific agent-created private memory when the current user requests it. Use memory_search to find its ID and current version.",
+    description: "Request approval to delete a specific agent-created private memory. Use memory_search to find its ID and current version.",
     inputSchema: z.object({ memoryId: id, expectedVersion: version }).strict(),
     annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
-  }, ({ memoryId, expectedVersion }) => reply(() => database.transaction(() => {
-    const memory = memories.getMemory(memoryContext, memoryId);
-    if (!memory || memory.scope !== privateMemory.scope || memory.ownerId !== privateMemory.ownerId) {
-      throw new ServiceError(404, "Memory not found in this assistant's private scope.");
-    }
-    memories.deleteMemory(memoryContext, memoryId, expectedVersion, "agent");
+  }, ({ memoryId, expectedVersion }, { signal }) => reply(async () => {
+    const preview = () => {
+      if (!context.authorize(true)) throw new ServiceError(409, "This ENTRA run no longer has tool access.");
+      const memory = memories.getMemory(memoryContext, memoryId);
+      if (!memory || memory.scope !== privateMemory.scope || memory.ownerId !== privateMemory.ownerId) {
+        throw new ServiceError(404, "Memory not found in this assistant's private scope.");
+      }
+      if (memory.version !== expectedVersion || memory.editedBy === "user") {
+        throw new ServiceError(409, "This memory has changed or cannot be forgotten by this assistant.");
+      }
+      return { title: memory.title, content: memory.content };
+    };
+    preview();
+    const approved = await context.requestForgetMemory({
+      preview,
+      forget: () => {
+        preview();
+        memories.deleteMemory(memoryContext, memoryId, expectedVersion, "agent");
+      },
+    }, signal);
+    if (!approved) throw new ServiceError(409, "The memory forget request was declined or cancelled.");
     return { forgotten: memoryId };
-  })));
+  }));
 
   const assistantTools = context.assistantTools;
   if (assistantTools) {

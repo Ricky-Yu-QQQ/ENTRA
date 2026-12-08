@@ -468,47 +468,93 @@ class _SavedMemories extends StatelessWidget {
   }
 }
 
-class ApprovalCard extends StatelessWidget {
+class ApprovalCard extends StatefulWidget {
   const ApprovalCard({
     super.key,
     required this.approval,
+    required this.loadMemory,
     required this.onResolve,
     this.resolving = false,
   });
 
   final ApprovalModel approval;
+  final Future<({String title, String content})> Function(String) loadMemory;
   final ValueChanged<bool> onResolve;
   final bool resolving;
 
   @override
-  Widget build(BuildContext context) {
+  State<ApprovalCard> createState() => _ApprovalCardState();
+}
+
+class _ApprovalCardState extends State<ApprovalCard> {
+  bool get _forgetMemory => widget.approval.toolName == 'entra.forget_memory';
+  late final _preview = widget.loadMemory(widget.approval.id);
+
+  @override
+  Widget build(BuildContext context) => _forgetMemory
+      ? FutureBuilder(
+          future: _preview,
+          builder: (context, snapshot) => _card(
+            context,
+            memory: snapshot.data,
+            loading: snapshot.connectionState != ConnectionState.done,
+          ),
+        )
+      : _card(context);
+
+  Widget _card(
+    BuildContext context, {
+    ({String title, String content})? memory,
+    bool loading = false,
+  }) {
     final theme = EntraTheme.of(context);
+    final approval = widget.approval;
     final command = approval.commandOrArgs;
     final pending = approval.status == 'pending';
     return _Card(
-      icon: Icons.shield_outlined,
+      icon: _forgetMemory ? Icons.delete_outline : Icons.shield_outlined,
       iconColor: pending ? theme.accentText : theme.textMuted,
       highlighted: pending,
-      title: pending
+      title: _forgetMemory
+          ? context.l10n(UiText.forgetMemory)
+          : pending
           ? context.l10n(UiText.approvalRequired)
           : context.l10n(UiText.approvalStatus, [
               context.l10n.code(approval.status),
             ]),
-      subtitle: [
-        approval.toolName,
-        if (approval.riskLevel.isNotEmpty)
-          context.l10n(UiText.riskLevel, [
-            context.l10n.code(approval.riskLevel),
-          ]),
-      ].where((value) => value.isNotEmpty).join(' · '),
+      subtitle: _forgetMemory
+          ? ''
+          : [
+              approval.toolName,
+              if (approval.riskLevel.isNotEmpty)
+                context.l10n(UiText.riskLevel, [
+                  context.l10n.code(approval.riskLevel),
+                ]),
+            ].where((value) => value.isNotEmpty).join(' · '),
       children: [
-        if (approval.summary.isNotEmpty) Text(approval.summary),
-        if (command.isNotEmpty)
-          _CodeBlock(
-            content: command,
-            title: context.l10n(UiText.command),
-            compact: true,
-          ),
+        if (_forgetMemory) ...[
+          if (memory == null)
+            Text(
+              context.l10n(
+                loading ? UiText.loadingMemory : UiText.memoryUnavailable,
+              ),
+            )
+          else ...[
+            Text(
+              memory.title,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            Text(memory.content),
+          ],
+        ] else ...[
+          if (approval.summary.isNotEmpty) Text(approval.summary),
+          if (command.isNotEmpty)
+            _CodeBlock(
+              content: command,
+              title: context.l10n(UiText.command),
+              compact: true,
+            ),
+        ],
         if (pending)
           Wrap(
             spacing: 8,
@@ -519,11 +565,15 @@ class ApprovalCard extends StatelessWidget {
                   backgroundColor: theme.accent,
                   foregroundColor: theme.accentOrangeText,
                 ),
-                onPressed: resolving ? null : () => onResolve(true),
+                onPressed: widget.resolving || (_forgetMemory && memory == null)
+                    ? null
+                    : () => widget.onResolve(true),
                 child: Text(context.l10n(UiText.approve)),
               ),
               OutlinedButton(
-                onPressed: resolving ? null : () => onResolve(false),
+                onPressed: widget.resolving
+                    ? null
+                    : () => widget.onResolve(false),
                 child: Text(context.l10n(UiText.reject)),
               ),
             ],

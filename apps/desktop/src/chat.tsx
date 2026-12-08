@@ -15,7 +15,7 @@ import { Markdown } from "./markdown";
 import { ArtifactPreview } from "./artifact-preview";
 import { AssistantChatPane } from "./assistant-chat";
 import { avatarColors, resolveAvatarColor } from "./avatar";
-import { parseWorkspaceItemId, type ArtifactRef, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
+import { forgetMemoryApprovalTool, parseWorkspaceItemId, type Approval, type ArtifactRef, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
 import { api } from "./api";
 import { t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
@@ -31,6 +31,50 @@ function messageText(message: Message): string {
   if (!peer) return message.content;
   const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
   return message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
+}
+
+function ChatApproval(p: { approval: Approval; report(error: unknown): void }) {
+  const forgetMemory = () => p.approval.toolName === forgetMemoryApprovalTool;
+  const resource = () => `approvals/${encodeURIComponent(p.approval.id)}`;
+  const [preview] = createResource(() => forgetMemory() && resource(), (path) =>
+    api<{ title: string; content: string }>(`${path}/memory`).catch(() => null));
+  const [busy, setBusy] = createSignal(false);
+
+  async function decide(approved: boolean) {
+    setBusy(true);
+    try {
+      await api(`${resource()}/resolve`, "POST", { approved });
+    } catch (error) {
+      p.report(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section class="structured-message chat-approval">
+    <header class="structured-choice-header">
+      <strong>{forgetMemory() ? t("遗忘记忆", "Forget memory") : t("需要批准", "Approval required")}</strong>
+      <Show when={!forgetMemory()}><span class="muted">{p.approval.toolName}</span></Show>
+    </header>
+    <Show when={forgetMemory()} fallback={<>
+      <p>{p.approval.summary}</p>
+      <code>{p.approval.commandOrArgs}</code>
+    </>}>
+      <Show when={preview()} keyed fallback={<p class="muted" role="status">
+        {preview.loading ? t("正在加载记忆…", "Loading memory…") : t("无法读取待遗忘的记忆。", "The memory is unavailable.")}
+      </p>}>
+        {(memory) => <>
+          <strong>{memory.title}</strong>
+          <p class="memory-approval-content">{memory.content}</p>
+        </>}
+      </Show>
+    </Show>
+    <div class="structured-actions">
+      <button type="button" disabled={busy()} onClick={() => void decide(false)}>{t("拒绝", "Reject")}</button>
+      <button type="button" class="primary" disabled={busy() || (forgetMemory() && !preview())}
+        onClick={() => void decide(true)}>{t("批准", "Approve")}</button>
+    </div>
+  </section>;
 }
 
 export function Chat(p: {
@@ -412,35 +456,7 @@ export function Chat(p: {
             <For each={approvals()}>
               {(a) => (
                 <div class="turn message-turn assistant">
-                  <section class="structured-message chat-approval">
-                    <header class="structured-choice-header">
-                      <strong>{t("需要批准", "Approval required")}</strong>
-                      <span class="muted">{a.toolName}</span>
-                    </header>
-                    <p>{a.summary}</p>
-                    <code>{a.commandOrArgs}</code>
-                    <div class="structured-actions">
-                      {[false, true].map((approved) => (
-                        <button
-                          type="button"
-                          classList={{ primary: approved }}
-                          onClick={async (e) => {
-                            const button = e.currentTarget;
-                            button.disabled = true;
-                            try {
-                              await api(`approvals/${encodeURIComponent(a.id)}/resolve`, "POST", { approved });
-                            } catch (err) {
-                              w.report(err);
-                            } finally {
-                              button.disabled = false;
-                            }
-                          }}
-                        >
-                          {approved ? t("批准", "Approve") : t("拒绝", "Reject")}
-                        </button>
-                      ))}
-                    </div>
-                  </section>
+                  <ChatApproval approval={a} report={w.report} />
                 </div>
               )}
             </For>
