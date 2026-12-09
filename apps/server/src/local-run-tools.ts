@@ -108,7 +108,7 @@ export function createRunToolServer(
   if (context.historyThreads) {
     const historyThreads = context.historyThreads;
     mcp.registerTool("history_threads", {
-      description: "List your authorized private threads, including archived task threads. IDs can be passed to history_search and history_read.",
+      description: "List your authorized private threads and workspaces, including archived ones. Use an open thread of kind side with message_workspace. Thread IDs also work with history_search and history_read.",
       inputSchema: z.object({ offset: position.default(0), limit }).strict(), annotations: readOnly,
     }, ({ offset, limit }) => reply(() => {
       const threads = historyThreads();
@@ -228,10 +228,31 @@ export function createRunToolServer(
     }, (input) => reply(() => send({ ...input, priority: true, route: "task" })));
 
     mcp.registerTool("start_task", {
-      description: "Open an independent task thread for work assigned to this assistant. Its progress appears in the task list and ENTRA returns the outcome to this thread.",
+      description: "Start work in this Bot's own private workspace. Returns its taskId and threadId immediately. Give one short, conversational update about the work and end the main chat turn. ENTRA posts the result here.",
       inputSchema: z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().min(1).max(4000) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, ({ title, description }) => reply(() => assistantTools.startTask(title, description)));
+
+    const createWorkspace = assistantTools.createWorkspace;
+    if (createWorkspace) mcp.registerTool("create_workspace", {
+      description: "Open an empty workspace for this Bot when the user asks to create one. Returns its threadId. Use start_task if work should begin immediately.",
+      inputSchema: z.object({ title: z.string().trim().min(1).max(160) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+    }, ({ title }) => reply(() => createWorkspace(title)));
+
+    const messageWorkspace = assistantTools.messageWorkspace;
+    if (messageWorkspace) mcp.registerTool("message_workspace", {
+      description: "Send the user's follow-up or new work to an existing open workspace of this Bot. Use its threadId from start_task or history_threads. A busy workspace will process it in its next turn.",
+      inputSchema: z.object({ threadId: id, message: z.string().trim().min(1).max(4000) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+    }, ({ threadId, message }) => reply(() => messageWorkspace(threadId, message)));
+
+    const archiveWorkspace = assistantTools.archiveWorkspace;
+    if (archiveWorkspace) mcp.registerTool("archive_workspace", {
+      description: "Archive a finished workspace when the user requests it. Keeps its history and allows it to be reopened. Requires no running or queued work in that workspace.",
+      inputSchema: z.object({ threadId: id }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+    }, ({ threadId }) => reply(() => archiveWorkspace(threadId)));
 
     mcp.registerTool("list_tasks", {
       description: "List tasks started or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",

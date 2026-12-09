@@ -214,6 +214,45 @@ describe("EntraDatabase", () => {
     }
   });
 
+  it("keeps older self-started work in the Bot's workspaces after upgrading", () => {
+    const legacyPath = join(directory, "version-eighteen.db");
+    const legacy = new EntraDatabase(legacyPath);
+    const { agent, conversation, run } = seedRun(legacy);
+    const other = legacy.upsertAgent({ ...agent, id: "other-agent", name: "Reviewer" });
+    for (const [id, owner, archivedAt] of [
+      ["own-open", agent, null], ["own-archive", agent, later], ["delegated", other, later],
+    ] as const) {
+      const workspace = legacy.upsertConversation({ ...conversation, id, agentId: owner.id, title: id }, {
+        kind: "task", spaceId: legacy.getThread(conversation.id)!.spaceId, parentThreadId: conversation.id,
+      });
+      legacy.archiveThread(id, archivedAt);
+      const task = legacy.upsertTask({
+        id, conversationId: workspace.id, agentId: owner.id, title: id, description: "Check the artifacts",
+        status: archivedAt ? "COMPLETED" : "QUEUED", attemptCount: 0, createdAt: now, updatedAt: later,
+      });
+      legacy.createAssistantMessage({ id, dedupeKey: id, senderRunId: run.id, recipientAgentId: owner.id,
+        recipientWorkspacePath: owner.workspacePath, body: task.description, taskId: task.id, route: "task", createdAt: now });
+      legacy.upsertMessage({ id, conversationId: workspace.id, role: "assistant", content: id, createdAt: later });
+    }
+    legacy.sqlite.prepare(`INSERT INTO memory_forget_markers (scope, owner_id, kind, value)
+      VALUES ('agent.private', ?, 'content', 'fixture-fingerprint')`).run(agent.id);
+    legacy.sqlite.exec("PRAGMA user_version = 18");
+    legacy.close();
+
+    const upgraded = new EntraDatabase(legacyPath);
+    try {
+      expect(upgraded.getThread("own-open")).toMatchObject({ kind: "side", archivedAt: null });
+      expect(upgraded.getThread("own-archive")).toMatchObject({ kind: "side", archivedAt: later, parentThreadId: conversation.id });
+      expect(upgraded.getThread("delegated")).toMatchObject({ kind: "task", archivedAt: later });
+      expect(upgraded.getMessage("own-archive")).toMatchObject({ conversationId: "own-archive", content: "own-archive" });
+      expect(upgraded.findAssistantMessage({ taskId: "own-open" })).toMatchObject({ senderRunId: run.id, route: "task" });
+      expect(upgraded.sqlite.prepare("SELECT value FROM memory_forget_markers WHERE owner_id = ?").all(agent.id))
+        .toEqual([{ value: "fixture-fingerprint" }]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it("preserves existing conversations and distinguishes old assistant deliveries from private chats", () => {
     const legacyPath = join(directory, "version-six.db");
     const legacy = new DatabaseSync(legacyPath);

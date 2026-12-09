@@ -224,7 +224,8 @@ if (grok && process.argv[2] === "--version") {
           } });
           break;
         }
-        const approval = lines.findLast((line) => line.startsWith("Fixture approval: "));
+        const approval = lines.findLast((line) => line.startsWith("Fixture approval: ")) ??
+          (lines.some((line) => line.includes('"body":"等待安装包验收确认。"')) ? "Fixture approval: 安装包验收" : undefined);
         if (approval) {
           const split = lines.includes("Fixture streaming replies");
           if (split) {
@@ -257,6 +258,12 @@ if (grok && process.argv[2] === "--version") {
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };
+        if (codexMcp && lines.includes("Fixture start a workspace")) {
+          void call("start_task", { title: "安装包验收", description: "等待安装包验收确认。" })
+            .then(() => complete("我先验收安装包，结果出来告诉你。"))
+            .catch(() => complete("无法启动验收工作区。"));
+          break;
+        }
         if (codexMcp && lines.includes("Fixture forget memory")) {
           void call("remember", { title: "排班约定", content: "周五交接。\n下一班负责核对。" })
             .then(({ id, version }) => call("forget_memory", { memoryId: id, expectedVersion: version }))

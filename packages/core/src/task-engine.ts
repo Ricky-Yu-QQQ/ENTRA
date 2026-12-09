@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager } from "@entra/cognition";
-import { TaskSchema, type Conversation, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
+import { TaskSchema, type Conversation, type ConversationThread, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
@@ -64,7 +64,10 @@ export class TaskEngine {
   ): Task {
     return this.journal.commit((append) => {
       this.requireAgent(input.agentId);
-      if (input.conversationId != null) this.requireConversation(input.conversationId, input.agentId);
+      if (input.conversationId != null) {
+        this.requireConversation(input.conversationId, input.agentId);
+        if (autoStart) this.checkThreadAllowsTask(this.database.getThread(input.conversationId));
+      }
       if (input.outcomeId != null && !this.database.getOutcome(input.outcomeId)) {
         throw new ServiceError(404, `Outcome ${input.outcomeId} was not found`);
       }
@@ -114,6 +117,7 @@ export class TaskEngine {
     return this.journal.commit((append) => {
       const task = this.getTask(id);
       if (!retryable.has(task.status)) throw this.invalidTransition("retry", task);
+      if (task.conversationId) this.checkThreadAllowsTask(this.database.getThread(task.conversationId));
       this.checkAttemptLimit(task);
       checkRoutineTaskRetry(this.database, id);
       const now = new Date().toISOString();
@@ -284,8 +288,8 @@ export class TaskEngine {
       throw new ServiceError(409, "This conversation already has an active run");
     }
     const thread = this.database.getThread(conversation.id);
+    this.checkThreadAllowsTask(thread);
     if (thread?.archivedAt) {
-      if (thread.kind !== "task") throw new ServiceError(409, "Reopen this thread before starting the task.");
       append(threadEvent(this.database.archiveThread(thread.id, null)!));
     }
     const leaseOwner = randomUUID();
@@ -323,6 +327,12 @@ export class TaskEngine {
     if (this.assistantMessaging?.isRouting(task.id)) return true;
     return !!this.assistantMessaging && this.database.findAssistantMessage({ taskId: task.id })?.route === "legacy" &&
       this.database.listConversations(task.agentId).some(({ activeRunId }) => !!activeRunId && activeRunId !== resumedRunId);
+  }
+
+  private checkThreadAllowsTask(thread: ConversationThread | undefined): void {
+    if (thread?.archivedAt && thread.kind !== "task") {
+      throw new ServiceError(409, "Reopen this workspace before starting the task.");
+    }
   }
 
   private execute(task: Task, run: TaskRun, conversation: Conversation, resuming: boolean, leaseOwner: string): void {

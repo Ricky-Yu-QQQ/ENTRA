@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { MemoryService, SkillEngine } from "@entra/cognition";
 import { MessageSchema, TaskEventSchema, type DreamRun, type TaskEvent } from "@entra/contracts";
 import { ProviderRegistry, SimulatedProviderDriver, type SessionConfig } from "@entra/providers";
@@ -644,6 +645,8 @@ describe("ConversationService", () => {
     const parent = conversations.createConversation(agent.id, "Release");
     const first = conversations.startPromptRun(parent.id, "Use the signed installation package.");
     await waitForEvent(journal, first.runId, "run_finished");
+    // Let the run's scheduled compaction process the short transcript before seeding the test history.
+    await yieldTurn();
     const scope = db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id = ?")
       .get(parent.id)!.access_key as string;
     for (let i = 0; i < 28; i++) db.upsertMessage({

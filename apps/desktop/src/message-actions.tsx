@@ -113,7 +113,7 @@ export function MessageActions(p: {
     { label: () => t("打开关联线程", "Open linked thread"), enabled: () => !!p.openThread, run: () => p.openThread?.() },
     { label: () => p.pinned ? t("取消置顶", "Unpin message") : t("置顶消息", "Pin message"), run: () => p.togglePin() },
     { label: () => p.unread ? t("标为已读", "Mark as read") : t("标为未读", "Mark as unread"), run: () => p.toggleUnread() },
-    { label: () => t("从这条消息创建分支", "Branch from message"), enabled: () => !!p.branch, run: () => p.branch?.() },
+    { label: () => t("从这条消息创建工作区", "Fork workspace from message"), enabled: () => !!p.branch, run: () => p.branch?.() },
     { label: () => t("复制消息", "Copy message"), enabled: () => !!p.content, run: () => void copy(p.content) },
     { label: () => p.requestId ? t("复制请求 ID", "Copy request ID") : t("复制运行 ID", "Copy run ID"),
       enabled: () => !!(p.requestId || p.runId), run: () => void copy((p.requestId || p.runId)!) },

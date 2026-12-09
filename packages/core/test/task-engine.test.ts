@@ -90,6 +90,28 @@ function updates(events: TaskEvent[]) {
 }
 
 describe("TaskEngine", () => {
+  it("does not queue a retry in an archived workspace", async () => {
+    const runner = vi.fn<TaskRunner>().mockReturnValueOnce({ status: "FAILED" });
+    const { db, engine } = setup(runner);
+    const conversation = db.upsertConversation({
+      id: "workspace", agentId: request.agentId, title: "Workspace", workspacePath: "/workspace",
+      compactionEpoch: 0, createdAt: now, updatedAt: now,
+    }, { kind: "side" });
+    const task = engine.createTask({ ...request, conversationId: conversation.id, autoStart: true });
+    await waitForStatus(engine, task.id, "FAILED");
+    db.archiveThread(conversation.id, now);
+
+    expect(() => engine.retryTask(task.id)).toThrow(expect.objectContaining({ statusCode: 409 }));
+    expect(() => engine.createTask({ ...request, conversationId: conversation.id, autoStart: true }))
+      .toThrow(expect.objectContaining({ statusCode: 409 }));
+    expect(engine.listTasks({ conversationId: conversation.id })).toMatchObject([{ id: task.id, status: "FAILED" }]);
+
+    db.archiveThread(conversation.id, null);
+    engine.retryTask(task.id);
+    await waitForStatus(engine, task.id, "COMPLETED");
+    expect(runner).toHaveBeenCalledTimes(2);
+  });
+
   it("creates and filters durable tasks and returns typed lookup and validation errors", () => {
     const { db, engine } = setup();
     const task = engine.createTask(request);

@@ -117,6 +117,49 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await host.stopped();
 });
 
+test("macOS clicks create and fork a Bot workspace with its own conversation", async (t) => {
+  const host = await workspace(fixture, `${root}/workspace`, "Mac workspace fixture");
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", async () => (await host.api("health")).version === fixture.version);
+  const { agent, conversation } = await bot(host, "Native Workspace Bot");
+  await prompt(host, conversation, "Prepare the workspace click test", "COMPLETED");
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click("新建会话");
+  await win.click("新建工作区", { root: ".workspace-popover-panel" });
+  await win.click(null, { root: "dialog", selector: "input" });
+  await win.replaceText("dialog input", "Package verification");
+  await win.click("创建工作区", { root: "dialog" });
+  await win.text(".bot-details-toggle", "Package verification");
+
+  const selected = '.conversation-tab[aria-selected="true"]';
+  const workspaceId = (await win.read(selected, "id")).replace(/^conversation-tab-/, "");
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Check the desktop package");
+  await win.key("\r", 36);
+  await win.text(".transcript", "Check the desktop package");
+  await waitFor("workspace response", async () => {
+    const { messages } = await host.api(`conversations/${workspaceId}/messages`);
+    return messages.some(({ role }) => role === "assistant");
+  });
+  await win.click("消息操作", { root: ".transcript article.assistant" });
+  await win.click("从这条消息创建工作区", { root: '[role="menu"]' });
+  await win.click(null, { root: "dialog", selector: "input" });
+  await win.replaceText("dialog input", "Package verification alternate");
+  await win.click("创建工作区", { root: "dialog" });
+  await win.text(".bot-details-toggle", "Package verification alternate");
+  await win.text(".transcript", "Check the desktop package");
+
+  const { threads } = await host.api("conversations?threads=1");
+  assert.ok(threads.some(({ parentThreadId, branchMessageId, kind }) =>
+    parentThreadId === workspaceId && branchMessageId && kind === "side"));
+  await win.click(agent.name, { selector: '[role="tab"]' });
+  await win.text(".bot-details-toggle", agent.name);
+  assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
+    content.includes("Check the desktop package")), false);
+  await win.screenshot("bot-workspaces");
+});
+
 test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its successor", async (t) => {
   const host = await workspace(fixture, `${root}/idle`, "Mac idle upgrade fixture");
   t.after(host.dispose);

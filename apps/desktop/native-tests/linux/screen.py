@@ -276,11 +276,16 @@ def remote_profile_paints(desktop, renamed):
 
     def show_attachments(screenshot):
         desktop.click(attachments)
-        empty = desktop.wait_for("AT-SPI empty attachments", lambda: next((
-            node for node in descendants(details) if node.get_role() == Atspi.Role.LIST_ITEM
-            and read_text(node).strip() == "暂无附件" and visible(node)), None))
-        desktop.paint(screenshot, Rect.from_accessible(empty), lambda text: contains_text(text, "暂无附件"),
-                      language="chi_sim")
+
+        def empty_attachments_bounds():
+            for node in descendants(details):
+                if node.get_role() == Atspi.Role.LIST_ITEM and read_text(node).strip() == "暂无附件" and visible(node):
+                    return Rect.from_accessible(node)
+            return None
+
+        # Saving the name can replace the attachments row while AT-SPI is reading it.
+        bounds = desktop.wait_for("AT-SPI empty attachments bounds", empty_attachments_bounds)
+        desktop.paint(screenshot, bounds, lambda text: contains_text(text, "暂无附件"), language="chi_sim")
 
     show_attachments("02-attachments-after-rename")
     saved = desktop.control(renamed, Atspi.Role.HEADING, root=details)

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { posix, relative, sep } from "node:path";
 import { encodePromptData } from "@entra/cognition";
-import type { Agent, ArtifactRef, AssistantChat, AssistantChatMessage, AssistantInteraction, Conversation, Task, TaskRun } from "@entra/contracts";
+import type { Agent, ArtifactRef, AssistantChat, AssistantChatMessage, AssistantInteraction, Conversation, ConversationThread, Task, TaskRun } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
@@ -30,14 +30,19 @@ interface AssistantMessageReceipt {
   turnTaskId?: string;
 }
 
-function taskProgress({ id, agentId, title, status, attemptCount, maxAttempts, createdAt, updatedAt }: Task) {
-  return { id, agentId, title, status, attemptCount, maxAttempts, createdAt, updatedAt };
+function taskProgress({ id, agentId, title, status, attemptCount, maxAttempts, createdAt, updatedAt, conversationId }: Task) {
+  return { id, agentId, title, status, attemptCount, maxAttempts, createdAt, updatedAt, threadId: conversationId };
 }
+
+type WorkspaceConversations = Pick<ConversationService, "createConversation" | "createSideThread" | "setThreadArchived">;
 
 export interface AssistantMessageTools {
   search(query: string, limit: number): { agents: Pick<Agent, "id" | "name" | "role" | "description">[] };
   send(input: SendAssistantMessage): AssistantMessageReceipt;
   startTask(title: string, description: string): { taskId: string; threadId: string };
+  createWorkspace?(title: string): { threadId: string; title: string };
+  messageWorkspace?(threadId: string, message: string): { taskId: string; threadId: string };
+  archiveWorkspace?(threadId: string): ConversationThread;
   listTasks(limit: number, offset: number, status?: Task["status"]): {
     tasks: ReturnType<typeof taskProgress>[]; nextOffset: number | null;
   };
@@ -115,11 +120,13 @@ export class AssistantMessaging {
   }
 
   tools(
-    run: TaskRun, historyAfterSeq: number, conversations: Pick<ConversationService, "createConversation">,
+    run: TaskRun, historyAfterSeq: number, conversations: WorkspaceConversations,
     tasks: Pick<TaskEngine, "createTask" | "drainQueued">, steer?: SteerTask,
   ): AssistantMessageTools | undefined {
     const incoming = this.database.findAssistantMessage({ taskId: run.taskId });
     if (incoming?.route === "legacy" || incoming?.route === "message") return;
+    const kind = this.database.getThread(run.conversationId)?.kind;
+    const privateThread = kind === "main" || kind === "side";
     return {
       search: (query, limit) => {
         const terms = query.toLowerCase().split(/\s+/u);
@@ -132,23 +139,39 @@ export class AssistantMessaging {
         return { agents };
       },
       send: (input) => this.send(run, historyAfterSeq, input, conversations, tasks, steer),
-      startTask: (title, description) => this.journal.commit(() => {
-        const { sender } = this.requireOrigin(run);
+      startTask: (title, description) => this.journal.commit((append) => {
+        const { sender, origin } = this.requireOrigin(run);
         const dedupeKey = createHash("sha256").update(JSON.stringify([run.id, title, description, "self-task"])).digest("hex");
-        const existing = this.database.findAssistantMessage({ dedupeKey });
-        const saved = existing?.taskId ? this.database.getTask(existing.taskId) : undefined;
+        const saved = this.taskForDelivery(dedupeKey);
         if (saved?.conversationId) return { taskId: saved.id, threadId: saved.conversationId };
-        const spaceId = this.database.getThread(run.conversationId)?.spaceId;
-        const conversation = conversations.createConversation(run.agentId, title, {
-          kind: "task", spaceId, parentThreadId: run.conversationId,
-        });
-        const task = tasks.createTask({ agentId: run.agentId, title, description, conversationId: conversation.id, autoStart: true });
-        this.database.createAssistantMessage({
-          id: randomUUID(), dedupeKey, senderRunId: run.id, recipientAgentId: sender.id,
-          recipientProjectId: sender.projectId ?? null, recipientWorkspacePath: sender.workspacePath,
-          body: description, taskId: task.id, route: "task", expectsReply: true, createdAt: task.createdAt,
-        });
-        return { taskId: task.id, threadId: conversation.id };
+        if (privateThread && incoming) throw new ServiceError(409, "Continue this assignment in the current workspace.");
+        const target = privateThread ? conversations.createSideThread(origin.id, title).conversation
+          : conversations.createConversation(sender.id, title, {
+            kind: "task", spaceId: this.database.getThread(origin.id)?.spaceId, parentThreadId: origin.id,
+          });
+        return this.queueOwnTask(run, sender, origin, target, description, dedupeKey, tasks, privateThread ? append : undefined);
+      }),
+      ...(privateThread && !incoming && {
+        createWorkspace: (title: string) => this.database.transaction(() => {
+          const { origin } = this.requireOrigin(run);
+          const threadId = `workspace-${createHash("sha256").update(JSON.stringify([run.id, title])).digest("hex")}`;
+          const target = this.database.getConversation(threadId)
+            ? this.requireWorkspace(origin, threadId, true)
+            : conversations.createSideThread(origin.id, title, undefined, threadId).conversation;
+          return { threadId, title: target.title };
+        }),
+        messageWorkspace: (threadId: string, message: string) => this.journal.commit((append) => {
+          const { sender, origin } = this.requireOrigin(run);
+          const dedupeKey = createHash("sha256").update(JSON.stringify([run.id, threadId, message, "workspace-message"])).digest("hex");
+          const existing = this.taskForDelivery(dedupeKey);
+          if (existing) return { taskId: existing.id, threadId };
+          const target = this.requireWorkspace(origin, threadId);
+          return this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, append);
+        }),
+        archiveWorkspace: (threadId: string) => {
+          const { origin } = this.requireOrigin(run);
+          return conversations.setThreadArchived(this.requireWorkspace(origin, threadId, true).id, true);
+        },
       }),
       listTasks: (limit, offset, status) => {
         const tasks = this.database.listRequestedTasks(run, { historyAfterSeq, status, limit: limit + 1, offset });
@@ -160,6 +183,40 @@ export class AssistantMessaging {
         return { task: taskProgress(task) };
       },
     };
+  }
+
+  private taskForDelivery(dedupeKey: string) {
+    const delivery = this.database.findAssistantMessage({ dedupeKey });
+    return delivery?.taskId ? this.database.getTask(delivery.taskId) : undefined;
+  }
+
+  private requireWorkspace(origin: Conversation, threadId: string, allowArchived = false): Conversation {
+    const target = this.database.getConversation(threadId);
+    const thread = this.database.getThread(threadId);
+    if (threadId === origin.id || thread?.kind !== "side" || target?.agentId !== origin.agentId ||
+      target.workspacePath !== origin.workspacePath || (target.projectId ?? null) !== (origin.projectId ?? null) ||
+      thread.spaceId !== this.database.getThread(origin.id)?.spaceId) {
+      throw new ServiceError(404, "The workspace was not found among this Bot's private workspaces.");
+    }
+    if (!allowArchived && thread.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending a message.");
+    return target;
+  }
+
+  private queueOwnTask(
+    run: TaskRun, sender: Agent, origin: Conversation, target: Conversation, description: string, dedupeKey: string,
+    tasks: Pick<TaskEngine, "createTask">, append?: AppendEvent,
+  ) {
+    const task = tasks.createTask({ agentId: sender.id, title: target.title, description, conversationId: target.id, autoStart: true });
+    const requestId = randomUUID();
+    this.database.createAssistantMessage({
+      id: requestId, dedupeKey, senderRunId: run.id, recipientAgentId: sender.id,
+      recipientProjectId: sender.projectId ?? null, recipientWorkspacePath: sender.workspacePath,
+      body: description, taskId: task.id, route: "task", expectsReply: true, createdAt: task.createdAt,
+    });
+    if (append) this.publishMessage(append, origin, {
+      requestId, kind: "sent", peerAgentId: sender.id, peerName: sender.name, peerConversationId: target.id, traceRunId: run.id,
+    }, description, task.createdAt, undefined, target);
+    return { taskId: task.id, threadId: target.id };
   }
 
   private send(

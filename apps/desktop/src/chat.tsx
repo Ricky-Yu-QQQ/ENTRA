@@ -84,6 +84,7 @@ export function Chat(p: {
   identity: JSX.Element;
   go(section: "memory" | "tasks", recordId?: string): void;
   chatStarted(id: string): void;
+  openChat(id: string): void;
   branch(messageId: string): void;
 }) {
   const w = p.w;
@@ -287,6 +288,12 @@ export function Chat(p: {
                 const lastPart = (index?: number) => index === undefined || index === (parts()?.length ?? 0) - 1;
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
+                const ownThread = () => peer()?.peerAgentId === w.agent()?.id && linkedThread()
+                  ? w.chats().find(({ id }) => id === linkedThread()) : undefined;
+                const openLinkedThread = () => {
+                  const id = linkedThread();
+                  if (id) p.openChat(id);
+                };
                 const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
                 const hasTrace = () => m.traceSteps?.length > 0 || !!m.traceMetrics;
                 const elapsed = () => duration(m);
@@ -303,7 +310,7 @@ export function Chat(p: {
                         togglePin={() => w.messageMarks.togglePin(w.id(), { id: pinId(), preview: messageExcerpt(text()) })}
                         toggleUnread={() => w.messageMarks.markUnread(w.id(), isUnread(partIndex) ? undefined : rowId)}
                         trace={runId() ? () => setTrace(runId()) : undefined}
-                        openThread={linkedThread() ? () => { location.hash = `chat/${encodeURIComponent(linkedThread()!)}`; } : undefined}
+                        openThread={linkedThread() ? openLinkedThread : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
                           ? () => { w.writeReply(m.id, partIndex); editor.focus(); } : undefined}
                         branch={writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined} />
@@ -380,7 +387,7 @@ export function Chat(p: {
                       </Show>
                     </>
                   }>{(interaction) => (
-                    <Show when={!interaction().workspaceDelegationId && !parseWorkspaceItemId(interaction().peerAgentId) &&
+                    <Show when={ownThread()} fallback={<Show when={!interaction().workspaceDelegationId && !parseWorkspaceItemId(interaction().peerAgentId) &&
                         !parseWorkspaceItemId(interaction().peerConversationId)} fallback={
                       <Show when={interaction().kind === "sent" && delegationFor(interaction().workspaceDelegationId)} fallback={row()}>
                         {(entry) => <DelegationCard entry={entry()} w={w} updated={() => void refreshDelegations()} />}
@@ -406,7 +413,16 @@ export function Chat(p: {
                         </div>
                       </article>
                     </>
-                    </Show>
+                    </Show>}>{(target) => <>
+                      <Show when={interaction().kind !== "sent"}>{row()}</Show>
+                      <button type="button" class="timeline-link" onClick={openLinkedThread}>
+                        <Waypoints size={14} aria-hidden="true" />
+                        <span>{w.threadFor(target().id)?.kind === "main" ? t("打开主聊天", "Open main chat") : t("打开工作区", "Open workspace")}</span>
+                        <span class="timeline-name" title={target().title}>{target().title}</span>
+                        <Show when={w.isRunning(target())}><i class="status-dot online" aria-label={t("运行中", "Running")} /></Show>
+                        <ChevronRight size={13} aria-hidden="true" />
+                      </button>
+                    </>}</Show>
                   )}</Show>
                   <Show when={annotations().memories.get(m.id)}>
                     {(ids) => (
@@ -482,7 +498,7 @@ export function Chat(p: {
       </Show>
       <Show when={writable()} fallback={
         <p class="thread-readonly muted">
-          {w.threadFor(w.id())?.archivedAt ? t("恢复线程后可以继续发消息。", "Reopen the thread to continue.")
+          {w.threadFor(w.id())?.archivedAt ? t("恢复工作区后可以继续发消息。", "Reopen the workspace to continue.")
             : t("在群聊页面发送消息。", "Send messages from the channel.")}
         </p>
       }>
