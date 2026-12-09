@@ -157,9 +157,24 @@ test("imports an invitation and keeps peer chats working after the first host st
       const linuxBot = read(left.tab, "Linux 测试 Bot");
       await expect(linuxBot.locator(".sidebar-agent-host")).toHaveText("Linux 回归机");
       await linuxBot.click();
-      await left.tab.getByRole("textbox", { name: "消息", exact: true }).fill("Check the Linux conversation");
+      let delayedReply = true;
+      const relay = "**/api/workspace/hosts/*/relay";
+      await left.tab.route(relay, (route) => {
+        const { resource } = route.request().postDataJSON();
+        if (!delayedReply || resource !== `conversations/${linux.conversationId}/prompt`) return route.fallback();
+        delayedReply = false;
+        return route.fulfill({ status: 503, json: { message: "The host did not respond" } });
+      });
+      const message = left.tab.getByRole("textbox", { name: "消息", exact: true });
+      await message.fill("Check the Linux conversation");
+      await read(left.tab, "发送").click();
+      await expect(left.tab.getByRole("status").filter({ hasText: "未收到发送确认" })).toBeVisible();
+      await expect(message).toHaveValue("Check the Linux conversation");
+      await expect(left.tab.locator(".toast[role=alert]")).toHaveCount(0);
+      await left.tab.unroute(relay);
       await read(left.tab, "发送").click();
       await expect(left.tab.getByRole("tabpanel", { name: "Linux 测试 Bot" }).getByText("Check the Linux conversation", { exact: true })).toBeVisible();
+      await expect(left.tab.getByText("未收到发送确认", { exact: false })).toHaveCount(0);
       await read(left.tab, "Mac 开发 Bot").click();
       await read(left.tab, "委派任务").click();
       await left.tab.getByRole("combobox", { name: "接收 Bot" }).click();
@@ -195,7 +210,28 @@ test("imports an invitation and keeps peer chats working after the first host st
         await expect(right.tab.locator(".workspace-host-list li").filter({ hasText: "Mac 开发台" })).toContainText("离线");
         await right.tab.screenshot({ path: info.outputPath("workspace-first-host-offline.png") });
         await right.tab.goto(linux.url + "/#chat");
+        const offlineBot = read(right.tab, "Mac 开发 Bot");
+        const offlineLabel = offlineBot.locator(".sidebar-agent-host");
+        await expect(offlineLabel).toHaveText(/Mac 开发台 · (正在重连|离线)/u);
+        await expect(offlineLabel).toHaveClass(/\bhost-unreachable\b/u);
+        for (const name of ["Linux 测试 Bot", "备用机 Bot"]) {
+          await expect(read(right.tab, name).locator(".sidebar-agent-host")).not.toHaveClass(/\bhost-unreachable\b/u);
+        }
+        await offlineBot.click();
+        await read(right.tab, "查看助手资料：Mac 开发 Bot").click();
+        const offlineDetails = right.tab.getByRole("complementary", { name: "助手资料" });
+        await expect(offlineDetails.locator(".context-host .host-unreachable")).toHaveText("Mac 开发台");
+        const draft = right.tab.getByRole("textbox", { name: "消息", exact: true });
+        await draft.fill("Keep this unsent while the Mac is offline");
+        await read(right.tab, "发送").click();
+        await expect(right.tab.getByRole("status").filter({ hasText: "未收到发送确认" })).toContainText("Mac 开发台");
+        await expect(draft).toHaveValue("Keep this unsent while the Mac is offline");
+        await expect(right.tab.locator(".toast[role=alert]")).toHaveCount(0);
+        await right.tab.screenshot({ path: info.outputPath("workspace-offline-bot.png") });
+
         await read(right.tab, "备用机 Bot").click();
+        await expect(right.tab.getByText("未收到发送确认", { exact: false })).toHaveCount(0);
+        await expect(right.tab.locator(".toast[role=alert]")).toHaveCount(0);
         await right.tab.getByRole("textbox", { name: "消息", exact: true }).fill("Check after Mac goes offline");
         await read(right.tab, "发送").click();
         const panel = right.tab.getByRole("tabpanel", { name: "备用机 Bot" });

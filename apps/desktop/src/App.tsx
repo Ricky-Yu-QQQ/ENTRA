@@ -528,7 +528,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                           <span class="sidebar-agent-title">
                             <span class="sidebar-agent-name">{agent.name}</span>
                             <Show when={host()}>{(device) => (
-                              <span class="sidebar-agent-host" title={hostLabel()}>
+                              <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} title={hostLabel()}>
                                 {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}
                               </span>
                             )}</Show>
