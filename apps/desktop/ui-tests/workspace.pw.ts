@@ -224,7 +224,8 @@ test("imports an invitation and keeps peer chats working after the first host st
         expect(joined.status()).toBe(204);
         await expect(right.tab.locator(".workspace-host-list")).toContainText("备用机 fixture");
         service.send("stop-first");
-        await expect(right.tab.locator(".workspace-host-list li").filter({ hasText: "Mac 开发台" })).toContainText("离线");
+        // An interrupted peer connection may spend 22 seconds reconnecting before it is marked offline.
+        await expect(right.tab.locator(".workspace-host-list li").filter({ hasText: "Mac 开发台" })).toContainText("离线", { timeout: 30_000 });
         await right.tab.screenshot({ path: info.outputPath("workspace-first-host-offline.png") });
         await right.tab.goto(linux.url + "/#chat");
         const offlineBot = read(right.tab, "Mac 开发 Bot");

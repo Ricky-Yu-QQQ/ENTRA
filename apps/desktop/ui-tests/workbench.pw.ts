@@ -441,6 +441,92 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(researchBot).toBeVisible();
 });
 
+test("scrolls the workspace picker and keeps the selected chat visible when pinning", async ({ page, request }) => {
+  const bot = await request.post("/api/agents", { data: {
+    name: "会话切换助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await expect(bot).toBeOK();
+  const { conversation } = await bot.json();
+  const titles = Array.from({ length: 6 }, (_, index) => `安装包回归工作区 ${index + 1}`);
+  const lastTitle = titles.at(-1)!;
+  for (const title of titles) {
+    await expect(await request.post(`/api/conversations/${conversation.id}/side-threads`, { data: { title } })).toBeOK();
+  }
+
+  await page.setViewportSize({ width: 780, height: 844 });
+  await page.goto(`/#chat/${conversation.id}`);
+  const trigger = chatPicker(page);
+  const tabs = page.getByRole("tablist", { name: "会话切换助手的会话", exact: true });
+  const main = tabs.getByRole("tab", { name: "主聊天", exact: true });
+  const last = tabs.getByRole("tab", { name: lastTitle, exact: true });
+  const scrollLeft = () => tabs.evaluate((element) => element.scrollLeft);
+  await trigger.click();
+  await expect(tabs.getByRole("tab")).toHaveCount(titles.length + 1);
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await tabs.hover({ position: { x: 24, y: 12 } });
+  await page.mouse.wheel(0, 300);
+  await expect.poll(scrollLeft).toBeGreaterThan(200);
+  await page.mouse.wheel(-300, 0);
+  await expect.poll(scrollLeft).toBeLessThan(30);
+
+  await main.press("ArrowLeft");
+  await expect(last).toBeFocused();
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await last.press("ArrowRight");
+  await expect(main).toBeFocused();
+  await main.press("ArrowLeft");
+  await last.press("Enter");
+  await expect(tabs).toBeHidden();
+  await expect(page.getByRole("tabpanel", { name: lastTitle, exact: true })).toBeVisible();
+
+  await trigger.click();
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last).toBeInViewport({ ratio: 0.98 });
+  await page.getByRole("button", { name: "置顶当前对话", exact: true }).click();
+  await expect(tabs.getByRole("tab").first()).toHaveAccessibleName(lastTitle);
+  await expect(last).toBeInViewport({ ratio: 0.98 });
+  await page.getByRole("button", { name: "取消置顶当前对话", exact: true }).click();
+  await expect(tabs.getByRole("tab").first()).toHaveAccessibleName("主聊天");
+  await expect(last).toBeInViewport({ ratio: 0.98 });
+
+  await composer(page).getByRole("textbox").click();
+  await expect(tabs).toBeHidden();
+  await trigger.press("ArrowUp");
+  await expect(last).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+});
+
+test("shares the active workspace link after a denied clipboard write", async ({ page, request, context }) => {
+  const bot = await request.post("/api/agents", { data: {
+    name: "会话链接助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await expect(bot).toBeOK();
+  const { conversation } = await bot.json();
+  const created = await request.post(`/api/conversations/${conversation.id}/side-threads`, { data: { title: "共享验收" } });
+  await expect(created).toBeOK();
+  const { conversation: workspace } = await created.json();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(`/#chat/${workspace.id}`);
+  const share = page.getByRole("button", { name: "分享会话", exact: true });
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: () => Promise.reject(new DOMException("测试剪贴板不可用", "NotAllowedError")) },
+  }));
+  await share.click();
+  const notice = page.getByRole("alert").filter({ hasText: "测试剪贴板不可用" });
+  await expect(notice).toBeVisible();
+  await notice.getByRole("button", { name: "关闭提示" }).click();
+
+  await page.evaluate(() => Reflect.deleteProperty(navigator, "clipboard"));
+  await share.click();
+  await expect(page.getByRole("button", { name: "会话链接已复制", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url());
+  const picker = await openChatPicker(page);
+  await picker.getByRole("tab", { name: "主聊天", exact: true }).click();
+  await expect(share).toBeVisible();
+});
+
 test("keeps chatting while a Bot workspace runs and opens its result and archive", async ({ page, request }, info) => {
   const agentName = "后台验收助手";
   const created = await request.post("/api/agents", { data: {
@@ -456,10 +542,16 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await editor.fill("Fixture start a workspace");
   await editor.press("Enter");
   await expect(feed.getByText("我先验收安装包，结果出来告诉你。", { exact: true })).toBeVisible();
-  await openChatPicker(page);
+  const runningMenu = await openChatPicker(page);
   await expect(workspace).toHaveAttribute("aria-description", "运行中");
   await expect(main).toHaveAttribute("aria-selected", "true");
   await expect(main).toHaveAttribute("title", "主聊天");
+  const options = runningMenu.getByRole("button", { name: "安装包验收的操作" });
+  const archive = runningMenu.getByRole("menuitem", { name: "归档工作区" });
+  await options.click();
+  await expect(archive).toBeDisabled();
+  await options.click();
+  await expect(archive).toBeHidden();
   await page.keyboard.press("Escape");
 
   await editor.fill("Fixture reply: 这是主聊天的新回复。");
@@ -467,8 +559,13 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByText("这是主聊天的新回复。", { exact: true })).toBeVisible();
   const backgroundTasks = page.getByRole("button", { name: "后台任务" });
   await expect(backgroundTasks).toHaveText("1");
+  const running = page.getByRole("group", { name: "运行中的工作区" });
   await backgroundTasks.click();
-  await expect(page.getByRole("group", { name: "运行中的工作区" }).getByRole("button", { name: "安装包验收" })).toBeVisible();
+  await expect(running.getByRole("button", { name: "安装包验收" })).toBeVisible();
+  await backgroundTasks.click();
+  await expect(running).toBeHidden();
+  await backgroundTasks.click();
+  await expect(running).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(backgroundTasks).toBeFocused();
   await screenshot(page, info, "main-chat-with-running-workspace");

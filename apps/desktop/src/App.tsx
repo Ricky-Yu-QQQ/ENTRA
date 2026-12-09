@@ -401,7 +401,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     const id = w.id();
     if (!id) return;
     try {
-      await copyText(new URL(conversationPath(id), p.endpoint || location.href).href);
+      const base = native ? `http://${p.endpoint}` : location.href;
+      await copyText(new URL(conversationPath(id), base).href);
       setSharedChat(id);
     } catch (error) {
       w.report(error);
