@@ -19,7 +19,7 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, api, apiAt, followJournal, type Cursor } from "./api";
+import { ApiError, RemoteHostConnectionError, api, apiAt, followJournal, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
 import { createRunnerUpdates } from "./runner-updates";
@@ -137,6 +137,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const [loaded, setLoaded] = createSignal(false);
   const [revision, setRevision] = createSignal(0);
   const [sending, setSending] = createSignal(false);
+  const [failedSendDraft, setFailedSendDraft] = createSignal<string>();
   const [draft, setDraft] = createSignal("");
   const [savedReply, setSavedReply] = createSignal<string>();
   const replyReference = createMemo(() => readReplyReference(savedReply()));
@@ -172,7 +173,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   let remotePoll = false;
   let selectionWrite = Promise.resolve<unknown>(undefined);
   const report = (e: unknown) => {
-    if (!disposed) setError(e instanceof Error ? e.message : String(e));
+    if (!disposed && !(e instanceof RemoteHostConnectionError)) setError(e instanceof Error ? e.message : String(e));
   };
   const draftKey = () => `${scope}.draft.${id() || `new.${agent()?.id || ""}`}`;
   function markRead(conversationId: string, seq: number) {
@@ -554,6 +555,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       return;
     }
     setSending(true);
+    setFailedSendDraft(undefined);
     setError("");
     let target = id();
     const originalKey = draftKey(),
@@ -579,8 +581,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
       }
       await Promise.all([refresh(), history()]);
-    } catch (e) {
-      report(e);
+    } catch (error) {
+      if (!disposed && error instanceof RemoteHostConnectionError) setFailedSendDraft(target ? `${scope}.draft.${target}` : originalKey);
+      else report(error);
     } finally {
       setSending(false);
     }
@@ -634,6 +637,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     replyTo,
     writeReply,
     sending,
+    sendConnectionFailed: () => !!draft().trim() && failedSendDraft() === draftKey(),
     online,
     loaded,
     error,
