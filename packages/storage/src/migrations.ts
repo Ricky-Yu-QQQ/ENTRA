@@ -580,6 +580,18 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 18,
+    sql: `
+      CREATE TABLE IF NOT EXISTS memory_forget_markers (
+        scope TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('content', 'message')),
+        value TEXT NOT NULL,
+        PRIMARY KEY (scope, owner_id, kind, value)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {
