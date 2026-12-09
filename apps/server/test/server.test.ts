@@ -1448,6 +1448,23 @@ describe("Entra server", () => {
     expect(new Set(joined.map(({ id }) => id)).size).toBe(joined.length);
   });
 
+  it("closes the desktop daemon with a paused event client", async () => {
+    const app = await setup();
+    await app.ready();
+    const socket = await app.injectWS("/ws", {
+      headers: { authorization: `Bearer ${app.authToken}`, host: "127.0.0.1" },
+    });
+    try {
+      socket.pause();
+      expect(app.websocketServer.clients.size).toBe(1);
+      expect(app.beginDesktopShutdown()).toBe(true);
+      await app.close();
+      expect(app.websocketServer.clients.size).toBe(0);
+    } finally {
+      socket.terminate();
+    }
+  });
+
   it("serves SPA routes and assets alongside JSON API errors", async () => {
     const app = await setup(true, {
       tailscale: new TailscaleService({ exec: async () => ({ stdout: "{}" }) }),

@@ -526,7 +526,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   });
 
-  app.register(websocket, { options: { maxPayload: workspacePayloadLimit } });
+  app.register(websocket, {
+    options: { maxPayload: workspacePayloadLimit },
+    preClose(done) {
+      const server = this.websocketServer;
+      // A suspended client can outlive the desktop's daemon shutdown deadline.
+      for (const client of server.clients) client.terminate();
+      server.close(done);
+    },
+  });
   app.register(cors, { origin: true, credentials: true });
   app.register(async (routes) => {
     registerAndroidUpdateRoutes(routes, files.dataDir, requireAdmin, ({ applicationId, versionCode }) =>
