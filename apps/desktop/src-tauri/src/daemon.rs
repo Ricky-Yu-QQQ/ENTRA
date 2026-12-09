@@ -18,6 +18,8 @@ use tokio::sync::oneshot;
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 use uuid::Uuid;
 
+const MAX_CHAT_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Workspace {
     port: u16,
@@ -606,7 +608,7 @@ pub async fn read_clipboard_image<R: tauri::Runtime>(
                                 let bytes = pixbuf
                                     .save_to_bufferv("png", &[])
                                     .map_err(|error| error.to_string())?;
-                                if bytes.len() > 4 * 1024 * 1024 {
+                                if bytes.len() > MAX_CHAT_ATTACHMENT_BYTES {
                                     return Err("Clipboard image exceeds 4 MB".to_owned());
                                 }
                                 Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -684,7 +686,6 @@ pub async fn save_artifact<R: tauri::Runtime>(
 }
 
 async fn download_artifact(daemon: &Daemon, id: &str) -> Result<Vec<u8>, String> {
-    const MAX_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
     let path = if let Some((host, artifact)) = id.split_once('~') {
         if host.len() != 64 || !host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("工作区主机编号无效".into());
@@ -704,7 +705,7 @@ async fn download_artifact(daemon: &Daemon, id: &str) -> Result<Vec<u8>, String>
         .map_err(|_| "无法读取附件")?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "无法读取附件")? {
-        if bytes.len() + chunk.len() > MAX_ARTIFACT_BYTES {
+        if bytes.len() + chunk.len() > MAX_CHAT_ATTACHMENT_BYTES {
             return Err("附件大小超过本机保存限制".into());
         }
         bytes.extend_from_slice(&chunk);

@@ -228,10 +228,10 @@ export function Chat(p: {
   let pasteCount = 0;
   let pasteTimer: number | undefined;
   onCleanup(() => clearTimeout(pasteTimer));
-  async function pasteNativeImage(key: string) {
+  async function pasteNativeImage(key: string, sequence = pasteCount) {
     try {
       const content = await readClipboardImage();
-      if (!content || key !== w.draftKey() || !p.active) return;
+      if (!content || sequence !== pasteCount || key !== w.draftKey() || !p.active) return;
       const bytes = Uint8Array.from(atob(content), (byte) => byte.charCodeAt(0));
       w.addAttachment(new File([bytes], "clipboard.png", { type: "image/png" }), key);
     } catch (error) {

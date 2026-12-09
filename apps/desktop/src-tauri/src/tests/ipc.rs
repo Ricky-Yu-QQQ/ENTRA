@@ -109,6 +109,11 @@ async fn desktop_webview_dispatches_workspace_and_update_commands_with_the_expec
             invoke("save_artifact", json!({"id": "invalid", "name": "fixture"})).unwrap_err(),
             "附件编号无效"
         );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            invoke("read_clipboard_image", json!({})).unwrap(),
+            Value::Null
+        );
         let update_error = invoke("desktop_update_check", json!({})).unwrap_err();
         assert!(update_error
             .as_str()

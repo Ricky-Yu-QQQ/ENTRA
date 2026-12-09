@@ -50,7 +50,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -102,6 +101,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     var attachment by remember { mutableStateOf(model.attachment(chat)) }
     var replyId by rememberSaveable { mutableStateOf<String?>(null) }
     var branchId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<Message?>(null) }
     val reply = replyId?.let(rowsById::get)
     var selectedRowId by remember { mutableStateOf<String?>(null) }
     var addMenu by remember { mutableStateOf(false) }
@@ -157,13 +157,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val replyReady = replyId == null || (reply != null && (reply.partIndex == null || transcript.canReplyToParts))
     val sendEnabled = model.connected && !archived && (input.text.isNotBlank() || attachment != null) &&
         input.composition == null && !sending && !running && replyReady
-    var canStop by remember(chat, running) { mutableStateOf(false) }
-    LaunchedEffect(chat, running) {
-        if (running) {
-            delay(500)
-            canStop = true
-        }
-    }
+    val stopBusy = model.stopping(chat)
+    val canStop = !chat.group && (sending || running || stopBusy)
     val submit: () -> Unit = {
         if (sendEnabled) {
             val text = input.text
@@ -266,7 +261,35 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             attachment = null
                             model.attachment(chat, null)
                         } }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { value ->
+                                val cursor = input.selection.start
+                                val insertedNewline = input.composition == null && value.composition == null &&
+                                    input.selection.collapsed && value.selection.collapsed && value.selection.start == cursor + 1 &&
+                                    value.text == input.text.substring(0, cursor) + "\n" + input.text.substring(cursor)
+                                val continued = if (insertedNewline) continueOrderedList(input.text, cursor) else null
+                                input = if (continued == null) value else TextFieldValue(
+                                    continued, TextRange(cursor + continued.length - input.text.length),
+                                )
+                                if (input.text != model.draft(chat)) model.draft(chat, input.text)
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp).onFocusChanged { focused = it.hasFocus },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, lineHeight = 21.sp),
+                            cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { submit() }),
+                            decorationBox = { field ->
+                                if (input.text.isEmpty()) Text(
+                                    if (model.connected) "给 ${model.title(chat)} 发消息..." else stringResource(R.string.workspace_draft_placeholder),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                field()
+                            }
+                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
                             Box {
                                 ComposerButton("添加", enabled = true, highlighted = false, { addMenu = true }) {
                                     Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
@@ -279,39 +302,20 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     })
                                 }
                             }
-                            BasicTextField(
-                                value = input,
-                                onValueChange = { value ->
-                                    input = value
-                                    if (value.text != model.draft(chat)) model.draft(chat, value.text)
-                                },
-                                modifier = Modifier.weight(1f).heightIn(max = 120.dp).onFocusChanged { focused = it.hasFocus },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, lineHeight = 21.sp),
-                                cursorBrush = SolidColor(colors.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { submit() }),
-                                decorationBox = { field ->
-                                    if (input.text.isEmpty()) Text(
-                                        if (model.connected) "给 ${model.title(chat)} 发消息..." else stringResource(R.string.workspace_draft_placeholder),
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    field()
-                                }
-                            )
                             val label = when {
-                                running -> "停止生成"
+                                stopBusy -> "正在停止"
+                                canStop -> "停止生成"
                                 sending -> "正在发送"
                                 else -> "发送消息"
                             }
-                            ComposerButton(label, if (running) canStop && model.connected else sendEnabled, running || sending || sendEnabled, {
-                                if (running) {
-                                    if (canStop) model.stop(chat)
-                                } else submit()
-                            }) {
+                            ComposerButton(label, if (canStop) !stopBusy && model.connected else sendEnabled,
+                                canStop || sending || sendEnabled, {
+                                    if (canStop) model.stop(chat) else submit()
+                                }) {
                                 when {
-                                    running -> Box(Modifier.size(10.dp).background(Color.White, RoundedCornerShape(2.dp)))
-                                    sending -> CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                                    stopBusy || sending && !canStop ->
+                                        CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                                    canStop -> Box(Modifier.size(10.dp).background(Color.White, RoundedCornerShape(2.dp)))
                                     else -> Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(17.dp).rotate(90f),
                                         tint = if (sendEnabled) Color.White else colors.onSurfaceVariant)
                                 }
@@ -395,6 +399,10 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
                                         { replyId = row.rowId }
                                     } else null,
+                                    edit = if (!chat.group && !archived && !sending && model.connected &&
+                                        transcript.editableMessageId == row.id && row.run != null) {
+                                        { editing = row }
+                                    } else null,
                                     branch = if (!chat.group && !archived && model.connected && next?.id != row.id) {
                                         { branchId = row.id }
                                     } else null)
@@ -432,6 +440,29 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
             model.draft(chat, value)
             sheet = null
         }
+    }
+    editing?.let { message ->
+        var text by rememberSaveable(message.id, message.run) { mutableStateOf(message.content) }
+        var error by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!busy) editing = null }, title = { Text("编辑并重新处理") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(text, { text = it }, enabled = !busy, label = { Text("消息") }, minLines = 3)
+                    error?.let { Text(it, color = colors.error) }
+                }
+            },
+            dismissButton = { TextButton({ editing = null }, enabled = !busy) { Text("取消") } },
+            confirmButton = {
+                TextButton({
+                    busy = true
+                    error = null
+                    model.reprocess(chat, message, text, done = { busy = false }, error = { error = it }) {
+                        editing = null
+                        scope.launch { lazy.scrollToItem(0) }
+                    }
+                }, enabled = !busy && text.isNotBlank() && model.connected) { Text("重新处理") }
+            })
     }
     branchId?.let { source ->
         var name by rememberSaveable(source) { mutableStateOf("") }
@@ -486,6 +517,7 @@ private fun MessageBubble(
     select: (() -> Unit)? = null,
     reply: (() -> Unit)? = null,
     branch: (() -> Unit)? = null,
+    edit: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = message.assistantInteraction
@@ -523,7 +555,7 @@ private fun MessageBubble(
             val cap = (maxWidth * .8f).coerceAtMost((maxWidth - actionSpace).coerceAtLeast(0.dp)).coerceAtMost(560.dp)
             val bubble = Modifier.widthIn(max = cap)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (message.mine && selected) MessageActions(message, reply, pin, branch)
+                if (message.mine && selected) MessageActions(message, reply, pin, branch, edit)
                 Surface(
                     modifier = if (select == null) bubble else
                         bubble.clickable(interactionSource = null, indication = null, onClick = select),
@@ -544,7 +576,7 @@ private fun MessageBubble(
                         }
                     }
                 }
-                if (!message.mine && selected) MessageActions(message, reply, pin, branch)
+                if (!message.mine && selected) MessageActions(message, reply, pin, branch, edit)
             }
         }
 
@@ -576,7 +608,7 @@ private fun messageDay(value: String) =
 private val messageTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<String, () -> Unit>?, branch: (() -> Unit)?) {
+private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<String, () -> Unit>?, branch: (() -> Unit)?, edit: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     val time = remember(message.createdAt) {
@@ -598,6 +630,7 @@ private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<Str
                     clipboard.setText(AnnotatedString(message.content))
                     menu = false
                 })
+                if (edit != null) DropdownMenuItem(text = { Text("编辑并重新处理") }, onClick = { edit(); menu = false })
                 if (reply != null) DropdownMenuItem(text = { Text("回复") }, onClick = { reply(); menu = false })
                 if (branch != null) DropdownMenuItem(text = { Text("从这条消息创建工作区") }, onClick = { branch(); menu = false })
                 if (pin != null) DropdownMenuItem(text = { Text(pin.first) }, onClick = { pin.second(); menu = false })

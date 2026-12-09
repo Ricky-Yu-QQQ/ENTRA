@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, rmSync } from "node:fs";
-import { basename, extname, isAbsolute, posix, relative, resolve, sep } from "node:path";
-import { ArtifactRefSchema, maxChatAttachmentBytes, type ArtifactRef } from "@entra/contracts";
-import { isolatedGit as git, WorktreeManager } from "@entra/providers";
+import { basename, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { ArtifactRefSchema, type ArtifactRef } from "@entra/contracts";
+import { isolatedGit as git, WorktreeManager, type AgentImage } from "@entra/providers";
 import type { LocalFileStore } from "@entra/storage";
 import { containsPath } from "./agent-service.js";
 import { ServiceError } from "./service-error.js";
@@ -112,18 +112,23 @@ export class RunArtifacts {
     return this.write(name, kind, content, mimeType);
   }
 
-  stage(runId: string, home: string, artifacts: ArtifactRef[]) {
+  stage(runId: string, home: string, artifacts: ArtifactRef[], supportsMediaInput: boolean, runnerHome = home) {
     const directory = posix.join(relative(this.files.resolvePath("homes"), home).split(sep).join("/"), "tmp", `entra-attachments-${runId}`);
     const dispose = () => rmSync(this.files.resolvePath("homes", directory), { recursive: true, force: true });
     try {
+      const images: AgentImage[] = [];
       const entries = artifacts.map(({ id }) => {
         const { artifact, content } = this.read(id);
         const name = artifact.name.replace(/[^\p{L}\p{N}_.-]/gu, "_");
         const file = posix.join(directory, id, `file-${name}`);
         this.files.write("homes", file, content);
-        return { name: artifact.name, mimeType: artifact.mimeType, path: this.files.resolvePath("homes", file) };
+        const path = join(runnerHome, relative(home, this.files.resolvePath("homes", file)));
+        if (supportsMediaInput && /^image\/(?:png|jpeg|gif|webp)$/u.test(artifact.mimeType)) {
+          images.push({ type: "image", data: content.toString("base64"), mimeType: artifact.mimeType });
+        }
+        return { name: artifact.name, mimeType: artifact.mimeType, path };
       });
-      return { entries, dispose };
+      return { entries, images, dispose };
     } catch (error) {
       dispose();
       throw error;

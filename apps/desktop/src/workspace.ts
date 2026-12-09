@@ -624,9 +624,15 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }
       if (pending()?.stopped) return;
       setPending((entry) => entry && { ...entry, dispatched: true });
-      await api(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
+      const accepted = await api<{ runId: string }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
         content: text, ...reference, runId: initial.runId, ...(encoded.length ? { attachments: encoded } : {}),
       });
+      const acceptedId = parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
+      if (encoded.length && acceptedId !== initial.runId) {
+        // An older daemon can accept the text while ignoring the attachment fields.
+        await Promise.all([refresh(), history()]);
+        throw Error(t("主机未确认附件，草稿已保留。", "The host did not confirm the attachments. Your draft was kept."));
+      }
       const key = `${scope}.draft.${target}`;
       files.forEach((file) => removeAttachment(file, key));
       if (id() === target && draft() === originalDraft) writeDraft("");

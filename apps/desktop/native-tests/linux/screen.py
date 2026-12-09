@@ -3,10 +3,12 @@
 import io
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -125,9 +127,6 @@ class Desktop:
             if self.process.poll() is not None:
                 raise RuntimeError(f"ENTRA exited with {self.process.returncode}. See desktop.log")
             try:
-                context = GLib.MainContext.default()
-                while context.pending():
-                    context.iteration(False)
                 result = check()
                 if result:
                     return result
@@ -312,20 +311,43 @@ def remote_profile_paints(desktop, renamed):
     show_attachments("06-attachments-after-avatar")
 
 
+def clipboard_owner(kind):
+    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    if kind == "text":
+        clipboard.set_text("Clipboard text across hosts", -1)
+    else:
+        image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 32, 20)
+        image.fill(0xF05090FF)
+        clipboard.set_image(image)
+    print("ready", flush=True)
+    Gtk.main()
+
+
+@contextmanager
+def owned_clipboard(kind):
+    # Keep servicing X11 clipboard requests while AT-SPI blocks on the WebView.
+    child = subprocess.Popen([sys.executable, __file__, "clipboard-owner", kind], stdout=subprocess.PIPE, text=True)
+    try:
+        if not select.select([child.stdout], [], [], 10)[0] or child.stdout.readline().strip() != "ready":
+            raise RuntimeError(f"Could not set up the {kind} clipboard")
+        yield
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=5)
+        child.stdout.close()
+
+
 def clipboard_chat(desktop):
     desktop.click(desktop.control("Mac 开发 Bot"))
     editor = desktop.control("消息", Atspi.Role.ENTRY)
     desktop.click(editor)
-    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-    clipboard.set_text("Clipboard text across hosts", -1)
-    command("xdotool", "key", "--clearmodifiers", "ctrl+v")
-    desktop.wait_for("the actual pasted plain text", lambda: read_text(editor) == "Clipboard text across hosts")
-
-    image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 32, 20)
-    image.fill(0xF05090FF)
-    clipboard.set_image(image)
-    command("xdotool", "key", "--clearmodifiers", "ctrl+v")
-    attachment = desktop.control("移除附件 ", exact=False)
+    with owned_clipboard("text"):
+        command("xdotool", "key", "--clearmodifiers", "ctrl+v")
+        desktop.wait_for("the actual pasted plain text", lambda: read_text(editor) == "Clipboard text across hosts")
+    with owned_clipboard("image"):
+        command("xdotool", "key", "--clearmodifiers", "ctrl+v")
+        attachment = desktop.control("移除附件 ", exact=False)
     assert read_text(editor) == "Clipboard text across hosts", "Image paste changed the text draft"
     filename = attachment.get_name().removeprefix("移除附件 ")
     desktop.frame().image.save(desktop.output / "01-pasted-image.png")
@@ -374,4 +396,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1] == "clipboard-owner":
+        clipboard_owner(sys.argv[2])
+    else:
+        main()

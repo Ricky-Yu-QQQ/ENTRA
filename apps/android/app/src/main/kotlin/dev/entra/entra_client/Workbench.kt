@@ -10,6 +10,7 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,7 @@ internal data class Transcript(
     val working: Boolean = false,
     val error: String? = null,
     val canReplyToParts: Boolean = false,
+    val editableMessageId: String? = null,
 )
 
 internal data class LiveReply(
@@ -980,7 +982,7 @@ internal class Workbench(
                 val retainedEarlier = !earlier && merged.size > messages.size
                 val next = if (retainedEarlier) previous.before else (result.opt("nextBefore") as? Number)?.toLong()
                 val updated = Transcript(merged.distinctBy(Message::rowId), next, loaded = true, working = true,
-                    canReplyToParts = result.optBoolean("canReplyToParts"))
+                    canReplyToParts = result.optBoolean("canReplyToParts"), editableMessageId = result.string("editableMessageId"))
                 transcripts[chat] = updated
                 if (host != null) cache.writeTranscript(host, chat, updated)
             } catch (error: Exception) {
@@ -1005,8 +1007,10 @@ internal class Workbench(
         }
     }
 
-    private val submittingChats = mutableStateMapOf<ChatKey, Boolean>()
-    fun sending(chat: ChatKey) = submittingChats[chat] == true
+    private val submittingChats = mutableStateMapOf<ChatKey, String>()
+    private val stoppingChats = mutableStateMapOf<ChatKey, Boolean>()
+    fun sending(chat: ChatKey) = chat in submittingChats
+    fun stopping(chat: ChatKey) = chat in stoppingChats
 
     fun send(chat: ChatKey, value: String, attachment: DraftAttachment?, replyTo: MessageReference?, accepted: () -> Unit) {
         if ((value.isBlank() && attachment == null) || sending(chat) || isRunning(chat)) return
@@ -1016,7 +1020,9 @@ internal class Workbench(
         }.joinToString("\n\n")
         val request = json("content" to content)
         replyTo?.writeTo(request)
-        submittingChats[chat] = true
+        val runId = UUID.randomUUID().toString()
+        if (!chat.group) request.put("runId", runId)
+        submittingChats[chat] = runId
         val path = if (chat.group) "api/channels/${chat.id}/messages" else "api/conversations/${chat.id}/prompt"
         mutate(path, request, done = { submittingChats.remove(chat) }) {
             if (draft(chat) == value && attachment(chat) == attachment) {
@@ -1028,7 +1034,23 @@ internal class Workbench(
         }
     }
 
-    fun stop(chat: ChatKey) = mutate("api/conversations/${chat.id}/cancel", JSONObject())
+    fun stop(chat: ChatKey) {
+        if (chat.group || stopping(chat)) return
+        val runId = submittingChats[chat] ?: runs[chat.id]?.id ?: threads.find { it.id == chat.id }?.runId ?: return
+        stoppingChats[chat] = true
+        mutate("api/conversations/${chat.id}/cancel", json("runId" to runId), done = { stoppingChats.remove(chat) })
+    }
+
+    fun reprocess(chat: ChatKey, message: Message, content: String, done: () -> Unit, error: (String) -> Unit, accepted: () -> Unit) {
+        mutate(
+            "api/conversations/${chat.id}/messages/${message.id}/reprocess",
+            json("content" to content.trim(), "expectedRunId" to message.run),
+            done = done, onError = error,
+        ) {
+            accepted()
+            load(chat)
+        }
+    }
 
     fun createWorkspace(chat: ChatKey, title: String, branchMessageId: String? = null) = mutate(
         "api/conversations/${chat.id}/side-threads", json("title" to title).apply {

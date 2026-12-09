@@ -217,7 +217,7 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   expect(pageErrors).toEqual([]);
 });
 
-test("shows sending and protects the Stop square from repeated Send clicks", async ({ page, request }, info) => {
+test("keeps Stop enabled during sending and retries a failed send", async ({ page, request }, info) => {
   const created = await request.post("/api/agents", {
     data: { name: "发送测试助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "en" },
   });
