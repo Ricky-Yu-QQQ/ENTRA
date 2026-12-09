@@ -32,6 +32,17 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export class RemoteHostConnectionError extends ApiError {}
+
+// Released daemons send these transport failures as 503 responses without an error code.
+const remoteConnectionMessages = new Set([
+  "The target host is offline",
+  "The host connection closed",
+  "The host connection is unavailable",
+  "The host connection is busy",
+  "The host did not respond",
+]);
+
 export async function api<T = unknown>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
   const route = routedRequest(resource, body);
   return route.hostId ? apiAt<T>(route.hostId, route.resource, method, route.body, raw) : localApi<T>(resource, method, body, raw);
@@ -39,8 +50,15 @@ export async function api<T = unknown>(resource: string, method = "GET", body?: 
 
 export async function apiAt<T = unknown>(hostId: string, resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
   if (isLocalWorkspaceHost(hostId)) return localApi<T>(resource, method, body, raw);
-  const value = await localApi<T>(`workspace/hosts/${hostId}/relay`, "POST", { method, resource, body });
-  return addressWorkspaceData(hostId, value);
+  try {
+    const value = await localApi<T>(`workspace/hosts/${hostId}/relay`, "POST", { method, resource, body });
+    return addressWorkspaceData(hostId, value);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 503 && remoteConnectionMessages.has(error.message)) {
+      throw new RemoteHostConnectionError(error.status, error.message, error.code);
+    }
+    throw error;
+  }
 }
 
 async function localApi<T>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {

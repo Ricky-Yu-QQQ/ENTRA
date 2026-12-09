@@ -197,7 +197,7 @@ function AgentSummary(p: {
             <div>
               <dt>{t("所在主机", "Host")}</dt>
               <dd class="context-host">
-                <span>{host().name}</span>
+                <span classList={{ "host-unreachable": !host().online }}>{host().name}</span>
                 <small>{hostStatusLabel(host(), p.w.directory()?.hostId)}</small>
               </dd>
             </div>

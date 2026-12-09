@@ -24,6 +24,7 @@ import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
 import { Avatar, IconButton, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
+import { hostConnectionLabel } from "./workspace-hosts";
 import { DelegateTaskDialog, DelegationCard, delegationTargets } from "./workspace-tasks";
 
 function messageText(message: Message): string {
@@ -86,6 +87,11 @@ export function Chat(p: {
   branch(messageId: string): void;
 }) {
   const w = p.w;
+  const offlineHost = () => {
+    const agent = w.agent();
+    const host = agent && w.hostFor(agent.id);
+    return host && !host.online ? host : undefined;
+  };
   const [delegating, setDelegating] = createSignal(false);
   const [delegations, { refetch: refreshDelegations }] = createResource(
     () => w.id() && w.messages().some((message) => message.assistantInteraction?.workspaceDelegationId
@@ -466,6 +472,14 @@ export function Chat(p: {
           </Show>
         </div>
       </div>
+      <Show when={offlineHost() || w.sendConnectionFailed()}>
+        <p class="thread-readonly host-unreachable" role="status">
+          <Show when={offlineHost()}>{(host) => <>{host().name} · {hostConnectionLabel(host())}</>}</Show>
+          <Show when={w.sendConnectionFailed()}>
+            {offlineHost() ? " · " : ""}{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}
+          </Show>
+        </p>
+      </Show>
       <Show when={writable()} fallback={
         <p class="thread-readonly muted">
           {w.threadFor(w.id())?.archivedAt ? t("恢复线程后可以继续发消息。", "Reopen the thread to continue.")
