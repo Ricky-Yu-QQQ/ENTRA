@@ -73,7 +73,7 @@ internal class Workbench(
     private val local = app.getSharedPreferences("native-workbench", 0)
     private val cache: WorkspaceCache = parent?.cache ?: WorkspaceCache(app.noBackupFilesDir)
     private var cacheBinding: String? = null
-    val updates: AndroidUpdates = parent?.updates ?: AndroidUpdates(app, scope) { connectionRejected() }
+    val updates: AndroidUpdates = parent?.updates ?: AndroidUpdates(app, scope, ::updateSources, ::connectionRejected)
     private var topology by mutableStateOf<MobileWorkspace?>(null)
     private val peers = mutableStateMapOf<String, Workbench>()
     private var selectedPeer by mutableStateOf<Workbench?>(null)
@@ -167,6 +167,8 @@ internal class Workbench(
         private set
 
     var activeChat by mutableStateOf<ChatKey?>(null)
+        private set
+    var messageLink by mutableStateOf<ChatMessageLink?>(null)
         private set
 
     init {
@@ -284,7 +286,16 @@ internal class Workbench(
             }
         }
         listen(route)
+        updates.check()
         if (directory == null) refresh()
+    }
+
+    private fun updateSources(): List<Connection> {
+        val gateway = connection
+        val gatewayId = topology?.gateway
+        return listOfNotNull(gateway) + peers.values.mapNotNull { peer ->
+            peer.connection.takeUnless { gateway != null && peer.peerId == gatewayId }
+        }
     }
 
     private fun updateDirectory(directory: MobileWorkspace) {
@@ -324,6 +335,7 @@ internal class Workbench(
                     val query = cursor.query()
                     val batch = withContext(Dispatchers.IO) { route.events(host.id, query) }
                     connection = route
+                    if (previous == null) updates.check()
                     if (batch.optBoolean("reset")) cursor.read(json("type" to "sync_required"), ::resync)
                     cursor.read(json("type" to "journal", "journalGeneration" to batch.text("journalGeneration"),
                         "maxSeq" to batch.optLong("maxSeq")), ::resync)
@@ -551,7 +563,6 @@ internal class Workbench(
                 connectionState = WorkspaceConnection.Connected
                 reconnects = 0
                 issue = null
-                updates.useConnection(route)
                 if (topology == null) refresh()
             }
 
@@ -792,18 +803,28 @@ internal class Workbench(
 
     fun transcript(chat: ChatKey) = transcripts[chat] ?: Transcript()
 
-    fun open(chat: ChatKey) {
+    fun open(chat: ChatKey, link: ChatMessageLink? = null) {
         parent?.let { owner ->
             if (owner.selectedPeer !== this) owner.selectedWorkbench.leave()
             owner.selectedPeer = this
         }
+        messageLink = link
         activeChat = chat
         lastOpenedChat = chat
         load(chat)
         markRead(chat)
     }
 
-    fun leave() { activeChat = null }
+    fun clearMessageLink() { messageLink = null }
+
+    fun leave() { activeChat = null; messageLink = null }
+
+    fun botWithAddress(id: String): Bot? {
+        val parts = id.split('~', limit = 2)
+        if (parts.size == 1) return bots.find { it.id == id }
+        val host = (parent ?: this).peers[parts[0]]
+        return host?.bots?.find { it.id == parts[1] }
+    }
 
     fun openCreatedBot(result: JSONObject) {
         val bot = Bot(result.getJSONObject("agent"))
@@ -1094,11 +1115,13 @@ internal class Workbench(
     }
 
     fun saveArtifact(id: String, uri: Uri) {
-        val route = connection ?: return
+        val address = id.split('~', limit = 2)
+        val route = if (address.size == 1) connection else (parent ?: this).peers[address[0]]?.connection
+        if (route == null) return
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    app.contentResolver.openOutputStream(uri)?.use { route.artifact(id, it) }
+                    app.contentResolver.openOutputStream(uri)?.use { route.artifact(address.last(), it) }
                         ?: throw IOException("无法写入文件")
                 }
                 notice = "已保存附件"

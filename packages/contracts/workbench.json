@@ -32,11 +32,14 @@
     { "id": "members", "zh": "成员", "en": "Members" }
   ],
   "avatarColors": {
-    "iris": "#b69cff",
-    "lilac": "#e89bcb",
-    "ocean": "#6ca6e5",
-    "jade": "#70d5a3",
-    "ochre": "#efa959",
-    "lagoon": "#5dced6"
+    "white": "#ffffff",
+    "coral": "#ff3b4e",
+    "tangerine": "#ff6b1a",
+    "ochre": "#ffb017",
+    "jade": "#18c964",
+    "lagoon": "#14c6b4",
+    "ocean": "#1d8cff",
+    "iris": "#9b6bff",
+    "lilac": "#ff3b9a"
   }
 }

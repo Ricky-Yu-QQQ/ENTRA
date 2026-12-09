@@ -1,6 +1,6 @@
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import type { Agent, Conversation, MemoryItem, Skill } from "@entra/contracts";
-import { expect, test } from "./fixtures.js";
+import { expect, openChatPicker, test } from "./fixtures.js";
 
 async function createAgent(request: APIRequestContext, name: string, memoryScopes?: Agent["memoryScopes"]) {
   const response = await request.post("/api/agents", { data: {
@@ -232,6 +232,7 @@ test("retries a consolidation request and follows the citation to the selected c
   await expect(page).toHaveURL(new RegExp(`#chat/${source.id}$`, "u"));
   await expect(page.locator(".transcript")).toContainText(sourceText);
   await expect(draft).toHaveValue("");
+  await openChatPicker(page);
   await page.getByRole("tab", { name: other.title, exact: true }).click();
   await expect(draft).toHaveValue("这条未发送的草稿需要保留。");
   await page.unrouteAll({ behavior: "wait" });

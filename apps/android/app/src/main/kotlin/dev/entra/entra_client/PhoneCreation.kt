@@ -41,7 +41,6 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
     var look by rememberSaveable(stateSaver = BotLook.saver) { mutableStateOf(BotLook()) }
     var runtime by rememberSaveable(stateSaver = RuntimeChoice.saver) { mutableStateOf(RuntimeChoice()) }
     var name by rememberSaveable { mutableStateOf("") }
-    var description by rememberSaveable { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<String?>(null) }
     val back: () -> Unit = {
@@ -61,13 +60,13 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
         return
     }
 
-    val canCreate = model.connected && name.isNotBlank() && description.isNotBlank() &&
+    val canCreate = model.connected && name.isNotBlank() &&
         runtime.provider.isNotBlank() && runtime.model.isNotBlank() && !sending
     PhoneForm("新建助手", back, action = {
         PhoneAction(if (sending) "创建中…" else "创建", {
             sending = true
             issue = null
-            model.mutate("api/agents", json("name" to name.trim(), "description" to description.trim(),
+            model.mutate("api/agents", json("name" to name.trim(),
                 "providerId" to runtime.provider, "modelName" to runtime.model, "reasoningEffort" to runtime.reasoning,
                 "avatarId" to look.color, "avatarDesign" to look.design(), "greetingLanguage" to "zh-CN"),
                 done = { sending = false }, onError = { issue = it }) {
@@ -88,9 +87,6 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
         }
         FieldGroup("名称") {
             PhoneField(name, { name = it.take(160) }, "为助手取名", enabled = !sending)
-        }
-        FieldGroup("职责") {
-            PhoneField(description, { description = it }, "描述这个助手要做什么", singleLine = false, enabled = !sending)
         }
         PhoneSection("配置") {
             PhoneRow("形象", leading = { BotAvatar(look.color, look.design(), 28.dp) }, enabled = !sending,

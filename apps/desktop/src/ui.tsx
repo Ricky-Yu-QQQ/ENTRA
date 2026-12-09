@@ -32,14 +32,26 @@ export function IconButton(p: {
 }
 export { Avatar } from "./avatar";
 
+export async function copyText(value: string, restoreFocus = document.activeElement) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(value);
+  const input = document.createElement("textarea");
+  input.value = value;
+  input.className = "clipboard-buffer";
+  document.body.append(input);
+  try {
+    input.select();
+    if (!document.execCommand("copy")) throw new Error(t("无法访问剪贴板", "Clipboard unavailable"));
+  } finally {
+    input.remove();
+    if (restoreFocus instanceof HTMLElement) restoreFocus.focus({ preventScroll: true });
+  }
+}
+
 export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) {
   function fit() {
     if (!editor.offsetWidth) return;
     editor.style.height = "auto";
-    const singleLineHeight = editor.offsetHeight;
-    const height = editor.scrollHeight;
-    editor.style.height = `${height}px`;
-    editor.form?.classList.toggle("composer-expanded", height > singleLineHeight);
+    editor.style.height = `${editor.scrollHeight}px`;
   }
 
   createEffect(on(draft, fit));

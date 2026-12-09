@@ -4,15 +4,19 @@ import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { BotAvatar, type BotAppearance } from "../tools/bot-avatar-studio/src/BotAvatar.js";
 import { reduceMotion } from "./preferences";
 import iris from "../../client/assets/avatars/felt-iris.webp";
+import lilac from "../../client/assets/avatars/felt-lilac.webp";
 import ocean from "../../client/assets/avatars/felt-ocean.webp";
 import jade from "../../client/assets/avatars/felt-jade.webp";
 import ochre from "../../client/assets/avatars/felt-ochre.webp";
 import lagoon from "../../client/assets/avatars/felt-lagoon.webp";
+import white from "../../client/assets/avatars/felt-white.webp";
+import coral from "../../client/assets/avatars/felt-coral.webp";
+import tangerine from "../../client/assets/avatars/felt-tangerine.webp";
 
-// The legacy lilac bitmap is purple. Render pink from the shared tint in every view.
-const images: Partial<Record<AgentAvatar, string>> = { iris, ocean, jade, ochre, lagoon };
-export const agentAvatars = AgentAvatarSchema.options;
+const images: Record<AgentAvatar, string> = { iris, lilac, ocean, jade, ochre, lagoon, white, coral, tangerine };
 export const avatarColors: Record<AgentAvatar, string> = navigation.avatarColors;
+export const agentAvatars = Object.keys(avatarColors) as AgentAvatar[];
+const fallbackAvatars = ["iris", "lilac", "ocean", "jade", "ochre", "lagoon"] as const;
 export const defaultAvatarDesign = {
   shape: "orb", accessory: "none", brows: "none", eyes: "classic", glasses: "none", material: "plush",
 } as const;
@@ -32,7 +36,6 @@ export function studioDesign(design: AgentAvatarDesign) {
 
 export type StudioDesign = ReturnType<typeof studioDesign>;
 const designFields = Object.keys(defaultAvatarDesign) as (keyof StudioDesign)[];
-
 function avatarForAgent(id = ""): AgentAvatar {
   const key = id.toLowerCase();
   if (/writer/u.test(key)) return "ochre";
@@ -40,14 +43,19 @@ function avatarForAgent(id = ""): AgentAvatar {
   if (/ops|server|grok/u.test(key)) return "jade";
   if (/build|codex/u.test(key)) return "ocean";
   if (/research|antigravity|acp/u.test(key)) return "lilac";
-  if (!key || /laoda|entra|claude/u.test(key)) return "iris";
+  if (!key) return "white";
+  if (/laoda|entra|claude/u.test(key)) return "iris";
   let tone = 0;
-  for (let i = 0; i < key.length; i++) tone = (tone * 31 + key.charCodeAt(i)) % agentAvatars.length;
-  return agentAvatars[tone];
+  for (let i = 0; i < key.length; i++) tone = (tone * 31 + key.charCodeAt(i)) % fallbackAvatars.length;
+  return fallbackAvatars[tone];
 }
 
 export function resolveAvatarColor(avatarId?: Agent["avatarId"], agentId?: string): AgentAvatar {
   return AgentAvatarSchema.safeParse(avatarId).data ?? avatarForAgent(agentId);
+}
+
+export function botColor(agent?: Pick<Agent, "avatarId" | "id">) {
+  return agent ? avatarColors[resolveAvatarColor(agent.avatarId, agent.id)] : undefined;
 }
 
 function StudioPortrait(p: {
@@ -109,12 +117,11 @@ export function Avatar(p: {
     "avatar-thumbnail": p.size === "thumbnail", "avatar-silhouette": Boolean(p.silhouette),
   });
   const design = createMemo(() => studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign));
-  const bitmap = () => images[color()];
-  const custom = () => !bitmap() || p.gaze || p.silhouette ||
+  const custom = () => p.gaze || p.silhouette ||
     designFields.some((field) => design()[field] !== defaultAvatarDesign[field]);
-  return (
-    <Show when={custom()} fallback={<img class="avatar avatar-bitmap" classList={classes()} src={bitmap()} alt="" draggable={false} />}>
-      <StudioPortrait color={color()} design={design()} classes={classes()} gaze={p.gaze} />
-    </Show>
-  );
+  return <Show when={custom()} fallback={
+    <img class="avatar avatar-bitmap" classList={classes()} src={images[color()]} alt="" draggable={false} />
+  }>
+    <StudioPortrait color={color()} design={design()} classes={classes()} gaze={p.gaze} />
+  </Show>;
 }

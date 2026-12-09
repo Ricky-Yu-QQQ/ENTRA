@@ -8,18 +8,16 @@ import { IconButton } from "./ui";
 import { t } from "./preferences";
 import type { Workspace } from "./workspace";
 
-export function AgentProfileText(p: {
+export function AgentProfileName(p: {
   agent: Agent;
-  field: "name" | "description";
   save: Workspace["updateAgentProfile"];
   report(error: unknown): void;
 }) {
   const agentId = p.agent.id;
   const remote = Boolean(parseWorkspaceItemId(agentId));
-  const name = p.field === "name";
-  const label = () => name ? t("助手名称", "Agent name") : t("描述", "Description");
-  const editLabel = () => name ? t("修改助手名称", "Edit agent name") : t("修改描述", "Edit description");
-  const value = () => p.agent[p.field];
+  const label = () => t("助手名称", "Agent name");
+  const editLabel = () => t("修改助手名称", "Edit agent name");
+  const value = () => p.agent.name;
   const [draft, setDraft] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -33,8 +31,7 @@ export function AgentProfileText(p: {
   let focusFrame: number | undefined;
   let field!: HTMLDivElement;
   let trigger!: HTMLButtonElement;
-  let input!: HTMLInputElement | HTMLTextAreaElement;
-  const bindInput = (element: HTMLInputElement | HTMLTextAreaElement) => { input = element; };
+  let input!: HTMLInputElement;
   onCleanup(() => {
     disposed = true;
     if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
@@ -44,7 +41,7 @@ export function AgentProfileText(p: {
   function diagnose(phase: "focused" | "focus_retried" | "focus_failed" | "unmounted") {
     if (!remote) return;
     void api("workspace/diagnostics/profile-editor", "POST", {
-      phase, field: p.field, focused: document.activeElement === input,
+      phase, field: "name", focused: document.activeElement === input,
       durationMs: Math.min(3_600_000, Math.round(performance.now() - enteredAt)),
     }).catch(() => undefined);
   }
@@ -86,9 +83,8 @@ export function AgentProfileText(p: {
   async function save(restoreFocus = false) {
     const current = draft();
     if (current === undefined || busy()) return;
-    const text = input.value;
-    const next = name ? text.trim() : text;
-    if (!next && name) {
+    const next = input.value.trim();
+    if (!next) {
       if (restoreFocus) setError(t("助手名称不能为空。", "An agent name is required."));
       else finish(false);
       return;
@@ -101,7 +97,7 @@ export function AgentProfileText(p: {
     setError("");
     const savingEdit = edit;
     try {
-      await p.save(agentId, { [p.field]: next });
+      await p.save(agentId, { name: next });
       if (!disposed && savingEdit === edit) finish(restoreFocus);
     } catch (err) {
       if (disposed || savingEdit !== edit) p.report(err);
@@ -144,18 +140,13 @@ export function AgentProfileText(p: {
       pointerOutside = false;
     });
   });
-  const button = (hideWhileEditing = false) => (
-    <button type="button" ref={trigger} class={name ? "context-name-trigger" : "context-description-trigger"}
-      classList={{ muted: !value() }} hidden={hideWhileEditing && editing()}
-      title={editLabel()} aria-label={editLabel()} onClick={begin}>
-      {value() || t("添加描述", "Add description")}
-    </button>
-  );
-
   return (
-    <div ref={field} class={name ? "context-name-field" : "context-description-field"}>
-      <Show when={!name}><span class="context-description-label">{label()}</span></Show>
-      {name ? <h3 hidden={editing()} aria-label={value()}>{button()}</h3> : button(true)}
+    <div ref={field} class="context-name-field">
+      <h3 hidden={editing()} aria-label={value()}>
+        <button type="button" ref={trigger} class="context-name-trigger" title={editLabel()} aria-label={editLabel()} onClick={begin}>
+          {value()}
+        </button>
+      </h3>
       <Show when={!editing() && error()}><p class="error" role="alert">{error()}</p></Show>
       <div class="context-editor context-profile-editor" hidden={!editing()} aria-busy={busy()}
         onFocusOut={(event) => {
@@ -171,16 +162,13 @@ export function AgentProfileText(p: {
             event.preventDefault();
             event.stopPropagation();
             finish(true);
-          } else if (name && event.key === "Enter") {
+          } else if (event.key === "Enter") {
             event.preventDefault();
             void save(true);
           }
         }}>
-        {name
-          ? <input ref={bindInput} aria-label={label()} required maxLength={100} value={draft() ?? ""} readOnly={busy()}
-              onInput={(event) => setDraft(event.currentTarget.value)} />
-          : <textarea ref={bindInput} aria-label={label()} rows={3} maxLength={2000} value={draft() ?? ""} readOnly={busy()}
-              onInput={(event) => setDraft(event.currentTarget.value)} />}
+        <input ref={input} aria-label={label()} required maxLength={100} value={draft() ?? ""} readOnly={busy()}
+          onInput={(event) => setDraft(event.currentTarget.value)} />
         <Show when={busy()}><small role="status">{t("正在保存…", "Saving…")}</small></Show>
         <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
       </div>

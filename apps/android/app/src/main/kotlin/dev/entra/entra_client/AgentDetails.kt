@@ -101,7 +101,7 @@ private fun AssistantProfileHeader(model: Workbench, bot: Bot) {
             .semantics { contentDescription = "编辑助手形象" }.padding(3.dp)) {
             BotAvatar(bot, 96.dp)
         }
-        EditableProfileText(model, bot.id, "name", "名称", bot.name, singleLine = true)
+        EditableBotName(model, bot.id, bot.name)
         Text(when {
             running -> "运行中"
             bot.status == "paused" -> "暂停"
@@ -117,11 +117,6 @@ private fun AssistantInfo(model: Workbench, bot: Bot, sections: List<WorkbenchEn
     var runtime by rememberSaveable(bot.id) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     Panel {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text("描述", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            EditableProfileText(model, bot.id, "description", "描述", bot.description, singleLine = false)
-        }
-        PanelDivider()
         DetailRow("运行时与模型", model.runtimeTitle(bot), Icons.Outlined.Settings, enabled = !running) {
             focus.clearFocus()
             model.requestProviders()
@@ -159,40 +154,39 @@ private fun AssistantInfo(model: Workbench, bot: Bot, sections: List<WorkbenchEn
 }
 
 @Composable
-private fun EditableProfileText(model: Workbench, id: String, field: String, label: String, value: String, singleLine: Boolean) {
-    var editing by rememberSaveable(id, field) { mutableStateOf(false) }
-    var input by rememberSaveable(id, field) { mutableStateOf(value) }
-    var busy by remember(id, field) { mutableStateOf(false) }
-    var error by remember(id, field) { mutableStateOf<String?>(null) }
+private fun EditableBotName(model: Workbench, id: String, value: String) {
+    var editing by rememberSaveable(id) { mutableStateOf(false) }
+    var input by rememberSaveable(id) { mutableStateOf(value) }
+    var busy by remember(id) { mutableStateOf(false) }
+    var error by remember(id) { mutableStateOf<String?>(null) }
     var wasFocused by remember(editing) { mutableStateOf(false) }
     if (!editing) {
-        val style = if (singleLine) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyLarge
-        Text(value.ifBlank { "添加描述" }, Modifier.clip(MaterialTheme.shapes.small)
+        Text(value, Modifier.clip(MaterialTheme.shapes.small)
             .clickable(enabled = !busy, role = Role.Button) {
                 if (error == null) input = value
                 editing = true
-            }.semantics { contentDescription = "编辑$label" }.padding(vertical = 7.dp, horizontal = if (singleLine) 10.dp else 0.dp),
-            style = style, color = if (value.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current)
+            }.semantics { contentDescription = "编辑名称" }.padding(vertical = 7.dp, horizontal = 10.dp),
+            style = MaterialTheme.typography.headlineSmall)
     } else {
         val focus = remember { FocusRequester() }
         val focusManager = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
-        OutlinedTextField(input, { input = it.take(if (singleLine) 160 else 4000) },
+        OutlinedTextField(input, { input = it.take(160) },
             Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
                 if (it.isFocused) wasFocused = true
                 else if (wasFocused && editing) {
                     editing = false
                     val next = input.trim()
-                    if (singleLine && next.isBlank()) error = "名称不能为空"
+                    if (next.isBlank()) error = "名称不能为空"
                     else if (next != value) {
                         busy = true
                         error = null
-                        model.mutate("api/agents/$id", json(field to next), method = "PATCH",
+                        model.mutate("api/agents/$id", json("name" to next), method = "PATCH",
                             done = { busy = false }, onError = { error = it }) { model.acceptBot(it) }
                     } else error = null
                 }
-            }, label = { Text(label) }, singleLine = singleLine, minLines = if (singleLine) 1 else 2,
-            keyboardOptions = KeyboardOptions(imeAction = if (singleLine) ImeAction.Done else ImeAction.Default),
+            }, label = { Text("名称") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }))
         LaunchedEffect(Unit) {
             focus.requestFocus()

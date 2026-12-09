@@ -128,7 +128,7 @@
   background: var(--swatch);
 }
 .agent-swatch:hover { background: var(--swatch); filter: brightness(1.17); }
-.agent-swatch[aria-pressed=true] { outline: 1px solid var(--text); outline-offset: 1px; }
+.agent-swatch[aria-pressed=true] { outline: 1px solid var(--avatar-selection); outline-offset: 2px; }
 .agent-look-controls { min-width: 0; }
 .agent-look-tabs {
   display: flex;

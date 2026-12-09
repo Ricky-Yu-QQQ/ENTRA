@@ -34,7 +34,7 @@ internal fun BotAvatar(bot: Bot?, size: Dp = 44.dp) {
 
 @Composable
 internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
-    if (design == null && tone != "lilac") {
+    if (design == null) {
         val assets = LocalContext.current.assets
         val image = remember(assets, tone) {
             assets.open("avatars/felt-$tone.webp").use(BitmapFactory::decodeStream).asImageBitmap()
@@ -162,10 +162,11 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
     }
 }
 
-private val avatarTones = listOf("iris", "lilac", "ocean", "jade", "ochre", "lagoon")
+private val legacyAvatarTones = listOf("iris", "lilac", "ocean", "jade", "ochre", "lagoon")
+private val avatarTones = legacyAvatarTones + listOf("white", "coral", "tangerine")
 
 internal fun avatarTone(bot: Bot?): String {
-    if (bot == null) return "iris"
+    if (bot == null) return "white"
     if (bot.color in avatarTones) return bot.color
     val key = bot.id.lowercase()
     return when {
@@ -175,6 +176,6 @@ internal fun avatarTone(bot: Bot?): String {
         "build" in key || "codex" in key -> "ocean"
         listOf("research", "antigravity", "acp").any { it in key } -> "lilac"
         key.isBlank() || listOf("laoda", "entra", "claude").any { it in key } -> "iris"
-        else -> avatarTones[key.fold(0) { hash, char -> (hash * 31 + char.code) % avatarTones.size }]
+        else -> legacyAvatarTones[key.fold(0) { hash, char -> (hash * 31 + char.code) % legacyAvatarTones.size }]
     }
 }

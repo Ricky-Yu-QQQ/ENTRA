@@ -91,7 +91,7 @@ export const RunnerLoginSchema = z.union([
 ]);
 export type RunnerLogin = z.infer<typeof RunnerLoginSchema>;
 
-export const AgentAvatarSchema = z.enum(["iris", "lilac", "ocean", "jade", "ochre", "lagoon"]);
+export const AgentAvatarSchema = z.enum(["iris", "lilac", "ocean", "jade", "ochre", "lagoon", "white", "coral", "tangerine"]);
 export type AgentAvatar = z.infer<typeof AgentAvatarSchema>;
 export const AgentAvatarDesignSchema = z.object({
   shape: z.enum(["orb", "squircle", "cloud", "ears", "cat", "heart", "triangle", "drop", "star", "round", "square", "capsule"]),
@@ -275,6 +275,9 @@ export const AssistantInteractionSchema = z.object({
   peerAgentId: z.string(),
   peerName: z.string(),
   peerConversationId: z.string().optional(),
+  peerMessageId: z.string().optional(),
+  workspaceTitle: z.string().optional(),
+  workspaceActivity: z.enum(["started", "updated", "progress", "completed", "failed", "cancelled"]).optional(),
   traceRunId: z.string().optional(),
   durationMs: z.number().nonnegative().optional(),
 });

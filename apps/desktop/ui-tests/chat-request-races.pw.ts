@@ -1,5 +1,5 @@
 import type { Agent, Conversation, Message } from "@entra/contracts";
-import { expect, test } from "./fixtures.js";
+import { expect, openChatPicker, test } from "./fixtures.js";
 
 test("preserves the active thread and both drafts when history and send requests finish late", async ({ page, request }, info) => {
   async function post<T>(resource: string, data: object): Promise<T> {
@@ -21,13 +21,14 @@ test("preserves the active thread and both drafts when history and send requests
   await post(`conversations/${main.id}/prompt`, { content: `Fixture reply: ${oldReply}` });
   await expect.poll(async () => (await history(main.id)).messages.some(({ content }) => content === oldReply)).toBe(true);
 
-  const mainTab = page.getByRole("tab", { name: agent.name, exact: true });
+  const mainTab = page.getByRole("tab", { name: "主聊天", exact: true });
   const sideTab = page.getByRole("tab", { name: side.title, exact: true });
   await page.goto(`/#chat/${main.id}`);
   const transcript = page.locator(".transcript");
   const draft = page.locator(".composer textarea");
   await expect(transcript.getByText(oldReply, { exact: true })).toBeVisible();
   const keep = "留给侧线程的草稿";
+  await openChatPicker(page);
   await sideTab.click();
   await draft.fill(keep);
 
@@ -40,16 +41,18 @@ test("preserves the active thread and both drafts when history and send requests
     await releaseHistory.promise;
     await route.fulfill({ json: oldHistory });
   }, { times: 1 });
+  await openChatPicker(page);
   await mainTab.click();
   await requestedHistory.promise;
+  await openChatPicker(page);
   await sideTab.click();
   await expect(draft).toHaveValue(keep);
   const historyReceived = page.waitForResponse((response) => slowRead(new URL(response.url())));
   releaseHistory.resolve();
   await (await historyReceived).finished();
   await expect(transcript.getByText(oldReply, { exact: true })).toHaveCount(0);
+  await openChatPicker(page);
   await expect(sideTab).toHaveAttribute("aria-selected", "true");
-
   await mainTab.click();
   await expect(transcript.getByText(oldReply, { exact: true })).toBeVisible();
   const answer = "已在原会话收到迟到回复。";
@@ -70,6 +73,7 @@ test("preserves the active thread and both drafts when history and send requests
   await expect(draft).toHaveValue(text);
   await send.click();
   await started.promise;
+  await openChatPicker(page);
   await sideTab.click();
   await expect(draft).toHaveValue(keep);
   releaseSend.resolve();
@@ -77,6 +81,7 @@ test("preserves the active thread and both drafts when history and send requests
   await expect(draft).toHaveValue(keep);
   await expect(transcript.getByText(answer, { exact: true })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("unaffected-chat-draft.png"), animations: "disabled" });
+  await openChatPicker(page);
   await mainTab.click();
   await expect(transcript.getByText(answer, { exact: true })).toBeVisible();
   await expect(draft).toHaveValue("");

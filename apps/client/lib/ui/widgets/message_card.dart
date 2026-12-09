@@ -57,7 +57,13 @@ class MessageCard extends StatelessWidget {
           'system' => UiText.system,
           _ => UiText.agent,
         });
-    final content = message.content;
+    final peer = message.assistantInteraction;
+    final prefix = peer == null
+        ? ''
+        : "${peer.kind == 'sent' ? '→' : '←'} ${peer.peerName}\n";
+    final content = message.content.startsWith(prefix)
+        ? message.content.substring(prefix.length)
+        : message.content;
     final canExpand =
         content.length > 360 ||
         '\n'.allMatches(content).length > 7 ||

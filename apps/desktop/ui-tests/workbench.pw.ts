@@ -1,5 +1,5 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
-import { expect, test } from "./fixtures.js";
+import { chatPicker, expect, openChatPicker, test } from "./fixtures.js";
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "主导航" });
 const form = (page: Page) => page.locator(".agent-create-form");
@@ -12,6 +12,16 @@ const openSettings = (page: Page) => page.locator(".workspace-account").getByRol
 const conversationTab = (page: Page, id: string) => page.locator(`[id="conversation-tab-${id}"]`);
 const conversationList = (page: Page) => page.getByRole("group", { name: "会话列表", exact: true });
 
+async function expectCentered(control: Locator) {
+  await expect(control).toBeVisible();
+  await expect.poll(() => control.evaluate((button) => {
+    const transcript = button.closest<HTMLElement>(".transcript")!;
+    const rect = button.getBoundingClientRect();
+    const center = transcript.getBoundingClientRect().left + transcript.clientWidth / 2;
+    return Math.abs(rect.left + rect.width / 2 - center);
+  })).toBeLessThan(1);
+}
+
 async function openAccount(page: Page) {
   await page.getByRole("button", { name: "本地工作区", exact: true }).click();
   return nav(page);
@@ -22,9 +32,14 @@ async function chooseCreate(page: Page, name: string) {
   await page.locator(".workspace-popover-panel").getByRole("button", { name, exact: true }).click();
 }
 
+async function expectSelectedChat(page: Page, item: Locator) {
+  await openChatPicker(page);
+  await expect(item).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+}
 async function chooseChatCreate(page: Page, name: string) {
-  await page.getByRole("button", { name: "新建会话", exact: true }).click();
-  await page.locator(".workspace-popover-panel").getByRole("button", { name, exact: true }).click();
+  const picker = await openChatPicker(page);
+  await picker.getByRole("button", { name, exact: true }).click();
 }
 
 async function chooseLook(page: Page, category: string, option: string, picker = form(page)) {
@@ -70,14 +85,12 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await chooseCreate(page, "新建助手");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const name = form(page).getByRole("textbox", { name: "助手名称" });
-  const responsibility = form(page).getByRole("textbox", { name: "助手职责" });
   await expect(name).toHaveAttribute("required", "");
-  await expect(responsibility).toHaveAttribute("required", "");
+  await expect(form(page).getByRole("textbox", { name: "助手职责" })).toHaveCount(0);
   await name.fill("值班助手");
-  await responsibility.fill("汇总团队计划与未决事项。");
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
   await expect(form(page).getByRole("alert")).toContainText("选择一个模型");
-  await expect(form(page).locator("img.avatar-preview")).toHaveAttribute("src", /felt-iris/);
+  await expect(form(page).locator("img.avatar-preview")).toHaveAttribute("src", /felt-white/);
   const outline = (label: string) => form(page).getByRole("button", { name: label, exact: true }).locator("[data-role=bodyMain]").getAttribute("d");
   expect(await outline("猫头")).not.toEqual(await outline("猫耳"));
   await chooseLook(page, "形状", "猫头");
@@ -126,12 +139,15 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await screenshot(page, info, "runtime-settings");
   await page.getByRole("button", { name: "返回新建助手" }).click();
   await expect(name).toHaveValue("值班助手");
-  await expect(responsibility).toHaveValue("汇总团队计划与未决事项。");
   await expect(portrait).toHaveAttribute("data-accessory", "headphones");
   await expect(portrait).toHaveAttribute("data-material", "flat");
   await expect(form(page).getByRole("tabpanel", { name: "纹理" }).getByRole("button", { name: "纯色" })).toHaveAttribute("aria-pressed", "true");
   await expect(picker.getByText("1.0.98 · grok")).toBeVisible();
-  await picker.getByRole("searchbox", { name: "搜索模型" }).fill("deep");
+  const modelSearch = picker.getByRole("searchbox", { name: "搜索模型" });
+  await modelSearch.click();
+  await expect(modelSearch).toBeFocused();
+  await modelSearch.pressSequentially("deep");
+  await expect(modelSearch).toHaveValue("deep");
   await expect(picker.getByRole("button", { name: "Grok Fast" })).toHaveCount(0);
   await picker.getByRole("button", { name: "Grok Deep", exact: true }).click();
 
@@ -155,9 +171,9 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
   const editor = composer(page).getByRole("textbox");
   await expect(editor).toBeVisible();
-  await expect(composer(page)).toHaveCSS("height", "78px");
-  await expect(composer(page)).toHaveCSS("border-top-left-radius", "22px");
-  await expect(page.getByRole("tab", { name: "值班助手", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(composer(page)).toBeInViewport();
+  await expect(composer(page)).toHaveCSS("border-top-left-radius", "24px");
+  await expectSelectedChat(page, page.getByRole("tab", { name: "主聊天", exact: true }));
   const transcript = page.locator(".transcript");
   const greeting = transcript.locator(".message-turn.assistant .bubble").getByText("你好！有什么我可以帮你的吗？");
   await expect(greeting).toBeVisible();
@@ -165,7 +181,7 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await screenshot(page, info, "new-agent-greeting");
   const { agents } = await (await request.get("/api/agents")).json();
   expect(agents).toEqual(expect.arrayContaining([expect.objectContaining({
-    name: "值班助手", description: "汇总团队计划与未决事项。", providerId: "grok-acp", modelName: "grok-deep",
+    name: "值班助手", providerId: "grok-acp", modelName: "grok-deep",
     reasoningEffort: "high", avatarId: "lagoon",
     avatarDesign: { shape: "cat", accessory: "headphones", brows: "focused", eyes: "sparkle", glasses: "round", material: "flat" },
   })]));
@@ -174,7 +190,7 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   const longLine = "这是一段用于检查滚动位置的本地测试文本。";
   await editor.fill(`验证真实桌面消息链路。${longLine.repeat(4)}\n${`${longLine}\n`.repeat(35)}`);
   await expect(editor).toHaveCSS("height", "120px");
-  await expect(composer(page)).toHaveCSS("border-top-left-radius", "18px");
+  await expect(composer(page)).toHaveCSS("border-top-left-radius", "24px");
   await editor.press("Enter");
   await expect(transcript.getByText("grok-deep:high")).toBeVisible();
   await expect(page).toHaveURL(mainChat);
@@ -183,11 +199,11 @@ test("creates an agent inline and preserves drafts and chat state across navigat
     bubbleWidth: bubble.getBoundingClientRect().width,
     rowWidth: bubble.closest(".message-turn")!.getBoundingClientRect().width,
   }));
-  expect(bubbleWidth).toBeCloseTo(Math.min(rowWidth * .8, 560, rowWidth - 82), 0);
+  expect(bubbleWidth).toBeCloseTo(rowWidth * .8, 0);
   await transcript.evaluate((element) => { element.scrollTop = 45; });
   await expect.poll(() => transcript.evaluate((element) => element.scrollTop)).toBe(45);
   await editor.fill("尚未发送的草稿");
-  await expect(composer(page)).toHaveCSS("height", "78px");
+  await expect(composer(page)).toBeInViewport();
   await openAccount(page);
   await screenshot(page, info, "workspace-account-menu");
   await openSettings(page);
@@ -283,7 +299,7 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   ]);
 });
 
-test("lists bots in the sidebar and keeps their chats, drafts, and history in the top tabs", async ({ page, request }, info) => {
+test("lists bots in the sidebar and keeps their chats, drafts, and history in the chat picker", async ({ page, request }, info) => {
   async function post(path: string, data: Record<string, string>) {
     const response = await request.post(`/api/${path}`, { data });
     await expect(response).toBeOK();
@@ -307,34 +323,34 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(writerBot).toBeVisible();
   await expect(researchBot.locator(".sidebar-agent-preview")).toHaveText("暂无消息");
   await expect(bots.getByText("资料整理", { exact: true })).toHaveCount(0);
+  await expect(tabs).toHaveCount(0);
+  await detailsButton(page).hover();
   await expect(tabs.getByRole("tab")).toHaveCount(2);
   await expect(first).toHaveAttribute("aria-selected", "true");
-  await expect(first).toHaveAccessibleName("资料研究员");
+  await expect(first).toHaveAccessibleName("主聊天");
   await expect(first.locator(".avatar")).toBeVisible();
   await expect(second.locator(".side-thread-icon")).toBeVisible();
   await expect(second.locator(".avatar")).toHaveCount(0);
   await editor.fill("资料整理的草稿");
-  await first.press("ArrowRight");
-  await expect(second).toHaveAttribute("aria-selected", "true");
+  await openChatPicker(page);
+  await first.press("ArrowDown");
+  await expect(second).toBeFocused();
+  await second.press("Enter");
+  await expect(chatPicker(page)).toHaveAttribute("aria-expanded", "false");
   await expect(page).toHaveURL(new RegExp(`#chat/${researchSecond.id}$`));
   await editor.fill("项目周报的草稿");
 
   await writerBot.click();
   const writerTabs = page.getByRole("tablist", { name: "写作搭档的会话", exact: true });
-  await expect(writerTabs.getByRole("tab", { name: "写作搭档" })).toHaveAttribute("aria-selected", "true");
+  await expectSelectedChat(page, writerTabs.getByRole("tab", { name: "主聊天" }));
   await expect(tabs).toHaveCount(0);
   await expect(editor).toHaveValue("");
   await editor.fill("写作搭档的草稿");
   await researchBot.click();
-  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expectSelectedChat(page, second);
   await expect(editor).toHaveValue("项目周报的草稿");
 
-  const add = page.getByRole("button", { name: "新建会话", exact: true });
-  const tabBounds = (await second.boundingBox())!;
-  const plusBounds = (await add.boundingBox())!;
-  expect(plusBounds.y + plusBounds.height / 2).toBeCloseTo(tabBounds.y + tabBounds.height / 2);
-  await add.click();
-  const menu = page.locator(".workspace-popover-panel");
+  const menu = await openChatPicker(page);
   await expect(menu.getByRole("button", { name: "新建对话", exact: true })).toHaveCount(0);
   await menu.getByRole("button", { name: "新建工作区", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建工作区", exact: true });
@@ -345,23 +361,29 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   expect(saved).toMatchObject({ agentId: research.id, title: "实验记录" });
   expect(thread).toMatchObject({ kind: "side", parentThreadId: researchFirst.id, branchMessageId: null });
   const savedTab = conversationTab(page, saved.id);
+  await openChatPicker(page);
   await expect(savedTab).toHaveAttribute("aria-selected", "true");
   await expect(savedTab.locator(".side-thread-icon")).toBeVisible();
-  await expect(detailsButton(page)).toContainText("实验记录");
-  await expect(detailsButton(page).locator(".side-thread-mark")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(detailsButton(page)).toContainText("资料研究员");
+  await expect(editor).toHaveAttribute("placeholder", "在「实验记录」中发消息");
   await expect(editor).toHaveValue("");
   await editor.fill("新会话的第一条消息");
+  await openChatPicker(page);
   await first.click();
   await expect(editor).toHaveValue("资料整理的草稿");
   await page.goBack();
   await expect(editor).toHaveValue("新会话的第一条消息");
   await page.goForward();
   await expect(editor).toHaveValue("资料整理的草稿");
+  await openChatPicker(page);
   await savedTab.click();
   await expect(editor).toHaveValue("新会话的第一条消息");
   await editor.press("Enter");
+  await openChatPicker(page);
   await expect(savedTab).toHaveAttribute("aria-selected", "true");
-  await expect(tabs.getByRole("tab", { name: "资料研究员", exact: true })).toHaveCount(1);
+  await expect(tabs.getByRole("tab", { name: "主聊天", exact: true })).toHaveCount(1);
+  await page.keyboard.press("Escape");
   await expect(page.locator(".transcript .assistant")).toContainText("codex-fast");
   await expect(researchBot.locator(".sidebar-agent-preview")).toContainText("codex-fast");
   const myBubble = page.locator(".turn.user .bubble").last();
@@ -371,8 +393,9 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   expect((await myBubble.boundingBox())!.x).toBeGreaterThan((await botBubble.boundingBox())!.x);
   const bubbleBackground = (bubble: Locator) => bubble.evaluate((element) => getComputedStyle(element).backgroundColor);
   const researchColor = await bubbleBackground(myBubble);
-  expect(researchColor).not.toBe(await bubbleBackground(botBubble));
-  await expect(botBubble).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(botBubble).toHaveCSS("background-color", "rgb(30, 30, 32)");
+  await expect(botBubble).toHaveCSS("color", "rgb(229, 229, 231)");
+  await expect(botBubble).toHaveCSS("border-top-color", "rgba(255, 255, 255, 0.06)");
   await expect(page).toHaveURL(new RegExp(`#chat/${saved.id}$`));
 
   await post(`conversations/${writerFirst.id}/prompt`, { content: "测试另一个助手的未读回复" });
@@ -384,6 +407,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(editor).toHaveValue("写作搭档的草稿");
   await expect(writerBot).not.toHaveAttribute("aria-description", /有未读会话/);
   expect(await bubbleBackground(myBubble)).not.toBe(researchColor);
+  await expect(botBubble).toHaveCSS("background-color", "rgb(30, 30, 32)");
 
   await page.getByRole("button", { name: "快速查找", exact: true }).click();
   const searchDialog = page.getByRole("dialog", { name: "快速查找", exact: true });
@@ -396,16 +420,18 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await search.press("Enter");
   await expect(searchDialog).toHaveCount(0);
   await expect(writerBot).toBeVisible();
-  await expect(second).toHaveAttribute("aria-selected", "true");
   await expect(editor).toHaveValue("项目周报的草稿");
-  await page.getByRole("button", { name: "置顶当前对话", exact: true }).click();
+  const pinMenu = await openChatPicker(page);
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await pinMenu.getByRole("button", { name: "置顶当前对话", exact: true }).click();
   await expect(tabs.getByRole("tab").first()).toHaveAttribute("id", `conversation-tab-${researchSecond.id}`);
   await savedTab.click();
   await page.reload();
-  await expect(savedTab).toHaveAttribute("aria-selected", "true");
+  await expectSelectedChat(page, savedTab);
   await screenshot(page, info, "bot-conversations-desktop");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(add).toBeInViewport();
+  await expect(chatPicker(page)).toBeInViewport();
+  await openChatPicker(page);
   await expect(savedTab).toBeInViewport();
   await chooseChatCreate(page, "新建工作区");
   await expect(dialog.getByRole("textbox", { name: "名称" })).toBeVisible();
@@ -430,31 +456,81 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await editor.fill("Fixture start a workspace");
   await editor.press("Enter");
   await expect(feed.getByText("我先验收安装包，结果出来告诉你。", { exact: true })).toBeVisible();
+  await openChatPicker(page);
   await expect(workspace).toHaveAttribute("aria-description", "运行中");
   await expect(main).toHaveAttribute("aria-selected", "true");
+  await expect(main).toHaveAttribute("title", "主聊天");
+  await page.keyboard.press("Escape");
 
   await editor.fill("Fixture reply: 这是主聊天的新回复。");
   await editor.press("Enter");
   await expect(feed.getByText("这是主聊天的新回复。", { exact: true })).toBeVisible();
-  await expect(workspace).toHaveAttribute("aria-description", "运行中");
+  const backgroundTasks = page.getByRole("button", { name: "后台任务" });
+  await expect(backgroundTasks).toHaveText("1");
+  await backgroundTasks.click();
+  await expect(page.getByRole("group", { name: "运行中的工作区" }).getByRole("button", { name: "安装包验收" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(backgroundTasks).toBeFocused();
   await screenshot(page, info, "main-chat-with-running-workspace");
 
-  const openWorkspace = feed.getByRole("button", { name: /打开工作区.*安装包验收/ });
-  await openWorkspace.first().click();
-  await expect(workspace).toHaveAttribute("aria-selected", "true");
+  const started = feed.getByRole("button", { name: /已下发任务.*安装包验收/ });
+  const progress = feed.getByRole("button", { name: /收到任务更新.*安装包验收/ });
+  await expectCentered(started);
+  await expectCentered(progress);
+  await expect(feed.getByText("已核对安装包清单。", { exact: true })).toHaveCount(0);
+  const history = async (id: string) => (await (await request.get(`/api/conversations/${id}/messages`)).json()).messages;
+  const start = (await history(conversation.id)).find((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
+    message.assistantInteraction?.workspaceActivity === "started");
+  const source = feed.getByRole("button", { name: "查看发起消息", exact: true });
+  await started.click();
+  await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
+  await expect(feed.locator(`[data-message-id="${start.assistantInteraction.peerMessageId}"]`)).toBeFocused();
+  await expectCentered(source);
+  await expect(source.locator(".avatar")).toHaveCount(0);
+  await expect(feed.getByRole("button", { name: /消息来自.*后台验收助手/ })).toHaveCount(0);
+  await screenshot(page, info, "workspace-message-origin");
+  await source.click();
+  await expect(feed.locator(`[data-message-id="${start.id}"]`)).toBeFocused();
+  await started.click();
   await feed.getByRole("button", { name: "批准", exact: true }).click();
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
+  await openChatPicker(page);
   await main.click();
+  const completed = feed.getByRole("button", { name: "任务已完成 安装包验收", exact: true }).first();
+  await expectCentered(completed);
+  await expect(feed.getByText("测试操作已批准。", { exact: true })).toHaveCount(0);
+  await expect(conversationList(page).getByRole("button", { name: agentName, exact: true }))
+    .not.toContainText("测试操作已批准。");
+  await editor.fill("Fixture update a workspace");
+  await editor.press("Enter");
+  const updated = feed.getByRole("button", { name: /已更新任务.*安装包验收/ });
+  await expectCentered(updated);
+  await expect(feed.getByText("我把补充说明发过去了。", { exact: true })).toBeVisible();
+  await expect(feed.getByText("复核校验和。", { exact: true })).toHaveCount(0);
+  await screenshot(page, info, "main-chat-workspace-completed");
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const row of [started, progress, completed, updated]) {
+    await expectCentered(row);
+    await expect(row).not.toContainText(agentName);
+    await expect(row.locator(".avatar")).toHaveCount(0);
+  }
+  await screenshot(page, info, "main-chat-workspace-completed-mobile");
+  await page.setViewportSize(size);
+  const result = (await history(conversation.id)).find((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
+    message.assistantInteraction?.workspaceActivity === "completed");
+  await completed.click();
+  await expect(feed.locator(`[data-message-id="${result.assistantInteraction.peerMessageId}"]`)).toBeFocused();
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
-  await openWorkspace.last().click();
-  await expect(workspace).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
   await editor.fill("Fixture reply: 这是工作区的后续回复。");
   await editor.press("Enter");
   await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
 
+  await openChatPicker(page);
   await workspace.click({ button: "right" });
   await page.getByRole("menuitem", { name: "归档工作区", exact: true }).click();
-  await expect(main).toHaveAttribute("aria-selected", "true");
+  await expectSelectedChat(page, main);
   await expect(workspace).toBeHidden();
   await chooseChatCreate(page, "已归档工作区");
   await page.getByRole("dialog", { name: "已归档工作区" }).getByRole("button", { name: "安装包验收" }).click();
@@ -494,47 +570,51 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
   const tabs = page.getByRole("tablist", { name: "资料助手的会话" });
   await expect(mainBot.locator(".sidebar-agent-preview")).toHaveText("暂无消息");
-  await expect(mainBot).toHaveCSS("height", "54px");
+  await expect(mainBot).toHaveCSS("height", "60px");
   await expect(mainBot.locator(".avatar")).toHaveCSS("width", "44px");
   await expect(page.getByRole("button", { name: "快速查找", exact: true })).toHaveCSS("width", "36px");
   await expect(page.getByRole("button", { name: "新建", exact: true })).toHaveCSS("height", "36px");
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
-  await expect(trigger).toHaveText("本周安排");
-  await expect(trigger).toHaveCSS("height", "40px");
-  await expect(trigger.locator(".side-thread-mark")).toHaveCSS("width", "24px");
-  await expect(page.locator(".titlebar .bot-details-toggle")).toHaveCount(0);
+  await expect(trigger).toHaveText("资料助手");
+  const pill = trigger;
+  await expect(pill).toHaveCSS("height", "40px");
+  await expect(trigger.locator(".avatar")).toHaveCSS("width", "24px");
+  await expect(page.locator(".canvas > .titlebar")).toHaveCount(0);
   const chatBox = (await page.locator("main.chat-main").boundingBox())!;
-  const floatBox = (await trigger.boundingBox())!;
+  const floatBox = (await pill.boundingBox())!;
   expect(Math.abs(floatBox.x + floatBox.width / 2 - (chatBox.x + chatBox.width / 2))).toBeLessThan(2);
   expect(floatBox.y - chatBox.y).toBeLessThan(16);
-  const hint = trigger.locator(".bot-details-hint");
-  const pillStyle = () => trigger.evaluate((element) => {
-    const { backgroundColor, borderColor, boxShadow } = getComputedStyle(element);
-    return { backgroundColor, borderColor, boxShadow };
-  });
-  await expect(hint).toBeHidden();
-  const restingPill = await pillStyle();
-  await trigger.hover();
-  await expect(hint).toBeVisible();
-  await screenshot(page, info, "bot-pill-hover");
+  await expect(tabs).toBeHidden();
+  // Enter the chat header well outside the centered Bot control.
+  await page.mouse.move(chatBox.x + 86, chatBox.y + 12);
+  await expect(tabs.getByRole("tab", { name: "本周安排" })).toBeVisible();
+  const switcher = page.locator(".conversation-switcher > .workspace-popover-panel");
+  await expect(tabs).toHaveAttribute("aria-orientation", "horizontal");
+  await expect.poll(async () => {
+    const width = (await switcher.boundingBox())!;
+    return [Math.round(width.x - chatBox.x), Math.round(width.width - chatBox.width)];
+  }).toEqual([0, 0]);
+  expect((await switcher.boundingBox())!.height).toBeLessThan(56);
+  await tabs.getByRole("tab", { name: "本周安排" }).hover();
+  await expect(switcher).toBeVisible();
+  await screenshot(page, info, "chat-header-switcher");
+  await page.mouse.move(chatBox.x + 60, chatBox.y + chatBox.height - 120);
+  await expect(switcher).toBeHidden();
   await trigger.click();
   await expect(panel.getByRole("heading", { name: "资料助手" })).toBeVisible();
-  await expect(panel.getByText("整理工作记录与审阅笔记。")).toBeVisible();
+  await expect(panel.getByText("整理工作记录与审阅笔记。")).toHaveCount(0);
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByRole("button", { name: "收起助手资料" })).toBeFocused();
   const sidebar = page.locator(".sidebar");
-  const toolbar = page.locator(".canvas > .titlebar");
-  await expect(sidebar).toHaveCSS("background-color", "rgb(13, 13, 13)");
-  await expect(page.locator(".canvas")).toHaveCSS("background-color", "rgb(19, 19, 19)");
+  await expect(sidebar).toHaveCSS("background-color", "rgb(11, 11, 12)");
+  const chat = page.locator("main.chat-main");
+  await expect(chat).toHaveCSS("background-color", "rgb(17, 17, 18)");
   await expect.poll(async () => {
     const left = (await sidebar.boundingBox())!;
-    const middle = (await toolbar.boundingBox())!;
+    const middle = (await chat.boundingBox())!;
     const right = (await panel.boundingBox())!;
     return [left.y, middle.y, right.y, Math.round(right.x - middle.x - middle.width)];
   }).toEqual([0, 0, 0, 0]);
-  await trigger.hover();
-  await expect(hint).toBeHidden();
-  expect(await pillStyle()).toEqual(restingPill);
   await panel.getByRole("button", { name: "附件", exact: true }).click();
   await expect(panel.getByRole("alert")).toHaveText("附件暂时无法读取");
   await panel.getByRole("button", { name: "重试", exact: true }).click();
@@ -560,7 +640,8 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(page).toHaveURL(new RegExp(`#chat/new/${other.id}$`));
   await mainBot.click();
   await expect(attachment).toBeVisible();
-  await tabs.getByRole("tab", { name: "资料助手", exact: true }).click();
+  await openChatPicker(page);
+  await tabs.getByRole("tab", { name: "主聊天", exact: true }).click();
   await expect(trigger.locator(".avatar")).toHaveCSS("width", "24px");
   const snippet = mainBot.locator(".sidebar-agent-preview");
   await expect(snippet).toContainText(sourceText);
@@ -576,6 +657,8 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const eye = portrait.locator("[data-role=faceLayer] ellipse").first();
   const eyeX = async () => Number(await eye.getAttribute("cx"));
   const box = (await portrait.boundingBox())!;
+  await page.mouse.move(530, 300);
+  await expect.poll(eyeX).toBeCloseTo(138.7, 1);
   const rest = await eyeX();
   await page.mouse.move(box.x + box.width + 28, box.y + box.height / 2);
   await expect.poll(eyeX).toBeGreaterThan(rest + 15);
@@ -593,7 +676,7 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await page.reload();
   await trigger.click();
   await expect(panel).toBeInViewport({ ratio: 1 });
-  await expect(page.getByRole("button", { name: "新建会话", exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(chatPicker(page)).toBeInViewport({ ratio: 1 });
   await panel.getByRole("button", { name: "附件", exact: true }).click();
   await expect(attachment).toBeVisible();
   await screenshot(page, info, "bot-attachments-narrow-light");
@@ -818,6 +901,7 @@ test("uses the same pink felt in the texture and glasses previews", async ({ pag
   await chooseCreate(page, "新建助手");
   const picker = form(page);
   await picker.getByRole("button", { name: "丁香", exact: true }).click();
+  await chooseLook(page, "形状", "猫头");
   const feltLayer = 'image[data-role="feltLayer"]:not(.hidden)';
   const stage = picker.locator(".agent-look-stage").locator(feltLayer);
 
@@ -932,33 +1016,27 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await name.fill(" ");
   await name.press("Tab");
   await expect(panel.getByRole("heading", { name: "项目资料管家", exact: true })).toBeVisible();
-  await action("修改描述").click();
-  const description = panel.getByRole("textbox", { name: "描述", exact: true });
-  await expect(description).toBeFocused();
-  await description.fill("整理周报与文件清单。");
-  await description.press("Shift+Enter");
-  await description.pressSequentially("Sources");
-  await expect(description).toHaveValue("整理周报与文件清单。\nSources");
+  await expect(action("修改描述")).toHaveCount(0);
+  await action("修改助手名称").click();
+  await expect(name).toBeFocused();
+  await name.fill("项目资料管家二号");
   await expect(action(/^(保存|取消)$/u)).toHaveCount(0);
   await page.route(`**/api/agents/${agent.id}`, (route) =>
     route.fulfill({ status: 503, json: { message: "资料暂时无法保存" } }), { times: 1 });
   await panel.getByText("空闲", { exact: true }).click();
   await expect(panel.getByRole("alert")).toHaveText("资料暂时无法保存");
-  await expect(description).toHaveValue("整理周报与文件清单。\nSources");
+  await expect(name).toHaveValue("项目资料管家二号");
+  await name.press("Escape");
   await action("附件").click();
   await expect(panel.getByText("暂无附件", { exact: true })).toBeVisible();
-  await expect(page.locator(".chat-empty")).toContainText("Sources");
+  await expect(page.locator(".chat-empty")).toContainText("从一条消息开始对话");
   await action("信息").click();
-  await expect(panel).toContainText("整理周报与文件清单。");
+  await expect(panel).toContainText("项目资料管家");
   await expect(detailsButton(page)).toContainText("项目资料管家");
   const sidebarAgent = conversationList(page)
     .getByRole("button", { name: "项目资料管家", exact: true });
   await expect(sidebarAgent).toBeVisible();
-  await action("修改描述").click();
-  await description.fill("取消时应保留原描述");
-  await description.press("Escape");
-  await expect(panel).toContainText("Sources");
-  await expect(description).toHaveCount(0);
+  await expect(name).toBeHidden();
 
   const look = panel.getByRole("region", { name: "编辑助手形象" });
   const portrait = look.locator(".avatar-preview");
@@ -1100,7 +1178,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await page.evaluate(() => localStorage.setItem("entra.theme", "light"));
   await page.reload();
   await expect(panel.getByRole("heading", { name: "项目资料管家", exact: true })).toBeVisible();
-  await expect(panel).toContainText("整理周报与文件清单。");
+  await expect(action("修改描述")).toHaveCount(0);
   await toggleDirectories.click();
   await expect(directories.getByText(archivePath, { exact: true })).toBeVisible();
   await expect.poll(() => panel.locator(".context-scroll").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
@@ -1188,11 +1266,12 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto(`/#chat/${conversation.id}`);
   const editor = composer(page).getByRole("textbox");
-  await editor.fill("请让「私聊验收助手」检查安装包签名。");
+  const prompt = "请让「私聊验收助手」检查安装包签名。";
+  await editor.fill(prompt);
   await editor.press("Enter");
   const transcript = page.locator(".transcript");
-  const answer = transcript.getByText("已发送给验收助手。", { exact: true });
-  await expect(answer).toBeVisible();
+  const userMessage = transcript.getByText(prompt, { exact: true });
+  await expect(userMessage).toBeVisible();
   const receipt = transcript.locator('[data-peer-kind="sent"]');
   const reply = transcript.locator('[data-peer-kind="reply"]');
   const receiptSummary = receipt.getByRole("button", { name: /已发消息给/u });
@@ -1202,21 +1281,18 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   const replyActions = reply.locator(".message-actions");
   await expect(receiptSummary).toHaveText(/已发消息给\s*私聊验收助手/u);
   await expect(replySummary).toHaveText(/消息来自\s*私聊验收助手/u);
+  await expect(receiptSummary.locator(".avatar")).toBeVisible();
+  await expect(replySummary.locator(".avatar")).toBeVisible();
   await expect(receipt.locator(".bubble")).toBeHidden();
   await expect(replyBody).toBeHidden();
   await expect(reply.getByLabel(/^耗时/u)).toHaveCount(0);
-  await expect(answer).toHaveCSS("font-size", "13px");
-  await expect(answer).toHaveCSS("line-height", "22px");
-  await expect(editor).toHaveCSS("font-size", "13px");
+  await expect(transcript.getByText("已发送给验收助手。", { exact: true })).toHaveCount(0);
+  await expect(userMessage).toHaveCSS("font-size", "14px");
+  await expect(userMessage).toHaveCSS("line-height", "23.1px");
+  await expect(editor).toHaveCSS("font-size", "14px");
   await expect(replySummary).toHaveCSS("font-size", "12px");
-  const horizontalOffset = await receiptSummary.evaluate((summary) => {
-    const center = (el: Element) => {
-      const rect = el.getBoundingClientRect();
-      return rect.x + rect.width / 2;
-    };
-    return Math.abs(center(summary) - center(summary.closest(".transcript")!));
-  });
-  expect(horizontalOffset).toBeLessThan(12);
+  await expectCentered(receiptSummary);
+  await expectCentered(replySummary);
   await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
   await page.mouse.move(0, 0);
   await expect(replyActions).toHaveCSS("opacity", "0");
@@ -1231,6 +1307,7 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await privateChat.getByRole("button", { name: "重试" }).click();
   await expect(privateChat.getByText("检查安装包签名。", { exact: true })).toBeVisible();
   await expect(privateChat.getByText("签名检查通过。", { exact: true })).toBeVisible();
+  await expect(privateChat.locator(".assistant-chat-bubble").first()).toHaveCSS("background-color", "rgb(30, 30, 32)");
   await expect(privateChat.getByText("已发送给验收助手。", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveCount(0);
   await closePrivateChat.click();
@@ -1251,7 +1328,7 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   const menu = () => trigger.click();
   await replySummary.click({ button: "right" });
   await expect(action("回复")).toBeFocused();
-  await expect(action("打开关联线程")).toBeVisible();
+  await expect(action("查看关联消息")).toBeVisible();
   await expect(replyActions.locator("time")).toHaveAttribute("datetime", record.createdAt);
   await screenshot(page, info, "private-message-actions");
   await action("复制请求 ID").click();
@@ -1331,6 +1408,8 @@ test("opens the two-Bot chat from a private message and returns to its actions",
     await mobile.emulateMedia({ reducedMotion: "reduce" });
     await mobile.goto(`/#chat/${conversation.id}`);
     const mobileReply = mobile.locator('[data-peer-kind="reply"]');
+    await expectCentered(mobile.getByRole("button", { name: /已发消息给.*私聊验收助手/u }));
+    await expectCentered(mobileReply.getByRole("button", { name: /消息来自/u }));
     const mobileTrigger = mobileReply.getByRole("button", { name: "消息操作" });
     await mobileReply.hover();
     await expect(mobileReply.locator(".message-actions")).toHaveCSS("opacity", "1");
@@ -1364,12 +1443,14 @@ test("opens the two-Bot chat from a private message and returns to its actions",
     await mobile.close();
   }
   await menu();
-  await action("打开关联线程").click();
+  await action("查看关联消息").click();
   await expect(page).toHaveURL(new RegExp(`#chat/${record.assistantInteraction.peerConversationId}$`));
   const incoming = transcript.locator('[data-peer-kind="received"]');
   const incomingSummary = incoming.getByRole("button", { name: /消息来自.*私聊发布助手/u });
-  await expect(incomingSummary).toBeVisible();
-  await expect(incoming.locator(".bubble")).toBeHidden();
+  await expectCentered(incomingSummary);
+  await expect(transcript.locator(`[data-message-id="${record.assistantInteraction.peerMessageId}"]`)).toBeFocused();
+  await expect(transcript.getByText("检查安装包签名。", { exact: true })).toHaveCount(0);
+  await screenshot(page, info, "private-message-recipient");
   await incomingSummary.click();
   await expect(privateChat.getByText("检查安装包签名。", { exact: true })).toBeVisible();
   await expect(privateChat.getByText("签名检查通过。", { exact: true })).toBeVisible();
@@ -1597,7 +1678,8 @@ test("branches a conversation and manages a channel with directed messages from 
   const { conversation } = await post("conversations", { agentId: agent.id, title: "发布计划" });
   await page.goto(`/#chat/${conversation.id}`);
   const mainTab = conversationTab(page, conversation.id);
-  await expect(mainTab).toHaveAccessibleName("分支策划");
+  await openChatPicker(page);
+  await expect(mainTab).toHaveAccessibleName("主聊天");
   await expect(mainTab.locator(".avatar")).toBeVisible();
   await mainTab.click({ button: "right" });
   await expect(page.getByRole("menu", { name: "会话操作" })).toHaveCount(0);
@@ -1619,18 +1701,21 @@ test("branches a conversation and manages a channel with directed messages from 
   const branch = page.getByRole("dialog", { name: "从这条消息创建工作区" });
   await branch.getByRole("textbox", { name: "名称" }).fill("备选发布");
   await branch.getByRole("button", { name: "创建工作区" }).click();
-  await expect(page.getByRole("tab", { name: "备选发布" })).toHaveAttribute("aria-selected", "true");
+  await expect(branch).toBeHidden();
+  await expectSelectedChat(page, page.getByRole("tab", { name: "备选发布" }));
   await expect(source).toBeVisible();
   await expect(page).not.toHaveURL(new RegExp(`#chat/${conversation.id}$`));
   await screenshot(page, info, "side-thread");
   await expect(page.getByRole("button", { name: "归档工作区", exact: true })).toHaveCount(0);
   const sideTab = page.getByRole("tab", { name: "备选发布" });
+  await openChatPicker(page);
   await sideTab.click({ button: "right" });
   await page.getByRole("menuitem", { name: "归档工作区", exact: true }).click();
-  await expect(mainTab).toHaveAttribute("aria-selected", "true");
+  await expectSelectedChat(page, mainTab);
   await chooseChatCreate(page, "已归档工作区");
   await page.getByRole("dialog", { name: "已归档工作区" }).getByRole("button", { name: "备选发布" }).click();
   await expect(page.getByText("恢复工作区后可以继续发消息。")).toBeVisible();
+  await openChatPicker(page);
   await sideTab.press("Shift+F10");
   await page.getByRole("menuitem", { name: "恢复工作区", exact: true }).click();
   await expect(editor).toBeVisible();
@@ -1662,14 +1747,14 @@ test("branches a conversation and manages a channel with directed messages from 
   const directed = "@群聊验收 检查签名。";
   const channelComposer = page.locator(".channel-compose");
   await expect(channelComposer.getByRole("combobox")).toHaveCount(0);
-  await expect(channelComposer).toHaveCSS("height", "44px");
-  await expect(channelComposer).toHaveCSS("border-top-left-radius", "22px");
+  await expect(channelComposer).toBeInViewport();
+  await expect(channelComposer).toHaveCSS("border-top-left-radius", "24px");
   await input.fill(directed);
   await input.dispatchEvent("keydown", { key: "Enter", bubbles: true, isComposing: true });
   await expect(input).toHaveValue(directed);
   await input.press("Shift+Enter");
   await expect(input).toHaveValue(`${directed}\n`);
-  await expect(channelComposer).toHaveCSS("border-top-left-radius", "18px");
+  await expect(channelComposer).toHaveCSS("border-top-left-radius", "24px");
   const send = page.waitForRequest((request) => request.method() === "POST" && /\/api\/channels\/[^/]+\/messages$/u.test(request.url()));
   await input.press("Enter");
   expect((await send).postDataJSON()).toEqual({ content: directed, requestId: expect.any(String) });
@@ -1678,6 +1763,7 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(feed.getByText("Codex fixture reply.")).toBeVisible();
   await expect(feed.getByText("分支策划", { exact: true })).toHaveCount(0);
   const botMessage = feed.locator("article").filter({ hasText: "Codex fixture reply." }).last();
+  await expect(botMessage.locator(".channel-bubble")).toHaveCSS("background-color", "rgb(30, 30, 32)");
   await expect(botMessage).not.toContainText(/\d+ ms\b/u);
   await botMessage.getByRole("button", { name: "消息操作" }).click();
   const { channels } = await (await request.get("/api/channels")).json();

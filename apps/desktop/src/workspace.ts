@@ -57,7 +57,7 @@ type ChatIndex = {
 };
 type ChatHistory = { messages: Message[]; editableMessageId?: string; replyParts?: Record<string, string[]>; canReplyToParts?: boolean };
 type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
-type AgentProfileChanges = Partial<Pick<Agent, "name" | "description" | "avatarId" | "avatarDesign">>;
+type AgentProfileChanges = Partial<Pick<Agent, "name" | "avatarId" | "avatarDesign">>;
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
 
 function readReplyReference(value?: string): ReplyReference | undefined {
@@ -606,7 +606,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       const encoded = await Promise.all(files.map(encodeAttachment));
       if (pending()?.stopped) return;
       if (!target) {
-        target = await createConversation(author.id, (text || files[0]?.name || "").slice(0, 48));
+        target = await createConversation(author.id, author.name);
         const currentDraft = read(originalKey) ?? originalDraft;
         const targetKey = `${scope}.draft.${target}`;
         save(targetKey, currentDraft);

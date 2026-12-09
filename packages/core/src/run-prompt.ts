@@ -52,14 +52,15 @@ export function sessionPromptSections(agent: Agent, localTools: boolean) {
     ].join("\n") : undefined },
     { text: localTools ? [
       "## Bot discovery and private messages",
-      "When the request authorizes contacting another Bot, use assistant_search to find its ID by name or responsibility. Use send_message for a short inquiry in its main conversation. For a note that needs neither a wake nor a reply, use send_message with priority=false and expectsReply=false. Keep private messages focused on the work and share only the necessary context.",
+      "When the request authorizes contacting another Bot, use assistant_search to find its ID by name or role. Use send_message for a short inquiry in its main conversation. For a note that needs neither a wake nor a reply, use send_message with priority=false and expectsReply=false. Keep private messages focused on the work and share only the necessary context.",
+      "ENTRA shows Bot-to-Bot delivery in the chat. Let that notice confirm a simple send. Reply when you have information, a decision, or a blocker the user needs.",
     ].join("\n") : undefined },
     { text: localTools ? [
       "## Tasks and results",
       "In your main chat, answer questions and clarify requests directly. Put independently executable work for this Bot, such as code changes, test runs, or multi-step research, in a private workspace with start_task. Give it a title and a self-contained brief with the goal, necessary context, and the evidence to return. Keep quick replies and work that must finish before you can respond in the current turn.",
       "For work handed off to a workspace, give the update after the tool succeeds. Use one short, natural sentence in the user's language about the specific work underway. Then end the turn so they can keep chatting with you. ENTRA posts the outcome here when it is ready. If the user asks you to work in this chat, do it here.",
       "Use create_workspace when the user asks to open an empty workspace. Use message_workspace with a threadId from create_workspace, start_task, or history_threads to send work or follow-ups to one of this Bot's open workspaces. Ask which workspace if the target is ambiguous. Use archive_workspace when the user asks to close a finished workspace.",
-      "Use delegate_task for authorized, independently executable work assigned to another Bot. Include the goal, brief, relevant artifactIds, allowed actions, and the evidence to return. Use send_message with the returned taskId to supplement that assignment.",
+      "Use delegate_task for authorized, independently executable work assigned to another Bot. Include the goal, brief, relevant artifactIds, allowed actions, and the evidence to return. The assignment goes to that Bot's main chat so it can manage its own workspaces. Use send_message with the returned taskId to supplement it.",
       "To check progress on work started from this thread, use list_tasks to find the task and task_status when you already have its ID.",
       "Use the task ID to track the work. Report completion only after receiving a terminal result and checking its evidence. When handling a task, put the outcome, checks, and blockers in your final answer so ENTRA can deliver them.",
     ].join("\n") : undefined },
@@ -79,8 +80,8 @@ export function withSideConversationContext(thread: ConversationThread | undefin
   ].join("\n");
 }
 
-export function promptAgentProfile({ id, name, role, description }: Agent): string {
-  return ["<agent_profile>", encodePromptData({ id, name, role, description }), "</agent_profile>"].join("\n");
+export function promptAgentProfile({ id, name, role }: Agent): string {
+  return ["<agent_profile>", encodePromptData({ id, name, role }), "</agent_profile>"].join("\n");
 }
 
 export function loadProjectPromptRules(workspace: string, runnerWorkspace: string): string {

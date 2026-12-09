@@ -3,7 +3,7 @@ import { Dynamic, Portal } from "solid-js/web";
 import { Check, Pin, Reply, X } from "./icons";
 import { messageExcerpt, type MessagePin } from "./message-marks";
 import { stamp, t } from "./preferences";
-import { IconButton } from "./ui";
+import { IconButton, copyText } from "./ui";
 
 export function MessageActions(p: {
   content: string;
@@ -86,20 +86,7 @@ export function MessageActions(p: {
   onCleanup(() => window.clearTimeout(copiedTimer));
   async function copy(value: string) {
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(value);
-      else {
-        const input = document.createElement("textarea");
-        input.value = value;
-        input.className = "clipboard-buffer";
-        document.body.append(input);
-        try {
-          input.select();
-          if (!document.execCommand("copy")) throw new Error(t("无法访问剪贴板", "Clipboard unavailable"));
-        } finally {
-          input.remove();
-          trigger.focus();
-        }
-      }
+      await copyText(value, trigger);
       setCopied(true);
       window.clearTimeout(copiedTimer);
       copiedTimer = window.setTimeout(() => setCopied(false), 1800);
@@ -112,7 +99,7 @@ export function MessageActions(p: {
     { label: () => t("回复", "Reply"), enabled: () => !!p.reply, run: () => p.reply?.() },
     { label: () => t("查看引用消息", "Show quoted message"), enabled: () => !!p.jumpToReply, run: () => p.jumpToReply?.() },
     { label: () => t("查看 Trace", "View trace"), enabled: () => !!p.trace, run: () => p.trace?.() },
-    { label: () => t("打开关联线程", "Open linked thread"), enabled: () => !!p.openThread, run: () => p.openThread?.() },
+    { label: () => t("查看关联消息", "View linked message"), enabled: () => !!p.openThread, run: () => p.openThread?.() },
     { label: () => p.pinned ? t("取消置顶", "Unpin message") : t("置顶消息", "Pin message"), run: () => p.togglePin() },
     { label: () => p.unread ? t("标为已读", "Mark as read") : t("标为未读", "Mark as unread"), run: () => p.toggleUnread() },
     { label: () => t("从这条消息创建工作区", "Fork workspace from message"), enabled: () => !!p.branch, run: () => p.branch?.() },

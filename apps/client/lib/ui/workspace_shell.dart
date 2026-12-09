@@ -119,20 +119,22 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               onSelected: () => controller.selectAgent(agent.id),
             ),
           for (final conversation in controller.conversations)
-            CommandPaletteEntry(
-              label: conversation.title,
-              category: context.l10n(UiText.conversation),
-              icon: controller.threadFor(conversation.id)?.kind == 'side'
-                  ? Icons.account_tree_outlined
-                  : Icons.chat_bubble_outline,
-              trailing: _dateStamp(
-                context,
-                controller.now(),
-                conversation.updatedAt,
-                recent: true,
+            if (controller.threadFor(conversation.id)?.kind != 'main')
+              CommandPaletteEntry(
+                label: conversation.title,
+                category: context.l10n(UiText.conversation),
+                icon: controller.threadFor(conversation.id)?.kind == 'side'
+                    ? Icons.account_tree_outlined
+                    : Icons.chat_bubble_outline,
+                trailing: _dateStamp(
+                  context,
+                  controller.now(),
+                  conversation.updatedAt,
+                  recent: true,
+                ),
+                onSelected: () =>
+                    controller.selectConversation(conversation.id),
               ),
-              onSelected: () => controller.selectConversation(conversation.id),
-            ),
           CommandPaletteEntry(
             label: context.l10n(UiText.newAgent),
             category: context.l10n(UiText.command),
@@ -1480,7 +1482,7 @@ class _ConversationListState extends State<_ConversationList> {
                               !conversations.any(
                                 (item) => item.agentId == agent.id,
                               ))) &&
-            '${agent.name} ${agent.description} ${agent.role} ${controller.providerFor(agent.providerId)?.name ?? ''}'
+            '${agent.name} ${agent.role} ${controller.providerFor(agent.providerId)?.name ?? ''}'
                 .toLowerCase()
                 .contains(query))
           agent,
@@ -1854,9 +1856,7 @@ class _ConversationListState extends State<_ConversationList> {
                   return _ConversationEntry(
                     key: ValueKey('agent-${agent.id}'),
                     title: agent.name,
-                    subtitle: agent.description.isNotEmpty
-                        ? agent.description
-                        : provider == null
+                    subtitle: provider == null
                         ? agent.role
                         : _providerLabel(context, provider),
                     avatar: _avatar(
@@ -2242,9 +2242,7 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
   late final _generation = widget.controller.workspaceGeneration;
   String _name = '';
   String? _role;
-  String? _instructions;
   String? _workspace;
-  final _preferredTools = <String>{};
   late String? _providerId =
       widget.provider?.id ?? widget.controller.providers.firstOrNull?.id;
   late final Set<String> _scopes = {
@@ -2263,16 +2261,10 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
     if (providerId == null || controller.providerFor(providerId) == null) {
       return;
     }
-    final description = [
-      ?_instructions,
-      if (_preferredTools.isNotEmpty)
-        context.l10n(UiText.preferredTools, [_preferredTools.join(', ')]),
-    ].join('\n\n');
     final created = await controller.createAgent(
       _name,
       providerId,
       role: _role,
-      description: description.isEmpty ? null : description,
       workspacePath: _workspace,
       projectId: _workspace == widget.template?.workspacePath
           ? widget.template?.projectId
@@ -2405,17 +2397,6 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
                     ),
                     onSaved: (value) => _workspace = optional(value),
                   ),
-                  TextFormField(
-                    enabled: !busy,
-                    initialValue: template?.description,
-                    minLines: 2,
-                    maxLines: 4,
-                    decoration: InputDecoration(
-                      labelText: context.l10n(UiText.agentInstructions),
-                      hintText: context.l10n(UiText.agentDescriptionHint),
-                    ),
-                    onSaved: (value) => _instructions = optional(value),
-                  ),
                   Text(context.l10n(UiText.memory), style: theme.meta),
                   Wrap(
                     spacing: 7,
@@ -2451,27 +2432,6 @@ class _NewAgentDialogState extends State<_NewAgentDialog> {
                     spacing: 7,
                     runSpacing: 5,
                     children: [
-                      for (final tool in [
-                        'Web Search',
-                        'File Read',
-                        'File Write',
-                        'Terminal',
-                      ])
-                        FilterChip(
-                          label: Text(tool),
-                          visualDensity: VisualDensity.compact,
-                          selected: _preferredTools.contains(tool),
-                          selectedColor: theme.blueSoft,
-                          onSelected: busy
-                              ? null
-                              : (selected) => setState(() {
-                                  if (selected) {
-                                    _preferredTools.add(tool);
-                                  } else {
-                                    _preferredTools.remove(tool);
-                                  }
-                                }),
-                        ),
                       for (final (label, available) in [
                         (
                           UiText.runnerResume,
@@ -2569,6 +2529,8 @@ class _ConversationPaneState extends State<_ConversationPane> {
   final _scroll = ScrollController();
   (Key?, int, int, int)? _lastContent;
   String? _scrollConversation;
+  ({String conversationId, AssistantInteractionModel interaction})?
+  _messageLink;
 
   @override
   void dispose() {
@@ -2577,6 +2539,19 @@ class _ConversationPaneState extends State<_ConversationPane> {
   }
 
   WorkspaceController get controller => widget.controller;
+
+  void _openLinkedMessage(
+    String conversationId,
+    AssistantInteractionModel interaction,
+  ) {
+    setState(
+      () => _messageLink = (
+        conversationId: conversationId,
+        interaction: interaction,
+      ),
+    );
+    unawaited(controller.selectConversation(conversationId));
+  }
 
   void _openAssistantChat(MessageModel message) {
     final duration =
@@ -2601,7 +2576,10 @@ class _ConversationPaneState extends State<_ConversationPane> {
     try {
       await controller.archiveThread(id, archived);
       final main = controller.activeMainConversation;
-      if (mounted && archived && controller.activeConversationId == id && main != null) {
+      if (mounted &&
+          archived &&
+          controller.activeConversationId == id &&
+          main != null) {
         await controller.selectConversation(main.id);
       }
     } catch (error) {
@@ -2618,7 +2596,10 @@ class _ConversationPaneState extends State<_ConversationPane> {
     final thread = controller.threadFor(conversation?.id);
     final agent = controller.activeAgent;
     final botChats = {
-      for (final chat in [...controller.conversations, ...controller.archivedThreads])
+      for (final chat in [
+        ...controller.conversations,
+        ...controller.archivedThreads,
+      ])
         if (chat.agentId == agent?.id) chat.id: chat,
     };
     bool isOwnInteraction(AssistantInteractionModel? interaction) =>
@@ -2627,7 +2608,55 @@ class _ConversationPaneState extends State<_ConversationPane> {
         isOwnInteraction(message.assistantInteraction)
         ? botChats[message.assistantInteraction?.peerConversationId]
         : null;
+    bool showBody(MessageModel message) {
+      final interaction = message.assistantInteraction;
+      if (interaction == null) return true;
+      if (!isOwnInteraction(interaction)) return !controller.hasCollaboration;
+      final target = linkedChat(message);
+      return target == null ||
+          target.id == conversation?.id ||
+          interaction.kind == 'received';
+    }
+
+    String? peerAvatarId(AssistantInteractionModel interaction) => controller
+        .agents
+        .where((agent) => agent.id == interaction.peerAgentId)
+        .firstOrNull
+        ?.avatarId;
     final messages = controller.messages;
+    final link = _messageLink?.conversationId == conversation?.id
+        ? _messageLink?.interaction
+        : null;
+    if (link == null && _scrollConversation != conversation?.id) {
+      _messageLink = null;
+    }
+    final peerKind = switch (link?.kind) {
+      'received' => 'sent',
+      'sent' => 'received',
+      _ => 'reply',
+    };
+    final focused = link == null
+        ? null
+        : messages
+                  .where((message) => message.id == link.peerMessageId)
+                  .firstOrNull ??
+              messages
+                  .where(
+                    (message) =>
+                        message.assistantInteraction?.requestId ==
+                            link.requestId &&
+                        message.assistantInteraction?.kind == peerKind,
+                  )
+                  .firstOrNull ??
+              (peerKind == 'reply' && link.traceRunId != null
+                  ? messages
+                        .where(
+                          (message) =>
+                              message.runId == link.traceRunId &&
+                              message.role == 'assistant',
+                        )
+                        .lastOrNull
+                  : null);
     final liveRunId = controller.activeRunId;
     final replay = controller.replayGeneration;
     Key runKey(String? runId) =>
@@ -2672,16 +2701,54 @@ class _ConversationPaneState extends State<_ConversationPane> {
                     ).replaceFirst(RegExp(r'^$'), context.l10n(UiText.today)),
                   ),
                 if (message.assistantInteraction case final interaction?
-                    when controller.hasCollaboration && !isOwnInteraction(interaction))
-                  AssistantChatNotice(
-                    interaction: interaction,
-                    peerAvatarId: controller.agents
-                        .where((agent) => agent.id == interaction.peerAgentId)
-                        .firstOrNull
-                        ?.avatarId,
+                    when controller.hasCollaboration &&
+                        !isOwnInteraction(interaction))
+                  ChatActivityNotice(
+                    label: context.l10n(
+                      interaction.kind == 'sent'
+                          ? UiText.sentToAssistant
+                          : UiText.receivedFromAssistant,
+                    ),
+                    peer: interaction,
+                    peerAvatarId: peerAvatarId(interaction),
                     onOpen: () => _openAssistantChat(message),
-                  )
-                else if (linkedChat(message) == null || message.assistantInteraction?.kind != 'sent')
+                  ),
+                if (linkedChat(message) case final workspace?
+                    when workspace.id != conversation?.id &&
+                        message.assistantInteraction?.kind != 'received')
+                  ChatActivityNotice(
+                    onOpen: () => _openLinkedMessage(
+                      workspace.id,
+                      message.assistantInteraction!,
+                    ),
+                    label: context.l10n(
+                      switch (message.assistantInteraction?.workspaceActivity) {
+                        'updated' => UiText.workspaceTaskUpdated,
+                        'progress' => UiText.workspaceTaskProgress,
+                        'completed' => UiText.workspaceTaskCompleted,
+                        'failed' => UiText.workspaceTaskFailed,
+                        'cancelled' => UiText.workspaceTaskCancelled,
+                        _ =>
+                          message.assistantInteraction?.kind == 'sent'
+                              ? UiText.workspaceTaskSent
+                              : UiText.workspaceTaskReply,
+                      },
+                    ),
+                    workspace:
+                        message.assistantInteraction?.workspaceTitle ??
+                        workspace.title,
+                  ),
+                if (linkedChat(message) case final source?
+                    when source.id != conversation?.id &&
+                        message.assistantInteraction?.kind == 'received')
+                  ChatActivityNotice(
+                    onOpen: () => _openLinkedMessage(
+                      source.id,
+                      message.assistantInteraction!,
+                    ),
+                    label: context.l10n(UiText.viewOriginatingMessage),
+                  ),
+                if (showBody(message))
                   MessageCard(
                     key: const ValueKey('message-card'),
                     message: message,
@@ -2746,19 +2813,7 @@ class _ConversationPaneState extends State<_ConversationPane> {
                               runId: message.runId,
                             ),
                   ),
-                if (linkedChat(message) case final target? when target.id != conversation?.id)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => controller.selectConversation(target.id),
-                      icon: const Icon(Icons.account_tree_outlined, size: 16),
-                      label: Text(
-                        '${context.l10n(controller.threadFor(target.id)?.kind == 'main' ? UiText.mainConversation : UiText.openBotWorkspace)} · ${target.title}',
-                      ),
-                    ),
-                  ),
-                if (message.assistantInteraction == null || isOwnInteraction(message.assistantInteraction) ||
-                    !controller.hasCollaboration)
+                if (showBody(message))
                   for (final artifact in message.artifacts)
                     ArtifactDiffCard(
                       artifact: artifact,
@@ -2820,6 +2875,32 @@ class _ConversationPaneState extends State<_ConversationPane> {
     final indices = {
       for (final (index, entry) in entries.indexed) entry.key: index,
     };
+    final focusIndex = focused == null
+        ? null
+        : indices[controller.isStreamedReply(focused)
+              ? runKey(focused.runId)
+              : ValueKey((replay, conversation?.id, 'message', focused.id))];
+    final padding = EdgeInsets.fromLTRB(
+      chatGutter,
+      widget.desktop ? 14 : 10,
+      chatGutter,
+      8,
+    );
+    Widget displayEntry(int index) {
+      final entry = entries[index];
+      return Container(
+        key: entry.key,
+        margin: EdgeInsets.only(bottom: widget.desktop ? 17 : 12),
+        decoration: index == focusIndex
+            ? BoxDecoration(
+                border: Border.all(color: EntraTheme.of(context).border),
+                borderRadius: BorderRadius.circular(8),
+              )
+            : null,
+        child: entry.child,
+      );
+    }
+
     final newestContent = (
       entries.lastOrNull?.key,
       controller.streamingContent.length,
@@ -2833,7 +2914,7 @@ class _ConversationPaneState extends State<_ConversationPane> {
           _scrollConversation != conversation?.id;
       _lastContent = newestContent;
       _scrollConversation = conversation?.id;
-      if (atEnd) {
+      if (atEnd && link == null) {
         void revealNewest(Duration _) {
           if (!mounted ||
               !_scroll.hasClients ||
@@ -2888,27 +2969,22 @@ class _ConversationPaneState extends State<_ConversationPane> {
                     ),
                     controller: controller,
                   )
+                : focusIndex != null
+                ? FocusedChatList(
+                    key: ValueKey((conversation?.id, focused?.id)),
+                    controller: _scroll,
+                    padding: padding,
+                    start: focusIndex,
+                    count: entries.length,
+                    entry: displayEntry,
+                  )
                 : ListView.builder(
                     key: PageStorageKey(conversation?.id ?? 'new-conversation'),
                     controller: _scroll,
-                    padding: EdgeInsets.fromLTRB(
-                      chatGutter,
-                      widget.desktop ? 14 : 10,
-                      chatGutter,
-                      8,
-                    ),
+                    padding: padding,
                     itemCount: entries.length,
                     findChildIndexCallback: (key) => indices[key],
-                    itemBuilder: (context, index) {
-                      final entry = entries[index];
-                      return Padding(
-                        key: entry.key,
-                        padding: EdgeInsets.only(
-                          bottom: widget.desktop ? 17 : 12,
-                        ),
-                        child: entry.child,
-                      );
-                    },
+                    itemBuilder: (_, index) => displayEntry(index),
                   ),
           ),
           if (thread?.archivedAt != null && conversation != null)

@@ -79,13 +79,12 @@ const createAgentBody = z.object({
   avatarDesign: AgentAvatarDesignSchema.nullish(),
   reasoningEffort: ReasoningEffortSchema.nullish(),
   role: z.string().optional(),
-  description: z.string().optional(),
   workspacePath: z.string().trim().min(1).optional(),
   projectId: z.string().trim().min(1).nullish(),
   memoryScopes: AgentSchema.shape.memoryScopes.optional(),
   greetingLanguage: z.enum(["zh-CN", "en"]).optional(),
 });
-const updateAgentProfileBody = createAgentBody.pick({ name: true, description: true, avatarId: true, avatarDesign: true })
+const updateAgentProfileBody = createAgentBody.pick({ name: true, avatarId: true, avatarDesign: true })
   .partial().strict()
   .refine((changes) => Object.values(changes).some((value) => value !== undefined), "An agent profile change is required");
 const updateAgentInstructionsBody = z.object({
@@ -776,8 +775,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.post("/api/agents", async (request, reply) => {
       const { greetingLanguage, ...input } = parseBody(createAgentBody, request.body);
-      if (input.avatarDesign && (!input.description?.trim() || !input.modelName)) {
-        throw new ServiceError(400, "An agent responsibility and an explicit model are required");
+      if (input.avatarDesign && !input.modelName) {
+        throw new ServiceError(400, "An explicit model is required");
       }
       await validateRuntimeModel(agents, input);
       const created = journal.commit((append) => {
@@ -1084,6 +1083,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     );
     routes.get("/api/conversations/:id/messages/:messageId/assistant-chat", (request) => {
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
+      if (database!.getMessage(messageId)?.assistantInteraction?.workspaceDelegationId) {
+        return workspaceDelegations.readChat(id, messageId);
+      }
       return assistantMessaging.readChat(id, messageId);
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: 10 * 1024 * 1024 }, (request, reply) => {

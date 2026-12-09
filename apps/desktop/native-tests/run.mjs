@@ -19,7 +19,7 @@ after(async () => { if (root) await removeScratch(root); });
 
 function bot(host, name) {
   return host.api("agents", { body: {
-    name, description: "Original description", avatarId: "ocean", providerId: "simulated", greetingLanguage: "zh-CN",
+    name, avatarId: "ocean", providerId: "simulated", greetingLanguage: "zh-CN",
   } });
 }
 
@@ -55,7 +55,6 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await prompt(host, conversation, "Create a diff for the attachments click test", "COMPLETED");
   await openBot(win, agent.name);
   const name = `${details} input[aria-label="助手名称"]`;
-  const description = `${details} textarea[aria-label="描述"]`;
 
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Unsent native draft");
@@ -65,16 +64,11 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await win.text(".bot-details-toggle", "Renamed Native Bot");
   assert.equal(await win.read(composer, "value"), "Unsent native draft");
 
-  await win.click("修改描述", { root: details });
-  await win.replaceText(description, "First version");
+  await win.click("修改助手名称", { root: details });
+  await win.replaceText(name, "Cancelled native edit");
   await win.key("\u001b", 53);
-  await win.text(details, "Original description");
-  await win.click("修改描述", { root: details });
-  await win.replaceText(description, "Native description");
-  await win.key("\r", 36, { shift: true });
-  await win.type("Second line");
-  await waitFor("Shift+Return makes a newline", async () =>
-    (await win.read(description, "value")) === "Native description\nSecond line");
+  await win.text(details, "Renamed Native Bot");
+  assert.equal(await win.evaluate(() => document.querySelector('#bot-details button[aria-label="修改描述"]') === null), true);
   await win.click("附件", { root: details });
   await win.text(`${details} .context-files`, "Workspace notes.diff");
   await win.click("媒体", { root: details });
@@ -89,7 +83,7 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await assert.rejects(access(`${host.data}/Workspace notes.diff`), { code: "ENOENT" });
   await win.click("关闭", { root: "dialog" });
   await win.click("信息", { root: details });
-  await win.text(details, "Second line");
+  await win.text(details, "Renamed Native Bot");
 
   const avatar = `${details} [aria-label="编辑助手形象"]:not(button)`;
   const portrait = `${avatar} .avatar-preview`;
@@ -108,7 +102,6 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   const { agents } = await host.api("agents");
   const saved = agents.find(({ id }) => id === agent.id);
   assert.equal(saved.name, "Renamed Native Bot");
-  assert.equal(saved.description, "Native description\nSecond line");
   assert.equal(saved.avatarId, "jade");
   assert.equal(saved.avatarDesign.shape, "cat");
   assert.equal(await win.read(composer, "value"), "Unsent native draft");
@@ -125,15 +118,17 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const { agent, conversation } = await bot(host, "Native Workspace Bot");
   await prompt(host, conversation, "Prepare the workspace click test", "COMPLETED");
   await win.click(agent.name, { root: ".chat-list" });
-  await win.click("新建会话");
+  await win.click("切换会话");
   await win.click("新建工作区", { root: ".workspace-popover-panel" });
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification");
   await win.click("创建工作区", { root: "dialog" });
-  await win.text(".bot-details-toggle", "Package verification");
+  await win.click("切换会话");
+  await win.text('.conversation-tab[aria-selected="true"]', "Package verification");
 
   const selected = '.conversation-tab[aria-selected="true"]';
   const workspaceId = (await win.read(selected, "id")).replace(/^conversation-tab-/, "");
+  await win.click("切换会话");
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Check the desktop package");
   await win.key("\r", 36);
@@ -147,13 +142,14 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification alternate");
   await win.click("创建工作区", { root: "dialog" });
-  await win.text(".bot-details-toggle", "Package verification alternate");
+  await win.click("切换会话");
+  await win.text(selected, "Package verification alternate");
   await win.text(".transcript", "Check the desktop package");
 
   const { threads } = await host.api("conversations?threads=1");
   assert.ok(threads.some(({ parentThreadId, branchMessageId, kind }) =>
     parentThreadId === workspaceId && branchMessageId && kind === "side"));
-  await win.click(agent.name, { selector: '[role="tab"]' });
+  await win.click("主聊天", { selector: '[role="tab"]' });
   await win.text(".bot-details-toggle", agent.name);
   assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
     content.includes("Check the desktop package")), false);

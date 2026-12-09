@@ -5,7 +5,8 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, validateA2uiSurface, type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
+  forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
+  type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
   type ConversationThread, type Message, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
@@ -13,7 +14,7 @@ import { dockerIsolatedHome, type AgentProvider, type AgentSessionHandle, type N
   type ProviderEvent, type SessionConfig, type ToolStatus, type Unsubscribe } from "@entra/providers";
 import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase, MessageRecord } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
-import type { AssistantInboxItem, AssistantMessaging, AssistantMessageTools } from "./assistant-messaging.js";
+import { interactionMessageId, type AssistantInboxItem, type AssistantMessaging, type AssistantMessageTools } from "./assistant-messaging.js";
 import type { ChannelService, ChannelToolset } from "./channel-service.js";
 import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
@@ -609,17 +610,21 @@ export class ExecutionCoordinator {
   }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext; artifacts?: ArtifactRef[] } = {}): void {
     const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
     const sender = source && this.database.getAgent(source.agentId);
-    const workspaceInteraction = this.options.workspaceInteraction?.(run);
+    const interaction: AssistantInteraction | undefined = this.options.workspaceInteraction?.(run) ?? (assistantRequest && source ? {
+      requestId: assistantRequest.id, kind: "received", peerAgentId: source.agentId,
+      peerName: sender?.name ?? "Assistant", peerConversationId: source.conversationId,
+      peerMessageId: interactionMessageId(source.conversationId, assistantRequest.id, "sent"),
+    } : undefined);
+    const receipt = interaction && this.database.getMessage(interactionMessageId(run.conversationId, interaction.requestId,
+      "received", parseWorkspaceItemId(interaction.peerAgentId)?.hostId));
+    const queued = receipt && !receipt.runId ? receipt : undefined;
     this.database.upsertMessage({
-      id: randomUUID(), conversationId: run.conversationId, runId: run.id,
-      role: assistantRequest || channel || workspaceInteraction ? "system" : "user",
-      content: assistantRequest || workspaceInteraction ? `← ${workspaceInteraction?.peerName ?? sender?.name ?? "Assistant"}\n${content}` : content,
-      createdAt: run.startedAt, artifacts,
+      id: queued?.id ?? randomUUID(), conversationId: run.conversationId, runId: run.id,
+      role: assistantRequest || channel || interaction ? "system" : "user",
+      content: interaction ? `← ${interaction.peerName}\n${content}` : content,
+      createdAt: queued?.createdAt ?? run.startedAt, artifacts: artifacts ?? queued?.artifacts,
       replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
-      assistantInteraction: workspaceInteraction ?? (assistantRequest && source ? {
-        requestId: assistantRequest.id, kind: "received", peerAgentId: source.agentId,
-        peerName: sender?.name ?? "Assistant", peerConversationId: source.conversationId,
-      } : undefined),
+      assistantInteraction: interaction,
     });
   }
 
@@ -1229,7 +1234,7 @@ export class ExecutionCoordinator {
           accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
         });
       }
-      this.options.assistantMessaging?.settle(savedTask, append, content);
+      this.options.assistantMessaging?.settle(savedTask, append);
       this.options.channels?.settle(savedTask, append, content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;

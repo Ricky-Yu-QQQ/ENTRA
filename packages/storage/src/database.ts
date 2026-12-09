@@ -316,8 +316,8 @@ export class EntraDatabase {
       SELECT c.id, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
-        SELECT id FROM messages WHERE conversation_id = c.id AND (
-          role IN ('user', 'assistant') OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
+        SELECT id FROM messages WHERE conversation_id = c.id AND assistant_interaction IS NULL AND (
+          role IN ('user', 'assistant')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
           AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
@@ -422,8 +422,8 @@ export class EntraDatabase {
 
   listRequestedTasks(
     origin: Pick<TaskRun, "agentId" | "conversationId">,
-    { historyAfterSeq, taskId, status, limit, offset = 0 }: {
-      historyAfterSeq: number; taskId?: string; status?: Task["status"]; limit: number; offset?: number;
+    { historyAfterSeq, taskId, limit, offset = 0 }: {
+      historyAfterSeq: number; taskId?: string; limit: number; offset?: number;
     },
   ): Task[] {
     const { assistantMessages: mail, taskRuns: runs, tasks, messages } = schema;
@@ -437,7 +437,6 @@ export class EntraDatabase {
             AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
         )` : sql.empty()}
         ${taskId === undefined ? sql.empty() : sql`AND ${tasks.id} = ${taskId}`}
-        ${status === undefined ? sql.empty() : sql`AND ${tasks.status} = ${status}`}
       ORDER BY ${tasks.createdAt} DESC, ${tasks.id}
       LIMIT ${limit} OFFSET ${offset}
     `);
@@ -449,6 +448,23 @@ export class EntraDatabase {
 
   listAssistantFollowUps(targetTaskId: string): AssistantMessageRecord[] {
     return this.assistantMessages.list(eq(schema.assistantMessages.targetTaskId, targetTaskId));
+  }
+
+  listBackgroundTasks(run: TaskRun): Task[] {
+    const { assistantMessages: mail, tasks, conversationThreads: threads } = schema;
+    return this.tasks.query(sql`
+      SELECT ${tasks}.* FROM ${mail}
+      JOIN ${tasks} ON ${tasks.id} = ${mail.taskId} AND ${tasks.agentId} = ${mail.recipientAgentId}
+      JOIN ${threads} ON ${threads.id} = ${tasks.conversationId}
+      WHERE ${mail.senderRunId} = ${run.id} AND ${mail.recipientAgentId} = ${run.agentId}
+        AND ${mail.route} = 'task' AND ${threads.kind} = 'side'
+      ORDER BY ${mail.createdAt}, ${mail.id}
+    `);
+  }
+
+  listRunReplies(runId: string): MessageRecord[] {
+    const { messages } = schema;
+    return this.messages.list(and(eq(messages.runId, runId), eq(messages.role, "assistant")), [asc(messages.seq)]);
   }
 
   isInternalTask(id: string): boolean {

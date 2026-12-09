@@ -260,7 +260,11 @@ class WorkspaceController extends ChangeNotifier {
       _readConversations[conversation.id] != conversation.updatedAt;
 
   String? conversationPreview(String id) => _messages[id]?.reversed
-      .where((message) => message.content.trim().isNotEmpty)
+      .where(
+        (message) =>
+            message.assistantInteraction == null &&
+            message.content.trim().isNotEmpty,
+      )
       .firstOrNull
       ?.content;
   bool get refreshing => _refreshing;
@@ -1766,7 +1770,6 @@ class WorkspaceController extends ChangeNotifier {
     String name,
     String providerId, {
     String? role,
-    String? description,
     String? workspacePath,
     String? projectId,
     List<String>? memoryScopes,
@@ -1787,7 +1790,6 @@ class WorkspaceController extends ChangeNotifier {
               name: name.trim(),
               providerId: providerId,
               role: role,
-              description: description,
               workspacePath: workspacePath,
               projectId: projectId,
               memoryScopes: memoryScopes,
@@ -1847,7 +1849,7 @@ class WorkspaceController extends ChangeNotifier {
       if (id == null) {
         _creating = true;
         _notify();
-        final title = content.split('\n').first.characters.take(60).toString();
+        final title = activeAgent?.name ?? 'Bot';
         final ConversationModel conversation;
         try {
           conversation = await client.createConversation(

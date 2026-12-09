@@ -74,13 +74,8 @@ test("validates Bot profile input and retries after an older daemon rejects an e
   await expect(profile.getByRole("heading", { name: renamed, exact: true })).toBeVisible();
   await expect(profile.getByRole("alert")).toHaveCount(0);
 
-  const editDescription = profile.getByRole("button", { name: "修改描述" });
-  await editDescription.click();
-  const description = profile.getByRole("textbox", { name: "描述" });
-  await expect(description).toHaveValue(originalDescription);
-  await description.clear();
-  await composer.click();
-  await expect(editDescription).toHaveText("添加描述");
+  await expect(profile.getByRole("button", { name: "修改描述" })).toHaveCount(0);
+  await expect(profile.getByText(originalDescription)).toHaveCount(0);
   await expect(page).toHaveURL(source);
   await expect(composer).toHaveValue(draft);
   await expect(localWorkspace).toBeVisible();
@@ -89,5 +84,5 @@ test("validates Bot profile input and retries after an older daemon rejects an e
   await expect(saved).toBeOK();
   const { agents }: { agents: Agent[] } = await saved.json();
   expect(agents.find(({ id }) => id === agent.id)).toMatchObject({ name: renamed, description: "" });
-  expect(writes).toEqual([{ name: renamed }, { name: renamed }, { description: "" }]);
+  expect(writes).toEqual([{ name: renamed }, { name: renamed }]);
 });

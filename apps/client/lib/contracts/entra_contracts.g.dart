@@ -757,6 +757,9 @@ class AssistantInteractionModel {
   final String peerAgentId;
   final String peerName;
   final String? peerConversationId;
+  final String? peerMessageId;
+  final String? workspaceTitle;
+  final String? workspaceActivity;
   final String? traceRunId;
   final double? durationMs;
 
@@ -767,6 +770,9 @@ class AssistantInteractionModel {
     required this.peerAgentId,
     required this.peerName,
     this.peerConversationId,
+    this.peerMessageId,
+    this.workspaceTitle,
+    this.workspaceActivity,
     this.traceRunId,
     this.durationMs,
   });
@@ -779,6 +785,9 @@ class AssistantInteractionModel {
       peerAgentId: (json['peerAgentId'] as String?) ?? '',
       peerName: (json['peerName'] as String?) ?? '',
       peerConversationId: json['peerConversationId'] as String?,
+      peerMessageId: json['peerMessageId'] as String?,
+      workspaceTitle: json['workspaceTitle'] as String?,
+      workspaceActivity: json['workspaceActivity'] as String?,
       traceRunId: json['traceRunId'] as String?,
       durationMs: (json['durationMs'] as num?)?.toDouble(),
     );
@@ -792,6 +801,9 @@ class AssistantInteractionModel {
       'peerAgentId': peerAgentId,
       'peerName': peerName,
       'peerConversationId': peerConversationId,
+      'peerMessageId': peerMessageId,
+      'workspaceTitle': workspaceTitle,
+      'workspaceActivity': workspaceActivity,
       'traceRunId': traceRunId,
       'durationMs': durationMs,
     };
