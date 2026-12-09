@@ -155,7 +155,7 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
   const editor = composer(page).getByRole("textbox");
   await expect(editor).toBeVisible();
-  await expect(composer(page)).toHaveCSS("height", "44px");
+  await expect(composer(page)).toHaveCSS("height", "78px");
   await expect(composer(page)).toHaveCSS("border-top-left-radius", "22px");
   await expect(page.getByRole("tab", { name: "值班助手", exact: true })).toHaveAttribute("aria-selected", "true");
   const transcript = page.locator(".transcript");
@@ -187,7 +187,7 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   await transcript.evaluate((element) => { element.scrollTop = 45; });
   await expect.poll(() => transcript.evaluate((element) => element.scrollTop)).toBe(45);
   await editor.fill("尚未发送的草稿");
-  await expect(composer(page)).toHaveCSS("height", "44px");
+  await expect(composer(page)).toHaveCSS("height", "78px");
   await openAccount(page);
   await screenshot(page, info, "workspace-account-menu");
   await openSettings(page);
@@ -217,7 +217,7 @@ test("creates an agent inline and preserves drafts and chat state across navigat
   expect(pageErrors).toEqual([]);
 });
 
-test("shows sending and protects the Stop square from repeated Send clicks", async ({ page, request }, info) => {
+test("keeps Stop enabled during sending and retries a failed send", async ({ page, request }, info) => {
   const created = await request.post("/api/agents", {
     data: { name: "发送测试助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "en" },
   });
@@ -245,15 +245,11 @@ test("shows sending and protects the Stop square from repeated Send clicks", asy
   const y = box.y + box.height / 2;
   try {
     await page.mouse.click(x, y);
-    await expect(action).toHaveAccessibleName("正在发送");
-    await expect(action).toBeDisabled();
-    await expect(action.locator(".run-spinner")).toBeVisible();
-    await page.mouse.click(x, y);
+    await expect(action).toHaveAccessibleName("停止生成");
+    await expect(action).toBeEnabled();
     await screenshot(page, info, "send-pending");
   } finally { hold.resolve(); }
   await expect(action).toHaveAccessibleName("停止生成");
-  await expect(action).toBeDisabled();
-  await page.mouse.click(x, y);
   await expect(action).toBeEnabled();
   await screenshot(page, info, "send-stop-square");
   const approve = page.getByRole("button", { name: "批准", exact: true });
@@ -1571,7 +1567,7 @@ test("keeps live approvals and stop controls available in the transcript", async
   await editor.fill("Fixture echo quote");
   const quotedPrompt = page.waitForRequest(`**/api/conversations/${conversation.id}/prompt`);
   await editor.press("Enter");
-  expect((await quotedPrompt).postDataJSON()).toEqual({ content: "Fixture echo quote", replyToMessageId: ids[1] });
+  expect((await quotedPrompt).postDataJSON()).toEqual({ content: "Fixture echo quote", replyToMessageId: ids[1], runId: expect.any(String) });
   const echoed = assistantMessages.last();
   await expect(echoed.getByText("收到的引用：", { exact: true })).toBeVisible();
   await expect(echoed).toContainText("检查清单");

@@ -994,6 +994,7 @@ dependencies = [
  "block2",
  "ed25519-dalek",
  "futures-util",
+ "gtk",
  "libc",
  "objc2",
  "objc2-app-kit",

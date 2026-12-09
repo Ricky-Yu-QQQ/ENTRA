@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -923,6 +923,72 @@ describe("ConversationService", () => {
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(prompt).not.toHaveBeenCalled();
     expect(conversations.getRunTrace(runId).run.sessionId).toBeNull();
+  });
+
+  it("accepts a stop before the prompt arrives and reprocesses the saved message with its attachment", async () => {
+    const { db, agents, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const conversation = conversations.createConversation(agents.listAgents()[0].id, "Edit pending prompts");
+    const prior = conversations.startPromptRun(conversation.id, "Retain the earlier instruction.");
+    await waitForEvent(journal, prior.runId, "run_finished");
+    const earlier = conversations.listMessages(conversation.id);
+    const runId = randomUUID();
+    expect(await conversations.cancelRun(conversation.id, runId)).toBe(true);
+    const readPrompt = driver.prompt.bind(driver);
+    const prompt = vi.spyOn(driver, "prompt");
+    const early = conversations.startPromptRun(conversation.id, "Discarded draft", undefined, undefined, {
+      runId, attachments: [{ name: "note.txt", mimeType: "text/plain", content: Buffer.from("attachment bytes") }],
+    });
+    const stopped = await waitForEvent(journal, early.runId, "run_cancelled");
+    expect(prompt).not.toHaveBeenCalled();
+    const original = conversations.listMessages(conversation.id).find((message) => message.runId === runId && message.role === "user")!;
+    prompt.mockImplementationOnce(async (session, input) => {
+      const manifest = /<user_attachments>\n([^\n]+)\n<\/user_attachments>/u.exec(input.text);
+      const [{ path }] = JSON.parse(manifest![1]);
+      expect(await readFile(path, "utf8")).toBe("attachment bytes");
+      expect(input.text).toContain("Updated text for the Bot");
+      expect(input.text).not.toContain("Discarded draft");
+      expect(recoveredHistory(input.text).recent).toContainEqual(expect.objectContaining({ excerpt: "Retain the earlier instruction." }));
+      return readPrompt(session, input);
+    });
+    const revised = await conversations.reprocessMessage(conversation.id, original.id, early.runId, "Updated text for the Bot");
+    expect((await waitForEvent(journal, revised.runId, "run_started")).seq).toBeGreaterThan(stopped.seq);
+    await waitForEvent(journal, revised.runId, "run_finished");
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(conversations.getRunTrace(revised.runId).run.sessionId).not.toBe(conversations.getRunTrace(prior.runId).run.sessionId);
+    expect(db.getMessage(original.id)).toMatchObject({ runId: revised.runId, content: "Updated text for the Bot", artifacts: original.artifacts });
+    expect(conversations.listMessages(conversation.id).slice(0, earlier.length)).toEqual(earlier);
+    await expect(conversations.reprocessMessage(conversation.id, original.id, early.runId, "Stale edit")).rejects.toThrow(/unchanged/u);
+  });
+
+  it("waits for a cancelled provider startup to close before launching an edited prompt", async () => {
+    const { agents, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const create = driver.createSession.bind(driver);
+    const start = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const close = vi.spyOn(driver, "close");
+    const prompt = vi.spyOn(driver, "prompt");
+    const open = vi.spyOn(driver, "createSession").mockImplementationOnce(async (config) => {
+      start.resolve();
+      await release.promise;
+      return create(config);
+    });
+    const conversation = conversations.createConversation(agents.listAgents()[0].id, "Opening then editing");
+    const original = conversations.startPromptRun(conversation.id, "Unsubmitted draft");
+    await start.promise;
+    const message = conversations.listMessages(conversation.id).find(({ runId }) => runId === original.runId)!;
+    try {
+      const edited = await conversations.reprocessMessage(conversation.id, message.id, original.runId, "Replacement");
+      await waitForEvent(journal, original.runId, "run_cancelled");
+      expect(open).toHaveBeenCalledOnce();
+      expect(prompt).not.toHaveBeenCalled();
+      release.resolve();
+      await waitForEvent(journal, edited.runId, "run_finished");
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(prompt.mock.lastCall?.[1].text).toContain("Replacement");
+      expect(close.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[1]);
+    } finally {
+      release.resolve();
+    }
   });
 
   it("records provider startup failures and clears the active run", async () => {

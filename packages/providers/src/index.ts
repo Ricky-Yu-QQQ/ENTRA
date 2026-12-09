@@ -4,7 +4,7 @@ export * from "./sandbox.js";
 export { isExecutable } from "./runner-executable.js";
 export { RunnerStartupError } from "./runner-startup.js";
 export { hostRunnerHome, protectedHostPaths } from "./paths.js";
-export { DockerSandboxExecutor, type DockerRunOptions, type DockerSandboxOptions } from "./docker-sandbox.js";
+export { DockerSandboxExecutor, dockerIsolatedHome, type DockerRunOptions, type DockerSandboxOptions } from "./docker-sandbox.js";
 export * from "./worktree.js";
 export * from "./codex-app-server-driver.js";
 export * from "./acp-driver.js";

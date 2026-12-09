@@ -5,6 +5,7 @@ fn main() {
         "restart_daemon",
         "api_request",
         "save_artifact",
+        "read_clipboard_image",
         "pick_runner_executable",
         "stream_events",
         "close_stream",

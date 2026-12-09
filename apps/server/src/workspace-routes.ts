@@ -1,5 +1,5 @@
 import {
-  WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
+  maxChatAttachmentBytes, WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
 } from "@entra/contracts";
 import { ServiceError, type EventJournal } from "@entra/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -44,6 +44,7 @@ const getRoutes = [
 ];
 const postRoutes = [
   /^conversations(?:\/[\w.-]+\/(?:prompt|cancel|side-threads|a2ui-action))?$/u,
+  /^conversations\/[\w.-]+\/messages\/[\w.-]+\/reprocess$/u,
   /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry))?$/u,
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,
@@ -198,13 +199,13 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
     await hosts().select(parse(WorkspaceSelectionSchema, request.body));
     return reply.code(204).send();
   });
-  routes.post("/api/workspace/hosts/:id/relay", (request) => hosts().call(parse(hostParams, request.params).id, "api", {
+  routes.post("/api/workspace/hosts/:id/relay", { bodyLimit: 10 * 1024 * 1024 }, (request) => hosts().call(parse(hostParams, request.params).id, "api", {
     ...parse(relay, request.body), admin: request.authPrincipal?.kind === "admin",
   }));
   routes.get("/api/workspace/hosts/:id/events", (request) => hosts().call(parse(hostParams, request.params).id, "events", parse(cursor, request.query)));
   routes.get("/api/workspace/hosts/:hostId/artifacts/:artifactId", async (request, reply) => {
     const { hostId, artifactId } = parse(z.object({ hostId: WorkspaceHostIdSchema, artifactId: id }), request.params);
-    const { content } = parse(z.object({ content: z.string().max(1_398_104) }), await hosts().call(hostId, "api", {
+    const { content } = parse(z.object({ content: z.string().max(Math.ceil(maxChatAttachmentBytes / 3) * 4) }), await hosts().call(hostId, "api", {
       method: "GET", resource: `artifacts/${artifactId}?encoding=base64`,
     }));
     return reply.header("Cache-Control", "no-store").header("Content-Disposition", "attachment")

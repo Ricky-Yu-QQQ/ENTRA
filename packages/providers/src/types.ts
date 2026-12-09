@@ -41,6 +41,7 @@ export interface AgentSessionHandle {
   worktreePath?: string | null;
   isolatedHomeDir: string;
   supportsResume: boolean;
+  supportsMediaInput?: boolean;
   /** MCP servers included in the native session's accepted configuration. */
   mcpServerNames?: readonly string[];
   agentId?: string;

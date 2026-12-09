@@ -539,7 +539,7 @@ async fn checks_attachment_identifiers_and_download_limits() {
         if request.path == remote_path || request.path == local_path {
             HttpReply::raw(200, "attachment")
         } else if request.path.ends_with(&oversized.to_string()) {
-            HttpReply::raw(200, vec![0; 1024 * 1024 + 1])
+            HttpReply::raw(200, vec![0; MAX_CHAT_ATTACHMENT_BYTES + 1])
         } else if request.path.ends_with(&short.to_string()) {
             HttpReply {
                 advertised_length: Some(10),

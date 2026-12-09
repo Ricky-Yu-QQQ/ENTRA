@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
 assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
 assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
-assert.ok(values.case === undefined || ["new-agent", "remote-profile"].includes(values.case), "Unknown Linux window case");
+assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat"].includes(values.case), "Unknown Linux window case");
 
 const desktop = resolve(import.meta.dirname, "../..");
 const repository = resolve(desktop, "../..");
@@ -92,11 +92,11 @@ async function runScreen(caseName, { url, dataDir }, ...args) {
 }
 
 try {
-  if (values.case !== "remote-profile") {
+  if (!values.case || values.case === "new-agent") {
     const url = await startFixture("server");
     await runScreen("new-agent", { url });
   }
-  if (values.case !== "new-agent") {
+  if (!values.case || values.case === "remote-profile") {
     const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);
     const { invite } = await (await request(peer, "workspace/invites", { endpoint: peer.url })).json();
     await request(local, "workspace/join", invite);
@@ -104,6 +104,22 @@ try {
     await runScreen("remote-profile", local, renamed);
     const { agents } = await (await request(peer, "agents")).json();
     assert.ok(agents.some(({ name }) => name === renamed), "The peer daemon did not save the renamed Bot");
+  }
+  if (!values.case || values.case === "clipboard-chat") {
+    const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);
+    const { invite } = await (await request(peer, "workspace/invites", { endpoint: peer.url })).json();
+    await request(local, "workspace/join", invite);
+    await runScreen("clipboard-chat", local);
+    const { messages } = await (await request(peer, `conversations/${peer.conversationId}/messages`)).json();
+    const sent = messages.find(({ role, content }) => role === "user" && content === "Clipboard text across hosts");
+    assert.ok(sent, "The Bot host did not receive the pasted text");
+    assert.equal(sent.artifacts.length, 1);
+    const asset = sent.artifacts[0];
+    const raw = Buffer.from(await (await request(peer, `artifacts/${asset.id}`)).arrayBuffer());
+    assert.equal(asset.mimeType, "image/png");
+    assert.equal(raw.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(raw.readUInt32BE(16), 32);
+    assert.equal(raw.readUInt32BE(20), 20);
   }
 } finally {
   for (const { daemon } of daemons) {

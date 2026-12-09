@@ -13,6 +13,7 @@
     "allow-restart-daemon",
     "allow-api-request",
     "allow-save-artifact",
+    "allow-read-clipboard-image",
     "allow-pick-runner-executable",
     "allow-stream-events",
     "allow-close-stream",

@@ -10,22 +10,24 @@ import {
   Plus,
   Square,
   Waypoints,
+  X,
 } from "./icons";
 import { Markdown } from "./markdown";
 import { ArtifactPreview } from "./artifact-preview";
 import { AssistantChatPane } from "./assistant-chat";
 import { avatarColors, resolveAvatarColor } from "./avatar";
 import { forgetMemoryApprovalTool, parseWorkspaceItemId, type Approval, type ArtifactRef, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
-import { api } from "./api";
+import { api, linuxNative, readClipboardImage } from "./api";
+import { continueOrderedList } from "./chat-editor";
 import { t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
 import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
-import { Avatar, IconButton, fitChatEditor } from "./ui";
+import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
 import { hostConnectionLabel } from "./workspace-hosts";
-import { DelegateTaskDialog, DelegationCard, delegationTargets } from "./workspace-tasks";
+import { DelegationCard } from "./workspace-tasks";
 
 function messageText(message: Message): string {
   const peer = message.assistantInteraction;
@@ -93,7 +95,6 @@ export function Chat(p: {
     const host = agent && w.hostFor(agent.id);
     return host && !host.online ? host : undefined;
   };
-  const [delegating, setDelegating] = createSignal(false);
   const [delegations, { refetch: refreshDelegations }] = createResource(
     () => w.id() && w.messages().some((message) => message.assistantInteraction?.workspaceDelegationId
       && message.assistantInteraction.kind === "sent") && ([w.id(), w.revision()] as const),
@@ -162,17 +163,10 @@ export function Chat(p: {
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
   const [trace, setTrace] = createSignal<string>();
   const [assistantChat, setAssistantChat] = createSignal<{ conversationId: string; messageId: string; trigger: HTMLButtonElement }>();
-  const [canStop, setCanStop] = createSignal(false);
-  const sending = () => w.sending() && !w.running();
-  const composerAction = () => w.running() ? t("停止生成", "Stop generating")
-    : sending() ? t("正在发送", "Sending") : t("发送", "Send");
-  createEffect(on(() => w.run()?.id ?? w.chat()?.activeRunId, (runId) => {
-    setCanStop(false);
-    if (!runId) return;
-    // Give the new stop control time to appear before accepting a repeated click in the same spot.
-    const timer = setTimeout(() => setCanStop(true), 500);
-    onCleanup(() => clearTimeout(timer));
-  }));
+  const [editing, setEditing] = createSignal<Message>();
+  const stop = () => w.running() || w.sending() || w.stopping();
+  const composerAction = () => w.stopping() ? t("正在停止", "Stopping")
+    : stop() ? t("停止生成", "Stop generating") : t("发送", "Send");
   const pins = () => w.messageMarks.pins(w.id());
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
@@ -208,15 +202,21 @@ export function Chat(p: {
     setArtifact(undefined);
     setTrace(undefined);
     setAssistantChat(undefined);
+    setEditing(undefined);
   }, { defer: true }));
   async function attach(file?: File) {
     if (!file) return;
+    const key = w.draftKey();
     try {
-      if (file.size > 256 * 1024)
-        throw Error(t("请选择 256 KB 以内的文本文件", "Choose a text file up to 256 KB"));
-      const text = await file.text();
-      if (text.includes("\0")) throw Error(t("只支持文本文件", "Choose a text file"));
-      w.writeDraft([w.draft(), `${file.name}\n\n${text}`].filter(Boolean).join("\n\n"));
+      if (file.type.startsWith("image/")) w.addAttachment(file, key);
+      else {
+        if (file.size > 256 * 1024)
+          throw Error(t("请选择 256 KB 以内的文本文件", "Choose a text file up to 256 KB"));
+        const text = await file.text();
+        if (text.includes("\0")) throw Error(t("只支持图片和文本文件", "Choose an image or text file"));
+        if (key !== w.draftKey()) return;
+        w.writeDraft([w.draft(), `${file.name}\n\n${text}`].filter(Boolean).join("\n\n"));
+      }
       editor.focus();
     } catch (e) {
       w.report(e);
@@ -224,6 +224,46 @@ export function Chat(p: {
       picker.value = "";
     }
   }
+
+  let pasteCount = 0;
+  let pasteTimer: number | undefined;
+  onCleanup(() => clearTimeout(pasteTimer));
+  async function pasteNativeImage(key: string, sequence = pasteCount) {
+    try {
+      const content = await readClipboardImage();
+      if (!content || sequence !== pasteCount || key !== w.draftKey() || !p.active) return;
+      const bytes = Uint8Array.from(atob(content), (byte) => byte.charCodeAt(0));
+      w.addAttachment(new File([bytes], "clipboard.png", { type: "image/png" }), key);
+    } catch (error) {
+      w.report(error);
+    }
+  }
+
+  function paste(event: ClipboardEvent) {
+    pasteCount++;
+    const data = event.clipboardData;
+    const images = [...(data?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+    if (!images.length) {
+      for (const item of data?.items ?? []) {
+        const file = item.kind === "file" && item.type.startsWith("image/") ? item.getAsFile() : null;
+        if (file) images.push(file);
+      }
+    }
+    if (images.length) {
+      event.preventDefault();
+      for (const file of images) {
+        try {
+          w.addAttachment(file);
+        } catch (error) {
+          w.report(error);
+          break;
+        }
+      }
+    } else if (linuxNative && !data?.types.includes("text/plain")) {
+      void pasteNativeImage(w.draftKey());
+    }
+  }
+
   createEffect(
     on(
       () => [p.active, w.id(), w.messages(), w.run()?.parts] as const,
@@ -313,7 +353,9 @@ export function Chat(p: {
                         openThread={linkedThread() ? openLinkedThread : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
                           ? () => { w.writeReply(m.id, partIndex); editor.focus(); } : undefined}
-                        branch={writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined} />
+                        branch={writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined}
+                        edit={writable() && !w.sending() && w.editableMessageId() === m.id && m.runId
+                          ? () => setEditing({ ...m }) : undefined} />
                     </Show>
                   );
                 };
@@ -522,18 +564,9 @@ export function Chat(p: {
           class="file-input"
           ref={picker}
           type="file"
-          accept="text/*,.md,.csv,.json,.yaml,.yml,.log"
+          accept="image/*,text/*,.md,.csv,.json,.yaml,.yml,.log"
           onChange={(e) => void attach(e.currentTarget.files?.[0])}
         />
-        <IconButton
-          class="plus"
-          icon={Plus}
-          label={t("附加文本文件", "Attach a text file")}
-          onClick={() => picker.click()}
-        />
-        <Show when={p.active && delegationTargets(w).length}>
-          <IconButton class="plus" icon={Waypoints} label={t("委派任务", "Delegate task")} onClick={() => setDelegating(true)} />
-        </Show>
         <textarea
           ref={(element) => {
             editor = element;
@@ -544,6 +577,7 @@ export function Chat(p: {
           placeholder={`${t("发消息给", "Message")} ${w.agent()?.name || "ENTRA"}`}
           value={w.draft()}
           onInput={(e) => w.writeDraft(e.currentTarget.value)}
+          onPaste={paste}
           onCompositionStart={() => {
             composing = true;
           }}
@@ -551,31 +585,52 @@ export function Chat(p: {
             composing = false;
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !composing && e.keyCode !== 229) {
+            if (linuxNative && e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
+              const sequence = pasteCount;
+              const key = w.draftKey();
+              clearTimeout(pasteTimer);
+              // Some WebKitGTK versions omit the paste event for image-only clipboard data.
+              pasteTimer = window.setTimeout(() => {
+                if (pasteCount === sequence && editor === document.activeElement) void pasteNativeImage(key);
+              }, 50);
+            }
+            if (e.key !== "Enter" || e.isComposing || composing || e.keyCode === 229) return;
+            if (e.shiftKey) {
+              if (continueOrderedList(e.currentTarget, w.writeDraft)) e.preventDefault();
+            } else {
               e.preventDefault();
               follow = true;
               void w.send(p.chatStarted);
             }
           }}
         />
-        <button
-          type={w.running() ? "button" : "submit"}
-          classList={{ send: !w.running(), stop: w.running() }}
-          aria-label={composerAction()}
-          title={composerAction()}
-          aria-busy={sending() || undefined}
-          disabled={w.running() ? !canStop() : !w.draft().trim() || w.sending() || !w.agent()}
-          onClick={(event) => {
-            if (!w.running()) return;
-            event.preventDefault();
-            if (canStop() && event.detail <= 1) void w.cancel().catch(w.report);
-          }}
-        >
-          <Switch fallback={<ArrowUp size={17} aria-hidden="true" />}>
-            <Match when={w.running()}><Square size={17} aria-hidden="true" /></Match>
-            <Match when={sending()}><LoaderCircle size={17} class="run-spinner" aria-hidden="true" /></Match>
-          </Switch>
-        </button>
+        <Show when={w.attachments().length}>
+          <div class="composer-files">
+            <For each={w.attachments()}>{(file) =>
+              <button type="button" class="artifact" aria-label={t(`移除附件 ${file.name}`, `Remove attachment ${file.name}`)}
+                onClick={() => { w.removeAttachment(file); editor.focus(); }}>
+                <FileText size={15} aria-hidden="true" />{file.name}<X size={14} aria-hidden="true" />
+              </button>
+            }</For>
+          </div>
+        </Show>
+        <div class="composer-toolbar">
+          <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
+          <button type={stop() ? "button" : "submit"} classList={{ send: !stop(), stop: stop() }}
+            aria-label={composerAction()} title={composerAction()} aria-busy={w.stopping() || undefined}
+            disabled={stop() ? w.stopping() : (!w.draft().trim() && !w.attachments().length) || w.sendBusy() || !w.agent()}
+            onClick={(event) => {
+              if (stop()) {
+                event.preventDefault();
+                void w.cancel().catch(w.report);
+              }
+            }}>
+            <Switch fallback={<ArrowUp size={17} aria-hidden="true" />}>
+              <Match when={w.stopping()}><LoaderCircle size={17} class="run-spinner" aria-hidden="true" /></Match>
+              <Match when={stop()}><Square size={17} aria-hidden="true" /></Match>
+            </Switch>
+          </button>
+        </div>
       </form>
       </Show>
       <Show when={artifact()} keyed>
@@ -584,12 +639,9 @@ export function Chat(p: {
       <Show when={trace()} keyed>
         {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}
       </Show>
-      <Show when={delegating()}>
-        <DelegateTaskDialog w={w} close={() => setDelegating(false)} saved={() => {
-          setDelegating(false);
-          void w.history().catch(w.report);
-        }} />
-      </Show>
+      <Show when={editing()} keyed>{(message) =>
+        <ReprocessMessage message={message} close={() => setEditing(undefined)} submit={w.reprocess} />
+      }</Show>
     </main>
     <Show when={assistantChat()} keyed>{(entry) => (
       <AssistantChatPane conversationId={entry.conversationId} messageId={entry.messageId} agents={w.agents()} report={w.report}
@@ -600,4 +652,39 @@ export function Chat(p: {
     )}</Show>
     </div>
   );
+}
+
+
+function ReprocessMessage(p: { message: Message; close(): void; submit(message: Message, content: string): Promise<void> }) {
+  const title = () => t("编辑并重新处理", "Edit and reprocess");
+  const [content, setContent] = createSignal(p.message.content);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (!content().trim() || busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await p.submit(p.message, content().trim());
+      p.close();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title={title()} close={() => { if (!busy()) p.close(); }}>
+    <form onSubmit={submit}>
+      <label class="field">{t("消息", "Message")}
+        <textarea rows={5} value={content()} onInput={(event) => setContent(event.currentTarget.value)} autofocus disabled={busy()} />
+      </label>
+      <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+      <div class="form-footer">
+        <button type="button" onClick={p.close} disabled={busy()}>{t("取消", "Cancel")}</button>
+        <button class="primary" disabled={!content().trim() || busy()}>{t("重新处理", "Reprocess")}</button>
+      </div>
+    </form>
+  </Modal>;
 }

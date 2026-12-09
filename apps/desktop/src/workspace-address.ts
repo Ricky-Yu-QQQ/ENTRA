@@ -21,9 +21,9 @@ export function workspaceAddress(hostId: string, id: string) {
 const bodyRoutes = new Set(["agentId", "conversationId"]);
 const referenceFields = new Set([
   "agentId", "authorAgentId", "leadAgentId", "peerAgentId", "conversationId", "peerConversationId",
-  "runId", "activeRunId", "traceRunId", "taskId", "approvalId", "outcomeId", "channelId",
+  "runId", "expectedRunId", "activeRunId", "traceRunId", "taskId", "approvalId", "outcomeId", "channelId",
   "spaceId", "parentThreadId", "branchMessageId", "replyToMessageId", "targetMessageId",
-  "targetRunId", "messageId", "focusMessageId",
+  "targetRunId", "messageId", "editableMessageId", "focusMessageId",
 ]);
 const referenceLists = new Set(["memberIds", "targetAgentIds", "artifactIds"]);
 const idMaps = new Set(["previews", "replySeqs", "replyParts"]);

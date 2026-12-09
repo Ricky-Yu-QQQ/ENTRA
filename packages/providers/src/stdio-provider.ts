@@ -193,6 +193,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
         worktreePath: config.worktreePath,
         isolatedHomeDir: home,
         supportsResume: capabilities.supportsResume,
+        supportsMediaInput: capabilities.supportsMediaInput,
         ...(native.mcpServerNames?.length ? { mcpServerNames: native.mcpServerNames } : {}),
         agentId: config.agentId,
         compactionEpoch: config.compactionEpoch ?? 0,

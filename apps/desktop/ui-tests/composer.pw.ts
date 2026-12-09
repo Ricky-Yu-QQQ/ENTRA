@@ -1,0 +1,228 @@
+import { expect, test } from "./fixtures.js";
+
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=";
+
+test.beforeEach(async ({ page, request }) => {
+  const result = await request.post("/api/agents", { data: {
+    name: "输入区测试", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } });
+  await expect(result).toBeOK();
+  await page.goto(`/#chat/${(await result.json()).conversation.id}`);
+});
+
+test("lays out the full-width editor above the keyboard-accessible toolbar and continues Markdown lists", async ({ page }, info) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const attach = page.getByRole("button", { name: "附加文件", exact: true });
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await editor.fill("1. 第一项");
+  await editor.press("End");
+  await editor.press("Shift+Enter");
+  await expect(editor).toHaveValue("1. 第一项\n2. ");
+  await editor.press("Shift+Enter");
+  await expect(editor).toHaveValue("1. 第一项\n");
+  await editor.press("Tab");
+  await expect(attach).toBeFocused();
+  await attach.press("Tab");
+  await expect(send).toBeFocused();
+  const box = (await editor.boundingBox())!;
+  const tools = (await attach.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(tools.y);
+  expect(box.width).toBeGreaterThan(300);
+  await expect(page.locator(".composer").getByRole("button", { name: "委派任务" })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("narrow-composer.png") });
+  await editor.press("Enter");
+  await expect(page.locator(".transcript article.user")).toContainText("第一项");
+});
+
+test("pastes an image, opens it from the transcript and retains it after editing the latest prompt", async ({ page }) => {
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("Fixture approval: 提早发送的草稿");
+  await editor.evaluate((input, content) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(content), (byte) => byte.charCodeAt(0))], "clipboard.png", { type: "image/png" }));
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, png);
+  await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
+  await editor.press("Enter");
+  await expect(page.getByRole("button", { name: "批准", exact: true })).toBeVisible();
+  const row = page.locator(".transcript article.user").last();
+  await row.hover();
+  await row.getByRole("button", { name: "消息操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "编辑并重新处理" }).click();
+  const edit = page.getByRole("dialog", { name: "编辑并重新处理" });
+  await edit.getByRole("textbox").fill("Fixture reply: 已按编辑后的文本处理");
+  await edit.getByRole("button", { name: "重新处理", exact: true }).click();
+  await expect(page.locator(".transcript")).toContainText("已按编辑后的文本处理");
+  await expect(page.getByRole("button", { name: "批准", exact: true })).toHaveCount(0);
+  await expect(row).toContainText("Fixture reply: 已按编辑后的文本处理");
+  await row.getByRole("button", { name: "clipboard.png" }).click();
+  await expect(page.getByRole("img", { name: "clipboard.png" })).toBeVisible();
+  expect(await page.getByRole("img", { name: "clipboard.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+});
+
+test("accepts stop while a prompt request is queued", async ({ page, request }) => {
+  const prompt = "**/api/conversations/*/prompt";
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(prompt, async (route) => {
+    entered.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill("Fixture approval: 发送中停止");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await entered.promise;
+  const response = page.waitForResponse(prompt);
+  try {
+    const stop = page.getByRole("button", { name: "停止生成", exact: true });
+    await expect(stop).toBeEnabled({ timeout: 1500 });
+    const cancelled = page.waitForResponse("**/api/conversations/*/cancel");
+    await stop.click();
+    expect(await (await cancelled).json()).toEqual({ cancelled: true });
+  } finally {
+    release.resolve();
+  }
+  const result = await response;
+  const { runId } = await result.json();
+  await expect.poll(async () => {
+    const trace = await request.get(`/api/runs/${runId}/trace`);
+    return (await trace.json()).run?.status;
+  }).toBe("CANCELLED");
+});
+
+test("keeps text paste and ordinary newlines, including fenced Markdown and a selected range", async ({ page, context }) => {
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await editor.focus();
+  await page.evaluate(() => navigator.clipboard.writeText("@Bot 请检查"));
+  await editor.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+  await expect(editor).toHaveValue("@Bot 请检查");
+
+  for (const [initial, expected] of [
+    ["普通正文", "普通正文\n"],
+    ["```text\n1. 示例", "```text\n1. 示例\n"],
+    ["~~~\n内容\n~~~\n  008) 示例", "~~~\n内容\n~~~\n  008) 示例\n  009) "],
+    ["999999999. 示例", "999999999. 示例\n"],
+    ["1. ", ""],
+  ]) {
+    await editor.fill(initial);
+    await editor.press("End");
+    await editor.press("Shift+Enter");
+    await expect(editor).toHaveValue(expected);
+  }
+  await editor.fill("1. 保留");
+  await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(3, 4));
+  await editor.press("Shift+Enter");
+  await expect(editor).toHaveValue("1. \n留");
+});
+
+test("validates image limits, preserves an unconfirmed attachment and sends it on retry", async ({ page }) => {
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const attach = page.getByRole("button", { name: "附加文件", exact: true });
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  const error = page.getByRole("alert");
+  const chip = (name: string) => page.getByRole("button", { name: `移除附件 ${name}`, exact: true });
+  async function pick(name: string, buffer: Buffer) {
+    const choosing = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await choosing).setFiles({ name, buffer, mimeType: "image/png" });
+  }
+  await pick("empty.png", Buffer.alloc(0));
+  await expect(error).toContainText("请选择 4 MB 以内的非空图片");
+  await pick("large.png", Buffer.alloc(4 * 1024 * 1024));
+  await expect(chip("large.png")).toBeVisible();
+  await pick("second.png", Buffer.alloc(2 * 1024 * 1024 + 1));
+  await expect(error).toContainText("附件总大小不能超过 6 MB");
+  await chip("large.png").click();
+  await expect(editor).toBeFocused();
+  const image = Buffer.from(png, "base64");
+  for (let index = 0; index < 4; index++) {
+    await pick(`${index}.png`, image);
+    await expect(chip(`${index}.png`)).toBeVisible();
+  }
+  await pick("extra.png", image);
+  await expect(error).toContainText("每条消息最多添加 4 张图片");
+  for (let index = 1; index < 4; index++) await chip(`${index}.png`).click();
+  await page.route("**/api/conversations/*/prompt", (route) => route.fulfill({
+    status: 202, json: { runId: "fixture-older-daemon" },
+  }), { times: 1 });
+  await send.click();
+  await expect(error).toContainText("主机未确认附件，草稿已保留");
+  await expect(chip("0.png")).toBeVisible();
+  await expect(editor).toBeEmpty();
+  await send.click();
+  await expect(page.locator(".transcript article.user").getByRole("button", { name: "0.png" })).toBeVisible();
+  await expect(chip("0.png")).toHaveCount(0);
+});
+
+test("stops before dispatch if the first conversation is still being created", async ({ page, request }) => {
+  const result = await request.post("/api/agents", { data: { name: "首条待发送", providerId: "codex-app-server" } });
+  await expect(result).toBeOK();
+  const newChat = `/#chat/new/${(await result.json()).agent.id}`;
+  await page.goto(newChat);
+  await page.reload();
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await expect(editor).toHaveAttribute("placeholder", "发消息给 首条待发送");
+  await editor.fill("保留尚未发送的草稿");
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/conversations", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await release.promise;
+    await route.continue();
+  });
+  const started = page.waitForRequest((request) =>
+    request.method() === "POST" && new URL(request.url()).pathname === "/api/conversations");
+  await editor.press("Enter");
+  await started;
+  try {
+    await page.getByRole("button", { name: "停止生成", exact: true }).click();
+    await expect(page.getByRole("button", { name: "正在停止", exact: true })).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await expect(send).toBeEnabled();
+  await expect(editor).toHaveValue("保留尚未发送的草稿");
+  await expect(page.locator(".transcript article.user")).toHaveCount(0);
+  await page.unrouteAll({ behavior: "wait" });
+  await send.click();
+  await expect(page.locator(".transcript article.user")).toContainText("保留尚未发送的草稿");
+});
+
+test("keeps controls usable after a failed stop or edit request", async ({ page, request }) => {
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("Fixture approval: 等待实际停止");
+  const accepted = page.waitForResponse("**/api/conversations/*/prompt");
+  await editor.press("Enter");
+  const { runId } = await (await accepted).json();
+  await expect(page.getByRole("button", { name: "批准", exact: true })).toBeVisible();
+  await page.route("**/api/conversations/*/cancel", (route) => route.fulfill({
+    status: 503, json: { message: "暂时无法停止" },
+  }), { times: 1 });
+  const stop = page.getByRole("button", { name: "停止生成", exact: true });
+  await stop.click();
+  await expect(page.getByRole("alert")).toContainText("暂时无法停止");
+  await stop.click();
+  await expect.poll(async () => (await (await request.get(`/api/runs/${runId}/trace`)).json()).run.status).toBe("CANCELLED");
+
+  const message = page.locator(".transcript article.user");
+  await message.hover();
+  await message.getByRole("button", { name: "消息操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "编辑并重新处理" }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑并重新处理" });
+  const edit = dialog.getByRole("textbox");
+  const reprocess = dialog.getByRole("button", { name: "重新处理", exact: true });
+  await edit.fill("");
+  await expect(reprocess).toBeDisabled();
+  await edit.fill("Fixture reply: 停止后重新处理");
+  await page.route("**/api/conversations/*/messages/*/reprocess", (route) => route.fulfill({
+    status: 409, json: { message: "暂时无法重新处理" },
+  }), { times: 1 });
+  await reprocess.click();
+  await expect(dialog.getByRole("alert")).toContainText("暂时无法重新处理");
+  await expect(edit).toHaveValue("Fixture reply: 停止后重新处理");
+  await reprocess.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".transcript article.assistant").getByText("停止后重新处理", { exact: true })).toBeVisible();
+});

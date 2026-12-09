@@ -1,3 +1,4 @@
+import { continueOrderedList } from "./chat-editor";
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { Channel, ChannelMessage } from "@entra/contracts";
@@ -257,7 +258,10 @@ export function ChannelsPage(p: {
                       placeholder={t("输入消息，可用 @ 点名", "Message or @mention a member")}
                       onInput={(event) => setDrafts({ ...drafts(), [id()]: event.currentTarget.value })}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+                        if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+                        if (event.shiftKey) {
+                          if (continueOrderedList(event.currentTarget, (value) => setDrafts({ ...drafts(), [id()]: value }))) event.preventDefault();
+                        } else {
                           event.preventDefault();
                           void send();
                         }

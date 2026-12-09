@@ -12,6 +12,7 @@ type NativeControls = {
 };
 type NativeTestWindow = Window & {
   nativeRenderer: NativeControls;
+  readNativeClipboard(): Promise<string | null>;
   tryNativeConnect(args: Connection): Promise<void>;
   pickNativeCli(title: string): Promise<{ path?: string; error?: string }>;
   openNativeUrl(url: string): Promise<string | undefined>;
@@ -45,6 +46,7 @@ async function mockNativeBridge(page: Page) {
           frames: { onmessage(frame: string): void };
         }) {
           switch (command) {
+            case "read_clipboard_image": return testWindow.readNativeClipboard();
             case "connection_info": return [Number(location.port), true];
             case "connect": {
               await testWindow.tryNativeConnect({ port: args.port, token: args.token });
@@ -251,4 +253,34 @@ test("lets a native Grok device-code sign-in continue after clipboard and browse
   await dialog.getByRole("button", { name: "取消登录" }).click();
   await expect(dialog).toBeHidden();
   expect(cancelled).toEqual(["DELETE"]);
+});
+
+test("uses the Linux clipboard bridge for an empty WebView paste without replacing text", async ({ page, request }) => {
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await mockNativeBridge(page);
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Linux x86_64" }));
+  let reads = 0;
+  await page.exposeFunction("readNativeClipboard", () => {
+    reads++;
+    if (reads === 1) return null;
+    if (reads === 2) throw new Error("读取剪贴板暂时失败");
+    return "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=";
+  });
+  const result = await request.post("/api/agents", { data: {
+    name: "Linux 剪贴板测试", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } });
+  await expect(result).toBeOK();
+  await page.goto(`/#chat/${(await result.json()).conversation.id}`);
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("保留文字");
+  const emptyPaste = () => editor.evaluate((field) => {
+    field.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true }));
+  });
+  await emptyPaste();
+  await expect.poll(() => reads).toBe(1);
+  await emptyPaste();
+  await expect(page.getByRole("alert")).toContainText("读取剪贴板暂时失败");
+  await editor.dispatchEvent("keydown", { key: "v", ctrlKey: true, bubbles: true });
+  await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
+  await expect(editor).toHaveValue("保留文字");
 });
