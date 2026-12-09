@@ -340,11 +340,11 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await add.click();
   const menu = page.locator(".workspace-popover-panel");
   await expect(menu.getByRole("button", { name: "新建对话", exact: true })).toHaveCount(0);
-  await menu.getByRole("button", { name: "新建侧线程", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "新建侧线程", exact: true });
+  await menu.getByRole("button", { name: "新建工作区", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "新建工作区", exact: true });
   await dialog.getByRole("textbox", { name: "名称" }).fill("实验记录");
   const creation = page.waitForResponse(`**/api/conversations/${researchFirst.id}/side-threads`);
-  await dialog.getByRole("button", { name: "创建侧线程" }).click();
+  await dialog.getByRole("button", { name: "创建工作区" }).click();
   const { conversation: saved, thread } = await (await creation).json();
   expect(saved).toMatchObject({ agentId: research.id, title: "实验记录" });
   expect(thread).toMatchObject({ kind: "side", parentThreadId: researchFirst.id, branchMessageId: null });
@@ -411,12 +411,59 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(add).toBeInViewport();
   await expect(savedTab).toBeInViewport();
-  await chooseChatCreate(page, "新建侧线程");
+  await chooseChatCreate(page, "新建工作区");
   await expect(dialog.getByRole("textbox", { name: "名称" })).toBeVisible();
   await dialog.getByRole("button", { name: "关闭" }).click();
   await screenshot(page, info, "bot-conversations-narrow");
   await page.getByRole("button", { name: "返回对话列表", exact: true }).click();
   await expect(researchBot).toBeVisible();
+});
+
+test("keeps chatting while a Bot workspace runs and opens its result and archive", async ({ page, request }, info) => {
+  const agentName = "后台验收助手";
+  const created = await request.post("/api/agents", { data: {
+    name: agentName, providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  await page.goto(`/#chat/${conversation.id}`);
+  const main = conversationTab(page, conversation.id);
+  const workspace = page.getByRole("tab", { name: "安装包验收", exact: true });
+  const editor = composer(page).getByRole("textbox");
+  const feed = page.locator(".transcript");
+  await editor.fill("Fixture start a workspace");
+  await editor.press("Enter");
+  await expect(feed.getByText("我先验收安装包，结果出来告诉你。", { exact: true })).toBeVisible();
+  await expect(workspace).toHaveAttribute("aria-description", "运行中");
+  await expect(main).toHaveAttribute("aria-selected", "true");
+
+  await editor.fill("Fixture reply: 这是主聊天的新回复。");
+  await editor.press("Enter");
+  await expect(feed.getByText("这是主聊天的新回复。", { exact: true })).toBeVisible();
+  await expect(workspace).toHaveAttribute("aria-description", "运行中");
+  await screenshot(page, info, "main-chat-with-running-workspace");
+
+  const openWorkspace = feed.getByRole("button", { name: /打开工作区.*安装包验收/ });
+  await openWorkspace.first().click();
+  await expect(workspace).toHaveAttribute("aria-selected", "true");
+  await feed.getByRole("button", { name: "批准", exact: true }).click();
+  await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
+  await main.click();
+  await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
+  await openWorkspace.last().click();
+  await expect(workspace).toHaveAttribute("aria-selected", "true");
+  await editor.fill("Fixture reply: 这是工作区的后续回复。");
+  await editor.press("Enter");
+  await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
+
+  await workspace.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "归档工作区", exact: true }).click();
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await expect(workspace).toBeHidden();
+  await chooseChatCreate(page, "已归档工作区");
+  await page.getByRole("dialog", { name: "已归档工作区" }).getByRole("button", { name: "安装包验收" }).click();
+  await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
+  await expect(editor).toBeHidden();
 });
 
 test("shows bot details and saved attachments and turns avatars toward nearby mouse input", async ({ page, request }, info) => {
@@ -1292,7 +1339,7 @@ test("opens the two-Bot chat from a private message and returns to its actions",
     await mobileReply.hover();
     await expect(mobileReply.locator(".message-actions")).toHaveCSS("opacity", "1");
     await mobileTrigger.click();
-    await expect(mobile.getByRole("menuitem", { name: "从这条消息创建分支" })).toBeVisible();
+    await expect(mobile.getByRole("menuitem", { name: "从这条消息创建工作区" })).toBeVisible();
     await expect(mobile.locator(".message-menu")).toHaveCSS("animation-name", "none");
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await screenshot(mobile, info, "message-actions-mobile");
@@ -1558,9 +1605,9 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(mainTab.locator(".avatar")).toBeVisible();
   await mainTab.click({ button: "right" });
   await expect(page.getByRole("menu", { name: "会话操作" })).toHaveCount(0);
-  await chooseChatCreate(page, "新建侧线程");
-  await expect(page.getByRole("dialog", { name: "新建侧线程" })).toBeVisible();
-  await page.getByRole("dialog", { name: "新建侧线程" }).getByRole("button", { name: "关闭" }).click();
+  await chooseChatCreate(page, "新建工作区");
+  await expect(page.getByRole("dialog", { name: "新建工作区" })).toBeVisible();
+  await page.getByRole("dialog", { name: "新建工作区" }).getByRole("button", { name: "关闭" }).click();
   const editor = composer(page).getByRole("textbox");
   await editor.fill("Fixture reply: 保留这条验收决定。");
   await editor.press("Enter");
@@ -1572,21 +1619,24 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(process.getByText("review_decision", { exact: true })).toBeVisible();
   await screenshot(page, info, "expanded-run-activity");
   await source.getByRole("button", { name: "消息操作" }).click();
-  await page.getByRole("menuitem", { name: "从这条消息创建分支" }).click();
-  const branch = page.getByRole("dialog", { name: "从这条消息分支" });
+  await page.getByRole("menuitem", { name: "从这条消息创建工作区" }).click();
+  const branch = page.getByRole("dialog", { name: "从这条消息创建工作区" });
   await branch.getByRole("textbox", { name: "名称" }).fill("备选发布");
-  await branch.getByRole("button", { name: "创建侧线程" }).click();
+  await branch.getByRole("button", { name: "创建工作区" }).click();
   await expect(page.getByRole("tab", { name: "备选发布" })).toHaveAttribute("aria-selected", "true");
   await expect(source).toBeVisible();
   await expect(page).not.toHaveURL(new RegExp(`#chat/${conversation.id}$`));
   await screenshot(page, info, "side-thread");
-  await expect(page.getByRole("button", { name: "归档线程", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "归档工作区", exact: true })).toHaveCount(0);
   const sideTab = page.getByRole("tab", { name: "备选发布" });
   await sideTab.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "归档线程", exact: true }).click();
-  await expect(page.getByText("恢复线程后可以继续发消息。")).toBeVisible();
+  await page.getByRole("menuitem", { name: "归档工作区", exact: true }).click();
+  await expect(mainTab).toHaveAttribute("aria-selected", "true");
+  await chooseChatCreate(page, "已归档工作区");
+  await page.getByRole("dialog", { name: "已归档工作区" }).getByRole("button", { name: "备选发布" }).click();
+  await expect(page.getByText("恢复工作区后可以继续发消息。")).toBeVisible();
   await sideTab.press("Shift+F10");
-  await page.getByRole("menuitem", { name: "恢复线程", exact: true }).click();
+  await page.getByRole("menuitem", { name: "恢复工作区", exact: true }).click();
   await expect(editor).toBeVisible();
 
   await chooseCreate(page, "创建群聊");

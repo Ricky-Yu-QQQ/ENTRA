@@ -225,6 +225,133 @@ async function nativeRunnerFixture(root: string, { supportsForks = false, isolat
 }
 
 it.each(["codex-app-server", "grok-acp"] as const)(
+  "keeps the main %s chat available while the same Bot works in a private workspace",
+  async (providerId) => {
+    const root = await mkdtemp(join(tmpdir(), "entra-bot-workspace-"));
+    const fixture = await nativeRunnerFixture(root);
+    const app = createEntraServer(fixture.options);
+    const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
+    const inputs = new Map<string, { session: string; text: string }>();
+    const mainTurn = Promise.withResolvers<void>();
+    const workerTurn = Promise.withResolvers<void>();
+    const followUpTurn = Promise.withResolvers<void>();
+    const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
+    const prompt = driver.prompt;
+    const stub = vi.spyOn(driver, "prompt").mockImplementation(async function (session, input) {
+      inputs.set(input.runId, { session, text: input.text });
+      if (input.text.includes("Start the release verification")) await mainTurn.promise;
+      if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
+      if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
+      await Reflect.apply(prompt, this, [session, input]);
+    });
+    async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
+      const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+      expect(response.statusCode, response.body).toBe(status);
+      return response.json();
+    }
+    async function callTool(runId: string, name: string, args: object) {
+      const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
+      const server = mounts.mock.results[index]?.value?.server;
+      if (!server || !("url" in server)) throw new Error("Missing run MCP listener");
+      const response = await fetch(server.url, { method: "POST", headers: {
+        ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+        "content-type": "application/json", accept: "application/json, text/event-stream",
+      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      return result.isError ? result : JSON.parse(result.content[0].text);
+    }
+    async function send(id: string, content: string) {
+      const { runId } = await api("POST", `/api/conversations/${id}/prompt`, { content }, 202);
+      await vi.waitFor(() => expect(inputs.has(runId)).toBe(true));
+      return runId as string;
+    }
+    const history = async (id: string): Promise<Message[]> => (await api("GET", `/api/conversations/${id}/messages`)).messages;
+    const state = async (id: string) => (await api("GET", "/api/tasks")).tasks.find((task: { id: string }) => task.id === id)?.status;
+    const waitForIdle = (id: string) => vi.waitFor(async () => {
+      const { conversations } = await api("GET", "/api/conversations");
+      expect(conversations.find((conversation: { id: string }) => conversation.id === id)?.activeRunId).toBeNull();
+    });
+
+    try {
+      const { command } = fixture.drivers.find(({ id }) => id === providerId)!;
+      await fixture.install(command);
+      const home = join(fixture.dataDir, "homes", providerId, ".profile");
+      await mkdir(home, { recursive: true });
+      await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+      await app.ready();
+      const { agent } = await api("POST", "/api/agents", { name: "Release Bot", providerId }, 201);
+      const { conversation: main } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
+      const { conversation: manual } = await api("POST", `/api/conversations/${main.id}/side-threads`, { title: "Review" }, 201);
+      const { agent: other } = await api("POST", "/api/agents", { name: "Other Bot", providerId }, 201);
+      const { conversation: foreign } = await api("POST", "/api/conversations", { agentId: other.id, title: "Other main" }, 201);
+      const { conversation: foreignSide } = await api("POST", `/api/conversations/${foreign.id}/side-threads`, { title: "Other workspace" }, 201);
+      const origin = await send(main.id, "Start the release verification");
+      const empty = await callTool(origin, "create_workspace", { title: "Future work" });
+      expect(empty).toMatchObject({ threadId: expect.any(String), title: "Future work" });
+      expect(await callTool(origin, "create_workspace", { title: "Future work" })).toEqual(empty);
+      expect(await history(empty.threadId)).toEqual([]);
+      const brief = { title: "Release verification", description: "Verify the release artifacts" };
+      const work = await callTool(origin, "start_task", brief);
+      expect(work).toMatchObject({ taskId: expect.any(String), threadId: expect.any(String) });
+      expect(await callTool(origin, "start_task", brief)).toEqual(work);
+      const worker = await vi.waitFor(() => {
+        const entry = [...inputs].find(([, input]) => input.text.includes('"body":"Verify the release artifacts"'));
+        expect(entry).toBeDefined();
+        return entry!;
+      });
+      expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
+      expect((await api("GET", "/api/conversations?threads=1")).threads).toContainEqual(expect.objectContaining({
+        id: work.threadId, kind: "side", parentThreadId: main.id, archivedAt: null,
+      }));
+      expect(await state(work.taskId)).toBe("RUNNING");
+      mainTurn.resolve();
+      await waitForIdle(main.id);
+
+      await send(main.id, "What changed in this release?");
+      await waitForIdle(main.id);
+      expect((await history(main.id)).at(-1)).toMatchObject({ role: "assistant" });
+      expect(await state(work.taskId)).toBe("RUNNING");
+
+      const followUp = await send(main.id, "Send a note and archive when ready");
+      expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
+        .toMatchObject({ isError: true });
+      const note = { threadId: work.threadId, message: "Check only the desktop packages" };
+      const queued = await callTool(followUp, "message_workspace", note);
+      expect(await callTool(followUp, "message_workspace", note)).toEqual(queued);
+      expect(await state(queued.taskId)).toBe("QUEUED");
+      expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ isError: true });
+      workerTurn.resolve();
+      await vi.waitFor(async () => {
+        expect(await state(queued.taskId)).toBe("COMPLETED");
+        expect((await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply"
+          && assistantInteraction.peerConversationId === work.threadId)).toHaveLength(2);
+      });
+      await send(work.threadId, "Continue from this workspace");
+      await waitForIdle(work.threadId);
+      expect((await history(work.threadId)).at(-2)?.content).toBe("Continue from this workspace");
+      const report = await callTool(followUp, "message_workspace", { threadId: manual.id, message: "Review the notes" });
+      await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
+      expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
+      await api("POST", `/api/conversations/${work.threadId}/prompt`, { content: "Archived" }, 409);
+      await api("PATCH", `/api/conversations/${work.threadId}/archive`, { archived: false });
+      await send(work.threadId, "Reopened workspace");
+      await waitForIdle(work.threadId);
+    } finally {
+      mainTurn.resolve();
+      workerTurn.resolve();
+      followUpTurn.resolve();
+      await app.close();
+      stub.mockRestore();
+      mounts.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
+
+it.each(["codex-app-server", "grok-acp"] as const)(
   "forks %s at a verified completed turn and restores snapshots when the boundary differs",
   async (providerId) => {
     const root = await mkdtemp(join(tmpdir(), "entra-native-fork-"));
@@ -734,7 +861,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       for (const text of ["## Conversation history", "history_search", "history_read", "history_threads",
         "## Private and shared memory", "agent.private", "project.shared", "user.public", "remember", "forget_memory",
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
-        "send_message", "## Tasks and results", "delegate_task", "start_task", "list_tasks", "task_status"]) {
+        "send_message", "## Tasks and results", "delegate_task", "start_task", "list_tasks", "task_status",
+        "give the update after the tool succeeds", "one short, natural sentence"]) {
         expect(firstPrefix).toContain(text);
       }
       expect(rpc.mock.calls).toContainEqual(expect.arrayContaining(providerId === "codex-app-server"
@@ -749,7 +877,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const inventory = await (await mcp(first, "tools/list")).json();
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "assistant_search", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
+        "assistant_search", "send_message", "delegate_task", "start_task", "create_workspace", "message_workspace", "archive_workspace", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });

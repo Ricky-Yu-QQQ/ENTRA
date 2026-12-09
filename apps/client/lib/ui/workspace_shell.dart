@@ -2600,6 +2600,10 @@ class _ConversationPaneState extends State<_ConversationPane> {
   Future<void> _archive(String id, bool archived) async {
     try {
       await controller.archiveThread(id, archived);
+      final main = controller.activeMainConversation;
+      if (mounted && archived && controller.activeConversationId == id && main != null) {
+        await controller.selectConversation(main.id);
+      }
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -2613,6 +2617,16 @@ class _ConversationPaneState extends State<_ConversationPane> {
     final conversation = controller.activeConversation;
     final thread = controller.threadFor(conversation?.id);
     final agent = controller.activeAgent;
+    final botChats = {
+      for (final chat in [...controller.conversations, ...controller.archivedThreads])
+        if (chat.agentId == agent?.id) chat.id: chat,
+    };
+    bool isOwnInteraction(AssistantInteractionModel? interaction) =>
+        interaction != null && interaction.peerAgentId == agent?.id;
+    ConversationModel? linkedChat(MessageModel message) =>
+        isOwnInteraction(message.assistantInteraction)
+        ? botChats[message.assistantInteraction?.peerConversationId]
+        : null;
     final messages = controller.messages;
     final liveRunId = controller.activeRunId;
     final replay = controller.replayGeneration;
@@ -2658,7 +2672,7 @@ class _ConversationPaneState extends State<_ConversationPane> {
                     ).replaceFirst(RegExp(r'^$'), context.l10n(UiText.today)),
                   ),
                 if (message.assistantInteraction case final interaction?
-                    when controller.hasCollaboration)
+                    when controller.hasCollaboration && !isOwnInteraction(interaction))
                   AssistantChatNotice(
                     interaction: interaction,
                     peerAvatarId: controller.agents
@@ -2667,7 +2681,7 @@ class _ConversationPaneState extends State<_ConversationPane> {
                         ?.avatarId,
                     onOpen: () => _openAssistantChat(message),
                   )
-                else
+                else if (linkedChat(message) == null || message.assistantInteraction?.kind != 'sent')
                   MessageCard(
                     key: const ValueKey('message-card'),
                     message: message,
@@ -2732,7 +2746,18 @@ class _ConversationPaneState extends State<_ConversationPane> {
                               runId: message.runId,
                             ),
                   ),
-                if (message.assistantInteraction == null ||
+                if (linkedChat(message) case final target? when target.id != conversation?.id)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => controller.selectConversation(target.id),
+                      icon: const Icon(Icons.account_tree_outlined, size: 16),
+                      label: Text(
+                        '${context.l10n(controller.threadFor(target.id)?.kind == 'main' ? UiText.mainConversation : UiText.openBotWorkspace)} · ${target.title}',
+                      ),
+                    ),
+                  ),
+                if (message.assistantInteraction == null || isOwnInteraction(message.assistantInteraction) ||
                     !controller.hasCollaboration)
                   for (final artifact in message.artifacts)
                     ArtifactDiffCard(
@@ -2886,7 +2911,12 @@ class _ConversationPaneState extends State<_ConversationPane> {
                     },
                   ),
           ),
-          if (thread?.archivedAt == null && thread?.kind != 'channel')
+          if (thread?.archivedAt != null && conversation != null)
+            TextButton(
+              onPressed: () => _archive(conversation.id, false),
+              child: Text(context.l10n(UiText.reopenThread)),
+            )
+          else if (thread?.kind != 'channel')
             _Composer(
               controller: controller,
               draftKey: conversation?.id ?? 'new-${agent?.id}',

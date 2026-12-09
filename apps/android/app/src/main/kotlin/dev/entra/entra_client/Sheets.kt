@@ -41,35 +41,35 @@ private fun SheetLink(label: String, detail: String? = null, select: () -> Unit)
 @Composable
 internal fun ThreadSheet(model: Workbench, chat: ChatKey, close: () -> Unit) {
     val current = model.threads.find { it.id == chat.id }
-    val main = current?.parent?.let { id -> model.threads.find { it.id == id } }
-        ?: current?.takeIf { it.kind == "main" }
-        ?: current?.let { model.main(it.botId) }
+    val main = current?.let { model.main(it.botId) }
     var title by rememberSaveable { mutableStateOf("") }
     var showArchived by rememberSaveable { mutableStateOf(false) }
-    Sheet("切换线程", close) {
+    Sheet("Bot 工作区", close) {
         if (main != null) {
-            SheetLink("主会话", main.title) { model.open(ChatKey(main.id)); close() }
-            val sides = model.threads.filter { (it.parent == main.id || it.id == chat.id) && it.kind == "side" }
-                .sortedByDescending(Thread::updated)
+            SheetLink("主聊天", main.title) { model.open(ChatKey(main.id)); close() }
+            val sides = model.workspaces(main.botId)
             for (thread in sides.filter { !it.archived || showArchived }) {
-                SheetLink(thread.title, if (thread.archived) "已归档" else shortTime(thread.updated)) {
+                val detail = when {
+                    thread.archived -> "已归档"
+                    model.isRunning(ChatKey(thread.id)) -> "运行中"
+                    else -> shortTime(thread.updated)
+                }
+                SheetLink(thread.title, detail) {
                     model.open(ChatKey(thread.id))
                     close()
                 }
             }
             if (sides.any(Thread::archived)) TextButton({ showArchived = !showArchived }) {
-                Text(if (showArchived) "隐藏归档" else "查看归档")
+                Text(if (showArchived) "隐藏归档" else "已归档工作区")
             }
             OutlinedTextField(title, { title = it.take(160) }, Modifier.fillMaxWidth(),
-                label = { Text("侧线程名称") }, singleLine = true)
-            Button({ model.createSide(ChatKey(main.id), title.trim()); close() }, enabled = title.isNotBlank()) { Text("新建侧线程") }
+                label = { Text("工作区名称") }, singleLine = true)
+            Button({ model.createWorkspace(ChatKey(main.id), title.trim()); close() },
+                enabled = model.connected && title.isNotBlank()) { Text("新建工作区") }
             if (current?.kind == "side") TextButton({
-                model.mutate("api/conversations/${current.id}/archive", json("archived" to !current.archived), method = "PATCH") {
-                    if (!current.archived) model.open(ChatKey(main.id))
-                    close()
-                }
-            }) { Text(if (current.archived) "恢复此线程" else "归档此线程") }
-        } else Text("此会话没有可切换的线程")
+                model.setWorkspaceArchived(chat, !current.archived, close)
+            }, enabled = model.connected && !model.isRunning(chat)) { Text(if (current.archived) "恢复工作区" else "归档工作区") }
+        }
     }
 }
 

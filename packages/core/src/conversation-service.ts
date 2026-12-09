@@ -57,7 +57,7 @@ export interface RunMcpContext {
   channelTools?: ChannelToolset;
   fromAssistant?: boolean;
   readThreadHistory?: (threadId: string) => number;
-  historyThreads?: () => { id: string; title: string; archived: boolean }[];
+  historyThreads?: () => { id: string; title: string; kind: ConversationThread["kind"]; archived: boolean }[];
 }
 
 interface RunMcpBinding {
@@ -161,13 +161,13 @@ export class ConversationService {
   }
 
   createConversation(agentId: string, title: string, scope?: {
-    kind: ConversationThread["kind"]; spaceId?: string; parentThreadId?: string; branchMessageId?: string;
+    kind: ConversationThread["kind"]; id?: string; spaceId?: string; parentThreadId?: string; branchMessageId?: string;
   }): Conversation {
     const agent = this.agents.getAgent(agentId);
     const now = new Date().toISOString();
     return this.database.transaction(() => {
       const conversation = this.database.upsertConversation({
-        id: randomUUID(), title: title.trim() || "New conversation", agentId,
+        id: scope?.id ?? randomUUID(), title: title.trim() || "New conversation", agentId,
         projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
         createdAt: now, updatedAt: now,
       }, scope);
@@ -176,7 +176,7 @@ export class ConversationService {
     });
   }
 
-  createSideThread(parentId: string, title: string, branchMessageId?: string) {
+  createSideThread(parentId: string, title: string, branchMessageId?: string, id?: string) {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);
       const parentThread = this.database.getThread(parent.id)!;
@@ -192,7 +192,7 @@ export class ConversationService {
       if (boundary && boundary.seq <= floor) throw new ServiceError(403, "The branch point is outside this thread's available history.");
       const summary = boundary ? this.execution.branchSummary(parent, boundary.seq) : undefined;
       const conversation = this.createConversation(parent.agentId, title, {
-        kind: "side", spaceId: parentThread.spaceId, parentThreadId: parentId, branchMessageId,
+        kind: "side", id, spaceId: parentThread.spaceId, parentThreadId: parentId, branchMessageId,
       });
       const sources = new Map<string, string>();
       if (boundary) {
@@ -220,7 +220,8 @@ export class ConversationService {
       if (thread.kind === "channel") throw new ServiceError(409, "Manage channel threads from their channel.");
       if (thread.kind === "main" && archived) throw new ServiceError(409, "Main conversations cannot be archived.");
       if (archived && (this.database.getConversation(id)?.activeRunId ||
-        this.database.listTasks({ conversationId: id, status: "QUEUED" }).length)) {
+        this.database.listTasks({ conversationId: id }).some(({ status }) =>
+          status !== "CREATED" && status !== "COMPLETED" && status !== "FAILED" && status !== "CANCELLED"))) {
         throw new ServiceError(409, "Finish or cancel the queued and active work before archiving.");
       }
       const updated = this.database.archiveThread(id, archived ? thread.archivedAt ?? new Date().toISOString() : null)!;
@@ -422,7 +423,7 @@ export class ExecutionCoordinator {
   checkPrompt(conversation: Conversation, content: string) {
     if (this.stopping) throw new ServiceError(503, "The server is shutting down");
     if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
-    if (this.database.getThread(conversation.id)?.archivedAt) throw new ServiceError(409, "Reopen this thread before sending.");
+    if (this.database.getThread(conversation.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
     const agent = this.agents.getAgent(conversation.agentId);
     if (conversation.projectId && conversation.projectId !== agent.projectId) {
       throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
@@ -724,7 +725,8 @@ export class ExecutionCoordinator {
             historyThreads: () => this.database.listConversations(agent.id).flatMap((thread) => {
               try {
                 this.checkHistoryThread(agent, conversation, thread.id);
-                return [{ id: thread.id, title: thread.title, archived: !!this.database.getThread(thread.id)?.archivedAt }];
+                const info = this.database.getThread(thread.id);
+                return info ? [{ id: thread.id, title: thread.title, kind: info.kind, archived: !!info.archivedAt }] : [];
               } catch (error) {
                 if (error instanceof ServiceError) return [];
                 throw error;

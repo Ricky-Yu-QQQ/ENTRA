@@ -580,6 +580,19 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 18,
+    sql: `
+      UPDATE conversation_threads AS workspace SET kind = 'side'
+      WHERE workspace.kind = 'task' AND workspace.parent_thread_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM tasks t
+        JOIN assistant_messages m ON m.task_id = t.id AND m.route = 'task' AND m.recipient_agent_id = t.agent_id
+        JOIN task_runs r ON r.id = m.sender_run_id AND r.agent_id = t.agent_id
+        JOIN conversation_threads parent ON parent.id = r.conversation_id AND parent.kind IN ('main', 'side')
+        WHERE t.conversation_id = workspace.id AND parent.id = workspace.parent_thread_id
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

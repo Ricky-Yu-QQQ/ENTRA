@@ -239,9 +239,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     const thread = w.threadFor(parent.id);
     if (thread?.kind === "channel" || branchMessageId && thread?.archivedAt) return;
     setSideThreadForm({
-      title: branchMessageId ? t("从这条消息分支", "Branch from message") : t("新建侧线程", "New side thread"),
+      title: branchMessageId ? t("从这条消息创建工作区", "Fork workspace from message") : t("新建工作区", "New workspace"),
       fields: [textField("title", t("名称", "Name"))],
-      confirm: t("创建侧线程", "Create side thread"),
+      confirm: t("创建工作区", "Create workspace"),
       submit: async ({ title }) => openChat(await w.createSideThread(parent.id, title, branchMessageId)),
     });
   }
@@ -251,7 +251,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     return {
       archived: !!thread.archivedAt,
       disabled: w.chats().some((chat) => chat.id === id && w.isRunning(chat)),
-      run: () => void w.archiveConversation(id, !thread.archivedAt).catch(w.report),
+      run: () => void w.archiveConversation(id, !thread.archivedAt).then(() => {
+        if (!thread.archivedAt && w.id() === id) {
+          const main = mainChat();
+          if (main) openChat(main.id);
+        }
+      }).catch(w.report),
     };
   }
   function sidebarChat(agent: Agent) {
@@ -384,10 +389,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     trigger={<Plus size={16} aria-hidden="true" />}>
     {(close) => <>
       <button type="button" class="nav-row" onClick={() => { close(); newChat(); }}>
-        {mainChat() ? t("新建侧线程", "New side thread") : t("新建对话", "New chat")}
+        {mainChat() ? t("新建工作区", "New workspace") : t("新建对话", "New chat")}
       </button>
       <Show when={w.archivedChats().length}>
-        <button type="button" class="nav-row" onClick={() => { close(); setArchives(true); }}>{t("已归档线程", "Archived threads")}</button>
+        <button type="button" class="nav-row" onClick={() => { close(); setArchives(true); }}>{t("已归档工作区", "Archived workspaces")}</button>
       </Show>
     </>}
   </WorkspacePopover>;
@@ -651,7 +656,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </main>
           }>
             {(agent) => (
-              <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} branch={addSideThread} identity={
+              <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} openChat={openChat} branch={addSideThread} identity={
                 <button type="button" ref={detailsTrigger} class="bot-details-toggle"
                   title={t("查看助手资料", "View agent details")}
                   aria-label={t(`查看助手资料：${agent().name}`, `View agent details: ${agent().name}`)}
@@ -679,7 +684,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         {(form) => <EditDialog form={form} close={() => setSideThreadForm(undefined)} />}
       </Show>
       <Show when={archives()}>
-        <Modal title={t("已归档线程", "Archived threads")} close={() => setArchives(false)}>
+        <Modal title={t("已归档工作区", "Archived workspaces")} close={() => setArchives(false)}>
           <div class="archived-threads">
             <For each={w.archivedChats()}>{(chat) => <button type="button" class="nav-row" onClick={() => {
               setArchives(false);

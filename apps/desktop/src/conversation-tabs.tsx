@@ -155,7 +155,7 @@ export function ConversationTabs(p: {
           const run = action().run;
           closeMenu(true);
           run();
-        }}>{action().archived ? t("恢复线程", "Reopen thread") : t("归档线程", "Archive thread")}</button>
+        }}>{action().archived ? t("恢复工作区", "Reopen workspace") : t("归档工作区", "Archive workspace")}</button>
       </div>
     </Portal>}</Show></>
   );

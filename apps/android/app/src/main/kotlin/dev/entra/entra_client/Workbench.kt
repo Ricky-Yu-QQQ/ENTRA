@@ -714,12 +714,15 @@ internal class Workbench(
         it.botId == botId && it.kind == "main" && !it.archived
     }.maxByOrNull(Thread::updated)
 
+    fun workspaces(botId: String): List<Thread> = threads.filter { it.botId == botId && it.kind == "side" }
+        .sortedByDescending(Thread::updated)
+
     private fun visibleThreads(botId: String) = threads.filter { it.botId == botId && it.kind != "channel" && !it.archived }
 
     fun sidebarThread(botId: String): Thread? {
         val choices = visibleThreads(botId)
         val current = (activeChat ?: lastOpenedChat)?.takeUnless { it.group }
-        return choices.find { it.id == current?.id } ?: choices.maxByOrNull(Thread::updated)
+        return choices.find { it.id == current?.id } ?: main(botId) ?: choices.maxByOrNull(Thread::updated)
     }
 
     fun assistantUnread(botId: String): Boolean = visibleThreads(botId).any(::unread)
@@ -1027,12 +1030,23 @@ internal class Workbench(
 
     fun stop(chat: ChatKey) = mutate("api/conversations/${chat.id}/cancel", JSONObject())
 
-    fun createSide(chat: ChatKey, title: String) = mutate(
-        "api/conversations/${chat.id}/side-threads", json("title" to title),
+    fun createWorkspace(chat: ChatKey, title: String, branchMessageId: String? = null) = mutate(
+        "api/conversations/${chat.id}/side-threads", json("title" to title).apply {
+            branchMessageId?.let { put("branchMessageId", it) }
+        },
     ) {
         val thread = Thread(it.getJSONObject("conversation"), it.getJSONObject("thread"))
-        threads = threads + thread
+        threads = threads.filterNot { row -> row.id == thread.id } + thread
         open(ChatKey(thread.id))
+    }
+
+    fun setWorkspaceArchived(chat: ChatKey, archived: Boolean, applied: () -> Unit = {}) = mutate(
+        "api/conversations/${chat.id}/archive", json("archived" to archived), method = "PATCH",
+    ) {
+        val current = threads.find { it.id == chat.id }
+        threads = threads.map { if (it.id == chat.id) it.copy(archived = archived) else it }
+        if (archived && activeChat == chat) current?.let { main(it.botId) }?.let { open(ChatKey(it.id)) }
+        applied()
     }
 
     suspend fun resource(path: String, query: Map<String, String> = emptyMap()): JSONObject {

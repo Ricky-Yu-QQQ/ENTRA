@@ -90,6 +90,7 @@ internal data class Message(
     val partIndex: Int? = null,
     val quote: MessageQuote? = null,
     val sequence: Long? = null,
+    val assistantInteraction: JSONObject? = null,
 ) {
     val reference = MessageReference(id, partIndex)
     val rowId get() = reference.rowId
@@ -103,6 +104,7 @@ internal data class Message(
         row.string("authorAgentId"), row.string("runId"),
         row.objects("artifacts"), row.objects("a2uiSurfaces"), row.text("createdAt"), quote = readQuote(row),
         sequence = (row.opt("seq") as? Number)?.toLong(),
+        assistantInteraction = if (group) null else row.optJSONObject("assistantInteraction"),
     )
 
     companion object {
