@@ -583,6 +583,18 @@ export const migrations: readonly Migration[] = [
   {
     version: 18,
     sql: `
+      CREATE TABLE IF NOT EXISTS memory_forget_markers (
+        scope TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('content', 'message')),
+        value TEXT NOT NULL,
+        PRIMARY KEY (scope, owner_id, kind, value)
+      );
+    `,
+  },
+  {
+    version: 19,
+    sql: `
       UPDATE conversation_threads AS workspace SET kind = 'side'
       WHERE workspace.kind = 'task' AND workspace.parent_thread_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM tasks t

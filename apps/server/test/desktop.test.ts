@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AssistantChatSchema, RunnerLoginSchema, type Message } from "@entra/contracts";
+import { RuleAssistedDreamProvider, type AuditedDreamRun } from "@entra/cognition";
+import { AssistantChatSchema, MemoryItemSchema, RunnerLoginSchema, type Approval, type Message, type TaskEvent } from "@entra/contracts";
 import { TaskEngine } from "@entra/core";
 import { CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -776,6 +777,113 @@ it.each([
     mounts.mockRestore();
     for (const spy of spies) spy.mockRestore();
     vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it.each([
+  { scenario: "does not relearn a forgotten memory from old chat", replayDream: true },
+  { scenario: "allows a new explicit request to remember a forgotten memory", replayDream: false },
+])("$scenario after approving forget_memory", async ({ replayDream }) => {
+  const root = await mkdtemp(join(tmpdir(), "entra-dream-forget-"));
+  const fixture = await nativeRunnerFixture(root);
+  const app = createEntraServer({ ...fixture.options, dreamProvider: new RuleAssistedDreamProvider() });
+
+  async function api(url: string, payload?: object, status = 200) {
+    const response = await app.inject({
+      url, payload, method: payload === undefined ? "GET" : "POST",
+      headers: { authorization: `Bearer ${app.authToken}` },
+    });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  }
+
+  async function complete(runId: string) {
+    await vi.waitFor(async () => {
+      expect((await api(`/api/runs/${runId}/trace`)).run.status).toBe("COMPLETED");
+    }, { timeout: 6_000 });
+  }
+
+  try {
+    await fixture.install("codex");
+    const home = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+    const { agent } = await api("/api/agents", { name: "Dream forget test", providerId: "codex-app-server" }, 201);
+    const { conversation } = await api("/api/conversations", { agentId: agent.id, title: "Writing preferences" }, 201);
+    const path = `/api/conversations/${conversation.id}`;
+    const scope = "agent.private";
+    const fact = "I prefer Larkspur release summaries.";
+    const search = async (q: string) => MemoryItemSchema.array().parse(
+      (await api(`/api/memories?agentId=${agent.id}&scope=${scope}&q=${encodeURIComponent(q)}`)).memories,
+    );
+    const dream = async (): Promise<AuditedDreamRun> =>
+      (await api(`/api/agents/${agent.id}/dream/runs`, { conversationId: conversation.id, scope })).run;
+    const history = async (): Promise<Message[]> => (await api(`${path}/messages`)).messages;
+    const prompt = async (content: string): Promise<{ runId: string; taskId: string }> => api(`${path}/prompt`, { content }, 202);
+
+    await complete((await prompt(fact)).runId);
+    const originalMessages = await history();
+    const source = originalMessages.find(({ role }) => role === "user")!;
+    const initialDream = await dream();
+    expect(initialDream).toMatchObject({ status: "completed", transcriptCount: 1, appliedCount: 1 });
+    const [original] = await search("Larkspur");
+    expect(original).toMatchObject({
+      content: fact, editedBy: "dream", sources: [{ messageId: source.id }],
+    });
+    expect(initialDream.proposals).toMatchObject([{ createdMemoryId: original.id }]);
+    expect((await dream()).proposals).toEqual([]);
+
+    const { memory: unrelated } = await api("/api/memories", {
+      agentId: agent.id, scope, ownerId: agent.id, type: "note",
+      title: "Orchid calendar", content: "The integration workshop is on Tuesday.",
+    }, 201);
+
+    async function resolveForget(approved: boolean) {
+      const { taskId, runId } = await prompt(
+        `Fixture forget memory: ${JSON.stringify({ memoryId: original.id, expectedVersion: original.version })}`,
+      );
+      const approval = await vi.waitFor(async () => {
+        const { events }: { events: TaskEvent[] } = await api(`/api/tasks/${taskId}/events`);
+        const pending = events.find(({ type }) => type === "approval_requested")?.payload.approval as Approval | undefined;
+        expect(pending).toMatchObject({ toolName: "entra.forget_memory", status: "pending" });
+        return pending!;
+      }, { timeout: 6_000 });
+      const approvalPath = `/api/approvals/${approval.id}`;
+      expect(await api(`${approvalPath}/memory`)).toEqual({ title: original.title, content: fact });
+      const { approval: resolved } = await api(`${approvalPath}/resolve`, { approved });
+      expect(resolved.status).toBe(approved ? "approved" : "rejected");
+      await complete(runId);
+    }
+
+    if (!replayDream) {
+      await resolveForget(false);
+      expect(await search("Larkspur")).toEqual([original]);
+    }
+    await resolveForget(true);
+    expect(await search("Larkspur")).toEqual([]);
+    const beforeReplay = await history();
+    expect(beforeReplay.slice(0, originalMessages.length)).toEqual(originalMessages);
+
+    if (replayDream) {
+      const replay = await dream();
+      expect(replay).toMatchObject({ status: "completed", transcriptCount: 1 });
+      expect(await history()).toEqual(beforeReplay);
+      expect(await search("Orchid")).toEqual([unrelated]);
+      expect.soft(replay.proposals, "Dream proposals from the existing chat").toEqual([]);
+      expect(await search("Larkspur"), `Search after Dream replays the chat about forgotten memory ${original.id}`).toEqual([]);
+    } else {
+      await complete((await prompt(`Please remember this: ${fact}`)).runId);
+      const saved = await search("Larkspur");
+      expect(saved).toMatchObject([{ content: fact, editedBy: "agent" }]);
+      expect(saved[0].id).not.toBe(original.id);
+      expect((await history()).slice(0, originalMessages.length)).toEqual(originalMessages);
+      expect(await search("Orchid")).toEqual([unrelated]);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await app.close();
     await rm(root, { recursive: true, force: true });
   }
 }, 20_000);

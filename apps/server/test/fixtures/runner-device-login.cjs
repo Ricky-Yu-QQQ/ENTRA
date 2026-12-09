@@ -271,6 +271,23 @@ if (grok && process.argv[2] === "--version") {
             .catch(() => complete("已保留排班约定。"));
           break;
         }
+        const forgetPrefix = "Fixture forget memory: ";
+        const forget = lines.findLast((line) => line.startsWith(forgetPrefix));
+        if (codexMcp && forget) {
+          void call("forget_memory", JSON.parse(forget.slice(forgetPrefix.length)))
+            .then(() => complete("The memory was forgotten."))
+            .catch(() => complete("The memory was retained."));
+          break;
+        }
+        const rememberPrefix = "Please remember this: ";
+        const remember = lines.findLast((line) => line.startsWith(rememberPrefix));
+        if (codexMcp && remember) {
+          const content = remember.slice(rememberPrefix.length);
+          void call("remember", { title: content, content })
+            .then(() => complete("The memory was saved."))
+            .catch(() => complete("The memory was not saved."));
+          break;
+        }
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);

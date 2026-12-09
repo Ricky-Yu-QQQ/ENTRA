@@ -215,7 +215,7 @@ describe("EntraDatabase", () => {
   });
 
   it("keeps older self-started work in the Bot's workspaces after upgrading", () => {
-    const legacyPath = join(directory, "version-seventeen.db");
+    const legacyPath = join(directory, "version-eighteen.db");
     const legacy = new EntraDatabase(legacyPath);
     const { agent, conversation, run } = seedRun(legacy);
     const other = legacy.upsertAgent({ ...agent, id: "other-agent", name: "Reviewer" });
@@ -234,7 +234,9 @@ describe("EntraDatabase", () => {
         recipientWorkspacePath: owner.workspacePath, body: task.description, taskId: task.id, route: "task", createdAt: now });
       legacy.upsertMessage({ id, conversationId: workspace.id, role: "assistant", content: id, createdAt: later });
     }
-    legacy.sqlite.exec("PRAGMA user_version = 17");
+    legacy.sqlite.prepare(`INSERT INTO memory_forget_markers (scope, owner_id, kind, value)
+      VALUES ('agent.private', ?, 'content', 'fixture-fingerprint')`).run(agent.id);
+    legacy.sqlite.exec("PRAGMA user_version = 18");
     legacy.close();
 
     const upgraded = new EntraDatabase(legacyPath);
@@ -244,6 +246,8 @@ describe("EntraDatabase", () => {
       expect(upgraded.getThread("delegated")).toMatchObject({ kind: "task", archivedAt: later });
       expect(upgraded.getMessage("own-archive")).toMatchObject({ conversationId: "own-archive", content: "own-archive" });
       expect(upgraded.findAssistantMessage({ taskId: "own-open" })).toMatchObject({ senderRunId: run.id, route: "task" });
+      expect(upgraded.sqlite.prepare("SELECT value FROM memory_forget_markers WHERE owner_id = ?").all(agent.id))
+        .toEqual([{ value: "fixture-fingerprint" }]);
     } finally {
       upgraded.close();
     }
