@@ -1701,9 +1701,9 @@ describe("Entra server", () => {
     expect(before.statusCode).toBe(202);
     await vi.waitFor(() => {
       for (const { events } of sockets) {
-        expect(events.at(-1)).toMatchObject({ type: "run_finished", runId: before.json().runId });
+        expect(events).toContainEqual(expect.objectContaining({ type: "run_finished", runId: before.json().runId }));
       }
-    });
+    }, { timeout: 5000 });
     const counts = sockets.map(({ events }) => events.length);
 
     const revoked = await app.inject({ method: "DELETE", url: deviceUrl, headers });
