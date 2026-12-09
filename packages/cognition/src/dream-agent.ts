@@ -3,6 +3,7 @@ import {
   DreamProposalSchema, DreamRunSchema, MemoryItemSchema, type DreamProposal, type DreamRun, type MemoryItem, type Message,
 } from "@entra/contracts";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
+import { dreamForgetMarkers } from "./memory-forget.js";
 import {
   MemoryService, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryAccessContext, type MemoryLocation,
 } from "./memory-service.js";
@@ -266,6 +267,7 @@ export class DreamAgent {
   async run(input: DreamRunInput, run = this.startRun(input)): Promise<AuditedDreamRun> {
     const access = { userId: input.userId, agentId: input.agentId };
     const projectId = run.projectId ?? null;
+    const candidates: Candidate[] = [];
     try {
       const agent = this.database.getAgent(access.agentId);
       if (!agent || run.agentId !== agent.id || (agent.projectId ?? null) !== projectId) {
@@ -273,23 +275,19 @@ export class DreamAgent {
       }
       const transcripts = this.collectRecentTranscripts(input, projectId, run.startedAt);
       run.transcriptCount = transcripts.length;
-      const candidates: Candidate[] = [];
       for (const destination of this.memories.authorizedOwners(access)) {
         if (input.scope !== undefined && destination.scope !== input.scope) continue;
-        const scopedTranscripts = this.scopeTranscripts(transcripts, destination);
+        const scopedTranscripts = this.scopeTranscripts(transcripts, access.agentId, destination);
         if (!scopedTranscripts.length) continue;
         const memories = this.recallMemories(access, destination);
         const proposed = await this.provider.proposeChanges({
           destination: { ...destination }, transcripts: structuredClone(scopedTranscripts), memories, asOf: run.startedAt,
         });
-        for (const raw of proposed) {
-          const candidate = this.verifyEvidence(raw, destination, scopedTranscripts);
-          candidates.push(candidate);
-          run.proposals.push(candidate.proposal);
-        }
+        for (const raw of proposed) candidates.push(this.verifyEvidence(raw, destination, scopedTranscripts));
       }
       return this.applyWithAudit(access, projectId, run, candidates);
     } catch (error) {
+      run.proposals = this.excludeForgottenCandidates(access.agentId, candidates).map(({ proposal }) => proposal);
       for (const proposal of run.proposals) {
         proposal.applied = false;
         delete proposal.createdMemoryId;
@@ -350,12 +348,14 @@ export class DreamAgent {
     return transcripts;
   }
 
-  private scopeTranscripts(transcripts: readonly RecentTranscript[], destination: MemoryLocation): DreamTranscript[] {
+  private scopeTranscripts(transcripts: readonly RecentTranscript[], agentId: string, destination: MemoryLocation): DreamTranscript[] {
+    const forgotten = dreamForgetMarkers(this.database, agentId, destination);
     return transcripts.flatMap(({ id, projectId, messages }) => {
       if ((destination.scope === "user.public" && projectId !== null) ||
           (destination.scope === "project.shared" && projectId !== destination.ownerId)) return [];
       // Only the agent's private context can use assistant or tool output, which can contain private recall.
-      const visible = destination.scope === "agent.private" ? messages : messages.filter(({ role }) => role === "user");
+      const visible = messages.filter(({ id, role, content }) => (destination.scope === "agent.private" || role === "user")
+        && !forgotten.messages.has(id) && !forgotten.hasContent(content));
       return visible.length ? [{ id, messages: visible }] : [];
     });
   }
@@ -475,7 +475,10 @@ export class DreamAgent {
       if ((this.database.getAgent(access.agentId)?.projectId ?? null) !== projectId) {
         throw new Error("The Dream agent's project membership changed");
       }
-      for (const candidate of candidates) {
+      // A deletion can be approved while the Dream provider is generating its response.
+      const allowed = this.excludeForgottenCandidates(access.agentId, candidates);
+      run.proposals = allowed.map(({ proposal }) => proposal);
+      for (const candidate of allowed) {
         const { proposal, evidence, expectedVersion } = candidate;
         if (proposal.rejectionReason || !evidence) continue;
         proposal.rejectionReason = this.checkMutation(access, candidate, evidence) ?? null;
@@ -510,6 +513,16 @@ export class DreamAgent {
       this.finishRun(run, "completed");
       this.saveRun(access, projectId, run);
       return run;
+    });
+  }
+
+  private excludeForgottenCandidates(agentId: string, candidates: readonly Candidate[]): Candidate[] {
+    const markersByDestination = new Map<MemoryLocation, ReturnType<typeof dreamForgetMarkers>>();
+    return candidates.filter(({ proposal, destination, evidence }) => {
+      const markers = markersByDestination.get(destination) ?? dreamForgetMarkers(this.database, agentId, destination);
+      markersByDestination.set(destination, markers);
+      return !markers.messages.has(evidence?.id ?? "") &&
+        (proposal.action === "delete" || !markers.hasContent(proposal.content));
     });
   }
 

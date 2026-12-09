@@ -396,6 +396,75 @@ describe("AuthoritativeProjectRules", () => {
 });
 
 describe("DreamAgent", () => {
+  it("keeps forgotten private evidence out of Dream after reopening and retains other facts", async () => {
+    const { filename, files, memories, register, transcript } = setup();
+    const fact = "I prefer Larkspur release summaries.";
+    const citation = "From now on, use Larkspur for release summaries.";
+    const restated = "I PREFER  Larkspur release summaries!";
+    const unrelated = "I prefer a Tuesday handoff.";
+    transcript("transcript", "global", [citation, restated, unrelated]);
+    register("another-bot", null);
+    transcript("other-chat", "another-bot", [fact]);
+    const original = memories.createMemory(publicAccess, {
+      ...privateMemory("global"), type: "profile", title: "Release summaries", content: fact, editedBy: "dream",
+      sources: [{ transcriptId: "transcript", quote: citation }],
+    });
+    memories.deleteMemory(publicAccess, original.id, original.version, "agent");
+
+    const reopened = new EntraDatabase(filename);
+    try {
+      const dream = new DreamAgent({ database: reopened, files });
+      const run = await dream.run({ ...publicAccess, trigger: "schedule" });
+      expect(run.proposals).toHaveLength(2);
+      expect(run.proposals.map(({ scope, content, applied }) => ({ scope, content, applied }))).toEqual([
+        { scope: "user.public", content: unrelated, applied: true },
+        { scope: "agent.private", content: unrelated, applied: true },
+      ]);
+      expect(reopened.searchMemories("Larkspur")).toEqual([]);
+      expect(reopened.listMessages("transcript").map(({ content }) => content)).toEqual([citation, restated, unrelated]);
+
+      const other = await dream.run({ userId: "user", agentId: "another-bot", scope: "agent.private", trigger: "schedule" });
+      expect(other.proposals).toMatchObject([{ content: fact, ownerId: "another-bot", applied: true }]);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("checks the latest forget markers before applying a Dream response already in flight", async () => {
+    const { database, files, memories, transcript } = setup();
+    const location = privateMemory("global");
+    const fact = "I prefer Larkspur release summaries.";
+    const citation = "From now on, use Larkspur for release summaries.";
+    const unrelated = "I prefer a Tuesday handoff.";
+    transcript("transcript", "global", [citation, fact, unrelated]);
+    const original = memories.createMemory(publicAccess, {
+      ...location, type: "profile", title: "Release summaries", content: fact, editedBy: "dream",
+      sources: [{ transcriptId: "transcript", messageId: "transcript-0", quote: citation }],
+    });
+    const started = Promise.withResolvers<DreamModelContext>();
+    const response = Promise.withResolvers<DreamChange[]>();
+    const dream = new DreamAgent({ database, files, provider: {
+      proposeChanges(context) {
+        started.resolve(context);
+        return response.promise;
+      },
+    } });
+    const pending = dream.run({ ...publicAccess, scope: location.scope, trigger: "event" });
+    expect((await started.promise).transcripts[0].messages.map(({ content }) => content)).toEqual([citation, fact, unrelated]);
+    memories.deleteMemory(publicAccess, original.id, original.version, "agent");
+    response.resolve([
+      proposal("cited", citation, location),
+      proposal("same-content", fact, location),
+      proposal("unrelated", unrelated, location),
+    ]);
+
+    const run = await pending;
+    expect(run.proposals).toMatchObject([{ id: "unrelated", content: unrelated, applied: true }]);
+    expect(run.proposals).toHaveLength(1);
+    expect(database.searchMemories("Larkspur")).toEqual([]);
+    expect(dream.listRuns(publicAccess)[0].proposals).toEqual(run.proposals);
+  });
+
   it("checks transcript and message quotes against its own collected snapshot and audits rejections", async () => {
     const { database, files, filename, memories, transcript } = setup();
     const quote = "I prefer dark themes.";

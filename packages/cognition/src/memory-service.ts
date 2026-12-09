@@ -7,6 +7,7 @@ import {
 import {
   EntraDatabase, LocalFileStore, MemoryVersionConflictError as StorageVersionConflictError, type MemoryFilter,
 } from "@entra/storage";
+import { recordMemoryForget } from "./memory-forget.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -123,8 +124,11 @@ export class MemoryService {
 
   deleteMemory(context: MemoryAccessContext, id: string, expectedVersion: number, editedBy: EditedBy = "user"): void {
     this.database.transaction(() => {
-      const previous = this.requireWritableMemory(context, id, expectedVersion, EditedBySchema.parse(editedBy));
+      const editor = EditedBySchema.parse(editedBy);
+      const previous = this.requireWritableMemory(context, id, expectedVersion, editor);
       this.database.deleteMemory(id, expectedVersion);
+      // The agent tool calls this only after the user approves the deletion.
+      if (editor !== "dream") recordMemoryForget(this.database, previous);
       this.queueMirror(previous);
     });
   }
