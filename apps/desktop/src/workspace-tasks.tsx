@@ -1,72 +1,12 @@
 import { For, Show, createSignal } from "solid-js";
-import { parseWorkspaceItemId, workspaceItemId, type WorkspaceDelegation } from "@entra/contracts";
-import { api, apiAt } from "./api";
+import { parseWorkspaceItemId, type WorkspaceDelegation } from "@entra/contracts";
+import { api, apiAt, requestId } from "./api";
 import { ChevronRight, ListChecks } from "./icons";
 import { stateText } from "./planning";
 import { t } from "./preferences";
-import { Select } from "./select";
 import { Modal } from "./ui";
 import type { Workspace } from "./workspace";
 import { workspaceAddress } from "./workspace-address";
-
-function requestId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-export function delegationTargets(w: Workspace) {
-  const directory = w.directory();
-  if (!directory || !w.id()) return [];
-  const source = parseWorkspaceItemId(w.id())?.hostId ?? directory.hostId;
-  return directory.hosts.filter(({ id }) => id !== source).flatMap((host) =>
-    host.agents.filter(({ status }) => status !== "paused").map((agent) => ({
-      value: workspaceItemId(host.id, agent.id),
-      label: [agent.name, host.name, host.online ? "" : t("离线", "Offline")].filter(Boolean).join(" · "),
-    })));
-}
-
-export function DelegateTaskDialog(p: { w: Workspace; close(): void; saved(): void }) {
-  const [target, setTarget] = createSignal("");
-  const [brief, setBrief] = createSignal("");
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const conversationId = p.w.id();
-  const delegationId = requestId();
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    if (!target() || !brief().trim() || busy()) return;
-    setError("");
-    setBusy(true);
-    try {
-      await api("workspace/delegations", "POST", { target: target(), conversationId, message: brief().trim(), requestId: delegationId });
-      p.saved();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <Modal title={t("委派任务", "Delegate task")} close={p.close}>
-    <form onSubmit={submit}>
-      <div class="field">
-        <span>{t("接收 Bot", "Recipient Bot")}</span>
-        <Select options={delegationTargets(p.w)} value={target()} change={setTarget} label={t("接收 Bot", "Recipient Bot")}
-          placeholder={t("选择 Bot", "Select a Bot")} />
-      </div>
-      <label class="field">{t("任务说明", "Task brief")}
-        <textarea rows={4} value={brief()} maxLength={4000} required onInput={(e) => setBrief(e.currentTarget.value)} />
-      </label>
-      <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-      <div class="form-footer">
-        <button type="button" onClick={p.close}>{t("关闭", "Close")}</button>
-        <button class="primary" disabled={!target() || !brief().trim() || busy()}>{t("委派", "Delegate")}</button>
-      </div>
-    </form>
-  </Modal>;
-}
 
 export function DelegationCard(p: { entry: WorkspaceDelegation; w: Workspace; updated(): void }) {
   const [followUp, setFollowUp] = createSignal(false);

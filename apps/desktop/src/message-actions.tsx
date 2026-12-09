@@ -15,6 +15,7 @@ export function MessageActions(p: {
   togglePin(): void;
   toggleUnread(): void;
   reply?(): void;
+  edit?(): void;
   jumpToReply?(): void;
   trace?(): void;
   branch?(): void;
@@ -107,6 +108,7 @@ export function MessageActions(p: {
     }
   }
   const actions: { label(): string; enabled?(): boolean; run(): void }[] = [
+    { label: () => t("编辑并重新处理", "Edit and reprocess"), enabled: () => !!p.edit, run: () => p.edit?.() },
     { label: () => t("回复", "Reply"), enabled: () => !!p.reply, run: () => p.reply?.() },
     { label: () => t("查看引用消息", "Show quoted message"), enabled: () => !!p.jumpToReply, run: () => p.jumpToReply?.() },
     { label: () => t("查看 Trace", "View trace"), enabled: () => !!p.trace, run: () => p.trace?.() },

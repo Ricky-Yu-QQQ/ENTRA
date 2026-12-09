@@ -170,7 +170,15 @@
   border-radius: 22px;
   background: var(--bubble);
 }
-.composer { display: flex; align-items: flex-end; }
+.composer { display: grid; grid-template-columns: minmax(0, 1fr); }
+.composer-toolbar, .composer-files {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-toolbar { justify-content: space-between; }
+.composer-files { flex-wrap: wrap; }
+.composer-files .artifact { max-width: 100%; overflow-wrap: anywhere; }
 .channel-compose { display: grid; }
 .channel-composer-row { display: flex; align-items: flex-end; gap: 6px; }
 .composer-expanded,

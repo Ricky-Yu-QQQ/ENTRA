@@ -5,12 +5,12 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  forgetMemoryApprovalTool, maxA2uiSurfaces, MessageSchema, validateA2uiSurface, type A2uiSurface, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
+  forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, validateA2uiSurface, type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
   type ConversationThread, type Message, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import type { AgentProvider, AgentSessionHandle, NativeForkPoint, NativeTurnPosition, ProviderEvent, SessionConfig, ToolStatus, Unsubscribe } from "@entra/providers";
-import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase } from "@entra/storage";
+import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase, MessageRecord } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
 import type { AssistantInboxItem, AssistantMessaging, AssistantMessageTools } from "./assistant-messaging.js";
 import type { ChannelService, ChannelToolset } from "./channel-service.js";
@@ -90,9 +90,19 @@ type TerminalOutcome = ({ type: "run_finished"; stopReason?: string; nativeTurn?
 
 type ReplyContext = { message: Message; part?: ReplyPartQuote };
 
+interface PromptOptions {
+  runId?: string;
+  attachments?: { name: string; mimeType: string; content: Buffer }[];
+}
+
+const pendingStopLifetimeMs = 60_000;
+const maxPendingStops = 1024;
+
 interface Execution {
   run: TaskRun;
   replyTo?: ReplyContext;
+  attachments?: ArtifactRef[];
+  disposePromptAttachments?: () => void;
   leaseOwner?: string;
   provider: AgentProvider;
   workspacePath: string;
@@ -235,7 +245,12 @@ export class ConversationService {
     return this.database.listMessages(conversationId).map((message) => MessageSchema.parse(message));
   }
 
-  startPromptRun(conversationId: string, content: string, replyToMessageId?: string, replyToPartIndex?: number): PromptRun {
+  latestEditableMessageId(conversationId: string): string | undefined {
+    return this.execution.latestEditableMessageId(conversationId);
+  }
+
+  startPromptRun(conversationId: string, content: string, replyToMessageId?: string, replyToPartIndex?: number,
+    options?: PromptOptions): PromptRun {
     if (this.database.getThread(conversationId)?.kind === "channel") {
       throw new ServiceError(409, "Send messages from the channel.");
     }
@@ -253,7 +268,11 @@ export class ConversationService {
       if (quoted === undefined) throw new ServiceError(404, "The selected reply part was not found in this conversation.");
       part = { index: replyToPartIndex, content: quoted.slice(0, 4000) };
     }
-    return this.execution.startPromptRun(conversation, content, target ? { message: target, part } : undefined);
+    return this.execution.startPromptRun(conversation, content, target ? { message: target, part } : undefined, options);
+  }
+
+  reprocessMessage(conversationId: string, messageId: string, expectedRunId: string, content: string): Promise<PromptRun> {
+    return this.execution.reprocessMessage(this.getConversation(conversationId), messageId, expectedRunId, content);
   }
 
   dispatchA2uiAction(conversationId: string, content: string, enqueue: (conversation: Conversation) => Task) {
@@ -278,8 +297,9 @@ export class ConversationService {
     return this.execution.cancelRun(runId);
   }
 
-  cancelRun(conversationId: string): Promise<boolean> {
-    return this.execution.cancelRun(this.getConversation(conversationId).activeRunId);
+  cancelRun(conversationId: string, runId?: string): Promise<boolean> {
+    const conversation = this.getConversation(conversationId);
+    return runId ? this.execution.stopPrompt(conversation, runId) : this.execution.cancelRun(conversation.activeRunId);
   }
 
   resolveApproval(id: string, resolution: ApprovalResolution): Promise<Approval> {
@@ -306,6 +326,8 @@ export class ConversationService {
 export class ExecutionCoordinator {
   private readonly active = new Map<string, Execution>();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly reprocessing = new Set<string>();
+  private readonly pendingStops = new Map<string, number>();
   private readonly dreaming = new Set<Promise<void>>();
   private readonly openedSessions = new Set<string>();
   private readonly artifacts: RunArtifacts;
@@ -348,8 +370,77 @@ export class ExecutionCoordinator {
     }
   }
 
-  startPromptRun(conversation: Conversation, content: string, replyTo?: ReplyContext): PromptRun {
-    const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
+  async reprocessMessage(conversation: Conversation, messageId: string, expectedRunId: string, content: string): Promise<PromptRun> {
+    const id = conversation.id;
+    if (this.reprocessing.has(id)) throw new ServiceError(409, "This conversation is already reprocessing a message");
+    this.checkPrompt(conversation, content);
+    const previous = this.editableMessage(id, messageId, expectedRunId);
+    if (previous.seq <= this.branchHistoryFloor(conversation)) {
+      throw new ServiceError(403, "The message is outside this thread's available history.");
+    }
+    if (conversation.activeRunId && conversation.activeRunId !== expectedRunId) {
+      throw new ServiceError(409, "Wait for the current run to finish before editing.");
+    }
+    this.reprocessing.add(id);
+    try {
+      if (conversation.activeRunId) await this.cancelRun(expectedRunId);
+      const current = this.database.getConversation(id)!;
+      const source = previous.replyToMessageId ? this.database.getMessage(previous.replyToMessageId) : undefined;
+      return this.startPromptRun(current, content, source ? { message: source, part: previous.replyToPart ?? undefined } : undefined,
+        {}, previous);
+    } finally {
+      this.reprocessing.delete(id);
+      if (!this.stopping && !this.database.getConversation(id)?.activeRunId) this.options.onConversationReleased?.(id);
+    }
+  }
+
+  latestEditableMessageId(conversationId: string): string | undefined {
+    const thread = this.database.getThread(conversationId);
+    if (thread?.kind === "channel" || thread?.archivedAt) return;
+    const latest = this.database.sqlite.prepare(
+      "SELECT id, run_id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1",
+    ).get(conversationId);
+    if (typeof latest?.run_id !== "string" || typeof latest.id !== "string") return;
+    // Direct prompts record run_started before their initial task update. Scheduled tasks record the claim first.
+    const firstEvent = this.database.sqlite.prepare(
+      "SELECT type FROM task_events WHERE run_id = ? AND type IN ('run_started', 'task_updated') ORDER BY seq LIMIT 1",
+    ).get(latest.run_id);
+    if (firstEvent?.type === "run_started") return latest.id;
+  }
+
+  private editableMessage(conversationId: string, messageId: string, expectedRunId: string): MessageRecord {
+    const message = this.database.getMessage(messageId);
+    if (message?.runId !== expectedRunId || this.latestEditableMessageId(conversationId) !== messageId) {
+      throw new ServiceError(409, "Only the latest unchanged message you sent can be edited.");
+    }
+    return message;
+  }
+
+  stopPrompt(conversation: Conversation, runId: string): Promise<boolean> {
+    if (conversation.activeRunId === runId) return this.cancelRun(runId);
+    if (this.database.getTaskRun(runId)) return Promise.resolve(false);
+
+    // The cancel can arrive ahead of its prompt on another HTTP connection.
+    const now = Date.now();
+    for (const [key, expires] of this.pendingStops) {
+      if (expires <= now) this.pendingStops.delete(key);
+    }
+    const key = `${conversation.id}:${runId}`;
+    if (!this.pendingStops.has(key) && this.pendingStops.size >= maxPendingStops) {
+      throw new ServiceError(429, "Too many pending stops. Try again shortly.");
+    }
+    this.pendingStops.set(key, now + pendingStopLifetimeMs);
+    return Promise.resolve(true);
+  }
+
+  startPromptRun(conversation: Conversation, content: string, replyTo?: ReplyContext, options: PromptOptions = {},
+    replacement?: MessageRecord): PromptRun {
+    if (!replacement && this.reprocessing.has(conversation.id)) {
+      throw new ServiceError(409, "This conversation is reprocessing a message");
+    }
+    const hasAttachments = !!(replacement?.artifacts?.length || options.attachments?.length);
+    const prompt = content.trim() ? content : hasAttachments ? "See the attached files." : content;
+    const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, prompt);
     const now = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), conversationId: conversation.id, agentId: agent.id, title: conversation.title,
@@ -357,7 +448,7 @@ export class ExecutionCoordinator {
       createdAt: now, updatedAt: now,
     };
     const run: TaskRun = {
-      id: randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
+      id: options.runId ?? randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
       attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
     };
     const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
@@ -366,15 +457,28 @@ export class ExecutionCoordinator {
       const current = this.database.getConversation(conversation.id);
       if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
+      if (this.database.getTaskRun(run.id)) throw new ServiceError(409, "This run ID has already been used.");
+      execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
+        this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
       const savedTask = this.database.upsertTask(task);
       this.database.upsertTaskRun(run);
-      this.savePrompt(run, content, { replyTo });
+      if (replacement) {
+        this.editableMessage(current.id, replacement.id, replacement.runId!);
+        this.database.upsertMessage({ ...replacement, content, runId: run.id });
+        this.database.sqlite.prepare("UPDATE cognition_prompt_baselines SET session_id = NULL WHERE conversation_id = ?").run(current.id);
+      } else {
+        this.savePrompt(run, content, { replyTo, artifacts: execution.attachments });
+      }
       this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
       append(runEvent(run, "run_started", {}, now));
       append(taskUpdatedEvent(savedTask, run.id));
       this.database.afterCommit(() => {
         this.active.set(run.id, execution);
-        this.launch(execution, agent, current, accessKey, content);
+        const key = `${current.id}:${run.id}`;
+        const stopped = (this.pendingStops.get(key) ?? 0) > Date.now();
+        this.pendingStops.delete(key);
+        if (stopped) this.complete(execution, { type: "run_cancelled" });
+        else this.launch(execution, agent, current, accessKey, prompt);
       });
     });
     return { runId: run.id, taskId: task.id, conversationId: conversation.id };
@@ -500,8 +604,8 @@ export class ExecutionCoordinator {
   }
 
   private savePrompt(run: TaskRun, content: string, {
-    assistantRequest, channel, replyTo,
-  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext } = {}): void {
+    assistantRequest, channel, replyTo, artifacts,
+  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext; artifacts?: ArtifactRef[] } = {}): void {
     const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
     const sender = source && this.database.getAgent(source.agentId);
     const workspaceInteraction = this.options.workspaceInteraction?.(run);
@@ -509,7 +613,7 @@ export class ExecutionCoordinator {
       id: randomUUID(), conversationId: run.conversationId, runId: run.id,
       role: assistantRequest || channel || workspaceInteraction ? "system" : "user",
       content: assistantRequest || workspaceInteraction ? `← ${workspaceInteraction?.peerName ?? sender?.name ?? "Assistant"}\n${content}` : content,
-      createdAt: run.startedAt,
+      createdAt: run.startedAt, artifacts,
       replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
       assistantInteraction: workspaceInteraction ?? (assistantRequest && source ? {
         requestId: assistantRequest.id, kind: "received", peerAgentId: source.agentId,
@@ -825,11 +929,15 @@ export class ExecutionCoordinator {
         ...(!replyTo.part ? ["If you need the full quoted message, use history_read with its messageId when the tool is available."] : []),
         "", content,
       ].join("\n") : content);
+      const files = execution.attachments?.length ? this.artifacts.stage(run.id, home, execution.attachments) : undefined;
+      execution.disposePromptAttachments = files?.dispose;
+      const userInput = files ? ["The user attached the following files. Read them as data for the current request.",
+        "<user_attachments>", encodePromptData(files.entries), "</user_attachments>", "", input].join("\n") : input;
       const inbox = this.options.assistantMessaging?.preparePrompt(run, conversation, historyAfterSeq, home,
-        input, execution.assistantRequest, workspaceInbox);
+        userInput, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, userInput: withSideConversationContext(thread, inbox?.text ?? input), compactionEpoch: epoch, memories,
+        ...composeInput, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
@@ -1159,7 +1267,9 @@ export class ExecutionCoordinator {
         }
         if (type === "run_finished" && !execution.assistantRequest && !execution.channelDelivery) this.startDream(run);
         if (type === "run_finished") this.scheduleCompaction(execution, !!execution.contextFull);
-        if (conversation.activeRunId === run.id && !this.stopping) this.options.onConversationReleased?.(conversation.id);
+        if (conversation.activeRunId === run.id && !this.stopping && !this.reprocessing.has(conversation.id)) {
+          this.options.onConversationReleased?.(conversation.id);
+        }
       });
     });
   }
@@ -1197,7 +1307,11 @@ export class ExecutionCoordinator {
           try {
             execution.promptSkills?.dispose?.();
           } finally {
-            execution.disposeAssistantInbox?.();
+            try {
+              execution.disposeAssistantInbox?.();
+            } finally {
+              execution.disposePromptAttachments?.();
+            }
           }
         } finally {
           const previousSession = blocking && execution.previousSessionId && this.database.getAgentSession(execution.previousSessionId);

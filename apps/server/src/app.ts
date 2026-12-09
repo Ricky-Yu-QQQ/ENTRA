@@ -7,7 +7,7 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
-import {
+import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
@@ -93,12 +93,34 @@ const updateAgentInstructionsBody = z.object({
   expectedVersion: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
 }).strict();
 const createConversationBody = z.object({ agentId: z.string().min(1), title: z.string() });
+const promptContent = z.string().max(1024 * 1024);
+const attachmentBody = z.object({
+  name: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}/\\]+$/u),
+  mimeType: z.string().max(100).regex(/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/u),
+  bytes: z.string().min(4).max(Math.ceil(maxChatAttachmentBytes / 3) * 4).regex(/^[A-Za-z0-9+/]+={0,2}$/u)
+    .transform((value, ctx) => {
+      const content = Buffer.from(value, "base64");
+      if (content.length > maxChatAttachmentBytes || content.toString("base64") !== value) {
+        ctx.addIssue({ code: "custom", message: "Invalid attachment bytes" });
+        return z.NEVER;
+      }
+      return content;
+    }),
+}).strict();
 const promptBody = z.object({
-  content: z.string().refine((content) => content.trim().length > 0, "Content is required"),
+  content: promptContent,
   replyToMessageId: z.string().min(1).max(128).optional(),
   replyToPartIndex: z.number().int().nonnegative().optional(),
+  runId: z.string().uuid().optional(),
+  attachments: z.array(attachmentBody).max(maxChatAttachments).default([]),
 }).refine(({ replyToMessageId, replyToPartIndex }) => replyToPartIndex === undefined || replyToMessageId !== undefined,
-  "A reply part requires a message ID");
+  "A reply part requires a message ID").refine(({ content, attachments }) => content.trim() || attachments.length, "Content is required")
+  .refine(({ attachments }) => attachments.reduce((total, { bytes }) => total + bytes.length, 0) <= maxChatAttachmentTotalBytes,
+    "The combined attachments exceed 6 MB");
+const reprocessBody = z.object({
+  content: promptContent.trim().min(1),
+  expectedRunId: z.string().uuid(),
+}).strict();
 const conversationName = z.string().trim().min(1).max(160);
 const channelMemberIds = z.array(z.string().trim().min(1).max(128)).min(1).max(32);
 const channelBody = z.object({
@@ -1055,6 +1077,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get<{ Params: { id: string }; Querystring: { replyParts?: string } }>(
       "/api/conversations/:id/messages", ({ params, query }) => ({
         messages: conversations.listMessages(params.id),
+        editableMessageId: conversations.latestEditableMessageId(params.id),
         ...(query.replyParts === "1" ? { replyParts: database!.listReplyParts(params.id), canReplyToParts: true } : {}),
         ...journal.snapshot(),
       }),
@@ -1063,10 +1086,18 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
       return assistantMessaging.readChat(id, messageId);
     });
-    routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", (request, reply) => {
-      const { content, replyToMessageId, replyToPartIndex } = parseBody(promptBody, request.body);
-      return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId, replyToPartIndex));
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: 10 * 1024 * 1024 }, (request, reply) => {
+      const { content, replyToMessageId, replyToPartIndex, runId, attachments } = parseBody(promptBody, request.body);
+      return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId, replyToPartIndex, {
+        runId, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })),
+      }));
     });
+    routes.post<{ Params: { id: string; messageId: string } }>(
+      "/api/conversations/:id/messages/:messageId/reprocess", async (request, reply) => {
+        const { content, expectedRunId } = parseBody(reprocessBody, request.body);
+        const { id, messageId } = request.params;
+        return reply.code(202).send(await conversations.reprocessMessage(id, messageId, expectedRunId, content));
+      });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/a2ui-action", (request, reply) => {
       const action = parseBody(A2uiActionSchema, request.body);
       const conversationId = request.params.id;
@@ -1081,8 +1112,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return reply.code(202).send({ accepted: true, ...(result.runId
         ? { runId: result.runId } : { taskId: result.taskId, queued: result.queued }) });
     });
-    routes.post<{ Params: { id: string } }>("/api/conversations/:id/cancel", async ({ params }) =>
-      ({ cancelled: await conversations.cancelRun(params.id) }));
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/cancel", async ({ params, body }) => {
+      const { runId } = parseBody(z.object({ runId: z.string().uuid().optional() }).strict(), body ?? {});
+      return { cancelled: await conversations.cancelRun(params.id, runId) };
+    });
     routes.get<{ Params: { id: string } }>("/api/runs/:id/trace", ({ params }) =>
       conversations.getRunTrace(params.id));
     routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {

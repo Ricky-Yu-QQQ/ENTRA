@@ -585,6 +585,51 @@ pub async fn api_request(
 }
 
 #[tauri::command]
+pub async fn read_clipboard_image<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (send, result) = oneshot::channel();
+        window
+            .run_on_main_thread(move || {
+                gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_image(
+                    move |_, image| {
+                        let encoded = image
+                            .map(|pixbuf| {
+                                let pixels = i64::from(pixbuf.width()) * i64::from(pixbuf.height());
+                                if pixels > 32 * 1024 * 1024 {
+                                    return Err(
+                                        "Clipboard image dimensions are too large".to_owned()
+                                    );
+                                }
+                                let bytes = pixbuf
+                                    .save_to_bufferv("png", &[])
+                                    .map_err(|error| error.to_string())?;
+                                if bytes.len() > 4 * 1024 * 1024 {
+                                    return Err("Clipboard image exceeds 4 MB".to_owned());
+                                }
+                                Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+                            })
+                            .transpose();
+                        let _ = send.send(encoded);
+                    },
+                );
+            })
+            .map_err(|error| error.to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), result)
+            .await
+            .map_err(|_| "Timed out reading the clipboard".to_owned())?
+            .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
 pub async fn pick_runner_executable<R: tauri::Runtime>(
     window: tauri::Window<R>,
     title: String,
@@ -639,7 +684,7 @@ pub async fn save_artifact<R: tauri::Runtime>(
 }
 
 async fn download_artifact(daemon: &Daemon, id: &str) -> Result<Vec<u8>, String> {
-    const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
+    const MAX_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
     let path = if let Some((host, artifact)) = id.split_once('~') {
         if host.len() != 64 || !host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("工作区主机编号无效".into());

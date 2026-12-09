@@ -15,7 +15,8 @@ from PIL import Image, ImageChops, ImageOps, ImageStat
 
 gi.require_version("Atspi", "2.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Atspi, Gdk, GLib
+gi.require_version("Gtk", "3.0")
+from gi.repository import Atspi, Gdk, GdkPixbuf, GLib, Gtk
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,9 @@ class Desktop:
             if self.process.poll() is not None:
                 raise RuntimeError(f"ENTRA exited with {self.process.returncode}. See desktop.log")
             try:
+                context = GLib.MainContext.default()
+                while context.pending():
+                    context.iteration(False)
                 result = check()
                 if result:
                     return result
@@ -308,9 +312,39 @@ def remote_profile_paints(desktop, renamed):
     show_attachments("06-attachments-after-avatar")
 
 
+def clipboard_chat(desktop):
+    desktop.click(desktop.control("Mac 开发 Bot"))
+    editor = desktop.control("消息", Atspi.Role.ENTRY)
+    desktop.click(editor)
+    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    clipboard.set_text("Clipboard text across hosts", -1)
+    command("xdotool", "key", "--clearmodifiers", "ctrl+v")
+    desktop.wait_for("the actual pasted plain text", lambda: read_text(editor) == "Clipboard text across hosts")
+
+    image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 32, 20)
+    image.fill(0xF05090FF)
+    clipboard.set_image(image)
+    command("xdotool", "key", "--clearmodifiers", "ctrl+v")
+    attachment = desktop.control("移除附件 ", exact=False)
+    assert read_text(editor) == "Clipboard text across hosts", "Image paste changed the text draft"
+    filename = attachment.get_name().removeprefix("移除附件 ")
+    desktop.frame().image.save(desktop.output / "01-pasted-image.png")
+    desktop.click(desktop.control("发送"))
+    desktop.click(desktop.control(filename))
+    preview = desktop.control(filename, Atspi.Role.IMAGE)
+
+    def image_drawn():
+        frame = desktop.frame()
+        sample = frame.crop(Rect.from_accessible(preview))
+        rgb = ImageStat.Stat(sample.convert("RGB")).mean
+        return frame if all(abs(color - value) < 5 for color, value in zip(rgb, (240, 80, 144))) else None
+
+    desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "02-remote-preview.png")
+
+
 def main():
     case, binary, directory, *args = sys.argv[1:]
-    test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints}[case]
+    test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat}[case]
     output = Path(directory)
     Gdk.init([])
     Atspi.init()

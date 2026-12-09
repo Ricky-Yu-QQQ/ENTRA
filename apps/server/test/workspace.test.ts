@@ -485,3 +485,48 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
     await rm(root, { recursive: true, force: true });
   }
 }, 24_000);
+
+it("writes chat attachments on the owning host and keeps them through a remote edit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-chat-assets-"));
+  const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
+  const first = createEntraServer({ ...options, dataDir: join(root, "sender") });
+  const second = createEntraServer({ ...options, dataDir: join(root, "owner") });
+  async function api(app: FastifyInstance, url: string, method: "GET" | "POST" = "GET", payload?: object, status = 200) {
+    const response = await app.inject({ method, url: "/api/" + url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  }
+  try {
+    const [, endpoint] = await Promise.all([first.listen({ host: "127.0.0.1", port: 0 }), second.listen({ host: "127.0.0.1", port: 0 })]);
+    const peer = await api(second, "agents", "POST", { name: "Attachment Bot", providerId: "simulated", greetingLanguage: "en" }, 201);
+    const { invite } = await api(second, "workspace/invites", "POST", { endpoint }, 201);
+    await api(first, "workspace/join", "POST", invite, 204);
+    const { hostId } = await api(second, "workspace");
+    await vi.waitFor(async () => expect((await api(first, "workspace")).hosts)
+      .toContainEqual(expect.objectContaining({ id: hostId, online: true })), { timeout: 6_000 });
+    const relay = `workspace/hosts/${hostId}/relay`;
+    const chat = peer.conversation.id;
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=", "base64");
+    const incoming = await api(first, relay, "POST", { method: "POST", resource: `conversations/${chat}/prompt`,
+      body: { content: "Initial draft", attachments: [{ name: "pasted.png", mimeType: "image/png", bytes: bytes.toString("base64") }] } });
+    const transcript = () => api(first, relay, "POST", { method: "GET", resource: `conversations/${chat}/messages` });
+    const originalMessage = (await transcript()).messages.find(({ content }: { content: string }) => content === "Initial draft");
+    expect(originalMessage.artifacts).toEqual([expect.objectContaining({ name: "pasted.png", sizeBytes: bytes.length })]);
+    const asset = originalMessage.artifacts[0].id;
+    expect(await api(first, relay, "POST", { method: "GET", resource: `artifacts/${asset}?encoding=base64` }))
+      .toEqual({ content: bytes.toString("base64") });
+    const editPath = `conversations/${chat}/messages/${originalMessage.id}/reprocess`;
+    const edit = { content: "Revised draft", expectedRunId: incoming.runId };
+    const revised = await api(first, relay, "POST", { method: "POST", resource: editPath, body: edit });
+    expect(revised.runId).not.toBe(incoming.runId);
+    expect((await transcript()).messages).toContainEqual({ ...originalMessage, content: "Revised draft", runId: revised.runId });
+    await api(first, relay, "POST", { method: "POST", resource: editPath, body: edit }, 409);
+
+
+    expect((await api(second, `artifacts/${asset}?encoding=base64`)).content).toBe(bytes.toString("base64"));
+    await api(first, `artifacts/${asset}?encoding=base64`, "GET", undefined, 404);
+  } finally {
+    await Promise.allSettled([first.close(), second.close()]);
+    await rm(root, { recursive: true, force: true });
+  }
+});

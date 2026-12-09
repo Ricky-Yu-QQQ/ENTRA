@@ -116,6 +116,7 @@ fn desktop_commands<R: tauri::Runtime>(
         daemon::restart_daemon,
         daemon::api_request,
         daemon::save_artifact,
+        daemon::read_clipboard_image,
         daemon::pick_runner_executable,
         daemon::stream_events,
         daemon::close_stream,

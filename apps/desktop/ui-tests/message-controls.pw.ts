@@ -81,7 +81,7 @@ test("supports keyboard transcript actions and preserves a file draft across a f
   await expect(page.getByText("从这里未读")).toBeHidden();
 
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
-  const attach = page.getByRole("button", { name: "附加文本文件" });
+  const attach = page.getByRole("button", { name: "附加文件" });
   await editor.fill("请核对交接记录。");
   async function pick(name: string, data: Buffer) {
     const chooser = page.waitForEvent("filechooser");
@@ -92,7 +92,7 @@ test("supports keyboard transcript actions and preserves a file draft across a f
   await expect(page.getByRole("alert")).toContainText("请选择 256 KB 以内的文本文件");
   await expect(editor).toHaveValue("请核对交接记录。");
   await pick("binary.txt", Buffer.from([0, 1, 2]));
-  await expect(page.getByRole("alert")).toContainText("只支持文本文件");
+  await expect(page.getByRole("alert")).toContainText("只支持图片和文本文件");
   await pick("交接记录.txt", Buffer.from("完成常规检查。"));
   const draft = "请核对交接记录。\n\n交接记录.txt\n\n完成常规检查。";
   await expect(editor).toHaveValue(draft);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
-import { ArtifactRefSchema, type ArtifactRef } from "@entra/contracts";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, rmSync } from "node:fs";
+import { basename, extname, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { ArtifactRefSchema, maxChatAttachmentBytes, type ArtifactRef } from "@entra/contracts";
 import { isolatedGit as git, WorktreeManager } from "@entra/providers";
 import type { LocalFileStore } from "@entra/storage";
 import { containsPath } from "./agent-service.js";
@@ -106,9 +106,28 @@ export class RunArtifacts {
     throw new ServiceError(404, "Artifact was not found");
   }
 
-  importArtifact(name: string, kind: ArtifactRef["kind"], content: Buffer, mimeType: string): ArtifactRef {
-    if (content.length > maxArtifactBytes) throw new ServiceError(413, "The attachment is too large");
+  importArtifact(name: string, kind: ArtifactRef["kind"], content: Buffer, mimeType: string,
+    limit = maxArtifactBytes): ArtifactRef {
+    if (content.length > limit) throw new ServiceError(413, "The attachment is too large");
     return this.write(name, kind, content, mimeType);
+  }
+
+  stage(runId: string, home: string, artifacts: ArtifactRef[]) {
+    const directory = posix.join(relative(this.files.resolvePath("homes"), home).split(sep).join("/"), "tmp", `entra-attachments-${runId}`);
+    const dispose = () => rmSync(this.files.resolvePath("homes", directory), { recursive: true, force: true });
+    try {
+      const entries = artifacts.map(({ id }) => {
+        const { artifact, content } = this.read(id);
+        const name = artifact.name.replace(/[^\p{L}\p{N}_.-]/gu, "_");
+        const file = posix.join(directory, id, `file-${name}`);
+        this.files.write("homes", file, content);
+        return { name: artifact.name, mimeType: artifact.mimeType, path: this.files.resolvePath("homes", file) };
+      });
+      return { entries, dispose };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
   }
 
   async collect(
