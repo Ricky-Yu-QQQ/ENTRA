@@ -8,50 +8,58 @@ import 'widgets/entra_brand.dart';
 import 'widgets/chat_layout.dart';
 import 'widgets/message_card.dart';
 
-class AssistantChatNotice extends StatelessWidget {
-  const AssistantChatNotice({
+class ChatActivityNotice extends StatelessWidget {
+  const ChatActivityNotice({
     super.key,
-    required this.interaction,
+    required this.label,
     required this.onOpen,
+    this.workspace,
+    this.peer,
     this.peerAvatarId,
   });
 
-  final AssistantInteractionModel interaction;
+  final String label;
   final VoidCallback onOpen;
+  final String? workspace;
+  final AssistantInteractionModel? peer;
   final String? peerAvatarId;
 
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
     return Align(
-      child: TextButton.icon(
+      child: TextButton(
         onPressed: onOpen,
         style: TextButton.styleFrom(
           foregroundColor: theme.textMuted,
           textStyle: theme.meta,
         ),
-        icon: AgentAvatar(
-          agentId: interaction.peerAgentId,
-          avatarId: peerAvatarId,
-          size: 17,
-          showBadge: false,
-        ),
-        label: Row(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           spacing: 6,
           children: [
-            Flexible(
-              child: Text(
-                context.l10n(
-                  interaction.kind == 'sent'
-                      ? UiText.sentToAssistant
-                      : UiText.receivedFromAssistant,
-                  [interaction.peerName],
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+            if (workspace != null)
+              const Icon(Icons.account_tree_outlined, size: 16),
+            Text(label),
+            if (workspace case final name?)
+              Flexible(
+                child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
-            ),
+            if (peer case final bot?) ...[
+              AgentAvatar(
+                agentId: bot.peerAgentId,
+                avatarId: peerAvatarId,
+                size: 17,
+                showBadge: false,
+              ),
+              Flexible(
+                child: Text(
+                  bot.peerName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
             const Icon(Icons.chevron_right, size: 16),
           ],
         ),
@@ -218,7 +226,6 @@ class _AssistantMessages extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    const focus = ValueKey('assistant-chat-focus');
     final index = chat.messages.indexWhere(
       (message) => message.id == chat.focusMessageId,
     );
@@ -295,21 +302,10 @@ class _AssistantMessages extends StatelessWidget {
       );
     }
 
-    return CustomScrollView(
-      center: focus,
-      anchor: start == 0 ? 0 : .22,
-      slivers: [
-        if (start > 0)
-          SliverList.builder(
-            itemCount: start,
-            itemBuilder: (_, i) => entry(start - i - 1),
-          ),
-        SliverList.builder(
-          key: focus,
-          itemCount: chat.messages.length - start,
-          itemBuilder: (_, i) => entry(start + i),
-        ),
-      ],
+    return FocusedChatList(
+      start: start,
+      count: chat.messages.length,
+      entry: entry,
     );
   }
 }

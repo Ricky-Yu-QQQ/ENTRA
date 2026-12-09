@@ -30,7 +30,6 @@ export interface CreateAgentInput {
   avatarDesign?: Agent["avatarDesign"];
   reasoningEffort?: Agent["reasoningEffort"];
   role?: string;
-  description?: string;
   workspacePath?: string;
   projectId?: string | null;
   memoryScopes?: Agent["memoryScopes"];
@@ -353,7 +352,7 @@ export class AgentService {
     const memoryScopes = input.memoryScopes ?? defaultMemoryScopes;
     const now = new Date().toISOString();
     return withSkillIds(this.database.upsertAgent({
-      id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: input.description ?? "",
+      id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: "",
       modelName: input.modelName ?? null, avatarId: input.avatarId ?? null,
       avatarDesign: input.avatarDesign ?? null, reasoningEffort: input.reasoningEffort ?? null,
       workspacePath, memoryScopes,
@@ -363,7 +362,7 @@ export class AgentService {
     }), []);
   }
 
-  updateAgentProfile(id: string, changes: Partial<Pick<Agent, "name" | "description" | "avatarId" | "avatarDesign">>): AgentWithSkills {
+  updateAgentProfile(id: string, changes: Partial<Pick<Agent, "name" | "avatarId" | "avatarDesign">>): AgentWithSkills {
     return this.database.transaction(() => {
       const { skillIds, ...agent } = this.getAgent(id);
       return withSkillIds(this.database.upsertAgent({

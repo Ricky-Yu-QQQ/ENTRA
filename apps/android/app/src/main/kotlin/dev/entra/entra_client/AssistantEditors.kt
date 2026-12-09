@@ -2,7 +2,9 @@ package dev.entra.entra_client
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -22,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 internal data class BotLook(
-    val color: String = "iris",
+    val color: String = "white",
     val shape: String = "orb",
     val material: String = "plush",
     val accessory: String = "none",
@@ -72,13 +74,15 @@ internal fun AvatarPicker(look: BotLook, change: (BotLook) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val swatches = LocalWorkbenchNavigation.current.avatarColors
     val names = mapOf("iris" to "紫色", "lilac" to "粉色", "ocean" to "蓝色",
-        "jade" to "绿色", "ochre" to "橙色", "lagoon" to "青色")
+        "jade" to "绿色", "ochre" to "琥珀色", "lagoon" to "青色", "white" to "纯白",
+        "coral" to "珊瑚红", "tangerine" to "活力橙")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
             BotAvatar(look.color, look.design(), 96.dp)
         }
         Text("颜色", style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((id, color) in swatches) {
                 Box(Modifier.size(36.dp).border(1.dp, if (look.color == id) colors.onSurface else colors.outlineVariant, CircleShape)
                     .background(color, CircleShape).selectable(look.color == id, role = Role.RadioButton,

@@ -1,5 +1,6 @@
 package dev.entra.entra_client
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -62,7 +63,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val rowsById = remember(rows) { rows.associateBy(Message::rowId) }
     val lazy = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val live = model.live(chat)?.takeUnless { reply -> transcript.messages.any { !it.mine && it.run == reply.id } }
+    val live = model.live(chat)?.takeUnless { reply ->
+        transcript.messages.any { !it.mine && it.assistantInteraction == null && it.run == reply.id }
+    }
     val running = model.isRunning(chat)
     val groupLive = model.groupReplies(chat).filterNot { (_, reply) ->
         transcript.messages.any { !it.mine && it.run == reply.id }
@@ -110,6 +113,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     var selectedPending by rememberSaveable { mutableStateOf<String?>(null) }
     var artifactId by rememberSaveable { mutableStateOf<String?>(null) }
     var jumpTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var exchange by rememberSaveable { mutableStateOf<String?>(null) }
     val download = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val id = artifactId
         if (uri != null && id != null) model.saveArtifact(id, uri)
@@ -120,6 +124,11 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         download.launch(it.text("name").ifBlank { "entra-attachment" })
     }
 
+    exchange?.let { messageId ->
+        AssistantExchange(model, chat, messageId, openArtifact) { exchange = null }
+        return
+    }
+
     if (sheet == "profile") {
         ProfilePage(model, chat, snackbar, openArtifact, jump = {
             jumpTarget = it
@@ -128,20 +137,31 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         return
     }
 
-    LaunchedEffect(jumpTarget, rows, liveCount, transcript.before, transcript.working, transcript.error, model.connected) {
-        val target = jumpTarget ?: return@LaunchedEffect
-        val index = rows.asReversed().indexOfFirst { it.matchesRow(target) }
+    val link = model.messageLink?.takeIf { it.conversation == chat }
+    LaunchedEffect(jumpTarget, link, rows, liveCount, transcript.before, transcript.working, transcript.error, model.connected) {
+        val target = jumpTarget ?: link?.messageId
+        if (target == null && link == null) return@LaunchedEffect
+        val reversed = rows.asReversed()
+        val exact = target?.let { id -> reversed.indexOfFirst { it.matchesRow(id) } } ?: -1
+        val index = if (exact >= 0 || link == null || transcript.before != null && target != null) exact else
+            reversed.indexOfFirst {
+                val interaction = it.assistantInteraction
+                (interaction?.text("requestId") == link.requestId && interaction.text("kind") == link.kind) ||
+                    (link.kind == "reply" && link.runId != null && it.run == link.runId && interaction == null && !it.mine)
+            }
         when {
             index >= 0 -> {
                 lazy.scrollToItem(index + liveCount)
                 selectedRowId = rows[rows.lastIndex - index].rowId
                 jumpTarget = null
+                if (link != null) model.clearMessageLink()
             }
-            transcript.working -> Unit
+            transcript.working || !transcript.loaded && model.connected && transcript.error == null -> Unit
             model.connected && transcript.error == null && transcript.before != null -> model.load(chat, earlier = true)
             else -> {
                 snackbar.showSnackbar("暂时无法定位这条消息")
                 jumpTarget = null
+                if (link != null) model.clearMessageLink()
             }
         }
     }
@@ -224,7 +244,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (entry in listOf(main) + sides) {
                             val selected = entry.id == chat.id
-                            Text(if (entry.kind == "main") "主聊天" else entry.title,
+                            Text(if (entry.kind == "main") model.title(ChatKey(entry.id)) else entry.title,
                                 Modifier.clip(RoundedCornerShape(8.dp)).background(
                                     if (selected) colors.surfaceContainerHigh else Color.Transparent,
                                 ).clickable(role = Role.Tab) { model.open(ChatKey(entry.id)) }
@@ -342,9 +362,6 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (chat.group) GroupAvatar(model.groupMembers(model.group(chat)), 76.dp) else BotAvatar(model.bot(chat), 84.dp)
                         Text(model.title(chat), style = MaterialTheme.typography.titleLarge)
-                        model.bot(chat)?.description?.takeIf(String::isNotBlank)?.let {
-                            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
                     }
                 }
                 LazyColumn(
@@ -395,6 +412,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 }
                                 MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
                                     continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
+                                    openExchange = { exchange = row.id },
                                     select = { selectedRowId = row.rowId },
                                     reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
                                         { replyId = row.rowId }
@@ -480,6 +498,79 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
 }
 
 @Composable
+private fun AssistantExchange(
+    model: Workbench, chat: ChatKey, messageId: String, download: (JSONObject) -> Unit, close: () -> Unit,
+) {
+    BackHandler(onBack = close)
+    var history by remember { mutableStateOf<JSONObject?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
+    val rows = history?.objects("messages").orEmpty()
+    val participants = history?.objects("participants").orEmpty()
+    val focus = history?.string("focusMessageId")
+    LaunchedEffect(messageId, attempt) {
+        error = null
+        try {
+            history = model.resource("api/conversations/${chat.id}/messages/$messageId/assistant-chat")
+        } catch (reason: kotlinx.coroutines.CancellationException) {
+            throw reason
+        } catch (reason: Exception) {
+            error = reason.message ?: "无法读取私聊记录"
+        }
+    }
+    LaunchedEffect(focus) {
+        val index = rows.indexOfFirst { it.text("id") == focus }
+        if (index >= 0) list.requestScrollToItem(index)
+    }
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (participants.isEmpty()) Text("Bot 私聊记录", style = MaterialTheme.typography.titleSmall)
+            for ((index, participant) in participants.withIndex()) {
+                if (index > 0) Text("↔")
+                Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BotAvatar(model.botWithAddress(participant.text("id")), 24.dp)
+                    Text(participant.text("name"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        HorizontalDivider()
+        if (history == null) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(error.orEmpty())
+                    TextButton({ attempt++ }) { Text("重试") }
+                }
+            }
+        } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(rows, key = { it.text("id") }) { row ->
+                val author = row.text("authorAgentId")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    BotAvatar(model.botWithAddress(author), 26.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(participants.find { it.text("id") == author }?.text("name").orEmpty(),
+                            style = MaterialTheme.typography.labelMedium)
+                        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = if (row.text("id") == focus) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                SelectionContainer { MessageText(row.text("content")) }
+                                for (file in row.objects("artifacts")) TextButton({ download(file) }) { Text(file.text("name")) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider()
+        TextButton(close, Modifier.align(Alignment.CenterHorizontally)) { Text("关闭聊天") }
+    }
+}
+
+@Composable
 private fun LiveMessages(
     reply: LiveReply?, model: Workbench, chat: ChatKey, download: (JSONObject) -> Unit,
     author: String? = null, stop: (() -> Unit)? = null,
@@ -518,16 +609,50 @@ private fun MessageBubble(
     reply: (() -> Unit)? = null,
     branch: (() -> Unit)? = null,
     edit: (() -> Unit)? = null,
+    openExchange: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = message.assistantInteraction
     val botId = model.bot(chat)?.id
-    val linkedThread = interaction?.string("peerConversationId")?.takeIf { it != chat.id && botId != null &&
-        interaction.string("peerAgentId") == botId }?.let { id -> model.threads.find { it.id == id && it.botId == botId } }
+    val own = interaction != null && interaction.string("peerAgentId") == botId
+    val linkedThread = interaction?.string("peerConversationId")?.takeIf { own && it != chat.id }
     val kind = interaction?.text("kind")
     val prefix = if (kind == "sent") "→" else "←"
-    val content = if (linkedThread != null) message.content.removePrefix("$prefix ${interaction?.text("peerName")}\n")
-        else message.content
+    val content = if (interaction == null) message.content else message.content.removePrefix("$prefix ${interaction.text("peerName")}\n")
+    val openLinked = {
+        if (linkedThread != null) {
+            val target = ChatKey(linkedThread)
+            model.open(target, ChatMessageLink(target, interaction.string("peerMessageId"), interaction.text("requestId"),
+                when (kind) { "received" -> "sent"; "sent" -> "received"; else -> "reply" }, interaction.string("traceRunId")))
+        }
+    }
+    if (interaction != null && !own && openExchange != null) {
+        ChatActivity(openExchange) {
+            Text(if (kind == "sent") "已发消息给" else "消息来自")
+            ActivityBot(model.botWithAddress(interaction.text("peerAgentId")), interaction.text("peerName"))
+        }
+        return
+    }
+    if (linkedThread != null) {
+        if (kind == "received") {
+            ChatActivity(openLinked) { Text("查看发起消息") }
+        } else {
+            val title = interaction.string("workspaceTitle") ?: model.threads.find { it.id == linkedThread }?.title.orEmpty()
+            val label = when (interaction.string("workspaceActivity")) {
+                "updated" -> "已更新任务"
+                "progress" -> "收到任务更新"
+                "completed" -> "任务已完成"
+                "failed" -> "任务失败"
+                "cancelled" -> "任务已取消"
+                else -> if (kind == "sent") "已下发任务" else "任务回复"
+            }
+            ChatActivity(openLinked) {
+                Text(label)
+                if (title.isNotEmpty()) Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            return
+        }
+    }
     val botColor = LocalWorkbenchNavigation.current.avatarColors[avatarTone(model.bot(chat))]
     val userColor = if (!chat.group && botColor != null && LocalDarkAppearance.current) {
         val base = colors.primaryContainer
@@ -565,11 +690,7 @@ private fun MessageBubble(
                         bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
                 ) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        if (content.isNotBlank() && (linkedThread == null || kind != "sent")) SelectionContainer { MessageText(content) }
-                        if (linkedThread != null) TextButton({ model.open(ChatKey(linkedThread.id)) }) {
-                            val label = if (linkedThread.kind == "main") "打开主聊天" else "打开工作区"
-                            Text("$label · ${linkedThread.title}", maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
+                        if (content.isNotBlank()) SelectionContainer { MessageText(content) }
                         for (file in message.artifacts) TextButton({ download(file) }) { Text(file.text("name")) }
                         for (surface in message.surfaces) key(surface.text("surfaceId")) {
                             InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
@@ -581,6 +702,21 @@ private fun MessageBubble(
         }
 
     }
+}
+
+@Composable
+private fun ChatActivity(open: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        TextButton(open, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+        }
+    }
+}
+
+@Composable
+private fun RowScope.ActivityBot(bot: Bot?, name: String) {
+    BotAvatar(bot, 18.dp)
+    Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

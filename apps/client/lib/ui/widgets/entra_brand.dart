@@ -154,7 +154,12 @@ enum _AvatarTone {
   ocean,
   jade,
   ochre,
-  lagoon;
+  lagoon,
+  white,
+  coral,
+  tangerine;
+
+  static const _legacyTones = [iris, lilac, ocean, jade, ochre, lagoon];
 
   static _AvatarTone resolve(String id, String? provider) {
     final key = id.toLowerCase();
@@ -181,9 +186,9 @@ enum _AvatarTone {
       'acp-generic' || 'antigravity' => lilac,
       'claude' || 'claude code' => iris,
       _ =>
-        values[key.codeUnits.fold(
+        _legacyTones[key.codeUnits.fold(
           0,
-          (hash, unit) => (hash * 31 + unit) % values.length,
+          (hash, unit) => (hash * 31 + unit) % _legacyTones.length,
         )],
     };
   }

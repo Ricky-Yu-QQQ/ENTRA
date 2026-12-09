@@ -3,8 +3,12 @@ import { Dynamic } from "solid-js/web";
 import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronRight,
+  Folder,
+  Link2,
+  ListChecks,
   Messages,
   PanelLeft,
   Pin,
@@ -17,10 +21,10 @@ import {
 import { CreateAgentPane } from "./agent-create";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
 import { ApiError, api, connect, connectionInfo, native } from "./api";
-import { Chat } from "./chat";
+import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
-import { ConversationTabs, conversationTabId } from "./conversation-tabs";
+import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
@@ -28,7 +32,7 @@ import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel, type RuntimeSelection } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
-import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
+import { Avatar, EditDialog, IconButton, Modal, copyText, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
@@ -93,12 +97,16 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
   const sidebarVisible = () => !mobile() || mobileList();
   const chatActive = () => page() === "chat" && !creatingAgent() && !creatingChannel() && !mobileList();
+  const floatingChat = () => chatActive() && !!w.agent();
   const pendingPeer = () => parseWorkspaceItemId(w.id()) ? w.hostFor(w.id()) : undefined;
   const detailsOpen = () => context() && chatActive() && !!w.agent();
+  const [sharedChat, setSharedChat] = createSignal<string>();
   const [detail, setDetail] = createSignal<DetailSelection & { agentId: string }>();
   const [sideThreadForm, setSideThreadForm] = createSignal<ActionForm>();
   const [archives, setArchives] = createSignal(false);
+  const [messageFocus, setMessageFocus] = createSignal<MessageFocus>();
   const activeDetail = createMemo(() => detail()?.agentId === w.agent()?.id ? detail() : undefined);
+  const activityOpen = () => detailsOpen() && activeDetail()?.section === "tasks";
   const [pinned, setPinned] = createSignal(read(`${p.scope}.pin`) || "");
   const provider = createMemo(() => w.providers().find((x) => x.id === w.agent()?.providerId));
   const updateDismissalKey = (id: string) => `${p.scope}.runner-update.${id}`;
@@ -112,6 +120,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
+  const runningWorkspaces = createMemo(() => w.chatsFor(w.agent()?.id ?? "")
+    .filter((chat) => w.threadFor(chat.id)?.kind === "side" && w.isRunning(chat)).length);
   const showCreateAgent = (show: boolean) => {
     setCreatingAgent(show);
     save(p.scope + ".creatingAgent", show ? "1" : null);
@@ -220,6 +230,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     }
   }
   function openChat(id: string, forAgent?: string) {
+    setMessageFocus(undefined);
     setCreatingChannel(false);
     showCreateAgent(false);
     if (id) {
@@ -230,6 +241,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     const agentId = forAgent ?? w.agent()?.id;
     if (agentId && (w.id() || w.agent()?.id !== agentId)) w.select("", agentId);
     goHash(agentId ? newChatPath(agentId) : "#chat");
+  }
+  function openMessage(target: MessageFocus) {
+    openChat(target.conversationId);
+    setMessageFocus(target);
   }
   const mainChat = () => w.mainChatFor(w.agent()?.id ?? "");
   const sideChat = () => w.threadFor(w.id())?.kind === "side";
@@ -262,7 +277,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   function sidebarChat(agent: Agent) {
     return w.agent()?.id === agent.id ? w.chat() : w.lastChatFor(agent.id);
   }
-  let chatHost!: HTMLDivElement, detailsTrigger: HTMLButtonElement | undefined;
+  let chatHost!: HTMLDivElement, detailsTrigger: HTMLButtonElement | undefined, activityTrigger: HTMLButtonElement | undefined;
   let focusComposer: number | undefined;
   function newChat() {
     const agent = w.agent();
@@ -343,10 +358,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     window.removeEventListener("keydown", keys);
   });
   function closeDetails(restoreFocus = true) {
+    const trigger = activityOpen() ? activityTrigger : detailsTrigger;
     setContext(false);
     setDetail(undefined);
     save("context", "closed");
-    if (restoreFocus) detailsTrigger?.focus({ preventScroll: true });
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
   }
   function revealDetails() {
     setContext(true);
@@ -374,6 +390,24 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       document.querySelector<HTMLButtonElement>(`#${agentDetailsId} .context-head > button:last-child`)?.focus({ preventScroll: true });
     });
   }
+  function toggleActivity() {
+    if (activityOpen()) return closeDetails();
+    openDetail("tasks");
+    queueMicrotask(() => document.querySelector<HTMLHeadingElement>(
+      "#" + agentDetailsId + " .context-head h2",
+    )?.focus({ preventScroll: true }));
+  }
+  async function shareChat() {
+    const id = w.id();
+    if (!id) return;
+    try {
+      const base = native ? `http://${p.endpoint}` : location.href;
+      await copyText(new URL(conversationPath(id), base).href);
+      setSharedChat(id);
+    } catch (error) {
+      w.report(error);
+    }
+  }
 
   const createMenu = () => <WorkspacePopover label={t("新建", "Create")} placement="bottom" trigger={<Plus size={18} aria-hidden="true" />}>
     {(close) => <>
@@ -385,21 +419,74 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       </button>
     </>}
   </WorkspacePopover>;
-  const conversationMenu = () => <WorkspacePopover label={t("新建会话", "Create conversation")} placement="bottom"
-    trigger={<Plus size={16} aria-hidden="true" />}>
-    {(close) => <>
-      <button type="button" class="nav-row" onClick={() => { close(); newChat(); }}>
-        {mainChat() ? t("新建工作区", "New workspace") : t("新建对话", "New chat")}
-      </button>
-      <Show when={w.archivedChats().length}>
-        <button type="button" class="nav-row" onClick={() => { close(); setArchives(true); }}>{t("已归档工作区", "Archived workspaces")}</button>
-      </Show>
-    </>}
-  </WorkspacePopover>;
-  const chatTabs = (agent: () => Agent) => <ConversationTabs agent={agent()}
-    mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
-    chats={w.chatsFor(agent().id)} selected={w.id()} pinned={pinned()} unread={w.unread}
-    side={(id) => w.threadFor(id)?.kind === "side"} running={w.isRunning} open={openChat} archiveAction={archiveAction} />;
+  const togglePin = () => {
+    const id = pinned() === w.id() ? "" : w.id();
+    setPinned(id);
+    save(p.scope + ".pin", id);
+  };
+  const chatHeader = (agent: () => Agent) => (
+    <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
+      label={t("切换会话", "Switch chat")} trigger={<ChevronDown size={15} aria-hidden="true" />}
+      anchor={(trigger, close) => (
+        <div class="chat-header-controls" data-tauri-drag-region>
+          <div class="chat-header-leading" data-tauri-drag-region>
+            <Show when={mobile()}>
+              <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")}
+                onClick={() => { close(); route("chat"); }} />
+            </Show>
+            {trigger}
+          </div>
+          <button type="button" ref={detailsTrigger} class="bot-details-toggle"
+            aria-label={t("查看助手资料：" + agent().name, "View agent details: " + agent().name)}
+            aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined}
+            onClick={() => { close(); toggleDetails(); }}>
+            <Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />
+            <span>{agent().name}</span>
+            <Show when={currentAgentRunning()}><i class="status-dot online" aria-label={t("运行中", "Running")} /></Show>
+          </button>
+          <div class="chat-header-tools" data-tauri-drag-region>
+            <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
+              onClick={() => { close(); runner(); }} disabled={currentAgentRunning()} title={t("切换运行时", "Switch runtime")}>
+              <RuntimeIcon kind={provider()?.kind} size={15} />
+              <span>{provider() ? runnerName(provider()!) : t("运行时", "Runtime")}
+                {agent().modelName ? " · " + agent().modelName!.split("/").at(-1) : ""}
+                {agent().reasoningEffort ? " · " + reasoningLabel(agent().reasoningEffort!) : ""}</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            <IconButton class="chat-share" icon={sharedChat() === w.id() ? Check : Link2}
+              label={sharedChat() === w.id() ? t("会话链接已复制", "Chat link copied") : t("分享会话", "Share chat")}
+              disabled={!w.id()} onClick={() => { close(); void shareChat(); }} />
+            <button type="button" ref={activityTrigger} class="chat-activity-toggle"
+              onClick={() => { close(); toggleActivity(); }} aria-expanded={activityOpen()}
+              aria-controls={activityOpen() ? agentDetailsId : undefined}
+              aria-label={t("后台任务", "Background tasks")} title={t("后台任务", "Background tasks")}>
+              <ListChecks size={17} aria-hidden="true" />
+              <Show when={runningWorkspaces()}><span class="activity-count">{runningWorkspaces()}</span></Show>
+            </button>
+          </div>
+        </div>
+      )}>
+      {(close) => <div class="conversation-switcher-content">
+        <ConversationTabs agent={agent()}
+          mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
+          chats={w.chatsFor(agent().id)} selected={w.id()} pinned={pinned()} unread={w.unread}
+          running={w.isRunning} open={(id) => { close(); openChat(id); }} archiveAction={archiveAction} />
+        <div class="conversation-switcher-actions" role="group" aria-label={t("会话管理", "Manage chats")}>
+          <IconButton icon={Plus} label={mainChat() ? t("新建工作区", "New workspace") : t("新建对话", "New chat")}
+            onClick={() => { close(); newChat(); }} />
+          <Show when={w.archivedChats().length}>
+            <IconButton icon={Folder} label={t("已归档工作区", "Archived workspaces")}
+              onClick={() => { close(); setArchives(true); }} />
+          </Show>
+          <Show when={w.id()}>
+            <IconButton icon={Pin} active={pinned() === w.id()}
+              label={pinned() === w.id() ? t("取消置顶当前对话", "Unpin current chat") : t("置顶当前对话", "Pin current chat")}
+              onClick={togglePin} />
+          </Show>
+        </div>
+      </div>}
+    </WorkspacePopover>
+  );
   const workspaceLinks = (close: () => void) => <nav aria-label={t("主导航", "Main navigation")}>
     <For each={workspacePages}>{(item) => <button type="button" class="nav-row"
       classList={{ chosen: current().page === item }} aria-current={current().page === item ? "page" : undefined}
@@ -409,14 +496,14 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   </nav>;
   const searchSections = (): SearchSection[] => [
     { label: "Bot", items: w.agents().map((agent) => ({
-      id: `agent/${agent.id}`, label: agent.name, keywords: agent.description,
+      id: `agent/${agent.id}`, label: agent.name, keywords: agent.role,
       icon: <Avatar agent={agent} size="tiny" />, open: () => openChat(sidebarChat(agent)?.id ?? "", agent.id),
     })) },
     { label: t("聊天", "Chats"), items: [
       ...channels().map((channel) => ({ id: `channel/${channel.id}`, label: channel.title,
         keywords: t("群聊", "channel"), icon: <ChannelAvatar channel={channel} agents={w.agents()} />,
         open: () => route("channels", channel.id) })),
-      ...w.agents().flatMap((agent) => w.chatsFor(agent.id).map((chat) => ({
+      ...w.agents().flatMap((agent) => w.chatsFor(agent.id).filter((chat) => chat.id !== w.mainChatFor(agent.id)?.id).map((chat) => ({
         id: `chat/${chat.id}`, label: chat.title, keywords: agent.name,
         icon: w.threadFor(chat.id)?.kind === "side" ? <Waypoints size={17} aria-hidden="true" /> : <Avatar agent={agent} size="tiny" />,
         open: () => openChat(chat.id),
@@ -434,8 +521,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   ];
 
   return (
-    <div class="shell" classList={{ "with-context": detailsOpen(), "with-mobile-list": mobileList() }}>
-      <Show when={mobile()}>
+    <div class="shell" classList={{ "with-context": detailsOpen(), "with-mobile-list": mobileList(), "with-floating-chat": floatingChat() }}>
+      <Show when={mobile() && !floatingChat()}>
         <header class="mobile-header">
           <Show when={!mobileList()} fallback={
             <IconButton icon={PanelLeft} label={t("打开工作区导航", "Open workspace navigation")} onClick={() => setMobileNavigation(true)} />
@@ -445,13 +532,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               route("chat");
             }} />
           </Show>
-          <Show when={chatActive() && w.agent()} fallback={
-            <strong>{creatingChannel() || mobileList() ? "" : page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</strong>
-          }>
-            {(agent) => <div class="mobile-conversation-tabs">{chatTabs(agent)}</div>}
-          </Show>
+          <strong>{creatingChannel() || mobileList() ? "" : page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</strong>
           <Show when={mobileList() || page() === "channels" && !creatingChannel()}>{createMenu()}</Show>
-          <Show when={chatActive() && w.agent()}>{conversationMenu()}</Show>
         </header>
         <Show when={mobileNavigation()}>
           <Modal class="mobile-workspace-drawer" title={t("工作区", "Workspace")} showHeader={false} close={() => setMobileNavigation(false)}>
@@ -566,48 +648,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
           </aside>
         </Show>
-        <Show when={!mobile()}>
+        <Show when={!mobile() && !floatingChat() && page() !== "channels"}>
           <header class="titlebar" data-tauri-drag-region>
-            <div class="tab-strip" data-tauri-drag-region>
-              <Show when={chatActive() && w.agent()} fallback={
-                <Show when={page() !== "channels" && !creatingChannel()}><span class="tab">
-                  <Dynamic component={pages[page()]} size={14} />
-                  <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
-                </span></Show>
-              }>
-                {(agent) => (
-                  <>
-                    {chatTabs(agent)}
-                    {conversationMenu()}
-                  </>
-                )}
-              </Show>
-            </div>
-            <Show when={chatActive() && w.agent()}>
-              <button
-                class="runner"
-                aria-label={t("切换运行时", "Switch runtime")}
-                onClick={runner}
-                disabled={currentAgentRunning()}
-                title={t("切换运行时", "Switch runtime")}
-              >
-                <RuntimeIcon kind={provider()?.kind} size={15} />
-                <span>{provider() ? runnerName(provider()!) : t("运行时", "Runtime")}
-                  {w.agent()?.modelName ? " · " + w.agent()!.modelName!.split("/").at(-1) : ""}
-                  {w.agent()?.reasoningEffort ? " · " + reasoningLabel(w.agent()!.reasoningEffort!) : ""}</span>
-                <ChevronDown size={12} />
-              </button>
-              <IconButton
-                icon={Pin}
-                label={t("置顶当前对话", "Pin current chat")}
-                active={!!w.id() && pinned() === w.id()}
-                disabled={!w.id()}
-                onClick={() => {
-                  const id = pinned() === w.id() ? "" : w.id();
-                  setPinned(id);
-                  save(`${p.scope}.pin`, id);
-                }}
-              />
+            <Show when={!creatingChannel()}>
+              <span class="tab"><Dynamic component={pages[page()]} size={14} />
+                <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
+              </span>
             </Show>
           </header>
         </Show>
@@ -634,8 +680,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             close={() => showCreateAgent(false)} created={createdAgent} manage={(id) => route("providers", id)} />
         </Show>
         <div ref={chatHost} class="chat-content-host" id="active-conversation" hidden={!chatActive()}
-          role={chatActive() && w.agent() ? "tabpanel" : undefined}
-          aria-labelledby={chatActive() && w.agent() ? conversationTabId(w.chat()?.id || "") : undefined}>
+          role={floatingChat() ? "tabpanel" : undefined}
+          aria-label={floatingChat() ? sideChat() ? w.chat()?.title : w.agent()?.name : undefined}>
           <Show when={w.agent()} fallback={
             <main class="chat-main chat-onboarding">
               <Show when={w.loaded() && !pendingPeer()} fallback={
@@ -656,18 +702,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </main>
           }>
             {(agent) => (
-              <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} openChat={openChat} branch={addSideThread} identity={
-                <button type="button" ref={detailsTrigger} class="bot-details-toggle"
-                  title={t("查看助手资料", "View agent details")}
-                  aria-label={t(`查看助手资料：${agent().name}`, `View agent details: ${agent().name}`)}
-                  aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined} onClick={toggleDetails}>
-                  <Show when={sideChat()} fallback={<Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />}>
-                    <span class="side-thread-mark"><Waypoints size={17} aria-hidden="true" /></span>
-                  </Show>
-                  <span>{sideChat() ? w.chat()?.title : agent().name}</span>
-                  <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
-                </button>
-              } />
+              <Chat w={w} go={openDetail} active={chatActive()} chatStarted={chatStarted} openMessage={openMessage}
+                focus={messageFocus()} clearFocus={() => setMessageFocus(undefined)} branch={addSideThread} identity={chatHeader(agent)} />
             )}
           </Show>
           <Show when={detailsOpen() && w.agent()}>

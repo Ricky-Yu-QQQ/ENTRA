@@ -168,7 +168,7 @@ export class ChannelService {
     }
     const members = channel.memberIds.flatMap((id) => {
       const agent = this.database.getAgent(id);
-      return agent ? [{ id, name: agent.name, role: agent.role, description: agent.description.slice(0, 200) }] : [];
+      return agent ? [{ id, name: agent.name, role: agent.role }] : [];
     });
     const synthesis = delivery.depth === leadSynthesisDepth;
     const interfaceAction = delivery.depth === interfaceActionDepth ? this.database.getTask(run.taskId)?.description : undefined;

@@ -8,6 +8,12 @@ import { test as playwright, type Page } from "@playwright/test";
 
 export { expect } from "@playwright/test";
 
+export const chatPicker = (page: Page) => page.getByRole("button", { name: "切换会话", exact: true });
+export async function openChatPicker(page: Page) {
+  await chatPicker(page).press("ArrowDown");
+  return page.locator(".conversation-switcher > .workspace-popover-panel");
+}
+
 export const test = playwright.extend({
   baseURL: async ({ baseURL }, use, info) => {
     if (!info.tags.includes("@fresh-daemon")) return use(baseURL);

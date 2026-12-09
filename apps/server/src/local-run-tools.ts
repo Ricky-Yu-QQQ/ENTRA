@@ -204,7 +204,7 @@ export function createRunToolServer(
     const send = (input: SendAssistantMessage) => context.workspace && parseWorkspaceItemId(input.targetAgentId)
       ? context.workspace.send(run, input, historyAfterSeq, () => context.authorize(true)) : assistantTools.send(input);
     mcp.registerTool("assistant_search", {
-      description: "Find ENTRA Bots across the workspace by name, responsibility, or host. Use the returned Bot ID for send_message or delegate_task.",
+      description: "Find ENTRA Bots across the workspace by name, role, or host. Use the returned Bot ID for send_message or delegate_task.",
       inputSchema: z.object({ query: z.string().trim().max(300).default(""), limit }).strict(),
       annotations: readOnly,
     }, ({ query, limit }) => reply(async () => {
@@ -222,7 +222,7 @@ export function createRunToolServer(
     }, (input) => reply(() => send({ ...input, route: input.taskId ? "follow_up" : "message" })));
 
     mcp.registerTool("delegate_task", {
-      description: "Assign separately executable work to a named assistant when the current user requests or authorizes it. Returns a task ID for follow-ups. The result is delivered to this originating thread.",
+      description: "Send an authorized assignment to the other Bot's main chat. That Bot can open a workspace for the work. Returns a task ID for follow-ups. The result is delivered here.",
       inputSchema: envelope.strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, (input) => reply(() => send({ ...input, priority: true, route: "task" })));
@@ -253,6 +253,13 @@ export function createRunToolServer(
       inputSchema: z.object({ threadId: id }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, ({ threadId }) => reply(() => archiveWorkspace(threadId)));
+
+    const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
+    if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
+      description: "Post a short progress update in this workspace and the chat that started it. Use for a meaningful milestone or a blocker while work is still ongoing.",
+      inputSchema: z.object({ message: z.string().trim().min(1).max(2000) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    }, ({ message }) => reply(() => reportWorkspaceProgress(message)));
 
     mcp.registerTool("list_tasks", {
       description: "List tasks started or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",

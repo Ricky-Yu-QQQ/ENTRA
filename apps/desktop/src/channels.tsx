@@ -3,7 +3,7 @@ import { For, Show, createEffect, createResource, createSignal, on, onCleanup } 
 import { createStore, reconcile } from "solid-js/store";
 import type { Channel, ChannelMessage } from "@entra/contracts";
 import { api } from "./api";
-import { avatarColors, resolveAvatarColor } from "./avatar";
+import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
 import { ArrowUp, ChevronRight, LoaderCircle } from "./icons";
@@ -192,7 +192,8 @@ export function ChannelsPage(p: {
                       <div class="day">{new Date(message.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} · {stamp(message.createdAt)}</div>
                     </Show>
                     <Show when={unread() === message.id}><UnreadMarker clear={() => p.w.messageMarks.markUnread(id())} /></Show>
-                    <article class="channel-message" classList={{ "channel-user": !message.authorAgentId,
+                    <article class="channel-message" style={{ "--bot-color": botColor(agent(message.authorAgentId)) }}
+                      classList={{ "channel-user": !message.authorAgentId,
                       "channel-continuation": continues(), "channel-followed": followedBySameBot() }}
                       data-message-id={message.id} tabIndex={-1}>
                       <Show when={message.authorAgentId}>
@@ -204,7 +205,7 @@ export function ChannelsPage(p: {
                       </Show>
                       <div class="channel-message-body">
                         <Show when={message.authorAgentId && !continues()}>
-                          <div class="channel-author" style={{ "--channel-author-color": avatarColors[resolveAvatarColor(agent(message.authorAgentId)?.avatarId, message.authorAgentId!)] }}>
+                          <div class="channel-author">
                             {author(message)}
                           </div>
                         </Show>
@@ -246,6 +247,7 @@ export function ChannelsPage(p: {
                 </Show>
                 </div>
               </div>
+              <div class="chat-dock">
               <Show when={!room().channel.archivedAt} fallback={<p class="channel-progress muted">{t("已归档。", "Archived.")}</p>}>
                 <form class="channel-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
                   <Show when={reply()}>
@@ -271,6 +273,7 @@ export function ChannelsPage(p: {
                   </div>
                 </form>
               </Show>
+              </div>
             </div>
             <Show when={p.active && detailsOpen()}>
               <ChannelDetails channel={room().channel} agents={p.w.agents()} memberThreads={room().members}

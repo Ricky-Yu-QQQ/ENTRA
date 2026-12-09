@@ -17,6 +17,51 @@ double chatBubbleWidth(double rowWidth) =>
 TextStyle chatTextStyle(EntraTheme theme) =>
     theme.body.copyWith(fontSize: 13, height: 22 / 13);
 
+class FocusedChatList extends StatelessWidget {
+  const FocusedChatList({
+    super.key,
+    this.controller,
+    this.padding = EdgeInsets.zero,
+    required this.start,
+    required this.count,
+    required this.entry,
+  });
+
+  final ScrollController? controller;
+  final EdgeInsets padding;
+  final int start;
+  final int count;
+  final Widget Function(int) entry;
+
+  @override
+  Widget build(BuildContext context) {
+    const focus = ValueKey('chat-focus');
+    return CustomScrollView(
+      controller: controller,
+      center: focus,
+      anchor: start == 0 ? 0 : .22,
+      slivers: [
+        if (start > 0)
+          SliverPadding(
+            padding: padding,
+            sliver: SliverList.builder(
+              itemCount: start,
+              itemBuilder: (_, i) => entry(start - i - 1),
+            ),
+          ),
+        SliverPadding(
+          key: focus,
+          padding: padding,
+          sliver: SliverList.builder(
+            itemCount: count - start,
+            itemBuilder: (_, i) => entry(start + i),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class ChatBubble extends StatelessWidget {
   const ChatBubble({
     super.key,

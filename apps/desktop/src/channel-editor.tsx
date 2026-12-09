@@ -27,7 +27,7 @@ export function ChannelEditor(p: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const byId = createMemo(() => new Map(p.agents.map((agent) => [agent.id, agent])));
-  const available = createMemo(() => p.agents.filter((agent) => find(query(), agent.name, agent.description)));
+  const available = createMemo(() => p.agents.filter((agent) => find(query(), agent.name)));
   const suggestedTitle = () => members().map((id) => byId().get(id)?.name ?? id).join(t("、", ", ")).slice(0, 160);
   const caption = () => t("创建群聊", "Create channel");
 

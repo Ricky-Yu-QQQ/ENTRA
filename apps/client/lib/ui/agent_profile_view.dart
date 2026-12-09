@@ -58,12 +58,9 @@ class AgentProfileView extends StatelessWidget {
           style: theme.pageTitle,
           textAlign: desktop ? null : TextAlign.center,
         ),
-        if (agent.role.isNotEmpty || agent.description.isNotEmpty)
+        if (agent.role.isNotEmpty)
           Text(
-            [
-              agent.role,
-              agent.description,
-            ].where((text) => text.isNotEmpty).join(' · '),
+            agent.role,
             style: theme.body.copyWith(color: theme.textSecondary),
             textAlign: desktop ? null : TextAlign.center,
           ),

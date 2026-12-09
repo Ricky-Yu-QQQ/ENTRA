@@ -13,7 +13,6 @@ internal fun JSONObject.strings(key: String): List<String> =
 internal data class Bot(
     val id: String,
     val name: String,
-    val description: String,
     val provider: String,
     val model: String,
     val workspace: String,
@@ -24,7 +23,7 @@ internal data class Bot(
     val status: String,
 ) {
     constructor(row: JSONObject) : this(
-        row.getString("id"), row.getString("name"), row.text("description"),
+        row.getString("id"), row.getString("name"),
         row.text("providerId"), row.text("modelName"), row.text("workspacePath"),
         row.text("avatarId"), row.optJSONObject("avatarDesign"), row.string("reasoningEffort"),
         row.text("role"), row.text("status"),
@@ -34,6 +33,10 @@ internal data class Bot(
 internal data class DraftAttachment(val name: String, val text: String)
 
 internal data class ChatKey(val id: String, val group: Boolean = false)
+
+internal data class ChatMessageLink(
+    val conversation: ChatKey, val messageId: String?, val requestId: String, val kind: String, val runId: String?,
+)
 
 internal data class Thread(
     val id: String,

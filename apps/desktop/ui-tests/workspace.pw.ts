@@ -3,12 +3,25 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { workspaceItemId } from "@entra/contracts";
+import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { fixtureLoginUrl } from "../../server/test/fixtures/workspace-tailnet.js";
 import { expect, test } from "./fixtures.js";
 
 type Host = { url: string; token: string; conversationId: string };
+
+async function seedDelegation(request: APIRequestContext, source: Host, targetName: string, message: string) {
+  const directory = await request.get(source.url + "/api/workspace");
+  await expect(directory).toBeOK();
+  const { hosts } = await directory.json() as { hosts: { id: string; agents: { id: string; name: string }[] }[] };
+  const target = hosts.flatMap((host) => host.agents.filter(({ name }) => name === targetName)
+    .map(({ id }) => workspaceItemId(host.id, id)))[0];
+  expect(target).toBeTruthy();
+  const result = await request.post(source.url + "/api/workspace/delegations", {
+    data: { requestId: randomUUID(), target, conversationId: source.conversationId, message },
+  });
+  expect(result.status()).toBe(202);
+}
 
 async function openHost(browser: Browser, host: Host, page = "chat") {
   const context = await browser.newContext({ viewport: { width: 1100, height: 880 }, locale: "zh-CN" });
@@ -22,18 +35,6 @@ async function openHost(browser: Browser, host: Host, page = "chat") {
     await context.close();
     throw error;
   }
-}
-
-async function seedDelegation(request: APIRequestContext, source: Host, targetBot: string, message: string) {
-  const workspace = await request.get(source.url + "/api/workspace");
-  await expect(workspace).toBeOK();
-  const { hosts } = await workspace.json();
-  const host = hosts.find((row: { agents: { name: string }[] }) => row.agents.some(({ name }) => name === targetBot));
-  const agent = host.agents.find(({ name }: { name: string }) => name === targetBot);
-  const sent = await request.post(source.url + "/api/workspace/delegations", { data: {
-    target: workspaceItemId(host.id, agent.id), conversationId: source.conversationId, message, requestId: randomUUID(),
-  } });
-  await expect(sent).toBeOK();
 }
 
 async function startPairedWorkspaceFixture() {
@@ -191,8 +192,10 @@ test("imports an invitation and keeps peer chats working after the first host st
       await read(left.tab, "Mac 开发 Bot").click();
       await expect(left.tab.locator(".composer").getByRole("button", { name: "委派任务" })).toHaveCount(0);
       await seedDelegation(left.context.request, mac, "Linux 测试 Bot", "Run Linux regression with approval");
-      const card = left.tab.locator(".workspace-delegation");
-      await expect(card).toContainText("Run Linux regression");
+      await left.tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
+      const exchange = left.tab.getByRole("region", { name: "Bot 私聊记录" });
+      await expect(exchange.getByText("Run Linux regression with approval", { exact: true })).toBeVisible();
+      const card = exchange.locator(".workspace-delegation");
       await expect(card.getByRole("status")).toContainText("等待审批");
       await read(left.tab, "批准").click();
       await expect(card.getByRole("status")).toContainText("已完成", { timeout: 12_000 });
@@ -200,10 +203,14 @@ test("imports an invitation and keeps peer chats working after the first host st
       const reopened = await openHost(browser, linux);
       try {
         await expect(read(reopened.tab, "Mac 开发 Bot")).toHaveAttribute("aria-current", "true");
-        await expect(reopened.tab.locator(".workspace-delegation")).toContainText("Run Linux regression");
+        await reopened.tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
+        await expect(reopened.tab.getByRole("region", { name: "Bot 私聊记录" })).toContainText("Run Linux regression");
       } finally { await reopened.context.close(); }
       await card.getByRole("link", { name: "查看任务" }).click();
-      await expect(left.tab.getByText("Run Linux regression with approval", { exact: true }).first()).toBeVisible();
+      const received = left.tab.getByRole("button", { name: /消息来自.*Mac 开发 Bot/u });
+      await expect(left.tab.locator(".transcript").getByText("Run Linux regression with approval", { exact: true })).toHaveCount(0);
+      await received.click();
+      await expect(exchange.getByText("Run Linux regression with approval", { exact: true })).toBeVisible();
 
       await right.tab.goto(linux.url + "/#devices");
       await expect(read(right.tab, "邀请主机")).toBeVisible();
@@ -217,7 +224,8 @@ test("imports an invitation and keeps peer chats working after the first host st
         expect(joined.status()).toBe(204);
         await expect(right.tab.locator(".workspace-host-list")).toContainText("备用机 fixture");
         service.send("stop-first");
-        await expect(right.tab.locator(".workspace-host-list li").filter({ hasText: "Mac 开发台" })).toContainText("离线");
+        // An interrupted peer connection may spend 22 seconds reconnecting before it is marked offline.
+        await expect(right.tab.locator(".workspace-host-list li").filter({ hasText: "Mac 开发台" })).toContainText("离线", { timeout: 30_000 });
         await right.tab.screenshot({ path: info.outputPath("workspace-first-host-offline.png") });
         await right.tab.goto(linux.url + "/#chat");
         const offlineBot = read(right.tab, "Mac 开发 Bot");
@@ -251,7 +259,8 @@ test("imports an invitation and keeps peer chats working after the first host st
 
         await read(right.tab, "Linux 测试 Bot").click();
         await seedDelegation(right.context.request, linux, "Mac 开发 Bot", "Queue a review on the offline Mac");
-        const queued = right.tab.locator(".workspace-delegation").filter({ hasText: "Queue a review on the offline Mac" });
+        await right.tab.getByRole("button", { name: /等待发送给.*Mac 开发 Bot/u }).click();
+        const queued = right.tab.getByRole("region", { name: "Bot 私聊记录" }).locator(".workspace-delegation");
         await expect(queued.getByRole("status")).toContainText(/等待送达.*主机离线/u);
         await queued.getByRole("button", { name: "取消任务" }).click();
         await expect(queued.getByRole("status")).toContainText("等待确认取消");
@@ -415,7 +424,7 @@ test("reports expired invitations and allows the host to generate a fresh invita
   }
 });
 
-test("follows up and restarts a cancelled task across hosts", async ({ browser }, info) => {
+test("retries a failed follow-up and restarts a cancelled task from the two-Bot chat", async ({ browser }, info) => {
   test.setTimeout(45_000);
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
   try {
@@ -432,8 +441,10 @@ test("follows up and restarts a cancelled task across hosts", async ({ browser }
 
       const brief = "Review the handover after approval";
       await seedDelegation(owner.context.request, mac, "Linux 测试 Bot", brief);
-
-      const card = tab.locator(".workspace-delegation").filter({ hasText: brief });
+      await tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
+      const exchange = tab.getByRole("region", { name: "Bot 私聊记录" });
+      await expect(exchange).toContainText(brief);
+      const card = exchange.locator(".workspace-delegation");
       await expect(card.getByRole("status")).toContainText("等待审批");
       const peerEvents = (url: URL) => /^\/api\/workspace\/hosts\/[^/]+\/events$/u.test(url.pathname);
       let resetSent = false;
@@ -448,7 +459,19 @@ test("follows up and restarts a cancelled task across hosts", async ({ browser }
       await card.getByRole("button", { name: "补充说明" }).click();
       const send = card.getByRole("button", { name: "发送补充" });
       await expect(send).toBeDisabled();
-      await card.getByRole("textbox", { name: "补充说明" }).fill("Include the latest summary in the handover.");
+      const note = "Include the latest summary in the handover.";
+      const editor = card.getByRole("textbox", { name: "补充说明" });
+      await editor.fill(note);
+      let failed = false;
+      await tab.route("**/api/workspace/hosts/*/relay", (route) => {
+        const request = route.request().postDataJSON();
+        if (failed || !request.resource?.endsWith("/follow-up") || request.method !== "POST") return route.continue();
+        failed = true;
+        return route.fulfill({ status: 503, json: { message: "对端暂时无法接收补充" } });
+      });
+      await send.click();
+      await expect(card.getByRole("alert")).toBeVisible();
+      await expect(editor).toHaveValue(note);
       const followUp = tab.waitForResponse((response) => response.url().endsWith("/relay") &&
         response.request().postDataJSON()?.resource?.endsWith("/follow-up"));
       await send.click();
@@ -507,7 +530,7 @@ test("keeps remote profile editors usable during slow saves and failed requests"
     await expect(details.locator(".context-host")).toContainText("Mac fixture");
     const editName = details.getByRole("button", { name: "修改助手名称" });
     const name = details.getByRole("textbox", { name: "助手名称" });
-    const editDescription = details.getByRole("button", { name: "修改描述" });
+    await expect(details.getByRole("button", { name: "修改描述" })).toHaveCount(0);
     const editAvatar = details.getByRole("button", { name: "编辑助手形象" });
     const avatar = details.getByRole("region", { name: "编辑助手形象" });
     const save = avatar.getByRole("button", { name: "保存", exact: true });
@@ -541,7 +564,6 @@ test("keeps remote profile editors usable during slow saves and failed requests"
         const focus = HTMLElement.prototype.focus;
         let firstNameFocus = true;
         HTMLElement.prototype.focus = function (options) {
-          if (this.getAttribute("aria-label") === "描述") return;
           if (firstNameFocus && this.getAttribute("aria-label") === "助手名称") {
             firstNameFocus = false;
             return;
@@ -590,9 +612,6 @@ test("keeps remote profile editors usable during slow saves and failed requests"
       await expect(avatar).toBeVisible();
       await avatar.getByRole("button", { name: "取消", exact: true }).click();
       await expect(avatar).toBeHidden();
-      await editDescription.click();
-      await expect(details.getByRole("alert")).toHaveText("未能聚焦输入框，请重新打开编辑。");
-      await expect(editDescription).toBeVisible();
       await details.getByRole("button", { name: "附件", exact: true }).click();
       await expect(details.getByText("暂无附件")).toBeVisible();
       await details.getByRole("button", { name: "信息", exact: true }).click();

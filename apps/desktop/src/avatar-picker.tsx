@@ -6,6 +6,7 @@ import { t } from "./preferences";
 const colors: Record<AgentAvatar, [string, string]> = {
   iris: ["鸢尾", "Iris"], lilac: ["丁香", "Lilac"], ocean: ["海蓝", "Ocean"],
   jade: ["翡翠", "Jade"], ochre: ["琥珀", "Amber"], lagoon: ["青蓝", "Lagoon"],
+  white: ["纯白", "White"], coral: ["珊瑚红", "Coral red"], tangerine: ["活力橙", "Tangerine"],
 };
 const features = ["shape", "eyes", "brows", "glasses", "accessory", "material"] as const;
 type Feature = typeof features[number];

@@ -39,7 +39,7 @@ export function ChannelDetails(p: {
   const agents = createMemo(() => new Map(p.agents.map((agent) => [agent.id, agent])));
   const threads = createMemo(() => new Map(p.memberThreads.map(({ agentId, threadId }) => [agentId, threadId])));
   const nonMembers = createMemo(() => p.agents.filter(({ id }) => !p.channel.memberIds.includes(id)));
-  const matches = createMemo(() => nonMembers().filter((agent) => find(query(), agent.name, agent.description)));
+  const matches = createMemo(() => nonMembers().filter((agent) => find(query(), agent.name)));
   const shownTitle = () => title() ?? p.channel.title;
   const shownInstructions = () => instructions() ?? p.channel.instructions;
   const shownLead = () => p.channel.memberIds.find((id) => id === lead()) ?? p.channel.leadAgentId;

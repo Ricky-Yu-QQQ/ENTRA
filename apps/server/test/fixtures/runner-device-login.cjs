@@ -224,28 +224,6 @@ if (grok && process.argv[2] === "--version") {
           } });
           break;
         }
-        const approval = lines.findLast((line) => line.startsWith("Fixture approval: ")) ??
-          (lines.some((line) => line.includes('"body":"等待安装包验收确认。"')) ? "Fixture approval: 安装包验收" : undefined);
-        if (approval) {
-          const split = lines.includes("Fixture streaming replies");
-          if (split) {
-            emitDelta("**正在", "intro");
-            emitDelta("### 检查清单\n\n- 验证", "checklist");
-            emitDelta("检查**", "intro");
-            emitDelta("分段\n- 验证 Markdown", "checklist");
-          }
-          pendingApproval = { id: randomUUID(), complete: (text) => complete(text, split ? "result" : undefined) };
-          send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
-            threadId: params.threadId, turnId: turn.id, reason: approval.slice("Fixture approval: ".length),
-            command: "fixture approval",
-          } });
-          break;
-        }
-        const quote = lines.lastIndexOf("<reply_context>");
-        if (quote >= 0 && lines.includes("Fixture echo quote")) {
-          complete("收到的引用：\n\n" + JSON.parse(lines[quote + 1]).content);
-          break;
-        }
         const call = async (name, args) => {
           const response = await fetch(codexMcp.url, {
             method: "POST", headers: { ...codexMcp.http_headers,
@@ -258,10 +236,45 @@ if (grok && process.argv[2] === "--version") {
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };
+        const workspaceApproval = lines.some((line) => line.includes('"body":"等待安装包验收确认。"'));
+        const approval = lines.findLast((line) => line.startsWith("Fixture approval: ")) ??
+          (workspaceApproval ? "Fixture approval: 安装包验收" : undefined);
+        if (approval) {
+          const ask = () => {
+            const split = lines.includes("Fixture streaming replies");
+            if (split) {
+              emitDelta("**正在", "intro");
+              emitDelta("### 检查清单\n\n- 验证", "checklist");
+              emitDelta("检查**", "intro");
+              emitDelta("分段\n- 验证 Markdown", "checklist");
+            }
+            pendingApproval = { id: randomUUID(), complete: (text) => complete(text, split ? "result" : undefined) };
+            send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
+              threadId: params.threadId, turnId: turn.id, reason: approval.slice("Fixture approval: ".length),
+              command: "fixture approval",
+            } });
+          };
+          if (workspaceApproval && codexMcp) void call("report_workspace_progress", { message: "已核对安装包清单。" })
+            .then(ask).catch(() => complete("无法回报工作区进度。"));
+          else ask();
+          break;
+        }
+        const quote = lines.lastIndexOf("<reply_context>");
+        if (quote >= 0 && lines.includes("Fixture echo quote")) {
+          complete("收到的引用：\n\n" + JSON.parse(lines[quote + 1]).content);
+          break;
+        }
         if (codexMcp && lines.includes("Fixture start a workspace")) {
           void call("start_task", { title: "安装包验收", description: "等待安装包验收确认。" })
             .then(() => complete("我先验收安装包，结果出来告诉你。"))
             .catch(() => complete("无法启动验收工作区。"));
+          break;
+        }
+        if (codexMcp && lines.includes("Fixture update a workspace")) {
+          void call("history_threads", {}).then(({ threads }) => call("message_workspace", {
+            threadId: threads.find(({ title }) => title === "安装包验收").id, message: "复核校验和。",
+          })).then(() => complete("我把补充说明发过去了。"))
+            .catch(() => complete("无法更新验收工作区。"));
           break;
         }
         if (codexMcp && lines.includes("Fixture forget memory")) {
@@ -310,7 +323,7 @@ if (grok && process.argv[2] === "--version") {
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => call("send_message", {
               targetAgentId: agents[0].id, message: peer[2], priority: true,
-            })).then(() => complete("已发送给验收助手。"))
+            })).then(() => complete(""))
             .catch(() => complete("助手私聊发送失败。"));
           break;
         }

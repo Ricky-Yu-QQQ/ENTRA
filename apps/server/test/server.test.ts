@@ -1350,9 +1350,9 @@ describe("Entra server", () => {
     const agents = AgentSchema.array().parse((await http("/api/agents", 200)).agents);
     expect(agents).toEqual([]);
     const agent = AgentSchema.parse((await http("/api/agents", 201, {
-      name: "Reviewer", providerId: "simulated", role: "Engineer", description: "Reviews changes",
+      name: "Reviewer", providerId: "simulated", role: "Engineer",
     })).agent);
-    expect(agent).toMatchObject({ name: "Reviewer", role: "Engineer", description: "Reviews changes" });
+    expect(agent).toMatchObject({ name: "Reviewer", role: "Engineer" });
     expect((await http("/api/agents", 200)).agents).toContainEqual(agent);
 
     const first = await connect(0);

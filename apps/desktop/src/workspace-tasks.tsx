@@ -4,7 +4,6 @@ import { api, apiAt, requestId } from "./api";
 import { ChevronRight, ListChecks } from "./icons";
 import { stateText } from "./planning";
 import { t } from "./preferences";
-import { Modal } from "./ui";
 import type { Workspace } from "./workspace";
 import { workspaceAddress } from "./workspace-address";
 
@@ -59,7 +58,6 @@ export function DelegationCard(p: { entry: WorkspaceDelegation; w: Workspace; up
       <strong>{p.entry.targetName}</strong>
       <span>{targetHost()?.name}</span>
     </div>
-    <p>{p.entry.message}</p>
     <div class="workspace-delegation-status" role="status">
       {status()}<Show when={targetHost() && !targetHost()?.online}> · {t("主机离线", "Host offline")}</Show>
     </div>

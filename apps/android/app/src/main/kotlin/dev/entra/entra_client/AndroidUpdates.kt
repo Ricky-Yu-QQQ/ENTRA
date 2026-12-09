@@ -14,6 +14,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -27,9 +30,31 @@ internal data class UpdateFile(val size: Long, val sha256: String)
 
 internal data class AndroidRelease(val code: Long, val name: String, val apk: UpdateFile, val patch: UpdateFile?)
 
+internal data class AndroidUpdateProbe(val source: Connection, val release: AndroidRelease?, val error: Exception? = null)
+
+internal suspend fun probeAndroidUpdates(
+    sources: List<Connection>,
+    read: (Connection) -> AndroidRelease?,
+): List<AndroidUpdateProbe> = coroutineScope {
+    sources.map { source ->
+        async(Dispatchers.IO) {
+            try {
+                AndroidUpdateProbe(source, read(source))
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                AndroidUpdateProbe(source, null, error)
+            }
+        }
+    }.awaitAll()
+}
+
+internal fun List<AndroidUpdateProbe>.newestRelease(): AndroidUpdateProbe? =
+    filter { it.release != null }.maxByOrNull { checkNotNull(it.release).code }
+
 internal class AndroidUpdates(
     private val app: Application,
     private val scope: CoroutineScope,
+    private val sources: () -> List<Connection>,
     private val revoked: () -> Unit,
 ) {
     private val packageName = app.packageName
@@ -39,7 +64,7 @@ internal class AndroidUpdates(
     val versionCode get() = installed.code()
     val versionName get() = installed.versionName.orEmpty()
 
-    private var connection: Connection? = null
+    private var releaseSource: Connection? = null
     private var workspace = 0
     private var checkJob: Job? = null
     private var checkAgain = false
@@ -68,14 +93,8 @@ internal class AndroidUpdates(
     var announced by mutableStateOf<Long?>(null)
         private set
 
-    fun useConnection(route: Connection) {
-        connection = route
-        check()
-    }
-
     fun clear() {
         workspace++
-        connection = null
         checkJob?.cancel()
         checkJob = null
         checkAgain = false
@@ -83,7 +102,7 @@ internal class AndroidUpdates(
         checked = false
         checkError = null
         announced = null
-        offer(null)
+        offer(null, null)
     }
 
     fun announce(code: Long) { announced = code }
@@ -93,7 +112,7 @@ internal class AndroidUpdates(
     }
 
     fun check(manual: Boolean = false) {
-        if (connection == null) {
+        if (sources().isEmpty()) {
             if (manual) checkError = R.string.update_check_failed
             return
         }
@@ -108,32 +127,32 @@ internal class AndroidUpdates(
             try {
                 do {
                     checkAgain = false
-                    val route = connection ?: break
-                    try {
-                        val update = withContext(Dispatchers.IO) {
-                            val row = route.call("api/android-updates/$packageName/latest").opt("update")
-                            when (row) {
-                                JSONObject.NULL -> null
-                                is JSONObject -> parseRelease(row)
-                                else -> throw IOException("Invalid Android update manifest")
-                            }
+                    val probes = probeAndroidUpdates(sources()) { source ->
+                        val row = source.probe().call("api/android-updates/$packageName/latest").opt("update")
+                        when (row) {
+                            JSONObject.NULL -> null
+                            is JSONObject -> parseRelease(row)
+                            else -> throw IOException("Invalid Android update manifest")
                         }
-                        if (route === connection) {
-                            offer(update)
+                    }
+                    if (stamp != workspace) break
+                    val connected = sources()
+                    val current = probes.filter { it.source in connected }
+                    if (current.isEmpty()) continue
+                    val newest = current.newestRelease()
+                    when {
+                        current.any { it.error == null } -> {
+                            if (newest != null || !ready) offer(newest?.release, newest?.source)
                             checked = true
                             checkError = null
                         }
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        if (route === connection) when {
-                            error is ApiError && error.status == 401 -> revoked()
-                            error is ApiError && error.status == 404 -> {
-                                offer(null)
-                                checkError = R.string.update_unavailable
-                            }
-                            error is UntrustedUpdate -> checkError = R.string.update_verification_failed
-                            else -> checkError = R.string.update_check_failed
+                        current.all { (it.error as? ApiError)?.status == 401 } -> revoked()
+                        current.all { (it.error as? ApiError)?.status == 404 } -> {
+                            if (!ready) offer(null, null)
+                            checkError = R.string.update_unavailable
                         }
+                        current.any { it.error is UntrustedUpdate } -> checkError = R.string.update_verification_failed
+                        else -> checkError = R.string.update_check_failed
                     }
                 } while (checkAgain && stamp == workspace)
             } finally {
@@ -142,7 +161,8 @@ internal class AndroidUpdates(
         }
     }
 
-    private fun offer(update: AndroidRelease?) {
+    private fun offer(update: AndroidRelease?, source: Connection?) {
+        releaseSource = source
         if (release == update) return
         downloadJob?.cancel()
         downloadJob = null
@@ -159,11 +179,16 @@ internal class AndroidUpdates(
 
     fun download() {
         val update = release ?: return
-        val route = connection ?: return
         if (progress != null) return
         if (ready) {
             installError = null
             installRequest = prepared
+            return
+        }
+        val route = releaseSource?.takeIf { it in sources() }
+        if (route == null) {
+            installError = R.string.update_download_failed
+            check()
             return
         }
         val patch = update.patch
@@ -201,7 +226,10 @@ internal class AndroidUpdates(
                 if (error is CancellationException) throw error
                 if (stamp == workspace && release == update) {
                     when {
-                        error is ApiError && error.status == 401 -> revoked()
+                        error is ApiError && error.status == 401 -> {
+                            installError = R.string.update_download_failed
+                            check()
+                        }
                         error is UntrustedUpdate || rebuilding -> installError = R.string.update_verification_failed
                         else -> installError = R.string.update_download_failed
                     }

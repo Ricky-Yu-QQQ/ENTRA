@@ -259,6 +259,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("WAITING_APPROVAL"), { timeout: 6_000 });
     const [task] = (await api(second, "tasks")).tasks;
     expect(task.agentId).toBe(b.agent.id);
+    expect(task.conversationId).toBe(b.conversation.id);
     expect((await api(second, "tasks")).tasks).toHaveLength(1);
     const { events } = await api(second, `tasks/${task.id}/events`);
     const approval = events.find(({ type }: { type: string }) => type === "approval_requested").payload.approval;
@@ -274,7 +275,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     await api(first, `workspace/delegations/${requestId}/follow-up`, "POST", followUp);
     await api(first, `workspace/delegations/${requestId}/follow-up`, "POST", followUp);
     await vi.waitFor(async () => expect((await api(first, `conversations/${original}/messages`)).messages
-      .filter(({ assistantInteraction }: any) => assistantInteraction?.requestId === requestId && assistantInteraction.kind === "reply"))
+      .filter(({ assistantInteraction }: any) => assistantInteraction?.workspaceDelegationId === requestId && assistantInteraction.kind === "reply"))
       .toHaveLength(2), { timeout: 6_000 });
     expect((await api(second, "tasks")).tasks).toHaveLength(2);
 

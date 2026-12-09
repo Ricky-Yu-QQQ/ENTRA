@@ -10,7 +10,7 @@ import { defaultAvatarDesign, studioDesign, type StudioDesign } from "./avatar";
 import { AvatarPicker } from "./avatar-picker";
 import type { AgentCreation, Workspace } from "./workspace";
 
-type Draft = { name: string; responsibility: string; color: AgentAvatar; design: StudioDesign; runtime: RuntimeSelection };
+type Draft = { name: string; color: AgentAvatar; design: StudioDesign; runtime: RuntimeSelection };
 
 function loadDraft(key: string): Draft {
   let saved: Partial<Draft> = {};
@@ -18,8 +18,7 @@ function loadDraft(key: string): Draft {
   const string = (value: unknown) => typeof value === "string" ? value : "";
   return {
     name: string(saved.name),
-    responsibility: string(saved.responsibility),
-    color: AgentAvatarSchema.safeParse(saved.color).data ?? "iris",
+    color: AgentAvatarSchema.safeParse(saved.color).data ?? "white",
     design: studioDesign(AgentAvatarDesignSchema.safeParse(saved.design).data ?? defaultAvatarDesign),
     runtime: {
       providerId: string(saved.runtime?.providerId),
@@ -50,17 +49,16 @@ export function CreateAgentPane(p: {
     event.preventDefault();
     if (busy()) return;
     const name = draft.name.trim();
-    const description = draft.responsibility.trim();
     const { providerId, modelName, reasoningEffort } = draft.runtime;
-    if (!name || !description || !providerId || !modelName) {
-      setError(t("请填写名称和职责，并选择一个模型。", "Enter a name and responsibility, then choose a model."));
+    if (!name || !providerId || !modelName) {
+      setError(t("请填写名称并选择一个模型。", "Enter a name and choose a model."));
       return;
     }
     setBusy(true);
     setError("");
     try {
       const result = await api<AgentCreation>("agents", "POST", {
-        name, description, providerId, modelName, avatarId: draft.color, avatarDesign: draft.design,
+        name, providerId, modelName, avatarId: draft.color, avatarDesign: draft.design,
         reasoningEffort: reasoningEffort || undefined, greetingLanguage: t("zh-CN", "en"),
       });
       save(key, null);
@@ -86,11 +84,6 @@ export function CreateAgentPane(p: {
           <span>{t("助手名称", "Agent name")} <span class="required-mark" aria-hidden="true">*</span></span>
           <input value={draft.name} placeholder={t("如：研究助手", "e.g. Research assistant")}
             required maxLength={100} disabled={busy()} onInput={(e) => update({ name: e.currentTarget.value })} />
-        </label>
-        <label class="field">
-          <span>{t("助手职责", "Responsibility")} <span class="required-mark" aria-hidden="true">*</span></span>
-          <textarea value={draft.responsibility} placeholder={t("这个助手要帮你做什么？", "What should this agent help with?")}
-            required rows={3} maxLength={2000} disabled={busy()} onInput={(e) => update({ responsibility: e.currentTarget.value })} />
         </label>
         <RuntimeModelPicker runtimes={p.w.providers()} catalog={p.w.runtimeCatalog} value={draft.runtime} change={(runtime) => update({ runtime })}
           manage={p.manage} disabled={busy()} />

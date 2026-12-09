@@ -3,9 +3,9 @@ import { Dynamic } from "solid-js/web";
 import type { Agent, ArtifactRef, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
 import { AgentInstructions } from "./agent-instructions";
-import { AgentProfileText, EditAgentAvatar } from "./agent-profile";
+import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
 import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, X } from "./icons";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Waypoints, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
 import { AgentRoutines, AgentTasks } from "./planning";
 import { t } from "./preferences";
@@ -97,7 +97,7 @@ function AgentProfileHeader(p: {
         <Avatar agent={p.agent} gaze="nearby" />
         <span class="context-portrait-pencil"><Pencil size={12} aria-hidden="true" /></span>
       </button>
-      <AgentProfileText agent={p.agent} field="name" save={p.w.updateAgentProfile} report={p.w.report} />
+      <AgentProfileName agent={p.agent} save={p.w.updateAgentProfile} report={p.w.report} />
       <span class="context-status">
         <Show when={p.running}><i class="status-dot online" aria-hidden="true" /></Show>
         {p.running ? t("运行中", "Running") : p.agent.status === "paused" ? t("已暂停", "Paused") : t("空闲", "Idle")}
@@ -189,9 +189,6 @@ function AgentSummary(p: {
           <EditAgentAvatar agent={p.agent} trigger={trigger} save={p.w.updateAgentProfile} report={p.w.report}
             close={() => setAvatarEdit(undefined)} />
         )}</Show>
-        <Show when={p.agent.id} keyed>
-          {(_id) => <AgentProfileText agent={p.agent} field="description" save={p.w.updateAgentProfile} report={p.w.report} />}
-        </Show>
         <dl class="context-facts">
           <Show when={p.w.hostFor(p.agent.id)}>{(host) => (
             <div>
@@ -244,6 +241,8 @@ function AgentSectionContent(p: {
   openChat(id: string): void;
 }) {
   const actions = createRecordActions(p.w);
+  const runningWorkspaces = () => p.w.chatsFor(p.agent.id)
+    .filter((chat) => p.w.threadFor(chat.id)?.kind === "side" && p.w.isRunning(chat));
   let active = true;
   onCleanup(() => { active = false; });
   const props: AgentSectionProps = {
@@ -260,7 +259,20 @@ function AgentSectionContent(p: {
   return (
     <>
       <Switch>
-        <Match when={p.view?.section === "tasks"}><AgentTasks {...props} /></Match>
+        <Match when={p.view?.section === "tasks"}>
+          <Show when={!p.view?.recordId && runningWorkspaces().length}>
+            <div class="context-links" role="group" aria-label={t("运行中的工作区", "Running workspaces")}>
+              <For each={runningWorkspaces()}>{(chat) => (
+                <button type="button" onClick={() => p.openChat(chat.id)}>
+                  <Waypoints size={16} aria-hidden="true" />
+                  {chat.title}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )}</For>
+            </div>
+          </Show>
+          <AgentTasks {...props} />
+        </Match>
         <Match when={p.view?.section === "automations"}><AgentRoutines {...props} /></Match>
         <Match when={p.view?.section === "memory"}><AgentMemory {...props} /></Match>
         <Match when={p.view?.section === "dream"}><AgentDream {...props} /></Match>

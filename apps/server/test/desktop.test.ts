@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RuleAssistedDreamProvider, type AuditedDreamRun } from "@entra/cognition";
-import { AssistantChatSchema, MemoryItemSchema, RunnerLoginSchema, type Approval, type Message, type TaskEvent } from "@entra/contracts";
+import { AssistantChatSchema, MemoryItemSchema, RunnerLoginSchema, workspaceItemId, type Approval, type Message, type TaskEvent } from "@entra/contracts";
 import { TaskEngine } from "@entra/core";
 import { CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -155,10 +155,11 @@ it("edits the bot profile and its workspace instructions while preserving conver
     await request("PATCH", profile, { avatarDesign: { shape: "cat" } }, 400);
     const avatarDesign = { shape: "cat", accessory: "bowtie", brows: "raised", eyes: "classic", glasses: "round", material: "toon" };
     const appearance = await request("PATCH", profile, { avatarId: "iris", avatarDesign });
-    expect(appearance.agent).toMatchObject({ id: agent.id, name: "Briefing bot", description: "Old profile", avatarId: "iris", avatarDesign });
-    const profileChange = await request("PATCH", profile, { name: "  Project desk  ", description: "Track the project notes." });
+    expect(appearance.agent).toMatchObject({ id: agent.id, name: "Briefing bot", description: "", avatarId: "iris", avatarDesign });
+    await request("PATCH", profile, { description: "Track the project notes." }, 400);
+    const profileChange = await request("PATCH", profile, { name: "  Project desk  " });
     expect(profileChange.agent).toMatchObject({
-      id: agent.id, name: "Project desk", description: "Track the project notes.", workspacePath: agent.workspacePath,
+      id: agent.id, name: "Project desk", workspacePath: agent.workspacePath,
       providerId: "simulated", avatarId: "iris", avatarDesign,
     });
 
@@ -172,7 +173,7 @@ it("edits the bot profile and its workspace instructions while preserving conver
     expect(await readFile(file, "utf8")).toBe(next);
     await submit("Continue the briefing", 4);
     expect(sessions.mock.lastCall?.[0].systemPrompt).toContain(next.trim());
-    expect(sessions.mock.lastCall?.[0].systemPrompt).toContain("Track the project notes.");
+    expect(sessions.mock.lastCall?.[0].systemPrompt).not.toContain("Old profile");
     expect(sessions.mock.lastCall?.[0].systemPrompt).toContain("Project desk");
     expect((await request("GET", `${chat}/messages`)).messages[0].content).toBe("Build the first briefing");
 
@@ -306,6 +307,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         id: work.threadId, kind: "side", parentThreadId: main.id, archivedAt: null,
       }));
       expect(await state(work.taskId)).toBe("RUNNING");
+      const started = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "started")!;
+      expect(started.assistantInteraction).toMatchObject({ peerConversationId: work.threadId, workspaceTitle: brief.title });
+      expect((await history(work.threadId)).find(({ id }) => id === started.assistantInteraction?.peerMessageId)).toMatchObject({
+        assistantInteraction: { kind: "received", peerMessageId: started.id },
+      });
+      expect(await callTool(worker[0], "report_workspace_progress", { message: "The package inventory is ready." })).toEqual({ reported: true });
+      const update = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")!;
+      expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
       mainTurn.resolve();
       await waitForIdle(main.id);
 
@@ -321,13 +330,17 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const queued = await callTool(followUp, "message_workspace", note);
       expect(await callTool(followUp, "message_workspace", note)).toEqual(queued);
       expect(await state(queued.taskId)).toBe("QUEUED");
+      const updated = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "updated")!;
+      expect((await history(work.threadId)).find(({ id }) => id === updated.assistantInteraction?.peerMessageId)?.content).toContain(note.message);
       expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ isError: true });
       workerTurn.resolve();
       await vi.waitFor(async () => {
         expect(await state(queued.taskId)).toBe("COMPLETED");
-        expect((await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply"
+        expect((await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "completed"
           && assistantInteraction.peerConversationId === work.threadId)).toHaveLength(2);
       });
+      const result = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "completed").at(-1)!;
+      expect((await history(work.threadId)).find(({ id }) => id === result.assistantInteraction?.peerMessageId)?.role).toBe("assistant");
       await send(work.threadId, "Continue from this workspace");
       await waitForIdle(work.threadId);
       expect((await history(work.threadId)).at(-2)?.content).toBe("Continue from this workspace");
@@ -473,7 +486,7 @@ it.each([
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
   const inputs = new Map<string, string>();
   const hold = new Map(["Hold recipient", "Ask for signature verification", "Signature work", "Queue restart request",
-    "Route explicit collaboration", "Scoped delegation work", "Hold a private check in the room",
+    "Route explicit collaboration", "Scoped delegation work", "Verification workspace output", "Hold a private check in the room",
     "Check another thread's task", "Check task scope after access changes"].map((text) =>
     [text, Promise.withResolvers<void>()]));
   const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype].map((driver) => {
@@ -555,7 +568,12 @@ it.each([
     expect(await tool(sourceRunId, "delegate_task", { ...brief, targetAgentId: sender.id })).toMatchObject({ isError: true });
     expect(await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
     const request = await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [artifactId] });
-    expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String) });
+    expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String), recipientConversationId: normalChat.id });
+    expect(await task(request.taskId)).toMatchObject({ status: "QUEUED", conversationId: normalChat.id });
+    expect(await messages(normalChat.id)).toContainEqual(expect.objectContaining({
+      assistantInteraction: expect.objectContaining({ requestId: request.requestId, kind: "received", peerAgentId: sender.id }),
+      content: "← 发布助手\nSignature work",
+    }));
     expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
       assistantInteraction: expect.objectContaining({
         kind: "sent", requestId: request.requestId, peerAgentId: recipient.id, traceRunId: sourceRunId,
@@ -575,13 +593,13 @@ it.each([
     hold.get("Ask for signature verification")!.resolve();
     await waitForIdle(origin.id);
     expect((await mcp(sourceRunId, "tools/list")).status).toBe(401);
+    hold.get("Hold recipient")!.resolve();
     let recipientRunId = "";
     await vi.waitFor(() => {
       recipientRunId = [...inputs].find(([, text]) => text.includes('"body":"Signature work"'))?.[0] ?? "";
       expect(recipientRunId).not.toBe("");
     }, { timeout: 6000 });
     expect(await task(request.taskId)).toMatchObject({ status: "RUNNING" });
-    hold.get("Hold recipient")!.resolve();
     const requestText = inputs.get(recipientRunId)!;
     expect(requestText).toContain("Use the supplied brief and attachments");
     expect(requestText).not.toContain("Sender-only detail");
@@ -593,7 +611,8 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
-      "assistant_search", "send_message", "delegate_task", "start_task", "list_tasks", "task_status",
+      "assistant_search", "send_message", "delegate_task", "start_task", "create_workspace", "message_workspace", "archive_workspace",
+      "list_tasks", "task_status",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     hold.get("Signature work")!.resolve();
@@ -700,8 +719,13 @@ it.each([
     expect(await tool(routingRun, "task_status", { taskId: normal.taskId })).toMatchObject({ isError: true });
 
     const delegation = await tool(routingRun, "delegate_task", { ...toRecipient, message: "Scoped delegation work" });
-    expect(delegation.recipientConversationId).not.toBe(normalChat.id);
-    await vi.waitFor(() => expect([...inputs.values()].some((text) => text.includes('"body":"Scoped delegation work"'))).toBe(true));
+    expect(delegation.recipientConversationId).toBe(normalChat.id);
+    const intake = await vi.waitFor(() => {
+      const runId = [...inputs].find(([, text]) => text.includes('"body":"Scoped delegation work"'))?.[0];
+      expect(runId).toBeDefined();
+      return runId!;
+    });
+    const owned = await tool(intake, "start_task", { title: "Verification work", description: "Verification workspace output" });
     expect(await tool(routingRun, "list_tasks", { status: "RUNNING" })).toMatchObject({
       tasks: [{ id: delegation.taskId, agentId: recipient.id, status: "RUNNING", attemptCount: 1 }], nextOffset: null,
     });
@@ -714,13 +738,34 @@ it.each([
       expect(followUp).toMatchObject({ taskId: delegation.taskId, recipientConversationId: delegation.recipientConversationId });
       if (steer) await vi.waitFor(() => expect(steer.mock.lastCall?.[1].text).toContain("Keep the workspace unchanged."));
       hold.get("Scoped delegation work")!.resolve();
-      hold.get("Route explicit collaboration")!.resolve();
+      await vi.waitFor(async () => {
+        expect(await task(delegation.taskId)).toMatchObject({ status: "COMPLETED" });
+        expect(await tool(routingRun, "task_status", { taskId: delegation.taskId })).toMatchObject({ task: { status: "RUNNING" } });
+      });
+      expect((await messages(origin.id)).some((message: Message) => message.assistantInteraction?.requestId === delegation.requestId
+        && message.assistantInteraction.kind === "reply")).toBe(false);
       await vi.waitFor(async () => {
         const { threads } = await api("GET", "/api/conversations?threads=1");
-        expect(threads.find(({ id }: { id: string }) => id === delegation.recipientConversationId)).toMatchObject({
-          kind: "task", parentThreadId: normalChat.id, archivedAt: expect.any(String),
+        expect(threads.find(({ id }: { id: string }) => id === owned.threadId)).toMatchObject({
+          kind: "side", parentThreadId: normalChat.id, archivedAt: null,
         });
       }, { timeout: 6000 });
+      hold.get("Verification workspace output")!.resolve();
+      await vi.waitFor(async () => {
+        expect(await messages(origin.id)).toContainEqual(expect.objectContaining({
+          assistantInteraction: expect.objectContaining({ requestId: delegation.requestId, kind: "reply",
+            peerConversationId: owned.threadId, peerMessageId: expect.any(String) }),
+        }));
+      }, { timeout: 6000 });
+      await waitForIdle(normalChat.id);
+      hold.get("Route explicit collaboration")!.resolve();
+      await vi.waitFor(async () => {
+        if (steer) expect(await messages(normalChat.id)).toContainEqual(expect.objectContaining({
+          assistantInteraction: expect.objectContaining({ requestId: followUp.requestId, kind: "received", traceRunId: intake }),
+        }));
+        else expect((await api("GET", `/api/tasks/${followUp.turnTaskId}/events`)).events)
+          .toContainEqual(expect.objectContaining({ type: "task_updated", payload: expect.objectContaining({ task: expect.objectContaining({ status: "COMPLETED" }) }) }));
+      });
       const followUpUsed = [...inputs.values()].some((text) => text.includes('"body":"Keep the workspace unchanged."'));
       expect(followUpUsed).toBe(!steer);
     } finally {
@@ -1113,11 +1158,10 @@ it("lists native models, saves the selected avatar and model, and reports the la
       expect(models[1]).toMatchObject({ reasoningEfforts: ["medium", "high"], defaultReasoningEffort: "medium" });
       await request("POST", "/api/agents", 400, { name: "Unknown model", providerId: id, modelName: "unlisted" });
       await request("POST", "/api/agents", 400, { name: "Invalid avatar", providerId: id, avatarId: "unknown" });
-      await request("POST", "/api/agents", 400, { name: "No responsibility", providerId: id, modelName, avatarDesign });
-      await request("POST", "/api/agents", 400, { name: "No model", description: "Check", providerId: id, avatarDesign });
+      await request("POST", "/api/agents", 400, { name: "No model", providerId: id, avatarDesign });
       await request("POST", "/api/agents", 400, { name: "Invalid effort", providerId: id, modelName, reasoningEffort: "max" });
       const { agent } = await request("POST", "/api/agents", 201, {
-        name: `${command} avatar`, description: "Check this workspace", providerId: id, modelName, avatarId: "lagoon",
+        name: `${command} avatar`, providerId: id, modelName, avatarId: "lagoon",
         avatarDesign, reasoningEffort: "high",
       });
       choices.push({ id: agent.id, providerId: id, modelName, avatarId: "lagoon", avatarDesign, reasoningEffort: "high" });
@@ -1385,16 +1429,23 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const root = await mkdtemp(join(tmpdir(), "entra-cross-host-mcp-"));
   const fixture = await nativeRunnerFixture(root);
   const mac = createEntraServer({ ...fixture.options, workspaceName: "Mac fixture" });
+  const linuxData = join(root, "linux");
   const linux = createEntraServer({
-    ...fixture.options, dataDir: join(root, "linux"), workspaceName: "Linux fixture", simulatedProviders: true,
+    ...fixture.options, dataDir: linuxData, workspaceName: "Linux fixture",
   });
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
-  const submitted = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
+  const turns = new Map(["Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"']
+    .map((text) => [text, { runId: undefined as string | undefined, done: Promise.withResolvers<void>() }]));
+  const waitTurn = (phrase: string) => vi.waitFor(() => {
+    const runId = turns.get(phrase)?.runId;
+    expect(runId, phrase).toBeDefined();
+    return runId!;
+  }, { timeout: 5_000 });
   const prompt = CodexAppServerDriver.prototype.prompt;
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
-    submitted.resolve();
-    await finish.promise;
+    const turn = [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
+    if (turn) turn.runId = input.runId;
+    await turn?.done.promise;
     await Reflect.apply(prompt, this, [id, input]);
   });
   async function api(app: typeof mac, path: string, payload?: object, status = 200) {
@@ -1405,13 +1456,24 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   }
   try {
     await fixture.install("codex");
-    const home = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
-    await mkdir(home, { recursive: true });
-    await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    const sourceData = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+    const targetData = new EntraDatabase(join(linuxData, "entra.sqlite"));
+    try {
+      const provider = sourceData.getProvider("codex-app-server")!;
+      targetData.upsertProvider({ ...provider, isolatedHomeDir: join(linuxData, "homes", provider.id, ".profile") });
+    } finally {
+      sourceData.close();
+      targetData.close();
+    }
+    for (const dataDir of [fixture.dataDir, linuxData]) {
+      const home = join(dataDir, "homes", "codex-app-server", ".profile");
+      await mkdir(home, { recursive: true });
+      await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    }
     const [endpoint] = await Promise.all([mac.listen({ host: "127.0.0.1", port: 0 }), linux.listen({ host: "127.0.0.1", port: 0 })]);
     const [source, destination] = await Promise.all([
       api(mac, "agents", { name: "Release owner", providerId: "codex-app-server", greetingLanguage: "en" }, 201),
-      api(linux, "agents", { name: "Linux regression", providerId: "simulated" }, 201),
+      api(linux, "agents", { name: "Linux regression", providerId: "codex-app-server", greetingLanguage: "en" }, 201),
     ]);
     const { invite } = await api(mac, "workspace/invites", { endpoint }, 201);
     await api(linux, "workspace/join", invite, 204);
@@ -1419,12 +1481,11 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     await vi.waitFor(async () => expect((await api(mac, "workspace")).hosts).toContainEqual(
       expect.objectContaining({ id: hostId, online: true })), { timeout: 5_000 });
     const { runId } = await api(mac, `conversations/${source.conversation.id}/prompt`, { content: "Prepare cross-host regression" }, 202);
-    await submitted.promise;
-    const at = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
-    const server = mounts.mock.results[at]?.value?.server;
-    if (!server || !("url" in server)) throw new Error("The source Bot did not mount ENTRA tools");
-    async function tool(name: string, args: object) {
-      if (!server || !("url" in server)) throw new Error("The source Bot did not mount ENTRA tools");
+    await waitTurn("Prepare cross-host regression");
+    async function tool(name: string, args: object, targetRunId = runId) {
+      const at = mounts.mock.calls.findIndex(([context]) => context.run.id === targetRunId);
+      const server = mounts.mock.results[at]?.value?.server;
+      if (!server || !("url" in server)) throw new Error("The Bot did not mount ENTRA tools");
       const response = await fetch(server.url, { method: "POST", headers: {
         ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
         "content-type": "application/json", accept: "application/json, text/event-stream",
@@ -1439,13 +1500,43 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression" };
     const receipt = await tool("delegate_task", args);
     expect(await tool("delegate_task", args)).toMatchObject({ taskId: receipt.taskId });
+    const incoming = turns.get('"body":"Perform the Linux regression"')!;
+    const intake = await waitTurn('"body":"Perform the Linux regression"');
+    const entryPath = `conversations/${destination.conversation.id}/messages`;
+    const { messages: recipientMessages }: { messages: Message[] } = await api(linux, entryPath);
+    const received = recipientMessages.find(({ assistantInteraction }) => assistantInteraction?.requestId === receipt.taskId)!;
+    expect(received).toMatchObject({ runId: intake, content: expect.stringContaining(args.message) });
+    const work = await tool("start_task", { title: "Linux packages", description: "Verify the Linux packages" }, intake);
+    const worker = turns.get('"body":"Verify the Linux packages"')!;
+    await waitTurn('"body":"Verify the Linux packages"');
+    incoming.done.resolve();
+    await vi.waitFor(async () => {
+      expect((await api(linux, "tasks")).tasks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ conversationId: destination.conversation.id, status: "COMPLETED" }),
+        expect.objectContaining({ conversationId: work.threadId, status: "RUNNING" }),
+      ]));
+      expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { status: "RUNNING" } });
+    });
+    worker.done.resolve();
     await vi.waitFor(async () => expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({
       task: { status: "COMPLETED", attemptCount: 1 },
-      result: expect.stringContaining("The simulated review is complete"),
+      result: expect.stringContaining("fixture reply."),
     }), { timeout: 7_000 });
-    expect((await api(linux, "tasks")).tasks).toEqual([expect.objectContaining({ agentId: destination.agent.id, status: "COMPLETED" })]);
+    const path = `conversations/${source.conversation.id}/messages`;
+    const { messages }: { messages: Message[] } = await api(mac, path);
+    const result = messages.find(({ assistantInteraction }) => assistantInteraction?.kind === "reply")!;
+    const { messages: workMessages }: { messages: Message[] } = await api(linux, `conversations/${work.threadId}/messages`);
+    expect(result.assistantInteraction).toMatchObject({
+      peerConversationId: workspaceItemId(hostId, work.threadId),
+      peerMessageId: workspaceItemId(hostId, workMessages.at(-1)!.id),
+    });
+    const outgoingChat = AssistantChatSchema.parse(await api(mac, `${path}/${result.id}/assistant-chat`));
+    const incomingChat = AssistantChatSchema.parse(await api(linux, `${entryPath}/${received.id}/assistant-chat`));
+    expect(outgoingChat.messages.map(({ content }) => content)).toEqual(incomingChat.messages.map(({ content }) => content));
+    expect(outgoingChat.focusMessageId).toBe(result.id);
+    expect(incomingChat.focusMessageId).toBe(received.id);
   } finally {
-    finish.resolve();
+    for (const turn of turns.values()) turn.done.resolve();
     await Promise.allSettled([linux.close(), mac.close()]);
     hold.mockRestore();
     mounts.mockRestore();

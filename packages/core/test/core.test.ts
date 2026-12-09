@@ -132,9 +132,9 @@ describe("AgentService", () => {
     expect(statSync(join(simulated.isolatedHomeDir, ".grok")).isDirectory()).toBe(true);
     expect(agents.listAgents()).toEqual([]);
     const custom = agents.createAgent({
-      name: "  Custom agent  ", role: "Reviewer", description: "Review code", providerId: "simulated",
+      name: "  Custom agent  ", role: "Reviewer", providerId: "simulated",
     });
-    expect(custom).toMatchObject({ name: "Custom agent", role: "Reviewer", description: "Review code" });
+    expect(custom).toMatchObject({ name: "Custom agent", role: "Reviewer" });
     expect(statSync(custom.workspacePath).isDirectory()).toBe(true);
     const reopened = new AgentService(db, files, { simulatedProviders: true });
     await reopened.initialize();
