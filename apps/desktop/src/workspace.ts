@@ -113,6 +113,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   function mainChatFor(agentId: string) {
     return chatsByAgent().get(agentId)?.find((chat) => threadFor(chat.id)?.kind === "main");
   }
+  function chatTitle(chat: Conversation) {
+    return threadFor(chat.id)?.kind === "main"
+      ? agents().find(({ id }) => id === chat.agentId)?.name ?? chat.title
+      : chat.title;
+  }
   function chatsFor(agentId: string) {
     return (chatsByAgent().get(agentId) ?? noChats).filter((chat) => {
       const thread = threadFor(chat.id);
@@ -701,6 +706,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     chats,
     chatsFor,
     mainChatFor,
+    chatTitle,
     threadFor,
     archivedChats,
     createSideThread,

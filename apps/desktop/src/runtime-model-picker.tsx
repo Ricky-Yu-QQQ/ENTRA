@@ -31,6 +31,7 @@ export function RuntimeModelPicker(p: {
   manage(id?: string): void;
   disabled?: boolean;
   expanded?: boolean;
+  compact?: boolean;
 }) {
   const [open, setOpen] = createSignal(p.expanded ?? false);
   const [tab, setTab] = createSignal(p.value.providerId);
@@ -58,18 +59,28 @@ export function RuntimeModelPicker(p: {
     });
   }
   return (
-    <div class="runtime-picker">
+    <div class="runtime-picker" classList={{ "runtime-picker-compact": p.compact }}>
       <button type="button" class="runtime-picker-trigger" aria-expanded={open()} aria-controls={panelId}
+        aria-label={p.compact ? t("运行时和模型", "Runtime and model") : undefined}
         disabled={p.disabled} onClick={() => setOpen(!open())}>
-        <strong>{t("运行时和模型", "Runtime and model")}</strong>
-        <span class="runtime-picker-value">
+        <Show when={p.compact} fallback={<>
+          <strong>{t("运行时和模型", "Runtime and model")}</strong>
+          <span class="runtime-picker-value">
           <Show when={choiceRuntime() && p.value.modelName} fallback={<span class="muted">{t("选择模型", "Choose a model")}</span>}>
             <RuntimeIcon kind={choiceRuntime()?.kind} />
             <span>{runnerName(choiceRuntime()!)} · {choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName}
               {p.value.reasoningEffort ? " · " + reasoningLabel(p.value.reasoningEffort) : ""}</span>
           </Show>
           <ChevronDown size={15} />
-        </span>
+          </span>
+        </>}>
+          <span class="runtime-select-row"><span>{t("运行时", "Runtime")}</span>
+            <span>{choiceRuntime() ? runnerName(choiceRuntime()!) : t("选择运行时", "Choose a runtime")} <ChevronDown size={13} /></span></span>
+          <span class="runtime-select-row"><span>{t("默认模型", "Default model")}</span>
+            <span>{choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName || t("选择模型", "Choose a model")} <ChevronDown size={13} /></span></span>
+          <span class="runtime-select-row"><span>{t("推理强度", "Reasoning effort")}</span>
+            <span>{p.value.reasoningEffort ? reasoningLabel(p.value.reasoningEffort) : t("按模型设置", "Model default")}</span></span>
+        </Show>
       </button>
       <Show when={open()}>
         <div class="runtime-picker-panel" id={panelId}>

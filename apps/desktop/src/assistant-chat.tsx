@@ -1,10 +1,10 @@
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { AssistantChatSchema, type Agent, type ArtifactRef } from "@entra/contracts";
 import { api } from "./api";
-import { ArtifactPreview } from "./artifact-preview";
-import { FileText, Repeat2 } from "./icons";
+import { ArtifactPreview, ArtifactTile } from "./artifact-preview";
+import { Repeat2 } from "./icons";
 import { Markdown } from "./markdown";
-import { stamp, t } from "./preferences";
+import { language, stamp, t } from "./preferences";
 import { Avatar } from "./ui";
 
 export function AssistantChatPane(p: {
@@ -63,8 +63,8 @@ export function AssistantChatPane(p: {
             const author = () => chat().participants.find(({ id }) => id === message.authorAgentId);
             const day = () => new Date(message.createdAt).toDateString();
             return <>
-              <Show when={index() === 0 || day() !== new Date(chat().messages[index() - 1].createdAt).toDateString()}>
-                <div class="day">{new Date(message.createdAt).toLocaleDateString(undefined, { month: "long", day: "numeric" })}</div>
+              <Show when={index() > 0 && day() !== new Date(chat().messages[index() - 1].createdAt).toDateString()}>
+                <div class="day">{new Date(message.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })}</div>
               </Show>
               <article class="assistant-chat-message" data-assistant-message={message.id}
                 classList={{ "assistant-chat-message-focused": message.id === chat().focusMessageId }}>
@@ -74,7 +74,7 @@ export function AssistantChatPane(p: {
                   <div class="assistant-chat-bubble"><Markdown text={message.content} report={p.report} /></div>
                   <Show when={message.artifacts.length}>
                     <div class="message-artifacts"><For each={message.artifacts}>{(file) =>
-                      <button type="button" class="artifact" onClick={() => setAttachment(file)}><FileText size={15} />{file.name}</button>
+                      <ArtifactTile item={file} open={() => setAttachment(file)} />
                     }</For></div>
                   </Show>
                 </div>

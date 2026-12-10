@@ -1,10 +1,18 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Agent, Conversation } from "@entra/contracts";
-import { Check, Pin, Waypoints } from "./icons";
-import { t } from "./preferences";
-import { Avatar } from "./ui";
+import { Archive, Check, Pin, Plus, Search, Waypoints } from "./icons";
+import { language, t } from "./preferences";
+import { Avatar, IconButton } from "./ui";
 
 export const conversationTabId = (id: string) => id ? "conversation-tab-" + encodeURIComponent(id) : "new-conversation-tab";
+
+const filters = [
+  ["all", "全部", "All"],
+  ["running", "进行中", "Running"],
+  ["pinned", "已置顶", "Pinned"],
+  ["archived", "已归档", "Archived"],
+] as const;
+type Filter = typeof filters[number][0];
 
 export function ConversationTabs(p: {
   agent: Agent;
@@ -16,52 +24,75 @@ export function ConversationTabs(p: {
   unread(id: string): boolean;
   running(chat: Conversation): boolean;
   archiveAction(id: string): { archived: boolean; disabled: boolean; run(): void } | undefined;
+  archivedAt(id: string): string | undefined;
+  preview(id: string): string | undefined;
+  pin(id: string): void;
+  create(): void;
 }) {
   let list!: HTMLDivElement;
-  let archiveButton: HTMLButtonElement | undefined;
+  const [query, setQuery] = createSignal("");
+  const [filter, setFilter] = createSignal<Filter>("all");
   const [actions, setActions] = createSignal<string>();
-  const byId = createMemo(() => new Map(p.chats.map((chat) => [chat.id, chat])));
-  const selected = () => byId().has(p.selected) ? p.selected : "";
-  const order = createMemo(() => {
-    const ids = p.chats.toSorted((a, b) => Number(b.id === p.pinned) - Number(a.id === p.pinned) ||
-      a.createdAt.localeCompare(b.createdAt)).map(({ id }) => id);
-    return selected() ? ids : [...ids, ""];
-  }, [], { equals: (before, after) => before.length === after.length && before.every((id, index) => id === after[index]) });
-
-  function revealSelected() {
-    const item = document.getElementById(conversationTabId(selected()))?.parentElement;
-    if (!item || !list.contains(item)) return;
-    const bounds = item.getBoundingClientRect(), visible = list.getBoundingClientRect();
-    if (bounds.left < visible.left) list.scrollLeft += bounds.left - visible.left;
-    else if (bounds.right > visible.right) list.scrollLeft += bounds.right - visible.right;
-  }
-  createEffect(() => {
-    order();
-    selected();
-    const frame = requestAnimationFrame(revealSelected);
-    onCleanup(() => cancelAnimationFrame(frame));
+  const selected = () => p.chats.some(({ id }) => id === p.selected) ? p.selected : "";
+  const entries = createMemo(() => {
+    const rows = p.chats.toSorted((a, b) =>
+      Number(b.id === p.pinned) - Number(a.id === p.pinned) ||
+      Number(b.id === p.mainId) - Number(a.id === p.mainId) ||
+      b.updatedAt.localeCompare(a.updatedAt),
+    ).map((chat) => ({
+      id: chat.id,
+      title: chat.id === p.mainId ? p.agent.name : chat.title,
+      preview: p.preview(chat.id),
+      running: p.running(chat),
+      pinned: p.pinned === chat.id,
+      archivedAt: p.archivedAt(chat.id),
+    }));
+    if (!selected()) rows.unshift({
+      id: "", title: p.mainId ? t("新对话", "New chat") : p.agent.name,
+      preview: undefined, running: false, pinned: false, archivedAt: undefined,
+    });
+    return rows;
   });
-  onMount(() => {
-    const observer = new ResizeObserver(revealSelected);
-    observer.observe(list);
-    onCleanup(() => observer.disconnect());
+  type Entry = ReturnType<typeof entries>[number];
+  const byId = createMemo(() => new Map(entries().map((entry) => [entry.id, entry])));
+  const matchesFilter = (entry: Entry, value: Filter) => value === "all" ||
+    (value === "running" && entry.running) || (value === "pinned" && entry.pinned) ||
+    (value === "archived" && !!entry.archivedAt);
+  const visible = createMemo(() => {
+    const term = query().trim().toLocaleLowerCase();
+    return entries().filter((entry) => matchesFilter(entry, filter()) &&
+      (entry.title + " " + (entry.preview ?? "")).toLocaleLowerCase().includes(term));
+  });
+  const activeEntries = () => visible().filter((entry) => !entry.archivedAt);
+  const archivedEntries = () => visible().filter((entry) => entry.archivedAt);
+  const tabs = () => Array.from(list.querySelectorAll<HTMLButtonElement>("[role=tab]"));
+
+  createEffect(() => {
+    const id = conversationTabId(selected());
+    visible();
+    const frame = requestAnimationFrame(() => {
+      const item = document.getElementById(id);
+      if (!item || !list.contains(item)) return;
+      const bounds = item.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+      if (bounds.top < viewport.top) list.scrollTop += bounds.top - viewport.top;
+      else if (bounds.bottom > viewport.bottom) list.scrollTop += bounds.bottom - viewport.bottom;
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
   });
 
   function openActions(id: string) {
-    if (!p.archiveAction(id)) return false;
+    const action = p.archiveAction(id);
+    if (!action) return false;
     setActions(id);
-    queueMicrotask(() => {
-      if (archiveButton && !archiveButton.disabled) archiveButton.focus({ preventScroll: true });
-    });
+    queueMicrotask(() => list.querySelector<HTMLButtonElement>("[role=menuitem]:enabled")?.focus({ preventScroll: true }));
     return true;
   }
   function closeActions(id: string) {
     setActions(undefined);
     document.getElementById(conversationTabId(id))?.focus({ preventScroll: true });
   }
-
   function moveSelection(event: KeyboardEvent) {
-    const rows = [...list.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const rows = tabs();
     const index = rows.indexOf(event.target as HTMLButtonElement);
     if (index < 0) return;
     let next: number;
@@ -78,63 +109,110 @@ export function ConversationTabs(p: {
     rows[next].focus();
   }
 
-  return <>
-    <div ref={list} class="conversation-tabs" role="tablist" aria-orientation="horizontal"
-      aria-label={t(p.agent.name + "的会话", p.agent.name + " chats")} onKeyDown={moveSelection}
-      on:wheel={(event) => {
-        if (event.deltaX || !event.deltaY || list.scrollWidth <= list.clientWidth) return;
-        event.preventDefault();
-        list.scrollLeft += event.deltaY;
-      }}>
-      <For each={order()}>{(id) => {
-        const chat = () => byId().get(id);
-        const identity = () => id ? id === p.mainId : !p.mainId;
-        const title = () => identity() ? t("主聊天", "Main chat") : chat()?.title || t("新对话", "New chat");
-        const running = () => Boolean(chat() && p.running(chat()!));
-        const unread = () => Boolean(id && p.unread(id));
-        const archive = () => p.archiveAction(id);
-        return <div class="conversation-option-row" classList={{ chosen: selected() === id }}>
-          <button type="button" class="conversation-tab" role="tab" id={conversationTabId(id)}
-            aria-controls="active-conversation" aria-selected={selected() === id} tabIndex={selected() === id ? 0 : -1}
-            aria-label={title()} aria-haspopup={archive() ? "menu" : undefined}
-            aria-description={running() ? t("运行中", "Running") : unread() ? t("未读", "Unread") : undefined}
-            title={title()} onClick={() => p.open(id)} onContextMenu={(event) => {
-              if (openActions(id)) event.preventDefault();
-            }} onKeyDown={(event) => {
-              if ((event.key === "ContextMenu" || event.shiftKey && event.key === "F10") && openActions(id)) {
-                event.preventDefault();
-                event.stopPropagation();
-              }
-            }}>
-            <Show when={identity()} fallback={
-              <Waypoints class="side-thread-icon" size={16} aria-hidden="true" />
-            }><Avatar agent={p.agent} size="tiny" /></Show>
-            <span>{title()}</span>
-            <Show when={id && p.pinned === id}><Pin size={12} aria-hidden="true" /></Show>
-            <Show when={running()} fallback={<Show when={unread()}><i class="unread-dot" aria-hidden="true" /></Show>}>
-              <i class="status-dot online" aria-hidden="true" />
-            </Show>
-            <Show when={selected() === id}><Check size={14} aria-hidden="true" /></Show>
-          </button>
-          <Show when={archive()}>
-            <button type="button" class="conversation-options-button" aria-haspopup="menu" aria-expanded={actions() === id}
-              aria-label={t(title() + "的操作", "Actions for " + title())}
-              onClick={() => actions() === id ? setActions(undefined) : openActions(id)}>···</button>
+  const row = (id: string) => {
+    const identity = () => id === (p.mainId ?? "");
+    const current = () => selected() === id;
+    const action = () => p.archiveAction(id);
+    const unread = () => id && p.unread(id);
+    return <Show when={byId().get(id)}>{(entry) => <div class="conversation-option-row" classList={{ chosen: current(), archived: !!entry().archivedAt }}>
+      <button type="button" class="conversation-tab" role="tab" id={conversationTabId(id)}
+        aria-controls="active-conversation" aria-selected={current()} tabIndex={current() ? 0 : -1}
+        data-popover-initial-focus={current() ? "" : undefined}
+        aria-label={entry().title} aria-haspopup={action() ? "menu" : undefined}
+        aria-description={entry().running ? t("运行中", "Running") : unread() ? t("未读", "Unread") : undefined}
+        title={entry().title} onClick={() => p.open(id)} onContextMenu={(event) => {
+          if (openActions(id)) event.preventDefault();
+        }} onKeyDown={(event) => {
+          if ((event.key === "ContextMenu" || event.shiftKey && event.key === "F10") && openActions(id)) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}>
+        <Show when={identity()} fallback={<Show when={entry().archivedAt} fallback={<Waypoints class="side-thread-icon" size={18} aria-hidden="true" />}>
+          <Archive class="side-thread-icon" size={18} aria-hidden="true" />
+        </Show>}><Avatar agent={p.agent} size="tiny" /></Show>
+        <span class="conversation-entry-text"><strong>{entry().title}</strong>
+          <Show when={entry().archivedAt || entry().preview}>
+            <span><Show when={entry().archivedAt}>{(date) => <>
+              {new Date(date()).toLocaleDateString(language(), { month: "short", day: "numeric" })}
+              {t("归档", " archived")}{entry().preview && " · "}
+            </>}</Show>{entry().preview}</span>
           </Show>
-        </div>
-      }}</For>
-    </div>
-    <Show when={actions()} keyed>{(id) => <Show when={p.archiveAction(id)}>{(action) =>
-      <div class="conversation-actions" role="menu" aria-label={t("会话操作", "Chat actions")} onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        closeActions(id);
-      }}>
-        <button ref={archiveButton} type="button" class="nav-row" role="menuitem" disabled={action().disabled} onClick={() => {
-          action().run();
+        </span>
+        <Show when={entry().running} fallback={<Show when={unread()}><i class="unread-dot" aria-hidden="true" /></Show>}>
+          <span class="conversation-running">{t("运行中", "Running")}</span>
+        </Show>
+      </button>
+      <Show when={id && !entry().archivedAt}>
+        <IconButton icon={Pin} class="conversation-pin" active={entry().pinned}
+          label={current() ? (entry().pinned ? t("取消置顶当前对话", "Unpin chat") : t("置顶当前对话", "Pin chat"))
+            : entry().pinned ? t(`取消置顶 ${entry().title}`, `Unpin ${entry().title}`) : t(`置顶 ${entry().title}`, `Pin ${entry().title}`)}
+          onClick={() => p.pin(id)} />
+      </Show>
+      <Show when={action()}>
+        {(available) => <Show when={entry().archivedAt} fallback={
+          <button type="button" class="conversation-options-button" aria-haspopup="menu" aria-expanded={actions() === id}
+            aria-label={t(entry().title + "的操作", "Actions for " + entry().title)}
+            onClick={() => actions() === id ? setActions(undefined) : openActions(id)}>
+            <Archive size={16} aria-hidden="true" />
+          </button>
+        }>
+          <button type="button" class="conversation-restore" disabled={available().disabled} onClick={() => available().run()}>
+            {t("恢复", "Restore")}
+          </button>
+        </Show>}
+      </Show>
+      <Show when={current()}><Check class="conversation-current" size={16} aria-hidden="true" /></Show>
+      <Show when={actions() === id && action()}>{(available) =>
+        <div class="conversation-actions" role="menu" aria-label={t("会话操作", "Chat actions")} onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
           closeActions(id);
-        }}>{action().archived ? t("恢复工作区", "Reopen workspace") : t("归档工作区", "Archive workspace")}</button>
-      </div>
-    }</Show>}</Show>
-  </>;
+        }}>
+          <button type="button" class="nav-row" role="menuitem" disabled={available().disabled} onClick={() => {
+            available().run();
+            closeActions(id);
+          }}>{available().archived ? t("恢复工作区", "Reopen workspace") : t("归档工作区", "Archive workspace")}</button>
+        </div>
+      }</Show>
+    </div>}</Show>;
+  };
+
+  return <section class="conversation-switcher-content" role="dialog" aria-label={t("工作区与归档管理", "Workspaces and archives")}>
+    <div class="conversation-search">
+      <Search size={17} aria-hidden="true" />
+      <input type="search" aria-label={t("搜索工作区", "Search workspaces")} placeholder={t("搜索工作区名称或消息…", "Search workspaces or messages…")}
+        value={query()} onInput={(event) => { setQuery(event.currentTarget.value); setActions(undefined); }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "Enter") return;
+          event.preventDefault();
+          const first = tabs()[0];
+          if (event.key === "Enter") first?.click();
+          else first?.focus();
+        }} />
+      <button type="button" class="conversation-create" onClick={p.create}><Plus size={15} aria-hidden="true" />
+        {p.mainId ? t("新建工作区", "New workspace") : t("新建对话", "New chat")}
+      </button>
+    </div>
+    <div class="conversation-filters" role="group" aria-label={t("工作区状态筛选", "Workspace status filters")}>
+      <For each={filters}>{([value, zh, en]) =>
+        <button type="button" aria-pressed={filter() === value} onClick={() => { setFilter(value); setActions(undefined); }}>
+          {t(zh, en)} {entries().filter((entry) => matchesFilter(entry, value)).length}
+        </button>
+      }</For>
+    </div>
+    <div ref={list} class="conversation-tabs" role="tablist" aria-orientation="vertical"
+      aria-label={t(p.agent.name + "的会话", p.agent.name + " chats")} onKeyDown={moveSelection}>
+      <Show when={activeEntries().length}>
+        <p class="conversation-list-title">{t("当前工作区", "Active workspaces")}</p>
+        <For each={activeEntries().map(({ id }) => id)}>{row}</For>
+      </Show>
+      <Show when={archivedEntries().length}>
+        <p class="conversation-list-title">{t("已归档工作区", "Archived workspaces")}</p>
+        <For each={archivedEntries().map(({ id }) => id)}>{row}</For>
+      </Show>
+      <Show when={!visible().length}><p class="empty-line">{t("没有匹配的工作区", "No matching workspaces")}</p></Show>
+    </div>
+    <footer class="conversation-hints"><span>{t("↑↓ 选择 · Enter 进入 · Shift+F10 更多操作", "↑↓ Select · Enter Open · Shift+F10 Actions")}</span><span>{t("Esc 关闭", "Esc Close")}</span></footer>
+  </section>;
 }

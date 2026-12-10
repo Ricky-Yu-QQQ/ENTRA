@@ -34,6 +34,7 @@ test("keeps a draft and catches up exactly once after the journal reconnects", a
   await draft.fill(original);
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await page.getByRole("button", { name: "设置", exact: true }).click();
+  await settings.getByRole("button", { name: "设备与配对", exact: true }).click();
   const indicator = settings.locator(".settings-daemon .status-dot.online");
   await expect(indicator).toHaveCount(1);
   disconnected = true;
@@ -68,6 +69,7 @@ test("keeps a draft and catches up exactly once after the journal reconnects", a
     await expect(page.locator("article[data-message-id]").getByText(reply, { exact: true })).toHaveCount(1);
     await expect(draft).toHaveValue(original);
     await page.getByRole("button", { name: "设置", exact: true }).click();
+    await settings.getByRole("button", { name: "设备与配对", exact: true }).click();
     await expect(indicator).toHaveCount(1);
   } finally {
     await other.close();

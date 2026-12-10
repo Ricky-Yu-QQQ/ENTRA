@@ -4,7 +4,7 @@ import { getLuminance } from './materials.js';
 
 export function renderFaceAndBlush(dom, config, yaw, pitch, blinkVal, time, uid) {
   const dark = getLuminance(config.color) < 0.28;
-  const col = dark ? '#f8fafc' : '#1e1b18';
+  const col = config.eyeColor ?? (dark ? '#f8fafc' : '#1e1b18');
   const sr = BASE_R * 0.78;
   const lEye = projectSpherePoint(-0.34, -0.04, sr, yaw, pitch);
   const rEye = projectSpherePoint(0.34, -0.04, sr, yaw, pitch);
@@ -24,7 +24,8 @@ export function renderFaceAndBlush(dom, config, yaw, pitch, blinkVal, time, uid)
   let html = '';
 
   [{ p: lEye, side: -1 }, { p: rEye, side: 1 }].forEach(({ p, side }) => {
-    const w = 9.5 * p.scaleX, h = 13.5 * open;
+    const w = (config.eyeColor ? 8 : 9.5) * p.scaleX;
+    const h = (config.eyeColor ? 16 : 13.5) * open;
     if (happy || config.eyeStyle === 'arc') {
       const aw = 11 * p.scaleX, ah = happy ? 11 : 8;
       html += `<path d="M ${p.x - aw} ${p.y + 2} Q ${p.x} ${p.y - ah} ${p.x + aw} ${p.y + 2}" fill="none" stroke="${col}" stroke-width="3.6" stroke-linecap="round"/>`;
@@ -40,7 +41,8 @@ export function renderFaceAndBlush(dom, config, yaw, pitch, blinkVal, time, uid)
       html += `<ellipse cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" rx="${(6.2 * p.scaleX).toFixed(1)}" ry="${(6.2 * open).toFixed(1)}" fill="${col}"/>
                <circle cx="${(p.x - 1.8 * p.scaleX).toFixed(1)}" cy="${(p.y - 2 * open).toFixed(1)}" r="${(1.8 * open).toFixed(1)}" fill="#fff"/>`;
     } else {
-      html += `<ellipse cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" rx="${w.toFixed(1)}" ry="${h.toFixed(1)}" fill="${col}"/>`;
+      const angle = config.eyeColor ? `transform="rotate(-9 ${p.x.toFixed(1)} ${p.y.toFixed(1)})"` : '';
+      html += `<ellipse cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" rx="${w.toFixed(1)}" ry="${h.toFixed(1)}" fill="${col}" ${angle}/>`;
       if (config.eyeStyle === 'lashes' && open > 0.4) {
         const lx = p.x + side * w * 0.75, ly = p.y - h * 0.65;
         html += `<path d="M ${lx} ${ly} Q ${lx + side * 6} ${ly - 5} ${lx + side * 9} ${ly - 3}" fill="none" stroke="${col}" stroke-width="2.6" stroke-linecap="round"/>

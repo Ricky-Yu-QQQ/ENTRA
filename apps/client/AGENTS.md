@@ -1,6 +1,6 @@
 # Flutter 客户端
 
-界面约定见 [DESIGN.md](../../DESIGN.md)。
+移动端的界面和交互约定见[架构说明](../../docs/ARCHITECTURE.md#43-原生移动客户端)。
 
 ## 页面与状态
 

@@ -149,7 +149,7 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const { threads } = await host.api("conversations?threads=1");
   assert.ok(threads.some(({ parentThreadId, branchMessageId, kind }) =>
     parentThreadId === workspaceId && branchMessageId && kind === "side"));
-  await win.click("主聊天", { selector: '[role="tab"]' });
+  await win.click(agent.name, { selector: '[role="tab"]' });
   await win.text(".bot-details-toggle", agent.name);
   assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
     content.includes("Check the desktop package")), false);

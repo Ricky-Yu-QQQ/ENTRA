@@ -63,6 +63,77 @@ test("previews image and UTF-8 attachments, and downloads binary files intact", 
   await expect(page.getByRole("dialog", { name: "过期记录.txt" }).getByRole("link", { name: "下载" })).toHaveCount(0);
 });
 
+test("opens transcript media in the preview and keeps large videos out of the inline player", async ({ page, request }) => {
+  const created = await request.post("/api/agents", { data: {
+    name: "媒体验收", providerId: "codex-app-server", modelName: "codex-fast",
+  } });
+  await expect(created).toBeOK();
+  const { agent } = await created.json();
+  const chat = await request.post("/api/conversations", { data: { agentId: agent.id, title: "媒体附件" } });
+  await expect(chat).toBeOK();
+  const { conversation } = await chat.json();
+  // Three 16×16 VP8 frames and 10 ms of silent mono PCM keep this test independent of remote media and codecs installed on the host.
+  const video = [
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwEAAAAAAAH9EU2bdLlNu4tTq4QVSalmU6yBbk27i1OrhBZUrmtTrIGT",
+    "TbuLU6uEH0O2dVOsgdRNu4xTq4QcU7trU6yCAevsrgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCr",
+    "XsYMPQkBEiYRDODMzTYCGQ2hyb21lV0GGQ2hyb21lFlSua7yuuteBAXPFh0tb8T/I2mmDgQFV7oEBhoVWX1ZQOOCdsIEQuoEQU8CBAVWwkF",
+    "WxgQFVuYECVbqBDVW7gQEfQ7Z1AQAAAAAAAQvngQCg6KG9gQAAAPACAJ0BKhAAEAAABwiFhYiZhIgBJBATrVAfwB/QEGpvcP7Xlf/6/mxHM",
+    "9L/6/n//oWQYLocf+g3AHWhpqak7oEBpZ8QAgCdASoQABAAAAcIhYWImYSIASQQAGBrAP7/uoMAoM2hrIEAXACxAQAAEAkgAMABgf+gYAYQ/",
+    "vkqb/+U9jivo/8p+//xDtjUH3n/4fwAdaGZppfugQGlktEBAAAQCSAAwADCwX+gAEAAAPuBAKDNoayBALgAsQEAABAJIADAAYH/oGAHeP7e1j",
+    "/80F4SW6//zQb/+7Aiypev//dWAHWhmaaX7oEBpZLRAQAAEAkgAMAAwsF/oABAAAD7gVwcU7trjbuLs4EAt4b3gQHxgdQ=",
+  ].join("");
+  const audio = Buffer.concat([
+    Buffer.from("UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAA=", "base64"),
+    Buffer.alloc(160),
+  ]).toString("base64");
+  const artifacts = [
+    { id: "clip", name: "回归录屏.webm", mimeType: "Video/WebM; codecs=vp8", sizeBytes: 557 },
+    { id: "long-clip", name: "完整录像.webm", mimeType: "video/webm", sizeBytes: 5 * 1024 * 1024 },
+    { id: "audio", name: "录音.wav", mimeType: "audio/wav", sizeBytes: 2048 },
+    { id: "missing-image", name: "失效附件.png", mimeType: "image/png", sizeBytes: 2048 },
+  ];
+  await page.route(`**/api/conversations/${conversation.id}/messages?replyParts=1`, (route) => route.fulfill({
+    json: { messages: [{
+      id: "media-reply", conversationId: conversation.id, seq: 1, role: "assistant", content: "回归测试媒体附件",
+      createdAt: "2026-12-10T08:00:00.000Z", traceSteps: [], a2uiSurfaces: [], artifacts,
+    }] },
+  }));
+  const mediaRequests: string[] = [];
+  await page.route("**/api/artifacts/*?encoding=base64", (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (id === "missing-image") return route.fulfill({ status: 410, json: { message: "附件已过期" } });
+    mediaRequests.push(id!);
+    return route.fulfill({ json: { content: id === "audio" ? audio : video } });
+  });
+
+  await page.goto(`/#chat/${conversation.id}`);
+  const transcript = page.locator(".transcript");
+  const clip = transcript.getByRole("button", { name: "回归录屏.webm", exact: true });
+  const long = transcript.getByRole("button", { name: "完整录像.webm", exact: true });
+  await expect(clip.locator("video")).toHaveJSProperty("videoWidth", 16);
+  await expect(clip.locator("video")).toHaveJSProperty("controls", false);
+  await expect(long).toContainText("5.0 MB");
+  await expect(long).toBeInViewport();
+  await expect(long.locator("video")).toHaveCount(0);
+  expect(mediaRequests).toEqual(["clip"]);
+  await long.click();
+  const player = page.getByRole("dialog", { name: "完整录像.webm" }).locator("video");
+  await expect(player).toHaveJSProperty("videoWidth", 16);
+  await expect(player).toHaveJSProperty("controls", true);
+  expect(mediaRequests).toEqual(["clip", "long-clip"]);
+  await page.keyboard.press("Escape");
+
+  const recording = transcript.getByRole("button", { name: "录音.wav", exact: true });
+  await expect(recording).toContainText("2.0 KB");
+  await recording.click();
+  await expect(page.getByRole("dialog", { name: "录音.wav" }).locator("audio")).toHaveJSProperty("duration", 0.01);
+  await page.keyboard.press("Escape");
+  const missing = transcript.getByRole("button", { name: "失效附件.png", exact: true });
+  await expect(missing.locator("img")).toHaveCount(0);
+  await missing.click();
+  await expect(page.getByRole("dialog", { name: "失效附件.png" }).getByRole("alert")).toHaveText("附件已过期");
+});
+
 test("pairs a device, filters the list, and confirms revocation from its details", async ({ page, request }, info) => {
   await page.route("**/api/pairing/sessions", (route) => route.request().postDataJSON().tailnetEndpoint === "invalid endpoint"
     ? route.fulfill({ status: 422, json: { message: "无效的 Tailnet 地址" } })

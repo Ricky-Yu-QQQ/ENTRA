@@ -153,7 +153,7 @@ export class WorkspaceDelegations {
       this.database.sqlite.prepare(`
         INSERT INTO workspace_outgoing (id, conversation_id, agent_id, dedupe_key, state) VALUES (?, ?, ?, ?, ?)
       `).run(requestId, origin.id, sender.id, dedupe, JSON.stringify(record));
-      this.assistants.publishMessage(append, conversation, this.interaction(record, "sent"), brief, now, assets);
+      this.assistants.publishMessage(append, conversation, this.interaction(record, "sent"), brief, now, { artifacts: assets });
       this.database.afterCommit(() => this.wake());
       return this.receipt(record);
     });
@@ -231,7 +231,7 @@ export class WorkspaceDelegations {
         this.save({ ...entry, followUps: [...entry.followUps, { id, actionId, message: brief, artifactIds: assets.map(({ id }) => id) }] });
         const origin = this.database.getConversation(entry.conversationId);
         if (origin) this.assistants.publishMessage(append, origin,
-          { ...this.interaction(entry, "sent"), requestId: actionId }, brief, new Date().toISOString(), assets);
+          { ...this.interaction(entry, "sent"), requestId: actionId }, brief, new Date().toISOString(), { artifacts: assets });
       });
     }
     this.wake();
@@ -339,7 +339,7 @@ export class WorkspaceDelegations {
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
         .run(originHostId, input.id, task.id, JSON.stringify(request));
       this.assistants.publishMessage(append, main, this.receivedInteraction(request), input.message, task.createdAt,
-        request.artifactIds.map((id) => this.artifacts.read(id).artifact));
+        { artifacts: request.artifactIds.map((id) => this.artifacts.read(id).artifact) });
       if (!input.cancel) this.database.afterCommit(() => this.tasks.drainQueued(main.id));
       return task;
     });
@@ -368,7 +368,7 @@ export class WorkspaceDelegations {
         .run(originHostId, input.actionId, task.id);
       const conversation = this.database.getConversation(original.conversationId);
       if (conversation) this.assistants.publishMessage(append, conversation, this.receivedInteraction(followUp), input.message,
-        task.createdAt, followUp.artifactIds.map((id) => this.artifacts.read(id).artifact));
+        task.createdAt, { artifacts: followUp.artifactIds.map((id) => this.artifacts.read(id).artifact) });
       this.database.afterCommit(() => this.tasks.drainQueued(original.conversationId!));
       return true;
     });
@@ -549,7 +549,7 @@ export class WorkspaceDelegations {
       peerConversationId: target ? workspaceItemId(entry.targetHostId, target) : undefined,
       peerMessageId: snapshot.resultMessageId && workspaceItemId(entry.targetHostId, snapshot.resultMessageId),
     }, this.resultText(snapshot),
-      new Date().toISOString(), snapshot.artifacts.map((asset) => ({ ...asset, id: workspaceItemId(entry.targetHostId, asset.id) })));
+      new Date().toISOString(), { artifacts: snapshot.artifacts.map((asset) => ({ ...asset, id: workspaceItemId(entry.targetHostId, asset.id) })) });
   }
 
   private interaction(entry: Outgoing, kind: "sent" | "reply"): AssistantInteraction {

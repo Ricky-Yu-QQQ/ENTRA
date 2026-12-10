@@ -21,7 +21,7 @@ test("preserves the active thread and both drafts when history and send requests
   await post(`conversations/${main.id}/prompt`, { content: `Fixture reply: ${oldReply}` });
   await expect.poll(async () => (await history(main.id)).messages.some(({ content }) => content === oldReply)).toBe(true);
 
-  const mainTab = page.getByRole("tab", { name: "主聊天", exact: true });
+  const mainTab = page.getByRole("tab", { name: agent.name, exact: true });
   const sideTab = page.getByRole("tab", { name: side.title, exact: true });
   await page.goto(`/#chat/${main.id}`);
   const transcript = page.locator(".transcript");

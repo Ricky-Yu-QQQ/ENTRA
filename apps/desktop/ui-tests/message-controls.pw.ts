@@ -118,7 +118,7 @@ test("opens an archived thread from the conversation menu and restores its draft
   const { conversation } = await response.json();
   await page.goto(`/#chat/${conversation.id}`);
   const tabs = page.getByRole("tablist", { name: `${name}的会话` });
-  const main = tabs.getByRole("tab", { name: "主聊天" });
+  const main = tabs.getByRole("tab", { name, exact: true });
   const picker = page.getByRole("button", { name: "切换会话", exact: true });
   await picker.press("ArrowDown");
   await expect(main).toHaveAttribute("aria-selected", "true");
@@ -159,11 +159,10 @@ test("opens an archived thread from the conversation menu and restores its draft
   await side.press("Shift+F10");
   await menu.getByRole("menuitem", { name: "归档工作区" }).click();
   await expect(main).toHaveAttribute("aria-selected", "true");
-  await expect(side).toBeHidden();
   await picker.press("ArrowDown");
-  await page.locator(".workspace-popover-panel").getByRole("button", { name: "已归档工作区" }).click();
-  const archives = page.getByRole("dialog", { name: "已归档工作区" });
-  await archives.getByRole("button", { name: "等待评审的线程" }).click();
+  const archives = page.getByRole("dialog", { name: "工作区与归档管理" });
+  await archives.getByRole("button", { name: /^已归档 \d/u }).click();
+  await archives.getByRole("tab", { name: "等待评审的线程" }).click();
   await expect(archives).toBeHidden();
   await picker.press("ArrowDown");
   await expect(side).toHaveAttribute("aria-selected", "true");

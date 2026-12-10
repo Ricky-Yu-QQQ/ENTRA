@@ -204,7 +204,7 @@ const validateSkillBody = z.object({ samplePrompt: z.string().optional(), expect
 const agentIdObject = z.object({ agentId: requiredText }).strict();
 const skillVersionQuery = z.object({ expectedVersion: z.string().regex(/^\d+$/u)
   .refine((v) => Number.isSafeInteger(Number(v))).optional() }).strict();
-const usageQuery = z.object({ days: z.enum(["7", "30", "90"]).default("30") }).strict();
+const usageQuery = z.object({ days: z.enum(["7", "30", "90", "365"]).default("30") }).strict();
 const createOutcomeBody = OutcomeSchema.pick({ needs: true, results: true }).partial()
   .extend({ ownerId: requiredText.optional(), title: requiredText, aim: requiredText }).strict();
 const updateOutcomeBody = OutcomeSchema.pick({ status: true, needs: true, results: true, routineIds: true, taskIds: true })

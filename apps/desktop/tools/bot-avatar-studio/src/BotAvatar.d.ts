@@ -1,8 +1,9 @@
 export interface BotAppearance {
-  shape: "orb" | "squircle" | "cloud" | "ears" | "cat" | "heart" | "triangle" | "drop" | "star";
+  shape: "orb" | "squircle" | "cloud" | "ears" | "cat" | "heart" | "triangle" | "drop" | "star" | "capsule";
   material: "toon" | "flat" | "plush";
   color: string;
   eyeStyle: "classic" | "lashes" | "sparkle" | "toonDot" | "cyber" | "arc";
+  eyeColor?: string;
   brows: boolean;
   browStyle?: "none" | "raised" | "focused";
   blush: boolean;

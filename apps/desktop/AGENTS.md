@@ -2,7 +2,7 @@
 
 桌面壳使用 Tauri 2，系统 WebView 和浏览器运行同一套 SolidJS 工作台。启动端口、数据目录和打包方式见[桌面端说明](README.md)。跨端改动同时遵循[仓库开发约定](../../AGENTS.md)。
 
-界面约定见 [DESIGN.md](../../DESIGN.md)。
+界面约定见 Stitch 的[深色设计](../../DESIGN.md)和[浅色设计](../../DESIGN.light.md)。
 
 ## 原生命令与权限
 

@@ -210,7 +210,7 @@ test("retries a consolidation request and follows the citation to the selected c
   await panel.getByRole("button", { name: "开始整理", exact: true }).click();
   const form = page.getByRole("dialog", { name: /^开始整理/u });
   await choose(page, form, "写入范围", "用户公共");
-  await choose(page, form, "来源对话", source.title);
+  await choose(page, form, "来源对话", agent.name);
   const start = form.getByRole("button", { name: "开始整理", exact: true });
   await start.click();
   await submitStarted.promise;

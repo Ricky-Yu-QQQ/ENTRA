@@ -1,201 +1,193 @@
-# ENTRA 界面设计约定
+---
+name: "ENTRA — Grok-Style Obsidian Workspace"
+description: "An obsidian-dark AI agent workspace pairing a single-header conversational flow with high-saturation bot identity anchors and subtle translucent borders."
+---
 
-## 聊天设计原则
+## Overview
 
-- 消息流占据主画布。聊天区顶部只有一层浮动栏，主聊天和工作区通过会话入口切换。
-- 使用留白、柔和圆角和半透明细描边区分层级。侧栏与主画布之间使用 `1px solid rgba(255, 255, 255, 0.05)`，聊天内部用留白衔接各区。
-- 消息从顶部浮动栏下方和底部输入框后方滚过，在画布两端渐隐。
+ENTRA is a multi-agent AI engineering workspace designed for calm focus and instant visual scanning. Drawing directly from Grok-bot's obsidian dark aesthetic, it replaces heavy browser-style tab chrome and dense flat boxes with a single floating pill header, generous vertical rhythm, and a suspended capsule input bar. High-saturation solid bot avatars act as crisp visual anchors against deep `#0B0B0C` and `#111112` surfaces.
 
-## 字体、配色与控件
+## Colors
 
-- 使用本地打包的 Inter 4.1，中文使用主题的字库回退。SolidJS 工作台在 `apps/desktop/src/theme.css` 管理颜色，在 `apps/desktop/src/workspace.css` 管理面板尺寸，Flutter 在 `apps/client/lib/theme/entra_theme.dart` 管理主题。
-- 复用现有的导航、消息、菜单和表单控件。桌面端普通下拉、筛选和 A2UI 表单使用 `apps/desktop/src/select.tsx`。
-- 深浅主题都要清楚显示选中、悬停、键盘焦点和禁用状态。图标按钮提供操作名称，动效遵循系统与应用的减少动态效果设置。
-- 文案同时提供中英文。SolidJS 使用 `apps/desktop/src/preferences.ts` 的 `t()`，Flutter 使用 `apps/client/lib/l10n/app_strings.dart`。账号、对话、运行器和序列号显示真实状态。
+The palette pairs cool obsidian dark surfaces with high-saturation, mid-luminance system colors for bot avatars and active states. Subtle `rgba(255, 255, 255, 0.06)` hairline borders and top/bottom canvas gradient fades separate layers without harsh `#1E1E1E` blockiness.
 
-### ENTRA 聊天色板
+- **Dual-Role Primary & Brand Gradient:** Functional `primary` remains Electric Blue (`#1D8CFF`) for text links, focus rings, toggles, and active states so small UI controls stay legible on dark surfaces. Warm Tangerine (`#FF6B1A`) serves as `brand-accent`, and the **Blue-to-Orange brand gradient** (`linear-gradient(135deg, #1D8CFF 0%, #FF6B1A 100%)`) is reserved for high-emphasis hero moments—the Personal Hub / Grok-Bot icon (`images/grok_bot_zoomed_rim_only.jpg`), primary CTA highlights, and active entry rings.
+- **Canvas & Surfaces:** Deep `#0B0B0C` sidebar, `#111112` main chat canvas, `#1B1B1E` elevated cards and floating input, `#1E1E20` bot reply bubbles, and `#232327` hover states.
+- **Bot Avatar Palette:** Pure White (`#FFFFFF`), Coral Red (`#FF3B4E`), Tangerine (`#FF6B1A`), Amber Gold (`#FFB017`), Emerald (`#18C964`), Teal (`#14C6B4`), Electric Blue (`#1D8CFF`), Vivid Purple (`#9B6BFF`), and Hot Pink (`#FF3B9A`).
+- **Selection Ring:** Selected bot avatars use a restrained `1px` translucent white ring (`rgba(255, 255, 255, 0.35)`) with a `2px` offset gap rather than a thick pure-white border.
 
-深色聊天使用带冷调的曜石黑。浅色模式沿用相同的色彩角色，渐隐、描边和回复气泡均基于当前主题计算。
+```yaml
+colors:
+  primary: "#1D8CFF"
+  on-primary: "#262626"
+  brand-accent: "#FF6B1A"
+  on-brand-accent: "#313131"
+  user-bubble-purple: "#7845D7"
+  on-user-bubble-purple: "#FFFFFF"
+  user-bubble-blue: "#116DD2"
+  on-user-bubble-blue: "#FFFFFF"
+  surface: "#111112"
+  on-surface: "#F2F2F4"
+  surface-sidebar: "#0B0B0C"
+  on-surface-sidebar: "#F2F2F4"
+  surface-container: "#1B1B1E"
+  on-surface-container: "#E5E5E7"
+  surface-container-high: "#232327"
+  on-surface-container-high: "#F2F2F4"
+  surface-bot-reply: "#1E1E20"
+  on-surface-bot-reply: "#E5E5E7"
+  surface-active: "#1E1E21"
+  on-surface-active: "#F2F2F4"
+  text-secondary: "#8E8E93"
+  text-muted: "#5C5C62"
+  outline: "#38383D"
+  outline-variant: "#262629"
+  bot-white: "#FFFFFF"
+  on-bot-white: "#111112"
+  bot-red: "#FF3B4E"
+  on-bot-red: "#222222"
+  bot-orange: "#FF6B1A"
+  on-bot-orange: "#313131"
+  bot-amber: "#FFB017"
+  on-bot-amber: "#111112"
+  bot-emerald: "#18C964"
+  on-bot-emerald: "#111112"
+  bot-teal: "#14C6B4"
+  on-bot-teal: "#111112"
+  bot-blue: "#1D8CFF"
+  on-bot-blue: "#262626"
+  bot-purple: "#9B6BFF"
+  on-bot-purple: "#222222"
+  bot-pink: "#FF3B9A"
+  on-bot-pink: "#272727"
+  success: "#18C964"
+  on-success: "#111112"
+  warning: "#FFB017"
+  on-warning: "#111112"
+  error: "#FF3B4E"
+  on-error: "#222222"
+```
 
-| 用途 | CSS 变量 | 深色目标值 | 浅色基准值 |
-| --- | --- | --- | --- |
-| 会话列表底色 | `--bg-sidebar` | `#0B0B0C` | `#FAFAF9` |
-| 聊天画布底色 | `--bg-canvas` | `#111112` | `#FAFAF9` |
-| 卡片与输入框 | `--bg-surface` | `#1B1B1E`，悬停 `#232327` | `#EDEDEB`，悬停 `#DEDEDC` |
-| Bot 回复底色 | `--bg-bot-reply` | `#1E1E20` | `#EDEDEB` |
-| Bot 回复正文 | `--text-bot-reply` | `#E5E5E7` | `#20201F` |
-| 标题胶囊与浮层 | `--bg-pill` | `rgba(28, 28, 32, 0.85)`，叠加 `backdrop-filter: blur(16px)` | `#E8E8E6` |
-| 细描边 | `--border-subtle` | `rgba(255, 255, 255, 0.06)`，悬停或聚焦 `rgba(255, 255, 255, 0.12)` | `#DEDEDC` |
-| 正文 | `--text-primary` | `#F2F2F4` | `#20201F` |
-| 摘要和次级文字 | `--text-secondary` | `#8E8E93` | `#646462` |
-| 弱提示与系统记录 | `--text-muted` | `#5C5C62` | `#646462` |
+## Typography
 
-`--accent-primary` 用于发送按钮、在线状态点和键盘焦点等小面积控件。
+**Inter** is used for all UI labels, conversation headers, and message bodies to maintain crisp legibility across English and CJK fallbacks (`PingFang SC`, `Noto Sans CJK SC`). **JetBrains Mono** renders commit hashes, branch names, and inline code references with `tabular-nums`.
 
-### Bot 色板与回复气泡
+```yaml
+typography:
+  headline-md:
+    fontFamily: "Inter"
+    fontSize: 18px
+    fontWeight: 600
+    lineHeight: 24px
+    letterSpacing: -0.2px
+  title-md:
+    fontFamily: "Inter"
+    fontSize: 15px
+    fontWeight: 600
+    lineHeight: 20px
+    letterSpacing: -0.1px
+  body-md:
+    fontFamily: "Inter"
+    fontSize: 14px
+    fontWeight: 400
+    lineHeight: 23px
+    letterSpacing: 0px
+  body-sm:
+    fontFamily: "Inter"
+    fontSize: 13px
+    fontWeight: 400
+    lineHeight: 19px
+    letterSpacing: 0px
+  label-lg:
+    fontFamily: "Inter"
+    fontSize: 14px
+    fontWeight: 500
+    lineHeight: 20px
+    letterSpacing: 0px
+  label-md:
+    fontFamily: "Inter"
+    fontSize: 13px
+    fontWeight: 500
+    lineHeight: 18px
+    letterSpacing: 0px
+  label-sm:
+    fontFamily: "Inter"
+    fontSize: 12px
+    fontWeight: 500
+    lineHeight: 16px
+    letterSpacing: 0px
+  mono-sm:
+    fontFamily: "JetBrains Mono"
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 18px
+    letterSpacing: 0px
+```
 
-Bot 头像使用高饱和纯色，默认主 Bot 使用白色。跨端从同一个配色定义读取颜色，已有 Bot 的配色按原色相映射到新色值。
+## Layout & Spacing
 
-| 颜色 | 色值 |
-| --- | --- |
-| 纯白 | `#FFFFFF` |
-| 珊瑚红 | `#FF3B4E` |
-| 活力橙 | `#FF6B1A` |
-| 琥珀黄 | `#FFB017` |
-| 翡翠绿 | `#18C964` |
-| 薄荷青 | `#14C6B4` |
-| 电光蓝 | `#1D8CFF` |
-| 霓虹紫 | `#9B6BFF` |
-| 玫红 | `#FF3B9A` |
+A three-column desktop shell with a fixed `260px` left bot/thread sidebar, a fluid centered chat column (message stream and floating pill input share a `760px` max-width column with at least `16px` horizontal breathing room), and a `320px` collapsible right inspector drawer (`助手资料` / `后台任务`).
 
-- 头像选择器的选中态使用 `1 px` 半透明细环，与头像间隔 `2 px`，间隙取相邻表面色。深色细环用 `rgba(255, 255, 255, 0.35)`，浅色细环取对应主题的半透明深色。
-- 主聊天、工作区、群聊和 Bot 私聊的回复气泡统一使用主题的中性色。深色回复使用 `#1E1E20` 底色、`#E5E5E7` 正文和 `1px solid rgba(255, 255, 255, 0.06)` 描边。Bot 身份由头像和署名标识。
-- Bot 回复靠左，用户消息靠右。单聊用户气泡沿用会话 Bot 的色相，以独立的填充色阶区分。群聊用户气泡使用中性底色。表单、审批和居中状态记录各用对应的主题样式。
+```yaml
+spacing:
+  gutter-xs: 4px
+  gutter-sm: 8px
+  gutter-md: 12px
+  gutter-lg: 16px
+  gutter-xl: 20px
+  section: 24px
+  page-margin: 16px
+```
 
-## 对话工作台
+## Elevation & Depth
 
-- macOS 工作台与守护进程提供的网页共用 SolidJS 构建、导航和尺寸。左栏固定宽度，中央聊天区分配剩余空间，右侧抽屉默认收起。窄屏使用单栏，提供返回列表的路径与足够大的触控目标。
-- 左侧列出 Bot 和群聊。顶部设窗口控制区和搜索、新建两个圆形按钮。左下角账号和工作区入口可打开目标、例程与设置。列表项的选中底色为 `#1E1E21`，名称和摘要各占一行，摘要用次级文字色并截断溢出文本。
-- 每个 Bot 有一个主聊天，以头像和名称标识。桌面端悬停在聊天区顶部时，沿完整宽度下拉一行会话入口，顶部和底部渐隐融入聊天。工作区较多时可横向滚动。左上角的箭头支持点击和键盘打开，居中的 Bot 胶囊用于查看资料。工作区以分支图标和名称标识，当前会话用勾选标出。会话菜单提供新建工作区、置顶及已归档工作区入口。工作区列表项支持右键和 `Shift+F10` 归档或恢复。归档当前工作区后回到主聊天，工作区执行期间仍可在主聊天继续交流。
-- 顶部右侧的「后台任务」按钮显示进行中任务的数量，打开右侧抽屉查看任务和当前工作区文件树。任务记录仍可从消息流直达工作区的对应消息。
+Hierarchy is conveyed through subtle tonal steps (`#0B0B0C` → `#111112` → `#1B1B1E` → `#232327`), `1px` translucent hairline borders (`rgba(255, 255, 255, 0.06)`), and soft top/bottom edge gradient fades (`#111112` to transparent) behind the sticky floating header pill and suspended input capsule. No heavy drop shadows or harsh solid gray borders.
 
-### 顶部浮动栏与底部输入框
+- **Floating Settings Modal:** Settings open as a centered floating dialog (`max-w-5xl`, `bg-surface-container`, `border-white/10`, dimmed `bg-black/55 backdrop-blur-sm` scrim) over the 3-column workspace rather than replacing the full screen. The modal sidebar holds 5 tabs (`外观`, `运行时`, `设备与配对`, `用量`, `桌面更新`) with no bottom-left workspace/version footer.
+- **Usage Analytics & Heatmap:** Token usage views always break down all 5 metrics (`输入`, `缓存输入`, `输出`, `总 Token`, `缓存命中`) with `按助手`, `按助手会话`, and `按运行时` dimensions, paired with a full-width GitHub-style **square** (`2px` radius) daily activity heatmap and compact square `少/多` legend.
+- **Message Actions:** Message overflow menus stay focused on `创建分支` and `编辑` (omitting `委派` and `删除`), while attachments (files, images, videos) appear as dedicated structured blocks separate from code diff previews.
 
-- 顶部浮动栏与滚动内容叠放。使用 `position: sticky`、`top: 0` 和 `z-index: 20`。深色顶部遮罩为 `linear-gradient(to bottom, #111112 40%, rgba(17, 17, 18, 0) 100%)`，装饰层允许点击和滚动穿过。
-- 聊天区上沿居中放置一个标题胶囊，包含 Bot 头像、名称和运行状态点。右侧用轻量胶囊呈现模型切换、分享和后台任务入口。
-- 底部输入框与消息流共享最大宽度及水平中线，上方的深色遮罩为 `linear-gradient(to top, #111112 60%, rgba(17, 17, 18, 0) 100%)`。浅色时两端使用浅色画布色作同向渐变。
-- 输入框在窗口底边上方留出间距，使用 `--bg-surface`、`24 px` 圆角、深色 `1px solid rgba(255, 255, 255, 0.08)` 描边和轻微阴影。左侧加号打开附件和工具，右侧提供语音和发送圆形按钮。滚动区为首尾消息留出空间，使它们都能完整滚到两端控件之间。
+## Shapes
 
-### 消息流与排版
+Generous, modern capsule and squircle radii: `24px` / `9999px` for the floating header pill, segmented tabs, and suspended input bar; `18px` for message bubbles (`6px` on consecutive grouped corners); `12px` for sidebar list items and inspector cards; `44px` circular or squircle containers for sidebar bot avatars; and a `28px` rounded-square (`8px` radius) Personal Hub / Grok-Bot icon (`images/grok_bot_zoomed_rim_only.jpg`) anchored at the bottom-left `本地工作区` entry.
 
-- 正文为 `14–15 px`，行高 `1.65`，段落间隔 `12 px`，消息块间隔 `20 px`。气泡圆角 `16–18 px`，内边距纵向 `14 px`、横向 `18 px`，描边用 `--border-subtle`。短消息按内容收窄，长内容按主题分段，表单和审批使用独立的交互区。 [HeroUI Pro](https://heroui.pro/docs/react/getting-started)
-- 系统和跨 Bot 事件使用 `12 px` 居中文字行。辅助文字用 `--text-muted`，可点击状态使用 `--text-secondary` 并显示键盘焦点。
-- Bot 收发、工作区任务状态和关联消息入口沿聊天区的同一条中线呈现。不同 Bot 的收发记录带有对方的名字和头像，点开查看对话正文，关闭后回到原消息。同一个 Bot 的任务状态显示工作区名称，点状态跳到工作区里的原消息。工作区内可点「查看发起消息」跳回。主聊天用 Bot 的名字和头像标识，工作区保留自己的名称。展开运行过程可查看步骤。[BoardUI Agent Progress](https://www.boardui.com/components/agent-progress)
-- 群聊使用无描边的组合头像。连续的同一 Bot 消息各自保留气泡，第一条显示名字，最后一条旁显示头像。点群名打开右侧群聊资料，详情、资料库与成员在同一面板内切换。资料库可查看本群的置顶消息并跳回原文。
-- 群聊输入区提供文本和发送按钮。使用 `@` 指定成员，普通消息由群聊路由处理。输入区支持键盘和中文输入法。
-- Markdown 表格和代码块各自放在 `overflow-x: auto` 的容器内。表格单元格用 `white-space: nowrap` 或足够的最小宽度，行间用 `--border-subtle` 作细分隔。列之间用内边距划分。
-- 窄屏网页先显示独立会话列表，搜索放在底部，左上角打开工作区导航。进入聊天后，左上角提供返回列表和会话切换两个按钮。
-- 切换主题、语言和面板时保留当前选择、滚动和输入草稿。
+```yaml
+rounded:
+  sm: 6px
+  DEFAULT: 12px
+  md: 16px
+  lg: 18px
+  xl: 24px
+  full: 9999px
+```
 
-### ENTRA 桌面尺寸
+## Motion & Micro-interaction
 
-以下尺寸使用 CSS 逻辑像素。头像尺寸按容器计算，图形的可见边缘随头像形状变化。
+Interactions are crisp and understated: hover and active state changes resolve in `120ms`, while drawer and popover transitions decelerate over `180ms`. Honor `prefers-reduced-motion` by disabling non-essential movement.
 
-| 元素 | 规格 |
-| --- | --- |
-| 工作台 | 左栏固定 `240–260 px`，聊天区填满剩余空间。消息和输入框共用居中的内容列，最大宽 `760 px`。桌面聊天区两侧至少各留 `16 px`，窄屏网页至少各留 `12 px`。浏览器在 `620 px` 及以下使用单栏。 |
-| 右侧抽屉 | 宽 `300–340 px`。在 `880 px` 及以下覆盖在聊天区右侧。 |
-| Bot 列表 | 圆角 `12 px`，纵向内边距 `10 px`、横向 `12 px`。单 Bot 与群聊头像框均为 `44 × 44 px`。名称 `13/20 px`，预览 `12/18 px`。窄屏网页一行至少 `73 px`，头像框 `48 × 48 px`。 |
-| 聊天标题 | 胶囊高 `40 px`，单聊头像、群聊组合头像框均为 `24 × 24 px`，与标题间隔 `8 px`。群资料栏顶部组合头像框 `80 px`。 |
-| 消息 | 气泡容纳在内容列内。连续群消息接合角为 `6 px`，组尾头像框为 `22 px`，与气泡间隔 `8 px`。 |
-| 按钮 | 顶部搜索、新建按钮直径 `36 px`，窄屏顶栏按钮直径 `42 px`。发送按钮直径 `28 px`。消息操作按钮为 `24 px`，与气泡间隔 `6 px`，窄屏或粗指针环境使用 `36 px` 操作区。 |
-| 输入栏 | 单聊文本占满编辑区，附件和发送位于下方。群聊单行高 `44 px`。正文与消息流字号一致，编辑区最高 `120 px`，超出后内部滚动。 |
-| 浮窗 | 账号菜单圆角 `10 px`、菜单行至少 `34 px`。搜索浮窗最大宽 `600 px`，结果行至少 `42 px`。设置浮窗最大 `1000 × 730 px`，内左栏最大 `165 px`。搜索与设置浮窗使用 `14 px` 圆角。 |
+```yaml
+motion:
+  state-change:
+    duration: 120ms
+    delay: 0ms
+    timingFunction: ease-out
+  surface-enter:
+    duration: 180ms
+    delay: 0ms
+    timingFunction: cubic-bezier(0.2, 0, 0, 1)
+```
 
-桌面布局与消息样式分别由 `apps/desktop/src/workspace.css` 和 `apps/desktop/src/messages.css` 管理。以 `1200 px` 窗口、`250 px` 左栏和 `320 px` 并排抽屉为例，抽屉收起时聊天区宽 `950 px`，展开时宽 `630 px`。
+## Voice & Content Strategy
 
-### 工作台动效
+Direct, concise technical Chinese and English UI copy. Keep navigation labels, status indicators (`空闲`, `运行中`, `休眠中`), and action links (`打开工作区`, `查看发起消息`) brief and scannable. Use `tabular-nums` for counts, model versions, and timestamps.
 
-- 消息菜单、账号与新建菜单、运行步骤和关联任务展开使用 `150 ms ease-out`。菜单和展开内容淡入并轻移 `2–4 px`。鼠标悬停或键盘聚焦时显示消息操作，窄屏和触屏直接显示入口。[Bencho Accordion](https://bencho.dev/blocks/faq-accordion) · [beUI Context Menu](https://beui.dev/components/motion/context-menu)
-- 搜索与设置浮窗、Bot 和群聊资料栏、窄屏工作区抽屉用 `180 ms` 的缓出曲线淡入并沿打开方向轻移 `6 px`。面板的布局宽度在打开时直接就位，输入栏随内容换行直接增高。
-- 系统或应用开启减少动态效果时，菜单、展开内容和面板直接切换状态。可通过键盘打开、关闭和返回原触发按钮。
+## Components
 
-### 手机端
+Component implementations live as individual HTML sticker sheet files in
+`components/`. Each file contains the canonical, styled HTML components with
+`<!-- COMPONENT: name -->` comment markers. Read each file before use.
 
-#### 原生客户端目标
-
-Android 使用 Kotlin 与 Jetpack Compose，iOS 使用 SwiftUI 与 UIKit。手机版沿用 Mac 工作台的内容层级，并用原生导航呈现。Mac 和 Android 从 [工作台清单](packages/contracts/workbench.json) 读取入口归属、名称、顺序和助手头像主色。[原生移动客户端架构](docs/ARCHITECTURE.md#43-原生移动客户端)
-
-- Android 首页合并助手和群聊。左上角打开工作区抽屉，右上角新建助手或群聊，搜索位于底部。工作区含目标和例程，设置含外观、运行时、设备与配对、用量和 A2UI 图鉴。
-- 设置从列表上方弹出，按工作区、偏好与工具分组。外观提供跟随系统、浅色与深色的预览。运行时列表显示实际状态，选择模型和推理档位逐层展开。新建助手和群聊打开各自的编辑页，从页首完成创建。
-- 首次配对以扫码为主，手动配对使用独立页面。连接页显示入网、校验和授权进度。撤销本机授权通过守护进程完成，同一手机再次扫码时更新原有设备记录。
-- 待回复的问题和审批也显示在来源对话中。批准、拒绝和回复以服务端确认结果更新。任务摘要可打开对应的任务会话。
-
-- 聊天页顶部显示 Bot 头像和名称。手机端从这里进入助手或群聊的资料页。助手的任务、自动化任务、记忆、记忆整理、技能和指令都在助手资料里。群聊资料分为详情、资料库与成员。返回聊天时恢复草稿和阅读位置。输入区随系统键盘和安全区调整。中文输入法的组合文本确认后才进入发送流程。草稿按连接与会话保存，切换线程和返回后可以继续编辑。
-- 消息按稳定 ID 恢复阅读位置。读者停在底部时跟随流式输出，正在阅读历史时保留当前锚点并提供回到最新的入口。加载更早消息、展开代码块、显示审批卡以及进出键盘时遵循同一规则。
-- 系统分享可以把文字或文件放进选定对话的草稿，由用户确认发送。通知点开后定位到对应会话、待办或任务，冷启动先恢复连接和权限。目标不可达时显示可重试或重新配对的入口。
-- 桌面小组件可在主流程稳定后接入。Android 使用 Glance，iOS 使用 WidgetKit。默认展示 Bot 状态与待处理提示，点击进入对应会话。明确标记过期状态，设备解除配对后清理本地快照。
-- 验收覆盖深浅主题、系统放大字体、读屏、中文输入法、系统返回、阅读位置、草稿恢复，以及通知冷启动、任务完成和审批失败重试。
-
-移动端参考 Nuphos 的任务摘要和系统分享。ENTRA 使用自己的 Bot 会话、群聊与任务定义。 [移动工作台](https://github.com/nuphos/nuphos/issues/2991) · [Android 主流程](https://github.com/nuphos/nuphos/issues/3464) · [Android 分享入口](https://github.com/nuphos/nuphos/blob/main/apps/android/README.md#receive-from-the-android-sharesheet) · [Bot 小组件](https://github.com/nuphos/nuphos/issues/5803)
-
-#### Android
-
-- 手机先显示单列会话列表。列表行至少 `66 dp`，助手头像框 `44 × 44 dp`。名称、最近消息和时间各占固定位置。返回和抽屉按钮使用圆形容器。大屏可以并排显示会话和聊天。
-- 工作区抽屉宽度为视口的 `85%`，最大 `360 dp`。顶部显示工作区标识和连接状态，目标和例程在同一列，齿轮打开设置。
-- 消息和输入栏共享 `12 dp` 边距。气泡圆角 `16–18 dp`，正文 `14–15 sp`，群聊连续消息接合角 `6 dp`。文本编辑区占满输入栏宽度，添加与发送控件位于下方。编辑区随换行增高，最高 `120 dp`。输入框和 Bot 回复使用主题的中性表面色。
-- 主聊天和 Bot 工作区从输入框上方切换。会话菜单提供新建、查看归档及恢复。消息菜单可以从现有消息创建工作区。
-
-## Grok Bot 1.2.3 设计参考
-
-参考范围是提供的 `grok-bot-1.2.3-linux-source.tar.gz` 客户端发布包和前几轮提供的 macOS 界面截图。包内的 `original/dist/renderer/assets/index-CqCBWzOp.css` 提供发布样式，`readable/dist/renderer/assets/index.eager-app-B6gpFfGB.js` 提供组件、尺寸和主题注入，`index.eager-common-D2eZn7JB.js` 提供主题色阶。下方源码尺寸使用 CSS 逻辑像素，截图比例按图像像素计算。
-
-### 宽度与比例
-
-| 位置 | 源码尺寸 | 比例含义 |
-| --- | --- | --- |
-| 左侧会话栏 | 默认 `280 px`，展开可调 `240–400 px` | 固定宽度的栏配合弹性的聊天区。以 `1200 px` 内容宽度为例，左栏约占 `23%`。 |
-| 中间聊天区 | 剩余宽度，布局预算 `424 px` | `1200 px` 内容宽度下，右栏关闭时为 `920 px`，右栏以默认宽度并排时为 `600 px`。 |
-| 右侧资料栏 | 默认 `320 px`，最小 `280 px` | `1200 px` 内容宽度下，三栏并排时是 `280 / 600 / 320 px`。紧凑布局可覆盖到聊天区。 |
-| 普通消息气泡 | `min(行宽 × 80%, 560 px, 行宽 − 82 px)` | `82 px` 给头像、外侧操作区等留空间。行宽 `740 / 440 / 320 px` 时，气泡上限分别是 `560 / 352 / 238 px`。最大气泡约是默认左栏宽度的两倍。 |
-| 左栏 Bot 行 | `54 px` 高，横向内边距 `8 px`，头像框 `36 px` | 头像框占行高的 `2/3`。头像与文字默认间隔 `8 px`，另一套排版开关用 `10 px`。默认名称 `14/20 px`、预览 `13/18 px`，各显示一行。 |
-
-- 深色聊天截图 `23.57.44` 宽 `2056` 像素，左栏约 `550`、聊天区约 `1506`，约为 `27% / 73%`。长回复气泡约 `1120` 像素，占聊天区约 `74%`。
-- 三栏截图 `23.24.42` 宽 `2036` 像素，左、中、右约 `540 / 881 / 615`，即约 `27% / 43% / 30%`。
-- 源码定位见 `index.eager-app-B6gpFfGB.js` 的会话布局默认值（第 18990、19075 行）、列宽计算（第 20972–20976 行）、气泡尺寸（第 35334 行）和应用画布（第 83481 行）。
-
-### 背景、文字与强调色
-
-| 用途 | Grok Bot 深色 | Grok Bot 浅色 |
-| --- | --- | --- |
-| 左栏 `bg/sidebar` | `#0E0E0E` | `#F5F5F5` |
-| 聊天底面 `bg/chrome` | `#121212` | `#FCFCFC` |
-| 面板底色 `bg/pane` | `#161616` | `#FFFFFF` |
-| 浮窗底色 `bg/elevated` | `#1F1F1F` | `#FFFFFF` |
-| 正文 `text/primary` | `#F5F5F5` | `#1C1C1C` |
-| 摘要 `text/secondary` | `#F5F5F5A8` | `#1C1C1CAD` |
-| 左栏选中 `bg/active` | `#F5F5F514` | `#1C1C1C14` |
-| Bot 气泡基色 `fill/bubble-agent` | `#F5F5F50A` | `#1C1C1C0F` |
-| 中性用户气泡 `fill/bubble-user` | `#F5F5F52E` | `#1C1C1C` |
-| 细分隔线 `border/quaternary-translucent` | `#F5F5F50A` | `#1C1C1C0F` |
-| 键盘焦点 `border/focus-primary` | `#1884FC` | `#1E86FC` |
-
-八位色值的末两位是 alpha。`#F5F5F50A` 中的 `0A` 表示约 4% 的不透明度，叠在 `#121212` 上得到接近 `#1B1B1B` 的底色。截图 `23.57.44` 的长 Bot 气泡在消息中段实测接近 `#1E1E1E`，账号与搜索浮窗的深色表面接近 `#1F1F1F`。
-
-Bot 配色模式给右侧用户气泡分配当前 Bot 的色相。头像从高亮色阶取色，用户气泡取同色相的填充色阶。
-
-| 色相 | 深色头像 | 深色气泡 | 浅色头像 | 浅色气泡 |
-| --- | --- | --- | --- | --- |
-| 蓝 | `#1884FC` | `#116DD2` | `#1E86FC` | `#126FD4` |
-| 绿 | `#14C370` | `#0E9F5A` | `#14C16F` | `#0D9655` |
-| 青 | `#13B8A3` | `#0E9886` | `#13B7A2` | `#0D9381` |
-| 红 | `#FC2C3E` | `#CF2B35` | `#FB2B3E` | `#C82532` |
-| 紫 | `#905AFB` | `#7845D7` | `#8F59F9` | `#7442D1` |
-| 洋红 | `#FB3499` | `#CF297E` | `#F93498` | `#C82779` |
-| 橙 | `#F9670E` | `#CD5309` | `#FD690F` | `#D2550A` |
-| 黄 | `#F69412` | `#C8770C` | `#F59312` | `#C2730B` |
-| 棕 | `#A16B39` | `#8C5D31` | `#A06B39` | `#86592E` |
-
-色阶来自 `index.eager-common-D2eZn7JB.js` 第 5032、5073、5078 行，气泡绑定见 `index.eager-app-B6gpFfGB.js` 第 55690 行。
-
-### 按钮、头像与圆角
-
-| 组件 | Grok Bot 源码规格 |
-| --- | --- |
-| 顶栏搜索和新建 | 标准圆按钮 `36 × 36 px`，紧凑版 `32 × 32 px`。按钮背景取浮起表面色。 |
-| Bot 列表项 | 行圆角默认 `10 px`，另一个排版配置用 `12 px`。展开列表的头像 `36 px`，标题头像 `24 px`，资料栏头像 `64 px`。 |
-| 群聊组合头像 | 双头像各占组合框的 `2/3`，沿对角排。三个头像各占 `5/9`，一上两下。`36 px` 的组合框里分别是 `24 px` 和 `20 px`。采用形状遮罩留缝。 |
-| 会话标题胶囊 | 高约 `40 px`，左右为满圆角，标题内容和头像间隔约 `8 px`。 |
-| 普通文字气泡 | 正文默认 `15/22 px`，内边距竖 `7 px`、横 `12 px`。单行高 `36 px`、外圆角 `18 px`，相接角 `6 px`。同一 Bot 连续发言时，群聊署名在组首，组尾侧边头像 `22 px`。 |
-| 气泡旁操作 | 单个操作按钮 `24 px`，按钮之间 `2 px`，按钮与气泡之间 `6 px`。 |
-| 输入栏 | 输入区占聊天区的可用宽度，单行框圆角 `22 px`、展开时 `18 px`，普通多行编辑区上限 `120 px`。截图 `23.57.44` 中单行输入栏外框约高 `88` 像素，接近本图 `72` 像素顶栏按钮的 `1.2` 倍。 |
-| 菜单和搜索 | 通用菜单圆角 `12 px`，行高 `30 px`、行圆角 `6 px`。搜索菜单行高 `32 px`、图标槽 `24 px`。全局搜索浮窗通常宽 `min(560px, 100vw - 32px)`，浏览视图可扩到 `640 px`。全局搜索默认圆角 `14 px`，另一套排版配置为 `18 px`。 |
-
-尺寸对应 `index.eager-app-B6gpFfGB.js` 第 16737、16899、16910、35334、49532、64969、84902、86307–86339 行及发布 CSS 的 `--sand-transcript-*`、`--sand-menu-*`。字形使用系统字体或 XVF，正文与控件按界面配置共享字号层级。ENTRA 的排版使用 Inter 4.1。
-
-## 视觉验证
-
-- 在同一窗口尺寸、主题、脱敏会话和面板状态下对照修改前后的画面。桌面截图放在 `apps/desktop/build/ui-review/`，可复用同尺寸的基线截图。
-- 检查深浅主题、窄窗口、中文换行和键盘焦点。验证面板打开、关闭和滚动时的内容可读性。
-- 检查消息滚过顶底渐隐区时浮动控件仍可点击，首尾消息可完整阅读，窄屏长表格和代码块可以横向滚动。
-- 用不同配色的 Bot 验证单聊、工作区、群聊和 Bot 私聊的回复底色与正文一致，并检查头像选中细环和长回复的可读性。
+- **Avatar** → `@components/avatar.html` — `avatar-image`, `avatar-editable`
+- **Button** → `@components/button.html` — `button-primary`, `button-icon`, `button-with-icon`
+- **Card** → `@components/card.html` — `card-elevated`, `card-action`, `card-interactive`, `card-interactive-2`
+- **Tabs** → `@components/tabs.html` — `tabs-horizontal`, `tabs-with-icon`

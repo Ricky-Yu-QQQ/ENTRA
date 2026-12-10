@@ -1,10 +1,10 @@
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
 import {
+  Archive,
   ArrowUp,
   BookOpen,
   CalendarClock,
   ChevronRight,
-  FileText,
   LoaderCircle,
   Plus,
   Square,
@@ -12,13 +12,13 @@ import {
   X,
 } from "./icons";
 import { Markdown } from "./markdown";
-import { ArtifactPreview } from "./artifact-preview";
+import { ArtifactPreview, ArtifactTile, DraftAttachment } from "./artifact-preview";
 import { AssistantChatPane } from "./assistant-chat";
-import { botColor } from "./avatar";
+import { botColor, resolveAvatarColor } from "./avatar";
 import { forgetMemoryApprovalTool, parseWorkspaceItemId, type Approval, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
 import { api, linuxNative, native, readClipboardImage } from "./api";
 import { continueOrderedList } from "./chat-editor";
-import { t, stamp } from "./preferences";
+import { language, t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
 import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
@@ -40,7 +40,7 @@ function workspaceStatus(activity: AssistantInteraction["workspaceActivity"]) {
     case "completed": return t("任务已完成", "Task completed");
     case "failed": return t("任务失败", "Task failed");
     case "cancelled": return t("任务已取消", "Task cancelled");
-    default: return t("任务回复", "Task reply");
+    default: return t("收到工作区回复", "Received a workspace reply");
   }
 }
 
@@ -49,6 +49,17 @@ function messageText(message: Message): string {
   if (!peer) return message.content;
   const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
   return message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
+}
+
+const timestampGap = 30 * 60_000;
+function timeDivider(previous: Message | undefined, next: Message) {
+  return !previous || new Date(previous.createdAt).toDateString() !== new Date(next.createdAt).toDateString() ||
+    Date.parse(next.createdAt) - Date.parse(previous.createdAt) >= timestampGap;
+}
+function consecutiveReplies(previous: Message | undefined, next: Message | undefined) {
+  return previous?.role === "assistant" && next?.role === "assistant" &&
+    !previous.assistantInteraction && !next.assistantInteraction &&
+    !previous.traceSteps?.length && !previous.traceMetrics && !timeDivider(previous, next);
 }
 
 function ChatApproval(p: { approval: Approval; report(error: unknown): void }) {
@@ -331,6 +342,7 @@ export function Chat(p: {
   return (
     <div class="chat-panel">
     <main class="chat-main" aria-hidden={assistantChat() ? "true" : undefined}
+      data-bot-tone={resolveAvatarColor(w.agent()?.avatarId, w.agent()?.id)}
       style={{ "--bot-color": botColor(w.agent()) }}>
       <header class="chat-identity-bar">
         <div class="chat-header-row" classList={{ "native-chat-header": native }} data-tauri-drag-region>{p.identity}</div>
@@ -363,6 +375,8 @@ export function Chat(p: {
                 const body = () => messageText(m);
                 const parts = () => w.replyParts(m.id);
                 const lastPart = (index?: number) => index === undefined || index === (parts()?.length ?? 0) - 1;
+                const previous = () => w.messages()[i() - 1];
+                const next = () => w.messages()[i() + 1];
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
                 const own = () => peer()?.peerAgentId === w.agent()?.id;
@@ -405,16 +419,23 @@ export function Chat(p: {
                     </Show>
                   );
                 };
-                const row = (text = body, partIndex?: number, showActivity = false) => (
+                const row = (text = body, partIndex?: number, activity?: "origin" | "reply") => (
                   <>
-                    <Show when={!showActivity && isUnread(partIndex)}>
+                    <Show when={!activity && isUnread(partIndex)}>
                       <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
                     </Show>
-                    <article class={`turn message-turn ${m.role}`} classList={{ "collaboration-message": !!peer() }}
-                      tabIndex={-1} data-message-id={showActivity ? undefined : messageRowId(m.id, partIndex)}
+                    <article class={`turn message-turn ${m.role}${activity === "origin" ? " workspace-origin-message" : ""}`} classList={{
+                      "collaboration-message": !!peer(),
+                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || consecutiveReplies(previous(), m),
+                      "message-joined-next": !lastPart(partIndex) || consecutiveReplies(m, next()),
+                    }}
+                      tabIndex={-1} data-message-id={activity ? undefined : messageRowId(m.id, partIndex)}
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
                       <div class="message-line">
                         <div class="message-content">
+                          <Show when={activity === "origin"}>
+                            <span class="workspace-origin-label">{t("主聊天", "Main chat")}</span>
+                          </Show>
                           <Show when={m.replyToMessageId}>
                             <ReplyPreview author={original() ? author(original()!) : undefined}
                               content={m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
@@ -428,11 +449,7 @@ export function Chat(p: {
                           <Show when={lastPart(partIndex)}>
                             <Show when={m.artifacts?.length}>
                               <div class="message-artifacts">
-                                <For each={m.artifacts}>{(a) => (
-                                  <button class="artifact" onClick={() => setArtifact(a)}>
-                                    <FileText size={15} />{a.name}
-                                  </button>
-                                )}</For>
+                                <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => setArtifact(a)} />}</For>
                               </div>
                             </Show>
                             <For each={m.a2uiSurfaces}>
@@ -448,7 +465,7 @@ export function Chat(p: {
                             </For>
                           </Show>
                         </div>
-                        <Show when={!showActivity}>{actions(text, partIndex)}</Show>
+                        <Show when={!activity}>{actions(text, partIndex)}</Show>
                       </div>
                     </article>
                   </>
@@ -471,15 +488,9 @@ export function Chat(p: {
                   </>
                 );
                 return <>
-                  <Show
-                    when={
-                      i() > 0 &&
-                      new Date(m.createdAt).toDateString() !==
-                        new Date(w.messages()[i() - 1].createdAt).toDateString()
-                    }
-                  >
+                  <Show when={timeDivider(previous(), m)}>
                     <div class="day">
-                      {new Date(m.createdAt).toLocaleDateString(undefined, { month: "long", day: "numeric" })} ·{" "}
+                      {new Date(m.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} ·{" "}
                       {stamp(m.createdAt)}
                     </div>
                   </Show>
@@ -505,7 +516,13 @@ export function Chat(p: {
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "received"}>
                         {activity(<span>{t("查看发起消息", "View originating message")}</span>, openLinkedMessage)}
-                        {row(body, undefined, true)}
+                        {row(body, undefined, "origin")}
+                      </Match>
+                      <Match when={linkedThread() && interaction().kind === "reply" && w.threadFor(w.id())?.kind === "side"}>
+                        {activity(<span>{interaction().workspaceActivity === "progress"
+                          ? t("已向主聊天更新", "Updated the main chat")
+                          : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
+                        <Show when={body()}>{row(body, undefined, "reply")}</Show>
                       </Match>
                       <Match when={linkedThread()}>
                         {activity(<>
@@ -590,10 +607,15 @@ export function Chat(p: {
         </p>
       </Show>
       <Show when={writable()} fallback={
-        <p class="thread-readonly muted">
-          {w.threadFor(w.id())?.archivedAt ? t("恢复工作区后可以继续发消息。", "Reopen the workspace to continue.")
-            : t("在群聊页面发送消息。", "Send messages from the channel.")}
-        </p>
+        <Show when={w.threadFor(w.id())?.archivedAt} fallback={<p class="thread-readonly muted">{t("在群聊页面发送消息。", "Send messages from the channel.")}</p>}>
+          <div class="thread-readonly composer-archived">
+            <Archive size={16} aria-hidden="true" />
+            <span>{t("恢复工作区后可以继续发消息。", "Reopen the workspace to continue.")}</span>
+            <button type="button" onClick={() => void w.archiveConversation(w.id(), false).catch(w.report)}>
+              {t("恢复工作区", "Reopen workspace")}
+            </button>
+          </div>
+        </Show>
       }>
       <Show when={w.replyTo()}>{(target) => (
         <div class="composer-reply">
@@ -659,12 +681,8 @@ export function Chat(p: {
         />
         <Show when={w.attachments().length}>
           <div class="composer-files">
-            <For each={w.attachments()}>{(file) =>
-              <button type="button" class="artifact" aria-label={t(`移除附件 ${file.name}`, `Remove attachment ${file.name}`)}
-                onClick={() => { w.removeAttachment(file); editor.focus(); }}>
-                <FileText size={15} aria-hidden="true" />{file.name}<X size={14} aria-hidden="true" />
-              </button>
-            }</For>
+            <For each={w.attachments()}>{(file) => <DraftAttachment file={file}
+              remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
           </div>
         </Show>
         <div class="composer-toolbar">

@@ -67,9 +67,13 @@ export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) 
   onCleanup(() => observer.disconnect());
 }
 
-export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean }) {
+export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean; open?: boolean }) {
   let dialog!: HTMLDialogElement;
-  onMount(() => dialog.showModal());
+  onMount(() => createEffect(() => {
+    if (p.open === false) {
+      if (dialog.open) dialog.close();
+    } else if (!dialog.open) dialog.showModal();
+  }));
   onCleanup(() => { if (dialog.open) dialog.close(); });
   return (
     <dialog

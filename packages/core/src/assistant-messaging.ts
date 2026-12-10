@@ -194,14 +194,15 @@ export class AssistantMessaging {
           const main = parent && this.database.getConversation(parent.conversationId);
           if (!main || main.agentId !== sender.id) throw new ServiceError(404, "The originating chat is unavailable.");
           const now = new Date().toISOString();
+          const mainMessageId = randomUUID();
           const progress = this.publishMessage(append, origin, {
             requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
-            workspaceActivity: "progress", traceRunId: run.id,
+            workspaceActivity: "progress", traceRunId: run.id, peerConversationId: main.id, peerMessageId: mainMessageId,
           }, message, now);
           this.publishMessage(append, main, {
             requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
             workspaceActivity: "progress", workspaceTitle: origin.title, peerConversationId: origin.id, peerMessageId: progress.id,
-          }, message, now);
+          }, message, now, { id: mainMessageId });
           return { reported: true };
         }),
       }),
@@ -251,7 +252,7 @@ export class AssistantMessaging {
     if (append) this.publishMessage(append, origin, {
       requestId, kind: "sent", peerAgentId: sender.id, peerName: sender.name, peerConversationId: target.id, traceRunId: run.id,
       peerMessageId: interactionMessageId(target.id, requestId, "received"), workspaceTitle: target.title, workspaceActivity,
-    }, description, task.createdAt, undefined, target);
+    }, description, task.createdAt, { createdConversation: target });
     if (append) this.publishMessage(append, target, {
       requestId, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
       peerMessageId: interactionMessageId(origin.id, requestId, "sent"),
@@ -304,12 +305,12 @@ export class AssistantMessaging {
         requestId: record.id, kind: "sent", peerAgentId: recipient.id, peerName: recipient.name,
         peerConversationId: target?.id, traceRunId: run.id,
         peerMessageId: target && interactionMessageId(target.id, record.id, "received"),
-      }, message, now, artifacts, target);
+      }, message, now, { artifacts, createdConversation: target });
       if (target && task) {
         this.publishMessage(append, target, {
           requestId: record.id, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
           peerMessageId: interactionMessageId(origin.id, record.id, "sent"),
-        }, message, task.createdAt, artifacts);
+        }, message, task.createdAt, { artifacts });
         this.kickDelivery(tasks, target, task, record, steer);
       }
       return this.receipt(record);
@@ -563,17 +564,22 @@ export class AssistantMessaging {
     const text = (status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status];
     const target = conversationId ? this.database.getConversation(conversationId) : undefined;
     const ownWorkspace = sender.agentId === request.recipientAgentId && !!target && this.database.getThread(target.id)?.kind === "side";
+    const workspaceActivity = status === "COMPLETED" ? "completed" : status === "FAILED" ? "failed" : "cancelled";
     const now = new Date().toISOString();
     const reply = this.publishMessage(append, origin, {
       requestId: request.id, kind: "reply", peerAgentId: request.recipientAgentId, peerName: recipient?.name ?? "Assistant",
       peerConversationId: conversationId ?? undefined, peerMessageId: messageId ?? (conversationId
         ? interactionMessageId(conversationId, request.id, "received") : undefined), traceRunId: run?.id,
       ...(ownWorkspace && {
-        workspaceTitle: target.title, workspaceActivity: status === "COMPLETED" ? "completed" : status === "FAILED" ? "failed" : "cancelled",
+        workspaceTitle: target.title, workspaceActivity,
       }),
       durationMs: run?.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined,
-    }, text, now, artifacts);
+    }, text, now, { artifacts });
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attemptCount, replyDeliveredRunId: null });
+    if (ownWorkspace) this.publishMessage(append, target, {
+      requestId: request.id, kind: "reply", peerAgentId: sender.agentId, peerName: recipient?.name ?? "Assistant",
+      peerConversationId: origin.id, peerMessageId: reply.id, traceRunId: run?.id, workspaceActivity,
+    }, messageId ? "" : text, now);
   }
 
   private claimInbox(run: TaskRun, conversation: Conversation, historyAfterSeq: number, includeNotes: boolean): InboxItem[] {
@@ -615,14 +621,14 @@ export class AssistantMessaging {
 
   publishMessage(
     append: AppendEvent, conversation: Conversation, interaction: AssistantInteraction, body: string, createdAt: string,
-    artifacts?: ArtifactRef[], createdConversation?: Conversation,
+    { artifacts, createdConversation, id }: { artifacts?: ArtifactRef[]; createdConversation?: Conversation; id?: string } = {},
   ) {
     const content = `${interaction.kind === "sent" ? "→" : "←"} ${interaction.peerName}\n${body}`;
-    const id = interaction.kind === "reply" ? randomUUID()
+    const messageId = id ?? (interaction.kind === "reply" ? randomUUID()
       : interactionMessageId(conversation.id, interaction.requestId, interaction.kind,
-        interaction.kind === "received" ? parseWorkspaceItemId(interaction.peerAgentId)?.hostId : undefined);
+        interaction.kind === "received" ? parseWorkspaceItemId(interaction.peerAgentId)?.hostId : undefined));
     const message = this.database.upsertMessage({
-      id, conversationId: conversation.id, role: "system", content, createdAt, artifacts,
+      id: messageId, conversationId: conversation.id, role: "system", content, createdAt, artifacts,
       assistantInteraction: interaction,
     });
     const current = this.database.getConversation(conversation.id) ?? conversation;

@@ -1526,9 +1526,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const { messages }: { messages: Message[] } = await api(mac, path);
     const result = messages.find(({ assistantInteraction }) => assistantInteraction?.kind === "reply")!;
     const { messages: workMessages }: { messages: Message[] } = await api(linux, `conversations/${work.threadId}/messages`);
+    const workReply = workMessages.findLast(({ role }) => role === "assistant")!;
     expect(result.assistantInteraction).toMatchObject({
       peerConversationId: workspaceItemId(hostId, work.threadId),
-      peerMessageId: workspaceItemId(hostId, workMessages.at(-1)!.id),
+      peerMessageId: workspaceItemId(hostId, workReply.id),
     });
     const outgoingChat = AssistantChatSchema.parse(await api(mac, `${path}/${result.id}/assistant-chat`));
     const incomingChat = AssistantChatSchema.parse(await api(linux, `${entryPath}/${received.id}/assistant-chat`));

@@ -361,7 +361,7 @@ function DreamLauncher(p: { w: Workspace; agent: Agent; close(): void; started(i
           <Select label={t("来源对话", "Source conversation")} value={chat()} change={setChat}
             options={[{ value: "", label: t("此助手的全部近期对话", "All recent conversations for this agent") },
               ...p.w.chats().filter((c) => c.agentId === p.agent.id &&
-                (c.projectId ?? null) === (p.agent.projectId ?? null)).map((c) => ({ value: c.id, label: c.title }))]} />
+                (c.projectId ?? null) === (p.agent.projectId ?? null)).map((c) => ({ value: c.id, label: p.w.chatTitle(c) }))]} />
         </div>
         <Show when={error()}>
           <p class="error" role="alert">

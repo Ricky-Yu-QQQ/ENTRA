@@ -1,6 +1,6 @@
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import { For, Show, createSignal, createUniqueId, type JSX } from "solid-js";
 import type { AgentAvatar } from "@entra/contracts";
-import { Avatar, agentAvatars, avatarColors, defaultAvatarDesign, type StudioDesign } from "./avatar";
+import { Avatar, agentAvatars, avatarSwatch, defaultAvatarDesign, type StudioDesign } from "./avatar";
 import { t } from "./preferences";
 
 const colors: Record<AgentAvatar, [string, string]> = {
@@ -18,7 +18,7 @@ const options: { [Key in Feature]: readonly [StudioDesign[Key], string, string][
   shape: [
     ["orb", "圆球", "Round"], ["squircle", "软糖方圆", "Rounded square"], ["cloud", "云朵", "Cloud"],
     ["ears", "猫耳", "Cat ears"], ["cat", "猫头", "Cat head"], ["heart", "爱心", "Heart"],
-    ["triangle", "三角", "Triangle"], ["drop", "水滴", "Drop"], ["star", "星形", "Star"],
+    ["triangle", "三角", "Triangle"], ["drop", "水滴", "Drop"], ["star", "星形", "Star"], ["capsule", "胶囊", "Capsule"],
   ],
   eyes: [
     ["classic", "经典", "Classic"], ["lashes", "睫毛眼", "Lashes"], ["sparkle", "星光眼", "Sparkle"],
@@ -33,14 +33,60 @@ const options: { [Key in Feature]: readonly [StudioDesign[Key], string, string][
   material: [["plush", "毛毡", "Felt"], ["flat", "纯色", "Solid"], ["toon", "卡通", "Toon"]],
 };
 
-export function AvatarPicker(p: {
+type AvatarPickerProps = {
   design: StudioDesign;
   color: AgentAvatar;
   changeDesign(design: StudioDesign): void;
   changeColor(color: AgentAvatar): void;
   disabled?: boolean;
   showLegend?: boolean;
-}) {
+  showSwatches?: boolean;
+};
+
+function AvatarSwatches(p: AvatarPickerProps) {
+  return <div class="agent-swatches" role="group" aria-label={t("颜色", "Color")}>
+    <For each={agentAvatars}>{(color) => (
+      <button type="button" class="agent-swatch" style={{ "--swatch": avatarSwatch(color) }}
+        title={t(...colors[color])} aria-label={t(...colors[color])}
+        aria-pressed={p.color === color} onClick={() => p.changeColor(color)} />
+    )}</For>
+  </div>;
+}
+
+export function CreateAvatarPicker(p: AvatarPickerProps & { name: JSX.Element }) {
+  const shapes: readonly StudioDesign["shape"][] = ["orb", "cloud", "squircle", "star", "capsule", "heart", "drop", "triangle", "ears", "cat"];
+  const eyes = [
+    ["toonDot", "豆豆眼", "Dot eyes"], ["classic", "经典大眼", "Classic eyes"], ["sparkle", "星光眼", "Sparkle eyes"],
+  ] as const;
+  return <fieldset class="create-avatar" disabled={p.disabled}>
+    <div class="create-avatar-preview" role="img" aria-label={t("形象预览", "Avatar preview")}>
+      <Avatar avatarId={p.color} design={p.design} size="preview" />
+    </div>
+    {p.name}
+    <div class="create-avatar-shapes" role="group" aria-label={t("形状", "Shape")}>
+      <For each={shapes}>{(shape) => {
+        const [, zh, en] = options.shape.find(([value]) => value === shape)!;
+        return <button type="button" title={t(zh, en)} aria-label={t(zh, en)} aria-pressed={p.design.shape === shape}
+          onClick={() => p.changeDesign({ ...p.design, shape })}>
+          <Avatar avatarId={p.color} design={{ ...defaultAvatarDesign, shape, eyes: p.design.eyes }} size="tiny" />
+        </button>;
+      }}</For>
+    </div>
+    <div class="create-avatar-eyes" role="group" aria-label={t("眼睛", "Eyes")}>
+      <For each={eyes}>{([style, zh, en]) => <button type="button" title={t(zh, en)} aria-label={t(zh, en)}
+        aria-pressed={p.design.eyes === style} onClick={() => p.changeDesign({ ...p.design, eyes: style })}>
+        <Avatar avatarId={p.color} design={{ ...defaultAvatarDesign, eyes: style }} size="tiny" />
+      </button>}</For>
+    </div>
+    <AvatarSwatches {...p} />
+    <details class="create-avatar-advanced">
+      <summary>{t("更多形象选项", "More avatar options")}</summary>
+      <AvatarPicker {...p} showLegend={false} showSwatches={false} />
+    </details>
+  </fieldset>;
+}
+
+export function AvatarPicker(p: AvatarPickerProps) {
   const [feature, setFeature] = createSignal<Feature>("shape");
   const id = createUniqueId();
   const tabId = (field: Feature) => `${id}-${field}`;
@@ -74,18 +120,10 @@ export function AvatarPicker(p: {
       <div class="agent-look-grid">
         <div class="agent-look-preview">
           <div class="agent-look-stage" role="img" aria-label={t("形象预览", "Avatar preview")}
-            style={{ "--avatar-tone": avatarColors[p.color] }}>
+            style={{ "--avatar-tone": avatarSwatch(p.color) }}>
             <Avatar avatarId={p.color} design={p.design} size="preview" />
           </div>
-          <div class="agent-swatches" role="group" aria-label={t("颜色", "Color")}>
-            <For each={agentAvatars}>
-              {(color) => (
-                <button type="button" class="agent-swatch" style={{ "--swatch": avatarColors[color] }}
-                  title={t(...colors[color])} aria-label={t(...colors[color])}
-                  aria-pressed={p.color === color} onClick={() => p.changeColor(color)} />
-              )}
-            </For>
-          </div>
+          <Show when={p.showSwatches !== false}><AvatarSwatches {...p} /></Show>
         </div>
         <div class="agent-look-controls">
           <div class="agent-look-tabs" role="tablist" aria-label={t("形象要素", "Avatar features")} onKeyDown={moveTab}>

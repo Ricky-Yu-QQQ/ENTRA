@@ -1,6 +1,6 @@
 # ENTRA client
 
-This directory contains the Flutter baseline for the [native mobile clients](../../docs/ARCHITECTURE.md#43-原生移动客户端). See the [mobile design](../../DESIGN.md#手机端) for the Android and iOS target behavior.
+This directory contains the Flutter baseline for the [native mobile clients](../../docs/ARCHITECTURE.md#43-原生移动客户端).
 
 Run the Flutter client from this directory. Desktop and Android default to the daemon on `http://127.0.0.1:3192`. A Flutter browser preview uses its own origin, so one server can serve the preview, `/api`, and `/ws`. For desktop browser and macOS parity, use the shared [SolidJS workspace build](../desktop/README.md).
 

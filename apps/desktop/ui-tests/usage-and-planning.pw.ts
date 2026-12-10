@@ -56,9 +56,13 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   // Keep this report's membership stable when the shared fixture contains other test conversations.
   // The totals for this conversation are calculated by the real daemon from the recorded run.
   await page.route((url) => url.pathname === "/api/usage", async (route) => {
+    expect(new URL(route.request().url()).searchParams.get("days")).toBe("365");
     const response = await route.fetch();
-    const payload = await response.json() as { usage: DailyTokenUsage[] };
-    await route.fulfill({ response, json: { ...payload, usage: payload.usage.filter((row) => row.conversationId === conversation.id) } });
+    const report = await response.json() as { from: string; until: string; usage: DailyTokenUsage[] };
+    const usage = report.usage.filter((row) => row.conversationId === conversation.id);
+    const older = new Date(Date.parse(report.until) - 120 * 86400000).toISOString().slice(0, 10);
+    usage.push({ ...usage[0], day: older, inputTokens: 800, outputTokens: 100 });
+    await route.fulfill({ response, json: { ...report, usage } });
   });
 
   const usage = await openUsage(page);
@@ -66,7 +70,11 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   await expect(usage.locator(".usage-totals")).toContainText("320");
   await expect(usage.locator(".usage-totals")).toContainText("25%");
   const chart = usage.getByRole("group", { name: "按 UTC 日期查看用量" });
-  await expect(chart.getByRole("button")).toHaveCount(30);
+  await expect(chart.getByRole("button")).toHaveCount(365);
+  const olderDay = chart.getByRole("button", { name: /输入 800.*输出 100/u });
+  await expect(olderDay).toBeInViewport();
+  await expect(chart.getByRole("button").last()).toBeInViewport({ ratio: 0.98 });
+  expect(await chart.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   const bar = chart.getByRole("button", { name: /输入 240.*输出 80/u });
   await bar.click();
   await expect(bar).toHaveAttribute("aria-pressed", "true");
@@ -80,10 +88,12 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   const range = usage.getByRole("combobox", { name: "统计周期" });
   await choose(usage, "统计周期", "近 90 天");
   await expect(range).toHaveText("近 90 天");
-  await expect(chart.getByRole("button")).toHaveCount(13);
-  await expect(chart.getByRole("button", { name: /–.*输入 240.*输出 80/u })).toBeVisible();
+  await expect(chart.getByRole("button")).toHaveCount(365);
+  await expect(olderDay).toBeInViewport();
+  await expect(usage.locator(".usage-totals")).toContainText("320");
+  await expect(chart.getByRole("button", { name: /输入 240.*输出 80/u })).toBeVisible();
   await choose(usage, "统计周期", "近 7 天");
-  await expect(chart.getByRole("button")).toHaveCount(7);
+  await expect(chart.getByRole("button")).toHaveCount(365);
 
   await range.press("ArrowDown");
   const periods = usage.getByRole("listbox", { name: "统计周期", exact: true });
@@ -101,16 +111,16 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   await range.press("ArrowDown");
   await range.press("Enter");
   await expect(range).toHaveText("近 30 天");
-  await expect(chart.getByRole("button")).toHaveCount(30);
+  await expect(chart.getByRole("button")).toHaveCount(365);
 
   await usage.getByRole("button", { name: "按助手", exact: true }).click();
   await expect(usage.getByRole("row", { name: /用量复核助手/u })).toContainText("320");
   await expect(usage.getByRole("link", { name: agent.name, exact: true })).toHaveAttribute("href", `#agents/${agent.id}`);
   await usage.getByRole("button", { name: "按运行时", exact: true }).click();
   await expect(usage.getByRole("link", { name: /Codex/u })).toHaveAttribute("href", "#providers/codex-app-server");
-  await usage.getByRole("button", { name: "按对话", exact: true }).click();
+  await usage.getByRole("button", { name: "按助手会话", exact: true }).click();
   await page.screenshot({ path: info.outputPath("metered-usage.png"), animations: "disabled" });
-  await usage.getByRole("link", { name: conversation.title, exact: true }).click();
+  await usage.getByRole("link", { name: agent.name, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`, "u"));
   await expect(page.getByRole("tabpanel", { name: agent.name })).toContainText("用量核对完成");
 });
@@ -123,18 +133,30 @@ test("recovers a failed report and groups historical messages without a runtime 
   await page.route((url) => url.pathname === "/api/conversations" && !url.search,
     (route) => route.fulfill({ json: { conversations: [conversation] } }));
   let reads = 0;
-  await page.route((url) => url.pathname === "/api/usage", (route) => {
+  let recovered = false;
+  let supportsRecent = false;
+  await page.route((url) => url.pathname === "/api/usage", async (route) => {
     reads++;
-    return route.fulfill(reads === 1
-      ? { status: 503, json: { message: "用量服务暂时不可用" } }
-      : { status: 404, json: { message: "旧版守护进程没有用量端点" } });
+    if (supportsRecent) {
+      if (new URL(route.request().url()).searchParams.get("days") === "365") {
+        return route.fulfill({ status: 400, json: { message: "days Invalid enum value" } });
+      }
+      const response = await route.fetch();
+      const report = await response.json() as { usage: DailyTokenUsage[] };
+      return route.fulfill({ response, json: { ...report, usage: report.usage.filter((row) => row.conversationId === conversation.id) } });
+    }
+    return route.fulfill(recovered
+      ? { status: 404, json: { message: "旧版守护进程没有用量端点" } }
+      : { status: 503, json: { message: "用量服务暂时不可用" } });
   });
 
   const usage = await openUsage(page);
   const alert = usage.getByRole("alert");
   await expect(alert).toContainText("用量服务暂时不可用");
+  recovered = true;
   await alert.getByRole("button", { name: "重试", exact: true }).click();
-  await expect(usage.getByRole("row", { name: /旧版用量对话/u })).toContainText("320");
+  await expect(usage.getByRole("row", { name: /旧版用量助手/u })).toContainText("320");
+  await expect(usage.getByRole("group", { name: "按 UTC 日期查看用量" }).getByRole("button")).toHaveCount(365);
   await usage.getByRole("button", { name: "按运行时", exact: true }).click();
   const historical = usage.getByRole("row", { name: /未记录运行时/u });
   await expect(historical).toContainText("320");
@@ -143,6 +165,10 @@ test("recovers a failed report and groups historical messages without a runtime 
   await usage.getByRole("button", { name: "刷新用量", exact: true }).click();
   await expect.poll(() => reads).toBeGreaterThan(previous);
   await expect(historical).toBeVisible();
+  supportsRecent = true;
+  await usage.getByRole("button", { name: "刷新用量", exact: true }).click();
+  await expect(usage.getByRole("row", { name: /Codex/u })).toContainText("320");
+  await expect(historical).toHaveCount(0);
   await page.unrouteAll({ behavior: "wait" });
 });
 

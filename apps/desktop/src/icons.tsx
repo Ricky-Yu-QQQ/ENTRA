@@ -1,6 +1,7 @@
 import type { Component } from "solid-js";
 import type { KubaiIconComponent, KubaiIconProps } from "kubai-icons-solid/line";
 import ActivityGlyph from "kubai-icons-solid/line/icons/activity";
+import ArchiveGlyph from "kubai-icons-solid/line/icons/archive";
 import ArrowLeftGlyph from "kubai-icons-solid/line/icons/arrow-left";
 import ArrowRightGlyph from "kubai-icons-solid/line/icons/arrow-right";
 import ArrowUpGlyph from "kubai-icons-solid/line/icons/arrow-up";
@@ -65,6 +66,7 @@ import SunGlyph from "kubai-icons-solid/line/icons/sun";
 import TargetGlyph from "kubai-icons-solid/line/icons/target";
 import WaypointsGlyph from "kubai-icons-solid/line/icons/waypoints";
 import XGlyph from "kubai-icons-solid/line/icons/x";
+import ZapGlyph from "kubai-icons-solid/line/icons/zap";
 import { reduceMotion } from "./preferences";
 
 export type Glyph = Component<Omit<KubaiIconProps, "trigger">>;
@@ -74,6 +76,7 @@ function icon(Icon: KubaiIconComponent): Glyph {
 }
 
 export const Activity = icon(ActivityGlyph);
+export const Archive = icon(ArchiveGlyph);
 export const ArrowLeft = icon(ArrowLeftGlyph);
 export const ArrowRight = icon(ArrowRightGlyph);
 export const ArrowUp = icon(ArrowUpGlyph);
@@ -138,3 +141,4 @@ export const Sun = icon(SunGlyph);
 export const Target = icon(TargetGlyph);
 export const Waypoints = icon(WaypointsGlyph);
 export const X = icon(XGlyph);
+export const Zap = icon(ZapGlyph);

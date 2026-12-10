@@ -6,7 +6,7 @@
 
 [架构说明](docs/ARCHITECTURE.md) 描述产品边界。桌面端使用 `apps/desktop` 的 Tauri、SolidJS 和 CSS，启动与打包见 [桌面端说明](apps/desktop/README.md)。Flutter 改动还应阅读 [客户端约定](apps/client/AGENTS.md)。项目内可复用的 AI 技能统一放在 `.agents/skills/`，Claude 通过 `.claude/skills` 读取同一份内容。
 
-界面的布局、配色和交互约定见 [DESIGN.md](DESIGN.md)。
+桌面界面采用 Stitch 的[深色设计](DESIGN.md)和[浅色设计](DESIGN.light.md)。
 
 ## 数据与模块边界
 

@@ -154,52 +154,19 @@ flowchart TB
 
 ## 4. UI 与设计系统规范
 
-界面约定见 [DESIGN.md](../DESIGN.md)。桌面与浏览器共用 [主题](../apps/desktop/src/theme.css) 和 [工作台布局](../apps/desktop/src/workspace.css)。Flutter 的颜色与文字样式由 [EntraTheme](../apps/client/lib/theme/entra_theme.dart) 管理。启动与打包见 [桌面端说明](../apps/desktop/README.md)。
+桌面端采用 Stitch 的[深色设计](../DESIGN.md)和[浅色设计](../DESIGN.light.md)。macOS、Linux 与同源浏览器使用同一套 SolidJS 页面，共用[主题](../apps/desktop/src/theme.css)和[布局](../apps/desktop/src/workspace.css)。启动与打包见[桌面端说明](../apps/desktop/README.md)。Flutter 的主题由 [EntraTheme](../apps/client/lib/theme/entra_theme.dart) 管理。
 
-### 4.1 桌面调色板与字体
+### 4.1 桌面字体
 
-| 主题变量 | 深色 | 浅色 | 用途 |
-|---|---|---|---|
-| `--frame` | `#0d0d0d` | `#ececea` | 窗口外框、顶栏和导航轨 |
-| `--canvas` | `#1a1a1a` | `#fafaf9` | 工作区画布和侧栏 |
-| `--bubble` | `#212121` | `#ededeb` | 输入框、助手气泡和选中行 |
-| `--control` / `--hover` | `#252525` / `#2b2b2b` | `#e8e8e6` / `#dededc` | 控件底色与悬停 |
-| `--line` | `#292929` | `#dededc` | 边框和分隔线 |
-| `--text` / `--muted` | `#eaeaea` / `#929292` | `#20201f` / `#646462` | 标题、正文与辅助文字 |
-| `--accent` / `--link` | `#8b5cf6` / `#a68aff` | `#8b5cf6` / `#6740b2` | 焦点、强调和链接 |
-| `--green` / `--warning` / `--danger` | `#63ce94` / `#e6b76d` / `#f39894` | `#227e4e` / `#80500c` / `#a92f38` | 成功、提醒和错误 |
+桌面打包 Inter 和 JetBrains Mono。中文使用系统字体回退，代码采用等宽字体，用量列使用等宽数字。
 
-桌面与 Flutter 均在本地打包 [开源 Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1)。界面、代码、日志和用量数字继承主题字体，数值列可启用等宽数字。Inter 缺少的中文字形由各端主题的中文字体回退补齐。
+### 4.2 桌面工作台
 
-新组件通过主题变量获得颜色。Tauri 启动底色在两个窗口配置中使用深色的 `--frame` 值，以覆盖 WebView 绘制前的窗口背景。
-
-### 4.2 桌面工作台布局
-
-助手由用户创建，运行器独立发现和授权。多个助手可以使用同一个运行器，每个助手保留自己的会话、记忆和工作目录。
-
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ ENTRA   Workspace / Project   [Cmd+K Search]   Providers   Device    │
-├────────────────┬─────────────────────────────────┬───────────────────┤
-│ Agents         │ Conversation                    │ Task & Context    │
-│ • Build (Grok) │ User Message                    │ Status / Run      │
-│ • Code (Codex) │                                 │                   │
-│                │ Agent Response (Streaming)      │ Trace Summary     │
-│ Conversations  │ ├─ TraceWaterfall (Inline)      │ • TTFT / tok/s    │
-│ Projects       │ │  TTFT · tok/s · Cache Hit %   │ • Cache Hit %     │
-│ Tasks          │ └─ Native Cards (Approval/Diff) │                   │
-│ Memory / Dream │                                 │ Artifacts / Files │
-│ Skills         │                                 │ Active Memory     │
-│ Outcomes       │ Composer (Attachments / Mode)   │ Loaded Skills     │
-└────────────────┴─────────────────────────────────┴───────────────────┘
-```
-
-- **桌面端（macOS / Linux）**：三栏可折叠布局 + `Cmd+K`（Linux `Ctrl+K`）全局命令面板（快速切 Agent、搜索会话/Task/Memory、触发指令）。
-- **消息与产物**：为所有回复气泡、Markdown 代码块、工具输出及 Diff 视图内置显式「一键复制」与「独立展开/全屏预览弹窗」。
+助手由用户创建，运行器独立发现和授权。多个助手可以使用同一个运行器，每个助手保留自己的会话、记忆和工作目录。用 `Cmd+K` 或 Linux 上的 `Ctrl+K` 搜索助手、工作区和设置。
 
 ### 4.3 原生移动客户端
 
-Android 原生客户端位于 [apps/android](../apps/android/README.md)，iOS 按同一主流程验收。入口和交互见 [手机端设计](../DESIGN.md#手机端)。首轮覆盖设备配对、助手与群聊、主会话与侧线程、流式发送与停止、任务查看和审批。通知、系统分享与小组件按各端验证后的系统能力接入。
+Android 原生客户端位于 [apps/android](../apps/android/README.md)，iOS 按同一主流程验收。首轮覆盖设备配对、助手与群聊、主会话与侧线程、流式发送与停止、任务查看和审批。通知、系统分享与小组件按各端验证后的系统能力接入。
 
 - **共享守护进程**。两个客户端通过设备配对和现有 HTTP / WebSocket 接口连接 ENTRA Daemon。沿用 Bot、会话、任务和审批的稳定 ID。任务与审批状态以服务端为准，断线后按事件游标补拉并去重，事件日志换代时重建本地视图。
 - **工作台入口**。Mac 和 Android 共用 [工作台清单](../packages/contracts/workbench.json) 的栏目归属、顺序、名称和头像色值。桌面用并排面板，手机用原生导航栈。工作台清单也是 iOS 实现的内容基线。

@@ -217,7 +217,8 @@ function AgentSummary(p: {
         <Show when={p.agent.id} keyed>
           {(_id) => <AgentDirectories w={p.w} agent={p.agent} />}
         </Show>
-        <div class="context-links">
+        <h4 class="context-section-caption">{t("工作台入口", "Workbench")}</h4>
+        <div class="context-links context-workbench-links">
           <For each={agentSectionOrder}>
             {(section) => (
               <button type="button" onClick={() => p.open(section)}>

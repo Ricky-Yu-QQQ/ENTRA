@@ -1,12 +1,12 @@
 import { Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
-import { Check, Copy, ExternalLink } from "./icons";
+import { Check, Copy, ExternalLink, RotateCcw } from "./icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { RunnerLoginSchema, type Agent, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
 import { ApiError, api, native, pickRunnerExecutable } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
-import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
+import { reasoningLabel, RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
 import type { RuntimeCatalog } from "./runtime-catalog";
 import { runnerName } from "./runtime-display";
 
@@ -109,6 +109,9 @@ export function RunnerPicker(p: {
   });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const model = () => p.catalog.entries[choice().providerId]?.models?.find(({ id }) => id === choice().modelName);
+  const levels = () => model()?.reasoningEfforts ?? [];
+  const effortIndex = () => Math.max(0, levels().findIndex((value) => value === (choice().reasoningEffort || model()?.defaultReasoningEffort)));
   const changed = () => Boolean(choice().modelName) && (
     choice().providerId !== p.agent.providerId || choice().modelName !== p.agent.modelName ||
     choice().reasoningEffort !== (p.agent.reasoningEffort ?? "")
@@ -129,7 +132,19 @@ export function RunnerPicker(p: {
   return (
     <Modal class="runner-picker-dialog" title={t("切换运行时", "Switch runtime")} close={() => !busy() && p.close()}>
       <RuntimeModelPicker runtimes={p.runners} catalog={p.catalog} value={choice()} change={setChoice} manage={p.details}
-        expanded disabled={busy()} />
+        compact disabled={busy()} />
+      <Show when={levels().length > 1}>
+        <div class="runner-effort-slider">
+          <label>
+            <span>{t("推理强度", "Reasoning effort")} <strong>{reasoningLabel(levels()[effortIndex()])}</strong></span>
+            <input type="range" min="0" max={levels().length - 1} step="1" value={effortIndex()} disabled={busy()}
+              aria-label={t("推理强度", "Reasoning effort")} aria-valuetext={reasoningLabel(levels()[effortIndex()])}
+              onInput={(event) => setChoice({ ...choice(), reasoningEffort: levels()[Number(event.currentTarget.value)] })} />
+          </label>
+          <IconButton icon={RotateCcw} label={t("重置推理强度", "Reset reasoning effort")} disabled={busy()}
+            onClick={() => setChoice({ ...choice(), reasoningEffort: model()?.defaultReasoningEffort ?? "" })} />
+        </div>
+      </Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
       <footer>
         <button type="button" onClick={p.close} disabled={busy()}>{t("取消", "Cancel")}</button>

@@ -4,7 +4,7 @@ import { Activity, ChevronRight, RefreshCw } from "./icons";
 import type { Conversation, DailyTokenUsage, Message } from "@entra/contracts";
 import { api, ApiError } from "./api";
 import { language, t } from "./preferences";
-import { IconButton } from "./ui";
+import { Avatar, IconButton } from "./ui";
 import { Empty, PageHeading, Read, path, type WorkbenchProps } from "./workbench";
 import type { Workspace } from "./workspace";
 
@@ -13,6 +13,7 @@ type Group = "conversation" | "agent" | "provider";
 type Totals = Pick<DailyTokenUsage, "inputTokens" | "cachedInputTokens" | "outputTokens" | "replies">;
 type Report = { from: string; until: string; usage: DailyTokenUsage[] };
 const dayMs = 86400000;
+const annualDays = 365;
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const count = (v: number) => v.toLocaleString(language());
 const shortDate = (value: string) =>
@@ -29,19 +30,26 @@ function add(total: Totals, v: Totals) {
   total.replies += v.replies;
 }
 const total = (v: Totals) => v.inputTokens + v.outputTokens;
+const cacheHit = (v: Totals) => v.inputTokens
+  ? (v.cachedInputTokens * 100 / v.inputTokens).toLocaleString(language(), { maximumFractionDigits: 1 }) + "%"
+  : "—";
 
-async function loadReport(days: Period): Promise<Report> {
+async function loadReport(): Promise<Report> {
+  let recent: Report | undefined;
   try {
-    return await api<Report>("usage?days=" + days);
+    return await api<Report>("usage?days=" + annualDays);
   } catch (e) {
-    if (!(e instanceof ApiError) || e.status !== 404) throw e;
+    if (!(e instanceof ApiError)) throw e;
+    if (e.status === 400 && e.message.startsWith("days ")) recent = await api<Report>("usage?days=90");
+    else if (e.status !== 404) throw e;
   }
-  // Earlier daemons expose metrics on messages and do not identify the historical runner there.
+  // Preserve metered runtime attribution where older daemons support it.
   const end = new Date();
   end.setUTCHours(24, 0, 0, 0);
-  const from = ymd(end.valueOf() - days * dayMs),
-    until = ymd(end.valueOf());
-  const usage: DailyTokenUsage[] = [];
+  const until = recent?.until ?? ymd(end.valueOf());
+  const from = ymd(Date.parse(until) - annualDays * dayMs);
+  const before = recent?.from ?? until;
+  const usage = [...(recent?.usage ?? [])];
   const { conversations: chats } = await api<{ conversations: Pick<Conversation, "id" | "agentId">[] }>(
     "conversations",
   );
@@ -55,7 +63,7 @@ async function loadReport(days: Period): Promise<Report> {
         for (const m of messages) {
           if (m.role !== "assistant" || !m.traceMetrics) continue;
           const day = ymd(Date.parse(m.createdAt));
-          if (day < from || day >= until) continue;
+          if (day < from || day >= before) continue;
           const row = byDay.get(day) ?? {
             day,
             conversationId: c.id,
@@ -75,30 +83,44 @@ async function loadReport(days: Period): Promise<Report> {
 function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
   const [group, setGroup] = createSignal<Group>("conversation"),
     [selected, setSelected] = createSignal("");
+  const periodUsage = createMemo(() => {
+    const from = ymd(Date.parse(p.report.until) - p.days * dayMs);
+    return p.report.usage.filter(({ day }) => day >= from);
+  });
   const totals = createMemo(() => {
     const value = empty();
-    for (const row of p.report.usage) add(value, row);
+    for (const row of periodUsage()) add(value, row);
     return value;
   });
   const buckets = createMemo(() => {
-    const from = Date.parse(p.report.from + "T00:00:00Z"),
-      end = Date.parse(p.report.until + "T00:00:00Z"),
-      step = p.days === 90 ? 7 : 1;
-    const points: { day: string; last: string; value: Totals }[] = [];
-    for (let d = from; d < end; d += step * dayMs)
-      points.push({ day: ymd(d), last: ymd(Math.min(d + (step - 1) * dayMs, end - dayMs)), value: empty() });
+    const from = Date.parse(p.report.from + "T00:00:00Z");
+    const until = Date.parse(p.report.until + "T00:00:00Z");
+    const byDay = new Map<string, Totals>();
     for (const row of p.report.usage) {
-      const i = Math.floor((Date.parse(row.day + "T00:00:00Z") - from) / (dayMs * step));
-      if (points[i]) add(points[i].value, row);
+      const tally = byDay.get(row.day) ?? empty();
+      add(tally, row);
+      byDay.set(row.day, tally);
     }
-    return points;
+    const cells: { day: string; value: Totals; row: number; week: number }[] = [];
+    const offset = (new Date(from).getUTCDay() + 6) % 7;
+    for (let date = from; date < until; date += dayMs) {
+      const day = ymd(date);
+      const index = offset + cells.length;
+      cells.push({ day, value: byDay.get(day) ?? empty(), row: index % 7 + 2, week: Math.floor(index / 7) + 2 });
+    }
+    return cells;
   });
-  const high = () => Math.max(1, ...buckets().map((b) => total(b.value)));
-  const point = () => buckets().find((b) => b.day === selected()) ?? buckets().at(-1);
-  const label = (day: string, last: string) => shortDate(day) + (last === day ? "" : " – " + shortDate(last));
+  const high = () => Math.max(1, ...buckets().map((cell) => total(cell.value)));
+  const point = () => buckets().find((cell) => cell.day === selected()) ?? buckets().at(-1);
+  const level = (tokens: number) => Math.ceil(tokens * 4 / high());
+  const months = createMemo(() => {
+    const cells = buckets();
+    const starts = cells.filter(({ day }) => day.endsWith("-01"));
+    return starts.length && starts[0].week - cells[0].week >= 3 ? [cells[0], ...starts] : starts;
+  });
   const breakdown = createMemo(() => {
     const grouped = new Map<string | null, Totals>();
-    for (const r of p.report.usage) {
+    for (const r of periodUsage()) {
       const id = group() === "agent" ? r.agentId : group() === "provider" ? r.providerId : r.conversationId;
       const value = grouped.get(id) ?? empty();
       add(value, r);
@@ -114,119 +136,74 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
               : p.w.agents().find((a) => a.id === id);
         const title = record
           ? "title" in record
-            ? record.title
+            ? p.w.chatTitle(record)
             : record.name
           : (id ?? t("未记录运行时", "Runtime not recorded"));
         const href =
           record && id
             ? path(group() === "conversation" ? "chat" : group() === "agent" ? "agents" : "providers", id)
             : undefined;
-        return { id, title, value, href };
+        const owner = group() === "agent" ? id : group() === "conversation" && record && "agentId" in record ? record.agentId : null;
+        return { id, title, value, href, agent: p.w.agents().find((agent) => agent.id === owner) };
       })
       .sort((a, b) => total(b.value) - total(a.value) || a.title.localeCompare(b.title));
   });
   return (
     <>
       <div class="usage-totals">
-        <div>
-          <span>{t("总 Token", "Total tokens")}</span>
-          <strong>{count(total(totals()))}</strong>
-          <small>
-            {count(totals().replies)} {t("条计量回复", "metered replies")}
-          </small>
-        </div>
-        <div>
-          <span>{t("输入", "Input")}</span>
-          <strong>{count(totals().inputTokens)}</strong>
-        </div>
-        <div>
-          <span>{t("输出", "Output")}</span>
-          <strong>{count(totals().outputTokens)}</strong>
-        </div>
-        <div>
-          <span>{t("缓存输入", "Cached input")}</span>
-          <strong>{count(totals().cachedInputTokens)}</strong>
-          <small>
-            {t("占输入", "Share of input")}{" "}
-            {totals().inputTokens
-              ? Math.round((totals().cachedInputTokens * 100) / totals().inputTokens) + "%"
-              : "—"}
-          </small>
-        </div>
+        <div><span>{t("输入", "Input")}</span><strong>{count(totals().inputTokens)}</strong></div>
+        <div><span>{t("缓存输入", "Cached input")}</span><strong>{count(totals().cachedInputTokens)}</strong></div>
+        <div><span>{t("输出", "Output")}</span><strong>{count(totals().outputTokens)}</strong></div>
+        <div><span>{t("总 Token", "Total tokens")}</span><strong>{count(total(totals()))}</strong></div>
+        <div><span>{t("缓存命中", "Cache hit")}</span><strong class="usage-cache-hit">{cacheHit(totals())}</strong></div>
       </div>
-      <Show
-        when={p.report.usage.length}
-        fallback={
-          <Empty
-            icon={Activity}
-            label={t("这段时间还没有计量记录", "No metered replies in this period")}
-            filtered={false}
-            reset={() => {}}
-          />
-        }
-      >
-        <section class="usage-chart">
-          <div class="subhead">
-            <h2>{t("Token 趋势", "Token trend")}</h2>
-            <span class="legend">
-              <i />
-              {t("输入", "Input")}
-              <i />
-              {t("输出", "Output")}
+      <section class="usage-chart">
+        <div class="subhead">
+          <h2>{t("过去一年用量", "Usage over the past year")}</h2>
+          <div class="usage-heatmap-legend" aria-label={t("由少到多", "Less to more")}>
+            <span>{t("少", "Less")}</span>
+            <For each={[0, 1, 2, 3, 4]}>{(fill) => <i data-level={fill} aria-hidden="true" />}</For>
+            <span>{t("多", "More")}</span>
+          </div>
+        </div>
+        <div class="chart-columns" role="group" aria-label={t("按 UTC 日期查看用量", "Usage by UTC date")}
+          style={{ "--usage-weeks": String((buckets().at(-1)?.week ?? 2) - 1) }}>
+          <For each={months()}>{(month) => (
+            <span class="usage-heatmap-month" style={{ "grid-column": String(month.week) }}>
+              {new Date(month.day + "T00:00:00Z").toLocaleDateString(language(), { month: "short", timeZone: "UTC" })}
             </span>
-          </div>
-          <div class="chart-columns" role="group" aria-label={t("按 UTC 日期查看用量", "Usage by UTC date")}>
-            <For each={buckets()}>
-              {(b) => (
-                <button
-                  class="chart-column"
-                  aria-pressed={point()?.day === b.day}
-                  aria-label={
-                    label(b.day, b.last) +
-                    " · " +
-                    t("输入", "Input") +
-                    " " +
-                    count(b.value.inputTokens) +
-                    " · " +
-                    t("输出", "Output") +
-                    " " +
-                    count(b.value.outputTokens)
-                  }
-                  onClick={() => setSelected(b.day)}
-                  onFocus={() => setSelected(b.day)}
-                  onPointerEnter={(e) => {
-                    if (e.pointerType === "mouse") setSelected(b.day);
-                  }}
-                >
-                  <span style={{ height: (b.value.outputTokens / high()) * 100 + "%" }} />
-                  <span style={{ height: (b.value.inputTokens / high()) * 100 + "%" }} />
-                </button>
-              )}
-            </For>
-          </div>
-          <div class="chart-axis">
-            <span>{shortDate(p.report.from)}</span>
-            <span>UTC</span>
-            <span>{buckets().length && shortDate(buckets().at(-1)!.last)}</span>
-          </div>
-          <Show when={point()}>
-            {(b) => (
-              <p class="chart-readout">
-                {label(b().day, b().last)} · {t("输入", "Input")} {count(b().value.inputTokens)} ·{" "}
-                {t("输出", "Output")} {count(b().value.outputTokens)}
-              </p>
-            )}
-          </Show>
-        </section>
+          )}</For>
+          <For each={[{ row: 2, label: t("一", "Mon") }, { row: 4, label: t("三", "Wed") }, { row: 6, label: t("五", "Fri") }]}>{(day) => (
+            <span class="usage-heatmap-day" style={{ "grid-row": String(day.row) }}>{day.label}</span>
+          )}</For>
+          <For each={buckets()}>{(cell) => {
+            const title = () => [shortDate(cell.day), t("输入", "Input") + " " + count(cell.value.inputTokens),
+              t("输出", "Output") + " " + count(cell.value.outputTokens)].join(" · ");
+            return <button type="button" class="chart-column" data-level={level(total(cell.value))}
+              style={{ "grid-column": String(cell.week), "grid-row": String(cell.row) }}
+              aria-pressed={point()?.day === cell.day} aria-label={title()} title={title()}
+              onClick={() => setSelected(cell.day)} onFocus={() => setSelected(cell.day)}
+              onPointerEnter={(event) => { if (event.pointerType === "mouse") setSelected(cell.day); }} />;
+          }}</For>
+        </div>
+        <Show when={point()}>{(cell) => <p class="chart-readout">
+          {shortDate(cell().day)} UTC · {t("输入", "Input")} {count(cell().value.inputTokens)} ·{" "}
+          {t("输出", "Output")} {count(cell().value.outputTokens)}
+        </p>}</Show>
+      </section>
+      <Show when={periodUsage().length} fallback={
+        <Empty icon={Activity} label={t("这段时间还没有计量记录", "No metered replies in this period")}
+          filtered={false} reset={() => {}} />
+      }>
         <div class="subhead usage-breakdown">
           <h2>{t("用量明细", "Breakdown")}</h2>
           <div class="view-tabs" role="group" aria-label={t("用量分组", "Group usage")}>
-            <For each={["conversation", "agent", "provider"] as const}>
+            <For each={["agent", "conversation", "provider"] as const}>
               {(v) => (
                 <button aria-pressed={v === group()} onClick={() => setGroup(v)}>
                   {
                     {
-                      conversation: t("按对话", "By chat"),
+                      conversation: t("按助手会话", "By chat"),
                       agent: t("按助手", "By agent"),
                       provider: t("按运行时", "By runtime"),
                     }[v]
@@ -250,9 +227,10 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                   }
                 </th>
                 <th>{t("输入", "Input")}</th>
-                <th>{t("输出", "Output")}</th>
                 <th>{t("缓存输入", "Cached input")}</th>
+                <th>{t("输出", "Output")}</th>
                 <th>{t("合计", "Total")}</th>
+                <th>{t("缓存命中", "Cache hit")}</th>
               </tr>
             </thead>
             <tbody>
@@ -263,6 +241,7 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                       <Show when={r.href} fallback={r.title}>
                         {(url) => (
                           <a href={url()}>
+                            <Show when={r.agent}>{(agent) => <Avatar agent={agent()} size="tiny" />}</Show>
                             {r.title}
                             <ChevronRight size={13} />
                           </a>
@@ -270,9 +249,10 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                       </Show>
                     </th>
                     <td>{count(r.value.inputTokens)}</td>
-                    <td>{count(r.value.outputTokens)}</td>
                     <td>{count(r.value.cachedInputTokens)}</td>
+                    <td>{count(r.value.outputTokens)}</td>
                     <td>{count(total(r.value))}</td>
+                    <td class="usage-cache-hit">{cacheHit(r.value)}</td>
                   </tr>
                 )}
               </For>
@@ -293,13 +273,9 @@ export function UsagePage(p: WorkbenchProps) {
           options={[7, 30, 90].map((n) => ({ value: String(n), label: t(`近 ${n} 天`, `Last ${n} days`) }))}
           change={(value) => setDays(Number(value) as Period)} />
       </PageHeading>
-      <Read source={() => days() + "/" + p.w.revision()} load={() => loadReport(days())}>
+      <Read source={p.w.revision} load={loadReport}>
         {(report) => (
-          <UsageReport
-            w={p.w}
-            report={report()}
-            days={Math.round((Date.parse(report().until) - Date.parse(report().from)) / dayMs) as Period}
-          />
+          <UsageReport w={p.w} report={report()} days={days()} />
         )}
       </Read>
     </>

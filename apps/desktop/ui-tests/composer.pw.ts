@@ -10,7 +10,7 @@ test.beforeEach(async ({ page, request }) => {
   await page.goto(`/#chat/${(await result.json()).conversation.id}`);
 });
 
-test("lays out the full-width editor above the keyboard-accessible toolbar and continues Markdown lists", async ({ page }, info) => {
+test("lays out the capsule editor between the keyboard-accessible controls and continues Markdown lists", async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 640 });
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
   const attach = page.getByRole("button", { name: "附加文件", exact: true });
@@ -27,8 +27,9 @@ test("lays out the full-width editor above the keyboard-accessible toolbar and c
   await expect(send).toBeFocused();
   const box = (await editor.boundingBox())!;
   const tools = (await attach.boundingBox())!;
-  expect(box.y + box.height).toBeLessThanOrEqual(tools.y);
-  expect(box.width).toBeGreaterThan(300);
+  expect(box.x).toBeGreaterThanOrEqual(tools.x + tools.width);
+  expect(box.y + box.height).toBeCloseTo(tools.y + tools.height, 0);
+  expect(box.width).toBeGreaterThan(230);
   await expect(page.locator(".composer").getByRole("button", { name: "委派任务" })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("narrow-composer.png") });
   await editor.press("Enter");

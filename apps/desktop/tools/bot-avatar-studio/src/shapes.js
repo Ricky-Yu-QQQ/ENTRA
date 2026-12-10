@@ -79,6 +79,8 @@ function sampleShapeRadii(type) {
       r = 0.94 + 0.24 * Math.exp(-((angDiff(th, -Math.PI / 2) / 0.48) ** 2)) + 0.07 * s;
     } else if (type === 'star') {
       r = 0.94 + 0.135 * Math.cos(4 * th);
+    } else if (type === 'capsule') {
+      r = Math.pow(Math.pow(Math.abs(c / 1.12), 3) + Math.pow(Math.abs(s / 0.8), 3), -1 / 3);
     }
     out[i] = r;
   }
@@ -86,7 +88,7 @@ function sampleShapeRadii(type) {
 }
 
 export const SHAPE_CACHE = {};
-['orb', 'squircle', 'cloud', 'ears', 'heart', 'triangle', 'drop', 'star'].forEach(k => {
+['orb', 'squircle', 'cloud', 'ears', 'heart', 'triangle', 'drop', 'star', 'capsule'].forEach(k => {
   SHAPE_CACHE[k] = sampleShapeRadii(k);
 });
 SHAPE_CACHE.cat = sampleCatRadii();

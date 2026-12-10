@@ -110,7 +110,7 @@ npm run test:desktop-native:coverage
 
 Rust 覆盖率合并单元测试与原生应用的执行记录，使用编译器记录的分支结果。`coverage/entra-rust/summary.json` 保留各自结果和合并结果，`lcov.info` 提供逐行明细。Chromium 和 macOS Rust 检查均要求行覆盖率至少 95%，分支覆盖率至少 85%。GitHub Actions 的 **Desktop tests** 工作流也运行这两个检查。
 
-桌面工作台的尺寸、配色和动效见 [DESIGN.md](../../DESIGN.md)。
+桌面工作台的尺寸、配色和动效见 Stitch 的[深色设计](../../DESIGN.md)和[浅色设计](../../DESIGN.light.md)。
 
 ## 开发边界
 

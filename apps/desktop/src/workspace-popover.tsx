@@ -6,8 +6,7 @@ export function WorkspacePopover(p: {
   trigger: JSX.Element;
   class?: string;
   hover?: boolean;
-  anchor?(trigger: JSX.Element, close: () => void): JSX.Element;
-  children(close: () => void): JSX.Element;
+  children(close: (restoreFocus?: boolean) => void): JSX.Element;
 }) {
   const [mode, setMode] = createSignal<"hover" | "click">();
   const id = createUniqueId();
@@ -40,7 +39,7 @@ export function WorkspacePopover(p: {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
       setMode("click");
-      queueMicrotask(() => (popup?.querySelector<HTMLButtonElement>("[aria-selected=true]") ??
+      queueMicrotask(() => (popup?.querySelector<HTMLButtonElement>("[data-popover-initial-focus], [aria-selected=true]") ??
         popup?.querySelector<HTMLButtonElement>("button:enabled"))?.focus());
     }}>{p.trigger}</button>;
   return <div class={p.class ? `workspace-popover ${p.class}` : "workspace-popover"}
@@ -54,9 +53,9 @@ export function WorkspacePopover(p: {
     onFocusOut={(event) => {
       if (p.hover && event.relatedTarget instanceof Node && !root.contains(event.relatedTarget)) close();
     }}>
-    {p.anchor ? p.anchor(trigger, () => close()) : trigger}
+    {trigger}
     <Show when={mode()}><div id={id} class="workspace-popover-panel" ref={popup}>
-      {p.children(() => close(!!p.anchor))}
+      {p.children(close)}
     </div></Show>
   </div>;
 }

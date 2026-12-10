@@ -129,6 +129,7 @@ test("reconnects the native event stream and restores sign-in after token expiry
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const indicator = settings.locator(".settings-daemon .status-dot.online");
   await page.getByRole("button", { name: "设置", exact: true }).click();
+  await settings.getByRole("button", { name: "设备与配对", exact: true }).click();
   await expect(settings.locator(".settings-daemon")).toContainText(`127.0.0.1:${daemonPort}`);
   await expect(indicator).toHaveCount(1);
   await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.interruptStream());

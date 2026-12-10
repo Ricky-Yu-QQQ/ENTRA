@@ -196,6 +196,7 @@ class Desktop:
 def new_agent_paints(desktop):
     desktop.click(desktop.control("设置"))
     settings = desktop.control("设置", Atspi.Role.DIALOG)
+    desktop.click(desktop.control("设备与配对", root=settings, exact=False))
     endpoint = "127.0.0.1:" + os.environ["ENTRA_DESKTOP_PORT"]
     desktop.wait_for("settings to show the isolated daemon", lambda: any(
         node.get_role() == Atspi.Role.SECTION and read_text(node).strip() == endpoint
@@ -210,8 +211,9 @@ def new_agent_paints(desktop):
     name = desktop.control("助手名称", Atspi.Role.ENTRY, exact=False)
     bounds = Rect.from_accessible(name)
     outline = Rect(bounds.x + 10, bounds.y - 5, bounds.width - 20, 5)
-    value = bounds.inset(8, 3, max(8, bounds.width - 120), 3)
-    before_focus = desktop.paint("01-empty-name", value, lambda text: contains_text(text, "研究助手"),
+    crop_side = max(8, (bounds.width - 128) // 2)
+    value = bounds.inset(crop_side, 3, crop_side, 3)
+    before_focus = desktop.paint("01-empty-name", bounds.inset(8, 3, 8, 3), lambda text: contains_text(text, "名称"),
                                  language="chi_sim")
 
     desktop.click(name)
@@ -250,13 +252,15 @@ def new_agent_paints(desktop):
     if has_codex(read_pixels(before_menu.crop(menu_label))):
         raise AssertionError("The closed frame cannot verify that the runtime menu was painted")
     open_frame = desktop.paint("04-runtime-menu-open", menu_label, has_codex)
-    if not has_name(read_pixels(open_frame.crop(value))):
+    open_value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
+    if not has_name(read_pixels(open_frame.crop(open_value))):
         raise AssertionError("The opened menu frame does not contain the typed name")
 
     desktop.click(runtime)
     desktop.wait_for("AT-SPI runtime menu to close", lambda: not has_state(runtime, Atspi.StateType.EXPANDED))
     closed = desktop.paint("05-runtime-menu-closed", menu_label, lambda text: not has_codex(text))
-    if not has_name(read_pixels(closed.crop(value))):
+    closed_value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
+    if not has_name(read_pixels(closed.crop(closed_value))):
         raise AssertionError("Closing the runtime menu lost the painted name draft")
 
 
