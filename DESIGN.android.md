@@ -1,28 +1,29 @@
 ---
 name: "ENTRA Android — Mobile UI Design System"
-description: "Mobile-first 390px design system for ENTRA Android, unifying Dark (#111112) and Light (#FFFFFF / #F7F7F8) modes with compact flat lists, single-bot workbench switching, and hierarchical drill-down settings."
+description: "Mobile-first 390px design system for ENTRA Android, unifying Dark (#111112) and Light (#FFFFFF / #F7F7F8) modes with divider-free lists, single-bot workbench switching, top/bottom floating gradient scrims, and hierarchical drill-down settings."
 ---
 
 ## Overview
 
-ENTRA Android adapts the three-column [dark](DESIGN.md) and [light](DESIGN.light.md) desktop workspace to a single column at the 390px reference width. The native Compose client uses corresponding dp sizes and respects Android system insets and font scaling.
+ENTRA Android adapts the 3-column desktop workspace into a focused, single-column `390px` mobile architecture. The native Compose client uses corresponding dp sizes and respects Android system insets and font scaling. The mobile layout uses divider-free lists, floating capsule headers with gradient scrims, and single-Bot workbench switching.
 
 ## Mobile Architecture & Navigation
 
-- **助手列表** uses flat rows, 1px dividers, 40px Bot avatars, a search capsule and filter chips. The bottom dock uses the desktop ENTRA workspace icon and wordmark alongside Settings.
-- **主对话 / 群聊 / 子对话** use an edge-to-edge transcript, gradient scrims and a suspended capsule composer. The centered pill opens assistant details or group members.
-- **工作台** groups the selected Bot’s main chat, background workbenches and archived workbenches into flat rows.
-- **助手工作区** shows the host binding, current workbench, default model, attachments and capabilities (工作目录、任务与自动化、记忆与整理、技能与指令).
-- **设置** has one index and four subpages (外观、设备与配对、用量、更新与守护进程). Choose a Bot’s model in its inspector or conversation header.
+- **Launch and pairing:** Use the desktop workspace icon and wordmark in both themes. The launch screen centers the 96dp mark and places the wordmark near the bottom. Pairing uses an 80dp mark above the two 48dp scan and paste actions. Android system insets apply to both screens.
+
+- **Root Destination (助手列表):** Divider-free seamless list (`40px` bot avatars, no row hairlines, no filter chips). Top-left displays the shared desktop workspace icon and `ENTRA` wordmark, top-right holds only `+` (New Bot), and the bottom dock pairs the `Search` bar with the `Settings` icon.
+- **Conversation Canvas (主对话 / 群聊 / 子对话 / 单个工作区对话):** Edge-to-edge scrolling message stream framed by absolute floating top/bottom gradient fade scrims (`pb-12`), a centered floating header pill (tap to open the Bot inspector or the group members panel), a `···` (`more_horiz`) action on the top-right that opens a **top-right anchored popover menu** directly beneath the button for immediate thumb reach, and a suspended capsule composer. Single-workspace chats keep the Bot pill at top and show the workspace title + running ring directly beneath it.
+- **Single-Bot Workbench (工作台):** Scoped strictly to one Bot—shows the Bot's avatar + name (`主聊天`), followed by single-line background workbenches and archived items without dividers or per-row icons. Icons (`account_tree` / `inventory_2`) sit on section headers, while row states appear on the right: spinning blue ring (running), emerald dot (unviewed), clean (viewed), and muted gray text (archived). Tapping `+ 新建` creates an empty workspace and opens it as soon as the daemon confirms creation. Back from a workspace opens this list.
+- **Host-Bound Inspector (助手详情):** Preserves host binding (`所在主机`), active workbench shortcut, default model, and capability rows (`工作目录`、`任务与自动化`、`记忆与整理`、`技能与指令`).
+- **Hierarchical Settings (设置):** Two-level drill-down list (`外观`、`设备与配对`、`用量`、`更新与守护进程`). Desktop-only CLI runtime management (`运行时`) is intentionally excluded on mobile.
 
 ## Dual-Mode Color System
 
-Dark mode uses `#111112` for the canvas and `#18181B` for secondary surfaces. Light mode uses `#FFFFFF` and `#F7F7F8` for the same roles.
+Mobile shares the exact semantic token contract across Dark Mode (`#111112` surface, `#18181B` sidebar) and Light Mode (`#FFFFFF` surface, `#F7F7F8` sidebar).
 
-### Bot Avatars and Message Bubbles
-
-- **Dark mode** uses a white monochrome Bot with black eyes and `#1B1B1E` Bot reply bubbles with light text.
-- **Light mode** uses a `#111112` monochrome Bot and white eyes on every Bot. Bot reply bubbles pair `#F2F2F4` with `#141416` text. User bubbles pair `#1C1C1E` with `#FFFFFF` text.
+### Bot Avatar & Bubble Polarity
+- **Dark Mode:** Flagship monochrome bot uses pure white (`#FFFFFF`) with black eyes; all bot reply bubbles use `#1B1B1E` with light text.
+- **Light Mode:** Flagship monochrome bot inverts to pure black (`#111112`) with white eyes (`bot-mono`), and **every** colored bot uses white eyes; all bot reply bubbles use `#F2F2F4` with `#141416` dark text. User bubbles use `#1C1C1E` with `#FFFFFF` text.
 
 ```yaml
 colors:
@@ -86,7 +87,7 @@ typography:
 
 ## Spacing & Shapes
 
-List rows use 8–12px padding and 1px dividers. Floating headers are capsules, composers use a 24px radius, and message bubbles use an 18px radius.
+Compact `8px`–`12px` list padding (`py-2.5 px-gutter-sm`), divider-free seamless rows with `rounded-lg` hover states, `9999px` capsules for floating headers and inputs, and `18px` rounded message bubbles.
 
 ```yaml
 spacing:
@@ -105,7 +106,7 @@ rounded:
 
 ## Motion
 
-The reference specifies `120ms ease-out` for state changes and `180ms cubic-bezier(0.2, 0, 0, 1)` for bottom sheets and drill-down transitions.
+State changes resolve in `120ms ease-out`; anchored popover menus, sheets, and drill-down transitions use `180ms cubic-bezier(0.2, 0, 0, 1)`.
 
 ```yaml
 motion:
@@ -121,8 +122,12 @@ motion:
 
 ## Components
 
-- **Icons** share desktop Kubai Line glyphs and the desktop light and dark runtime logos.
-- **Compact list row** pairs a 40px Bot avatar with a title, timestamp and single-line preview above a 1px divider.
-- **Floating header pill** is a translucent 40px capsule centered above the transcript.
-- **Suspended composer** has a 24px radius, an attachment button, system voice input and a circular send action.
-- **Drill-down settings group** uses a 12px radius with chevrons for subpages.
+- **Icon sources:** The app launcher, workspace mark, and wordmark use the existing desktop assets. Use desktop Kubai Line glyphs for shared controls and the matching dark and light runtime marks for the model picker.
+
+- **Seamless List Row:** Divider-free full-width row with `40px` bot avatar, title + timestamp, and single-line preview (or single-line workbench title + right-side status indicator).
+- **Floating Header Pill:** Translucent `40px` capsule centered in the absolute top gradient fade scrim, paired with `arrow_back` on the left and `more_horiz` (`···`) on the right.
+- **Top-Right Anchored Popover Menu:** `264px` translucent floating menu anchored directly beneath the top-right `···` button (`切换工作台`、`新建后台工作台`、`模型与推理强度`、`工作区与能力`、`归档当前工作台`).
+- **Suspended Composer:** Rounded `24px` bottom input bar with `+` attachment button, voice input, and circular send action.
+- **Group conversation:** The dark theme uses each colored Bot’s avatar accent on its author label and inline names. The light theme uses the conversation foreground for names and underlines inline names with their Bot accent. Monochrome author labels use secondary text.
+- **Group members:** Tap the avatar and names in the group header to open the members panel directly below the header. The panel uses an 8dp backdrop blur on Android 12 and later with a black scrim at 60% in dark and 35% in light. The close button is the sole control on the overview heading. Removal uses a coral pill with light text in dark mode and coral text in light mode. The add row opens a searchable list of available members in the same panel. Search filters by any part of an assistant’s name and ignores case. Assistants already in the group are excluded. The conversation’s more menu opens group details.
+- **Drill-Down Settings Group:** Rounded `12px` grouped container with chevron navigation to Level-2 subpages.

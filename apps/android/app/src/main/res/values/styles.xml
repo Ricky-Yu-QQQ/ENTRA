@@ -1,5 +1,8 @@
 <resources>
-    <style name="EntraLaunch" parent="android:style/Theme.Material.NoActionBar">
+    <color name="entra_launch_surface">#FFFFFF</color>
+    <style name="EntraLaunchBase" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@color/entra_launch_surface</item>
     </style>
+    <style name="EntraLaunch" parent="EntraLaunchBase" />
 </resources>

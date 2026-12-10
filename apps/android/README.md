@@ -1,6 +1,6 @@
 # ENTRA Android
 
-原生 Android 工作台使用 Kotlin、Jetpack Compose 和 Material 3。首页集中显示助手、群聊、会话搜索和筛选，底部进入设置。点聊天标题可查看所在主机、附件、单助手工作台和助手能力。目标和例程从工作区抽屉打开。深浅主题与布局见 [Stitch 手机端设计](../../DESIGN.android.md)，栏目与桌面共用 [工作台清单](../../packages/contracts/workbench.json)。
+原生 Android 工作台使用 Kotlin、Jetpack Compose 和 Material 3。首页以无分割线列表呈现助手与群聊，搜索与设置移到底栏。点顶栏品牌打开工作区抽屉，进入目标和例程。聊天右上角菜单可以切换、新建和归档单助手工作台，也能进入模型设置和助手能力。深浅主题与布局见 [Stitch 手机端设计](../../DESIGN.android.md)，栏目与桌面共用 [工作台清单](../../packages/contracts/workbench.json)。
 
 ## 构建与安装
 

@@ -1,0 +1,7 @@
+<resources>
+    <style name="EntraLaunch" parent="EntraLaunchBase">
+        <item name="android:windowSplashScreenBackground">@color/entra_launch_surface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_entra_splash</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/ic_entra_splash_wordmark</item>
+    </style>
+</resources>
