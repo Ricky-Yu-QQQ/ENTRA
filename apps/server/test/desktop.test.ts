@@ -231,12 +231,16 @@ it.each(["codex-app-server", "grok-acp"] as const)(
   async (providerId) => {
     const root = await mkdtemp(join(tmpdir(), "entra-bot-workspace-"));
     const fixture = await nativeRunnerFixture(root);
-    const app = createEntraServer(fixture.options);
+    let app = createEntraServer(fixture.options);
     const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
     const inputs = new Map<string, { session: string; text: string }>();
     const mainTurn = Promise.withResolvers<void>();
     const workerTurn = Promise.withResolvers<void>();
     const followUpTurn = Promise.withResolvers<void>();
+    const supplementTurn = Promise.withResolvers<void>();
+    const maintenanceTurn = Promise.withResolvers<void>();
+    const summaryPrompt = "All related tasks in this workspace have ended";
+    const summaryInputs = () => [...inputs].filter(([, { text }]) => text.includes(summaryPrompt));
     const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
     const prompt = driver.prompt;
     const stub = vi.spyOn(driver, "prompt").mockImplementation(async function (session, input) {
@@ -244,6 +248,11 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (input.text.includes("Start the release verification")) await mainTurn.promise;
       if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
       if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
+      if (input.text.includes("Manage the finished workspaces")) await maintenanceTurn.promise;
+      if (input.text.includes('"body":"Check only the desktop packages"')) {
+        await supplementTurn.promise;
+        throw new Error("The fixture could not verify the desktop packages");
+      }
       await Reflect.apply(prompt, this, [session, input]);
     });
     async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
@@ -330,23 +339,59 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const queued = await callTool(followUp, "message_workspace", note);
       expect(await callTool(followUp, "message_workspace", note)).toEqual(queued);
       expect(await state(queued.taskId)).toBe("QUEUED");
+      const cancelled = await callTool(followUp, "message_workspace", { threadId: work.threadId, message: "Check the mobile package" });
+      await api("POST", `/api/tasks/${cancelled.taskId}/cancel`);
+      expect(await state(cancelled.taskId)).toBe("CANCELLED");
       const updated = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "updated")!;
       expect((await history(work.threadId)).find(({ id }) => id === updated.assistantInteraction?.peerMessageId)?.content).toContain(note.message);
       expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ isError: true });
+      followUpTurn.resolve();
+      await waitForIdle(main.id);
       workerTurn.resolve();
       await vi.waitFor(async () => {
-        expect(await state(queued.taskId)).toBe("COMPLETED");
-        expect((await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "completed"
-          && assistantInteraction.peerConversationId === work.threadId)).toHaveLength(2);
+        expect(await state(work.taskId)).toBe("COMPLETED");
+        expect(await state(queued.taskId)).toBe("RUNNING");
+        const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
+        expect(activities).toHaveLength(3);
+        expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
       });
-      const result = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "completed").at(-1)!;
+      expect(summaryInputs()).toHaveLength(0);
+      // Leave the durable summary in the queue, then exercise the daemon's normal startup drain.
+      const createTask = TaskEngine.prototype.createTask;
+      const deferSummary = vi.spyOn(TaskEngine.prototype, "createTask").mockImplementation(function (input, options) {
+        return Reflect.apply(createTask, this, [input, input.title === "Respond to a Bot reply" ? { ...options, deferStart: true } : options]);
+      });
+      try {
+        supplementTurn.resolve();
+        await vi.waitFor(async () => expect(await state(queued.taskId)).toBe("FAILED"));
+        expect(summaryInputs()).toHaveLength(0);
+        await app.close();
+      } finally {
+        deferSummary.mockRestore();
+      }
+      app = createEntraServer(fixture.options);
+      await app.ready();
+      const result = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "failed")!;
       expect((await history(work.threadId)).find(({ id }) => id === result.assistantInteraction?.peerMessageId)?.role).toBe("assistant");
+      await vi.waitFor(async () => {
+        expect(summaryInputs()).toHaveLength(1);
+        expect((await history(main.id)).filter(({ role, replyToMessageId }) =>
+          role === "assistant" && replyToMessageId === result.id)).toEqual([
+          expect.objectContaining({ content: expect.stringContaining("fixture reply.") }),
+        ]);
+      });
+      const summary = summaryInputs()[0][1].text;
+      expect(summary).toContain("COMPLETED · Verify the release artifacts");
+      expect(summary).toContain("FAILED · Check only the desktop packages");
+      expect(summary).toContain("CANCELLED · Check the mobile package");
+      await waitForIdle(main.id);
       await send(work.threadId, "Continue from this workspace");
       await waitForIdle(work.threadId);
       expect((await history(work.threadId)).at(-2)?.content).toBe("Continue from this workspace");
-      const report = await callTool(followUp, "message_workspace", { threadId: manual.id, message: "Review the notes" });
+      const maintenance = await send(main.id, "Manage the finished workspaces");
+      const report = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "Review the notes" });
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
-      expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
+      expect(await callTool(maintenance, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
       await api("POST", `/api/conversations/${work.threadId}/prompt`, { content: "Archived" }, 409);
       await api("PATCH", `/api/conversations/${work.threadId}/archive`, { archived: false });
       await send(work.threadId, "Reopened workspace");
@@ -355,6 +400,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       mainTurn.resolve();
       workerTurn.resolve();
       followUpTurn.resolve();
+      supplementTurn.resolve();
+      maintenanceTurn.resolve();
       await app.close();
       stub.mockRestore();
       mounts.mockRestore();

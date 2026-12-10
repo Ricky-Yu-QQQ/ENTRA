@@ -58,7 +58,8 @@ if (grok && process.argv[2] === "--version") {
   let selectedEffort = "";
   let codexMcp;
   let heldForSteer;
-let pendingApproval;
+  let pendingApproval;
+  let streamTimer;
   const grokModels = [
     { value: "grok-fast", name: "Grok Fast" },
     { value: "grok-deep", name: "Grok Deep" },
@@ -269,6 +270,21 @@ let pendingApproval;
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        if (lines.includes("Fixture long streamed reply")) {
+          const itemId = "long-stream";
+          let paragraph = 0;
+          const streamParagraph = () => {
+            if (paragraph === 14) {
+              streamTimer = undefined;
+              complete("\n\nFinal local scroll marker", itemId);
+            } else {
+              emitDelta(`${paragraph ? "\n\n" : ""}Stream paragraph ${++paragraph}.`, itemId);
+              streamTimer = setTimeout(streamParagraph, paragraph === 14 ? 1000 : 65);
+            }
+          };
+          streamParagraph();
+          break;
+        }
         const scope = { threadId: params.threadId, turnId: turn.id };
         if (lines.includes("Fixture hold for follow-up")) {
           heldForSteer = { ...scope, complete };
@@ -328,6 +344,17 @@ let pendingApproval;
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };
+        const workspaceReport = lines.indexOf("<workspace_results>");
+        const results = workspaceReport < 0 ? "" : lines[workspaceReport + 1];
+        if (results.includes("等待安装包验收确认。")) {
+          emitDelta("验收记录已核对。", "workspace-overview");
+          complete("安装包验收结果已汇总。", "workspace-result");
+          break;
+        }
+        if (results.includes("复核校验和。")) {
+          complete("补充的校验和检查已结束。");
+          break;
+        }
         const workspaceApproval = lines.some((line) => line.includes('"body":"等待安装包验收确认。"'));
         const approval = lines.findLast((line) => line.startsWith("Fixture approval: ")) ??
           (workspaceApproval ? "Fixture approval: 安装包验收" : undefined);
@@ -443,6 +470,7 @@ let pendingApproval;
       }
       case "turn/interrupt":
         pendingApproval = undefined;
+        clearTimeout(streamTimer);
         reply({});
         notify("turn/completed", { threadId: params.threadId, turn: { id: params.turnId, status: "interrupted" } });
         break;

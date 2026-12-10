@@ -2624,6 +2624,15 @@ class _ConversationPaneState extends State<_ConversationPane> {
         .firstOrNull
         ?.avatarId;
     final messages = controller.messages;
+    final workspaceResults = {
+      for (final message in messages)
+        if (message.assistantInteraction case final interaction?
+            when isOwnInteraction(interaction) &&
+                interaction.kind == 'reply' &&
+                interaction.workspaceTitle != null &&
+                interaction.peerConversationId != null)
+          message.id: interaction,
+    };
     final link = _messageLink?.conversationId == conversation?.id
         ? _messageLink?.interaction
         : null;
@@ -2747,6 +2756,13 @@ class _ConversationPaneState extends State<_ConversationPane> {
                       message.assistantInteraction!,
                     ),
                     label: context.l10n(UiText.viewOriginatingMessage),
+                  ),
+                if (workspaceResults[message.replyToMessageId] case final result?
+                    when message.role == 'assistant')
+                  ChatActivityNotice(
+                    onOpen: () =>
+                        _openLinkedMessage(result.peerConversationId!, result),
+                    label: context.l10n(UiText.viewWorkspaceResult),
                   ),
                 if (showBody(message))
                   MessageCard(

@@ -473,10 +473,11 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await expect(viewer.getByRole("img")).toBeVisible();
   const history = page.getByRole("button", { name: "展开聊天记录" });
   await history.click();
-  await expect(page.locator(".transcript article.assistant").last()).toContainText("大图中的新回复");
+  const replies = page.locator(".transcript article.assistant");
+  await expect(replies.last().getByText("大图中的新回复", { exact: true })).toBeInViewport();
   await editor.fill("Fixture reply: 展开状态下发送");
   await editor.press("Enter");
-  await expect(page.locator(".transcript article.assistant").last()).toContainText("展开状态下发送");
+  await expect(replies.last().getByText("展开状态下发送", { exact: true })).toBeInViewport();
   await expect(viewer.getByRole("img")).toBeVisible();
   await page.screenshot({ path: info.outputPath("large-image-chat-expanded.png") });
   await editor.fill("Fixture hold for follow-up");

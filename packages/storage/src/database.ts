@@ -457,7 +457,40 @@ export class EntraDatabase {
     this.assistantMessages.update(eq(schema.assistantMessages.id, id), value);
 
   listAssistantFollowUps(targetTaskId: string): AssistantMessageRecord[] {
-    return this.assistantMessages.list(eq(schema.assistantMessages.targetTaskId, targetTaskId));
+    const mail = schema.assistantMessages;
+    return this.assistantMessages.list(and(eq(mail.targetTaskId, targetTaskId), eq(mail.route, "follow_up")));
+  }
+
+  hasUserPrompt(run: Pick<TaskRun, "id" | "conversationId">): boolean {
+    return !!this.sqlite.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' LIMIT 1")
+      .get(run.conversationId, run.id);
+  }
+
+  activeWorkspaceTaskGroup(originId: string, workspaceId: string): string | undefined {
+    const row = this.sqlite.prepare(`
+      SELECT coalesce(mail.target_task_id, task.id) AS group_id
+      FROM assistant_messages mail
+      JOIN tasks task ON task.id = mail.task_id AND task.agent_id = mail.recipient_agent_id
+      JOIN task_runs sender ON sender.id = mail.sender_run_id AND sender.agent_id = task.agent_id
+      WHERE mail.route = 'task' AND sender.conversation_id = ? AND task.conversation_id = ?
+        AND task.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+        AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = sender.conversation_id AND run_id = sender.id AND role = 'user')
+      ORDER BY mail.created_at DESC, mail.id
+      LIMIT 1
+    `).get(originId, workspaceId);
+    return typeof row?.group_id === "string" ? row.group_id : undefined;
+  }
+
+  listWorkspaceTaskRequests(originId: string, workspaceId: string, groupId: string): AssistantMessageRecord[] {
+    const { assistantMessages: mail, taskRuns: runs, tasks } = schema;
+    return this.assistantMessages.query(sql`
+      SELECT ${mail}.* FROM ${mail}
+      JOIN ${tasks} ON ${tasks.id} = ${mail.taskId} AND ${tasks.agentId} = ${mail.recipientAgentId}
+      JOIN ${runs} ON ${runs.id} = ${mail.senderRunId} AND ${runs.agentId} = ${tasks.agentId}
+      WHERE ${mail.route} = 'task' AND ${runs.conversationId} = ${originId} AND ${tasks.conversationId} = ${workspaceId}
+        AND (${mail.taskId} = ${groupId} OR ${mail.targetTaskId} = ${groupId})
+      ORDER BY ${mail.createdAt}, ${mail.id}
+    `);
   }
 
   listBackgroundTasks(run: TaskRun): Task[] {

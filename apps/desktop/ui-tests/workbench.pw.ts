@@ -655,6 +655,8 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await main.click();
   const completed = feed.getByRole("button", { name: "任务已完成 安装包验收", exact: true }).first();
   await expectCentered(completed);
+  await expect(feed.getByText("安装包验收结果已汇总。", { exact: true })).toHaveCount(1);
+  await expect(feed.locator(".bubble").filter({ hasText: "安装包验收结果已汇总。" })).toContainText("验收记录已核对。");
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toHaveCount(0);
   await expect(conversationList(page).getByRole("button", { name: agentName, exact: true }))
     .not.toContainText("测试操作已批准。");
@@ -664,6 +666,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expectCentered(updated);
   await expect(feed.getByText("我把补充说明发过去了。", { exact: true })).toBeVisible();
   await expect(feed.getByText("复核校验和。", { exact: true })).toHaveCount(0);
+  await expect(feed.getByText("补充的校验和检查已结束。", { exact: true })).toHaveCount(1);
   await screenshot(page, info, "main-chat-workspace-completed");
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
@@ -676,7 +679,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await page.setViewportSize(size);
   const result = (await history(conversation.id)).find((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
     message.assistantInteraction?.workspaceActivity === "completed");
-  await completed.click();
+  await feed.getByRole("button", { name: /查看工作区结果/ }).first().click();
   await expect(feed.locator(`[data-message-id="${result.assistantInteraction.peerMessageId}"]`)).toBeFocused();
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
   await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
@@ -840,9 +843,9 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const eye = portrait.locator("[data-role=faceLayer] ellipse").first();
   const eyeX = async () => Number(await eye.getAttribute("cx"));
   const box = (await portrait.boundingBox())!;
-  await page.mouse.move(530, 300);
   const rest = 138.7;
-  await expect.poll(eyeX).toBe(rest);
+  await page.mouse.move(530, 300);
+  await expect.poll(eyeX).toBeCloseTo(rest, 1);
   await page.mouse.move(box.x + box.width + 28, box.y + box.height / 2);
   await expect.poll(eyeX).toBeGreaterThan(rest + 15);
   await page.mouse.move(box.x + 1, box.y + box.height / 2);

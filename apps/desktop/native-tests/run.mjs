@@ -204,7 +204,13 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
       !!(sent?.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
   }));
   await waitFor("the image to stay visible beside the reply", () => canvasFits("Landscape.png", 4));
-  await waitFor("the second reply to finish", () => win.evaluate(() => !document.querySelector(".composer button.stop")));
+  await waitFor("the new reply to be visible in the expanded history", () => win.evaluate(() => {
+    if (document.querySelector(".composer button.stop")) return false;
+    const transcript = document.querySelector(".transcript");
+    const reply = [...transcript.querySelectorAll("article.assistant .bubble")].at(-1)?.getBoundingClientRect();
+    const bounds = transcript.getBoundingClientRect();
+    return !!reply && reply.top < bounds.bottom && reply.bottom > bounds.top;
+  }));
   await win.screenshot("native-chat-image-reply");
   await win.click("关闭图片", { root: viewer });
   await exitDesktop(win, host, "close");
