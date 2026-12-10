@@ -1,35 +1,9 @@
 name: Desktop tests
 
 on:
-  workflow_call:
   workflow_dispatch:
+  # Required checks must report even when a pull request changes only documentation.
   pull_request:
-    paths:
-      - "apps/desktop/**"
-      - "apps/server/**"
-      - "apps/edge-relay/**"
-      - "apps/client/assets/**"
-      - "packages/**"
-      - "scripts/ci-install-desktop-linux-deps.sh"
-      - "package*.json"
-      - "tsconfig*.json"
-      - "vitest.config.ts"
-      - ".nvmrc"
-      - ".github/workflows/desktop-*.yml"
-  push:
-    branches: [main]
-    paths:
-      - "apps/desktop/**"
-      - "apps/server/**"
-      - "apps/edge-relay/**"
-      - "apps/client/assets/**"
-      - "packages/**"
-      - "scripts/ci-install-desktop-linux-deps.sh"
-      - "package*.json"
-      - "tsconfig*.json"
-      - "vitest.config.ts"
-      - ".nvmrc"
-      - ".github/workflows/desktop-*.yml"
 
 permissions:
   contents: read
