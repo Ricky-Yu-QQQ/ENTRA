@@ -11,11 +11,11 @@ async function createAgent(request: APIRequestContext, name: string, memoryScope
   return agent;
 }
 
-async function openSection(page: Page, request: APIRequestContext, name: string, section: string) {
+async function openSection(page: Page, request: APIRequestContext, name: string, section: "记忆" | "技能") {
   const agent = await createAgent(request, name);
   await page.goto(`/#agents/${agent.id}`);
   const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
-  await panel.getByRole("button", { name: section, exact: true }).click();
+  await panel.getByRole("button", { name: section === "记忆" ? "记忆与整理" : "技能与指令", exact: true }).click();
   return { agent, panel, record: panel.locator(".context-record") };
 }
 
@@ -194,6 +194,7 @@ test("retries a consolidation request and follows the citation to the selected c
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
   const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
   const record = panel.locator(".context-record");
+  await panel.getByRole("button", { name: "记忆与整理", exact: true }).click();
   await panel.getByRole("button", { name: "记忆整理", exact: true }).click();
   const endpoint = `**/api/agents/${agent.id}/dream/runs`;
   const submitStarted = Promise.withResolvers<void>();

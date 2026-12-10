@@ -5,8 +5,6 @@ description: "An obsidian-dark AI agent workspace pairing a single-header conver
 
 ## Overview
 
-For the single-column Android workbench, see the [mobile design system](DESIGN.android.md).
-
 ENTRA is a multi-agent AI engineering workspace designed for calm focus and instant visual scanning. Drawing directly from Grok-bot's obsidian dark aesthetic, it replaces heavy browser-style tab chrome and dense flat boxes with a single floating pill header, generous vertical rhythm, and a suspended capsule input bar. High-saturation solid bot avatars act as crisp visual anchors against deep `#0B0B0C` and `#111112` surfaces.
 
 ## Colors

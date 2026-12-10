@@ -65,6 +65,7 @@ test("retries the missing Dream endpoint and reviews persisted failed and reject
     await page.route(`**${endpoint}`, (route) => olderDaemon ? route.fulfill({ status: 404 }) : route.continue());
     await page.goto(`/#agents/${agent.id}`);
     const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
+    await panel.getByRole("button", { name: "记忆与整理", exact: true }).click();
     await panel.getByRole("button", { name: "记忆整理", exact: true }).click();
     const alert = panel.getByRole("alert");
     await expect(alert).toContainText("当前守护进程还不支持按助手查看整理记录。更新后可重试。");

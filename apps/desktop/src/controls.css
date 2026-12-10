@@ -455,7 +455,7 @@ dialog.agent-create-modal {
 .runtime-configure { align-self: flex-start; margin: 2px 11px 10px; }
 .runner-picker-dialog {
   inset: 61px 16px auto auto;
-  width: min(328px, calc(100vw - 32px));
+  width: min(256px, calc(100vw - 32px));
   max-height: calc(100dvh - 80px);
   margin: 0;
   padding: 12px;
@@ -464,20 +464,62 @@ dialog.agent-create-modal {
   background: var(--bg-surface);
   box-shadow: 0 10px 26px var(--popup-shadow);
 }
+.runner-picker-dialog:has(.runtime-picker-panel) { width: min(368px, calc(100vw - 32px)); }
 @media (min-width: 881px) {
   .with-context .runner-picker-dialog { right: calc(var(--context) + 16px); }
 }
 .runner-picker-dialog::backdrop { background: transparent; }
-.runner-picker-dialog > .modal-head { margin-bottom: 5px; }
-.runner-picker-dialog .modal-head h2 { font-size: 14px; }
-.runner-picker-dialog .runtime-select-row:last-child,
 .runner-picker-dialog .runtime-reasoning { display: none; }
-.runner-picker-dialog .runtime-picker-panel { padding: 6px; }
-.runner-picker-dialog .runtime-picker-tabs { display: flex; flex-wrap: wrap; }
-.runner-effort-slider { display: flex; align-items: center; gap: 6px; padding: 6px 4px; }
-.runner-effort-slider label { flex: 1; display: grid; font-size: 12px; }
-.runner-effort-slider strong { color: var(--accent-text); font-weight: 600; }
-.runner-effort-slider input { width: 100%; padding: 0; accent-color: var(--accent); }
+.runtime-picker-capsule .runtime-picker-trigger {
+  position: relative;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 28px;
+  background: transparent;
+  border: 0;
+}
+.runtime-picker-capsule .runtime-picker-trigger > .runtime-logo { position: absolute; inset-inline-start: 6px; }
+.runtime-capsule-label {
+  display: grid;
+  justify-items: center;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  background: var(--control);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.runtime-capsule-label strong { color: var(--text-primary); font-weight: 550; }
+.runtime-capsule-label > span { display: flex; align-items: center; max-width: 100%; gap: 4px; }
+.runtime-capsule-label > span > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.runtime-capsule-label svg { flex: none; }
+.runner-effort-slider { display: flex; align-items: center; gap: 6px; padding-top: 7px; }
+.runner-effort-slider input {
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  min-width: 0;
+  padding: 3px;
+  margin: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9999px;
+  background: var(--bg-sidebar);
+}
+.runner-effort-slider input::-webkit-slider-runnable-track {
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--accent-primary), #53c8f3) left / var(--effort-progress) 100% no-repeat;
+}
+.runner-effort-slider input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--border-active);
+}
+.runner-picker-dialog > footer { margin-top: 9px; }
+.runner-picker-dialog > footer button { padding: 4px 10px; border-radius: 9999px; font-size: 12px; }
 .runner-executable-dialog { width: min(495px, calc(100vw - 28px)); }
 .runner-executable-dialog .actions { align-items: center; }
 .context-avatar-editor { margin-bottom: 14px; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 10px; }

@@ -16,6 +16,7 @@ type Filter = typeof filters[number][0];
 
 export function ConversationTabs(p: {
   agent: Agent;
+  compact?: boolean;
   mainId?: string;
   chats: readonly Conversation[];
   selected: string;
@@ -65,6 +66,8 @@ export function ConversationTabs(p: {
   });
   const activeEntries = () => visible().filter((entry) => !entry.archivedAt);
   const archivedEntries = () => visible().filter((entry) => entry.archivedAt);
+  const mainEntries = () => activeEntries().filter(({ id }) => !id || id === p.mainId);
+  const workspaceEntries = () => activeEntries().filter(({ id }) => id && id !== p.mainId);
   const tabs = () => Array.from(list.querySelectorAll<HTMLButtonElement>("[role=tab]"));
 
   createEffect(() => {
@@ -132,12 +135,13 @@ export function ConversationTabs(p: {
           <Archive class="side-thread-icon" size={18} aria-hidden="true" />
         </Show>}><Avatar agent={p.agent} size="tiny" /></Show>
         <span class="conversation-entry-text"><strong>{entry().title}</strong>
-          <Show when={entry().archivedAt || entry().preview}>
+          <Show when={!p.compact && (entry().archivedAt || entry().preview)}>
             <span><Show when={entry().archivedAt}>{(date) => <>
               {new Date(date()).toLocaleDateString(language(), { month: "short", day: "numeric" })}
               {t("归档", " archived")}{entry().preview && " · "}
             </>}</Show>{entry().preview}</span>
           </Show>
+          <Show when={p.compact && id === p.mainId}><small> · {t("主聊天", "Main chat")}</small></Show>
         </span>
         <Show when={entry().running} fallback={<Show when={unread()}><i class="unread-dot" aria-hidden="true" /></Show>}>
           <span class="conversation-running">{t("运行中", "Running")}</span>
@@ -178,41 +182,61 @@ export function ConversationTabs(p: {
     </div>}</Show>;
   };
 
-  return <section class="conversation-switcher-content" role="dialog" aria-label={t("工作区与归档管理", "Workspaces and archives")}>
-    <div class="conversation-search">
-      <Search size={17} aria-hidden="true" />
-      <input type="search" aria-label={t("搜索工作区", "Search workspaces")} placeholder={t("搜索工作区名称或消息…", "Search workspaces or messages…")}
-        value={query()} onInput={(event) => { setQuery(event.currentTarget.value); setActions(undefined); }}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "Enter") return;
-          event.preventDefault();
-          const first = tabs()[0];
-          if (event.key === "Enter") first?.click();
-          else first?.focus();
-        }} />
-      <button type="button" class="conversation-create" onClick={p.create}><Plus size={15} aria-hidden="true" />
-        {p.mainId ? t("新建工作区", "New workspace") : t("新建对话", "New chat")}
-      </button>
-    </div>
-    <div class="conversation-filters" role="group" aria-label={t("工作区状态筛选", "Workspace status filters")}>
-      <For each={filters}>{([value, zh, en]) =>
-        <button type="button" aria-pressed={filter() === value} onClick={() => { setFilter(value); setActions(undefined); }}>
-          {t(zh, en)} {entries().filter((entry) => matchesFilter(entry, value)).length}
+  return <section class="conversation-switcher-content" classList={{ "conversation-compact": p.compact }} role="dialog"
+    aria-label={t("工作区与归档管理", "Workspaces and archives")}>
+    <Show when={!p.compact}>
+      <div class="conversation-search">
+        <Search size={17} aria-hidden="true" />
+        <input type="search" aria-label={t("搜索工作区", "Search workspaces")} placeholder={t("搜索工作区名称或消息…", "Search workspaces or messages…")}
+          value={query()} onInput={(event) => { setQuery(event.currentTarget.value); setActions(undefined); }}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "Enter") return;
+            event.preventDefault();
+            const first = tabs()[0];
+            if (event.key === "Enter") first?.click();
+            else first?.focus();
+          }} />
+        <button type="button" class="conversation-create" onClick={p.create}><Plus size={15} aria-hidden="true" />
+          {p.mainId ? t("新建工作区", "New workspace") : t("新建对话", "New chat")}
         </button>
-      }</For>
-    </div>
+      </div>
+      <div class="conversation-filters" role="group" aria-label={t("工作区状态筛选", "Workspace status filters")}>
+        <For each={filters}>{([value, zh, en]) =>
+          <button type="button" aria-pressed={filter() === value} onClick={() => { setFilter(value); setActions(undefined); }}>
+            {t(zh, en)} {entries().filter((entry) => matchesFilter(entry, value)).length}
+          </button>
+        }</For>
+      </div>
+    </Show>
     <div ref={list} class="conversation-tabs" role="tablist" aria-orientation="vertical"
       aria-label={t(p.agent.name + "的会话", p.agent.name + " chats")} onKeyDown={moveSelection}>
-      <Show when={activeEntries().length}>
-        <p class="conversation-list-title">{t("当前工作区", "Active workspaces")}</p>
-        <For each={activeEntries().map(({ id }) => id)}>{row}</For>
+      <Show when={p.compact} fallback={
+        <Show when={activeEntries().length}>
+          <p class="conversation-list-title">{t("当前工作区", "Active workspaces")}</p>
+          <For each={activeEntries().map(({ id }) => id)}>{row}</For>
+        </Show>
+      }>
+        <For each={mainEntries().map(({ id }) => id)}>{row}</For>
+        <div class="conversation-compact-heading">
+          <Waypoints size={14} aria-hidden="true" />
+          <span>{t("后台工作台", "Workspaces")} ({workspaceEntries().length})</span>
+          <button type="button" class="conversation-create" aria-label={t("新建工作区", "New workspace")} onClick={p.create}>
+            <Plus size={13} aria-hidden="true" />{t("新建", "New")}
+          </button>
+        </div>
+        <For each={workspaceEntries().map(({ id }) => id)}>{row}</For>
       </Show>
       <Show when={archivedEntries().length}>
-        <p class="conversation-list-title">{t("已归档工作区", "Archived workspaces")}</p>
+        <Show when={p.compact} fallback={<p class="conversation-list-title">{t("已归档工作区", "Archived workspaces")}</p>}>
+          <div class="conversation-compact-heading"><Archive size={14} aria-hidden="true" />
+            <span>{t("已归档", "Archived")} ({archivedEntries().length})</span></div>
+        </Show>
         <For each={archivedEntries().map(({ id }) => id)}>{row}</For>
       </Show>
       <Show when={!visible().length}><p class="empty-line">{t("没有匹配的工作区", "No matching workspaces")}</p></Show>
     </div>
-    <footer class="conversation-hints"><span>{t("↑↓ 选择 · Enter 进入 · Shift+F10 更多操作", "↑↓ Select · Enter Open · Shift+F10 Actions")}</span><span>{t("Esc 关闭", "Esc Close")}</span></footer>
+    <Show when={!p.compact}>
+      <footer class="conversation-hints"><span>{t("↑↓ 选择 · Enter 进入 · Shift+F10 更多操作", "↑↓ Select · Enter Open · Shift+F10 Actions")}</span><span>{t("Esc 关闭", "Esc Close")}</span></footer>
+    </Show>
   </section>;
 }

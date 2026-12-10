@@ -19,7 +19,7 @@ import { botColor, resolveAvatarColor } from "./avatar";
 import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
 import { api, linuxNative, native, readClipboardImage } from "./api";
 import { ApprovalCard } from "./approval-card";
-import { createBotMentions } from "./bot-mentions";
+import { BotMentionText, createBotMentions } from "./bot-mentions";
 import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
@@ -426,6 +426,13 @@ export function Chat(p: {
                 const body = () => messageText(m);
                 const parts = () => w.replyParts(m.id);
                 const lastPart = (index?: number) => index === undefined || index === (parts()?.length ?? 0) - 1;
+                const inlineImage = (text: string) => m.role === "user" && !!m.replyToMessageId && !!text &&
+                  m.artifacts?.length === 1 && isPreviewImage(m.artifacts[0].mimeType);
+                const attachment = (item: ArtifactRef, compact = false) =>
+                  <ArtifactTile item={item} compact={compact} open={() => {
+                    if (isPreviewImage(item.mimeType)) openImage({ item, items: m.artifacts });
+                    else setArtifact(item);
+                  }} />;
                 const previous = () => w.messages()[i() - 1];
                 const next = () => w.messages()[i() + 1];
                 const runId = () => m.runId ?? peer()?.traceRunId;
@@ -501,16 +508,15 @@ export function Chat(p: {
                           </Show>
                           <Show when={text()}>
                             <div class="bubble">
-                              {m.role === "assistant" || peer() ? <Markdown text={text()} report={w.report} /> : text()}
+                              <Show when={inlineImage(text())}>{attachment(m.artifacts[0], true)}</Show>
+                              {m.role === "assistant" || peer() ? <Markdown text={text()} report={w.report} />
+                                : <BotMentionText text={text()} agents={w.agents()} />}
                             </div>
                           </Show>
                           <Show when={lastPart(partIndex)}>
-                            <Show when={m.artifacts?.length}>
+                            <Show when={m.artifacts?.length && !inlineImage(text())}>
                               <div class="message-artifacts">
-                                <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => {
-                                  if (isPreviewImage(a.mimeType)) openImage({ item: a, items: m.artifacts });
-                                  else setArtifact(a);
-                                }} />}</For>
+                                <For each={m.artifacts}>{(item) => attachment(item)}</For>
                               </div>
                             </Show>
                             <For each={m.a2uiSurfaces}>
@@ -713,17 +719,9 @@ export function Chat(p: {
           </div>
         </Show>
       }>
-      <Show when={w.replyTo()}>{(target) => (
-        <div class="composer-reply">
-          <ReplyPreview author={author(target().message)}
-            content={target().partIndex === undefined ? messageText(target().message) : target().partContent ?? ""}
-            jump={() => jump(target().message.id, target().partIndex)}
-            cancel={() => { w.writeReply(); editor.focus(); }} />
-        </div>
-      )}</Show>
       <form
         class="composer"
-        classList={{ "composer-can-stop": stop() }}
+        classList={{ "composer-can-stop": stop(), "composer-stacked": !!w.replyTo() || w.attachments().length > 0 }}
         onSubmit={(e) => {
           e.preventDefault();
           follow = true;
@@ -741,6 +739,20 @@ export function Chat(p: {
           onChange={(e) => void attach(Array.from(e.currentTarget.files ?? []))}
         />
         <mentions.Menu />
+        <Show when={w.replyTo()}>{(target) => (
+          <div class="composer-reply">
+            <ReplyPreview author={author(target().message)}
+              content={target().partIndex === undefined ? messageText(target().message) : target().partContent ?? ""}
+              jump={() => jump(target().message.id, target().partIndex)}
+              cancel={() => { w.writeReply(); editor.focus(); }} />
+          </div>
+        )}</Show>
+        <Show when={w.attachments().length}>
+          <div class="composer-files">
+            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => openImage({ file })}
+              remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
+          </div>
+        </Show>
         <textarea
           ref={(element) => {
             editor = element;
@@ -797,12 +809,6 @@ export function Chat(p: {
             }
           }}
         />
-        <Show when={w.attachments().length}>
-          <div class="composer-files">
-            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => openImage({ file })}
-              remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
-          </div>
-        </Show>
         <div class="composer-toolbar">
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
           <button type="submit" class="send" aria-label={sendLabel()} title={sendLabel()}

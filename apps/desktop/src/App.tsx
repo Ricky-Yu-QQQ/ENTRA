@@ -4,8 +4,8 @@ import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, 
 import {
   ArrowLeft,
   Check,
-  ChevronDown,
   ChevronRight,
+  CloudDownload,
   Grid,
   Link2,
   Messages,
@@ -16,7 +16,6 @@ import {
   Settings as SettingsIcon,
   Waypoints,
   X,
-  Zap,
 } from "./icons";
 import { CreateAgentPane } from "./agent-create";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
@@ -29,30 +28,19 @@ import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
-import { runnerName } from "./runtime-display";
+import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel, type RuntimeSelection } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, copyText, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
-import { hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
+import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
-import workspaceIcon from "./assets/workspace-icon.jpeg";
-import wordmarkDark from "./assets/entra-wordmark-dark.jpeg";
-import wordmarkLight from "./assets/entra-wordmark-light.jpeg";
+import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 
 type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
-function WorkspaceBrand() {
-  return <>
-    <img class="account workspace-brand-icon" src={workspaceIcon} alt="" draggable={false} />
-    <span class="workspace-wordmark" aria-hidden="true">
-      <img class="workspace-wordmark-dark" src={wordmarkDark} alt="" draggable={false} />
-      <img class="workspace-wordmark-light" src={wordmarkLight} alt="" draggable={false} />
-    </span>
-  </>;
-}
 
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
 function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: DesktopUpdates }) {
@@ -98,6 +86,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [runnerLogin, setRunnerLogin] = createSignal<ProviderProfile>();
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
   const [creatingChannel, setCreatingChannel] = createSignal(false);
+  const [joiningWorkspace, setJoiningWorkspace] = createSignal(false);
   const [channelIndex, { mutate: updateChannels }] = createResource(w.revision, async () => {
     try {
       return await api<ChannelIndex>("channels?previews=1");
@@ -446,14 +435,16 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Show when={mobile()}>
           <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")} onClick={() => route("chat")} />
         </Show>
+        <Show when={sideChat() && w.chat()?.title}>{(title) =>
+          <span class="chat-workspace-title" title={title()}>{title()}</span>
+        }</Show>
         <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
           label={t("切换会话", "Switch chat")} trigger={<>
             <RefreshCw size={14} aria-hidden="true" />
             <Show when={runningWorkspaces()}><span>{runningWorkspaces()}</span></Show>
             <Show when={unreadWorkspaces()}><span class="chat-unread-count"><i class="unread-dot" />{unreadWorkspaces()}</span></Show>
-            <ChevronDown size={13} class="conversation-trigger-caret" aria-hidden="true" />
           </>}>
-          {(close) => <ConversationTabs agent={agent()}
+          {(close, mode) => <ConversationTabs agent={agent()} compact={mode() === "hover"}
           mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
           chats={[...w.chatsFor(agent().id).filter(({ id }) => !w.threadFor(id)?.archivedAt), ...w.archivedChats()]}
           selected={w.id()} pinned={pinned()} unread={w.unread}
@@ -461,9 +452,6 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           archivedAt={(id) => w.threadFor(id)?.archivedAt ?? undefined} preview={(id) => w.previewFor(id)?.content}
           pin={togglePin} create={() => { close(true); newChat(); }} />}
         </WorkspacePopover>
-        <Show when={sideChat() && w.chat()?.title}>{(title) =>
-          <span class="chat-workspace-title" title={title()}>{title()}</span>
-        }</Show>
       </div>
       <button type="button" ref={detailsTrigger} class="bot-details-toggle"
         aria-label={t("查看助手资料：" + agent().name, "View agent details: " + agent().name)}
@@ -480,10 +468,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       <div class="chat-header-tools" data-tauri-drag-region>
         <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
           onClick={runner} disabled={currentAgentRunning()} title={t("切换运行时", "Switch runtime")}>
-          <Zap size={15} aria-hidden="true" />
+          <RuntimeIcon kind={provider()?.kind} size={14} />
           <span>{agent().modelName?.split("/").at(-1) ?? (provider() ? runnerName(provider()!) : t("运行时", "Runtime"))}
             {agent().reasoningEffort ? " · " + reasoningLabel(agent().reasoningEffort!) : ""}</span>
-          <ChevronDown size={12} aria-hidden="true" />
         </button>
         <IconButton class="chat-share" icon={sharedChat() === w.id() ? Check : Link2}
           label={sharedChat() === w.id() ? t("会话链接已复制", "Chat link copied") : t("分享会话", "Share chat")}
@@ -640,11 +627,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             <Show when={mobileList()} fallback={
               <footer class="workspace-account">
                 <WorkspacePopover label={t("本地工作区", "Local workspace")} placement="top"
-                  trigger={<WorkspaceBrand />}>
+                  trigger={<><WorkspaceBrandIcon /><WorkspaceWordmark /></>}>
                   {workspaceLinks}
                 </WorkspacePopover>
                 <IconButton class="workspace-settings-button" icon={Grid} label={t("工作区面板", "Workspace panel")} onClick={() => setSearch(true)} />
                 <IconButton class="workspace-settings-button" icon={SettingsIcon} label={t("设置", "Settings")} onClick={() => route("settings")} />
+                <Show when={p.desktopUpdates.available()}>
+                  <IconButton class="workspace-update-button" icon={CloudDownload}
+                    label={t("有可用更新，点击升级", "Update available")} onClick={() => route("desktop-updates")} />
+                </Show>
               </footer>
             }>
               <button type="button" class="mobile-search-button" onClick={() => setSearch(true)}>
@@ -702,6 +693,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   <button class="primary" onClick={newAgent}>
                     {t("新建助手", "New agent")}
                   </button>
+                  <button type="button" onClick={() => setJoiningWorkspace(true)}>
+                    {t("加入已有工作区", "Join an existing workspace")}
+                  </button>
                 </div>
               </Show>
             </main>
@@ -742,7 +736,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <button type="button" onClick={() => route("desktop-updates")}>{t("查看版本", "View versions")}</button>
         </div>
       </Show>
-      <Show when={!w.error() && !settingsOpen() && !p.desktopUpdates.daemonNeedsAttention() && p.desktopUpdates.reminder()}>
+      <Show when={mobile() && !w.error() && !settingsOpen() && !p.desktopUpdates.daemonNeedsAttention() && p.desktopUpdates.reminder()}>
         {(version) => <DesktopUpdateNotice version={version()} open={() => route("desktop-updates")}
           dismiss={() => p.desktopUpdates.dismiss(version())} />}
       </Show>
@@ -779,6 +773,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <RunnerLoginDialog runner={login} refresh={() => w.refresh()}
             close={() => setRunnerLogin(undefined)} />
         )}
+      </Show>
+      <Show when={joiningWorkspace()}>
+        <JoinWorkspace close={() => setJoiningWorkspace(false)} joined={() => {
+          setJoiningWorkspace(false);
+          void w.refresh().catch(w.report);
+        }} />
       </Show>
       <Show when={settingsOpen()}>
         <Modal class="workspace-settings-dialog" title={t("设置", "Settings")} close={closeSettings} showHeader={false}>
@@ -891,20 +891,26 @@ export default function App() {
       when={scope()}
       keyed
       fallback={
-        <div class="login">
-          <div class="login-bar" data-tauri-drag-region />
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void enter(token() || undefined);
-            }}
-          >
-            <Avatar />
-            <h1>ENTRA</h1>
-            <h2>
-              {ready() ? t("连接本地工作区", "Connect to your workspace") : t("正在连接…", "Connecting…")}
-            </h2>
-            <Show when={ready()}>
+        <Show when={ready()} fallback={
+          <main class="workspace-startup" role="status" aria-label={t("正在连接…", "Connecting…")}>
+            <div data-tauri-drag-region />
+            <div class="workspace-startup-center"><WorkspaceBrandIcon alt="ENTRA" /></div>
+            <footer><WorkspaceWordmark /></footer>
+          </main>
+        }>
+          <div class="login">
+            <div class="login-bar" data-tauri-drag-region />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void enter(token() || undefined);
+              }}
+            >
+              <header class="workspace-entry-brand">
+                <WorkspaceBrandIcon alt="ENTRA" />
+                <WorkspaceWordmark />
+                <h1>{t("连接本地工作区", "Connect to your workspace")}</h1>
+              </header>
               <Show when={native}>
                 <label class="field">
                   {t("守护进程端口", "Daemon port")}
@@ -941,9 +947,9 @@ export default function App() {
               <button class="primary" disabled={busy()}>
                 {t("连接", "Connect")}
               </button>
-            </Show>
-          </form>
-        </div>
+            </form>
+          </div>
+        </Show>
       }
     >
       {(id) => <WorkspaceView scope={id} endpoint={native ? `127.0.0.1:${port()}` : location.host} desktopUpdates={desktopUpdates} />}

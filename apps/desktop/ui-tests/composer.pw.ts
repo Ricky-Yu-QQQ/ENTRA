@@ -38,6 +38,9 @@ test("lays out the capsule editor between the keyboard-accessible controls and c
 
 test("pastes an image, opens it from the transcript and retains it after editing the latest prompt", async ({ page }) => {
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const quoted = page.locator(".transcript article.assistant").last();
+  await quoted.getByRole("button", { name: "消息操作" }).click();
+  await page.getByRole("menuitem", { name: "回复", exact: true }).click();
   await editor.fill("Fixture approval: 提早发送的草稿");
   await editor.evaluate((input, content) => {
     const data = new DataTransfer();
@@ -54,6 +57,8 @@ test("pastes an image, opens it from the transcript and retains it after editing
   await editor.press("Enter");
   await expect(page.getByRole("button", { name: "批准", exact: true })).toBeVisible();
   const row = page.locator(".transcript article.user").last();
+  await expect(row.locator(".message-reply")).toBeVisible();
+  await expect(row.locator(".bubble").getByRole("button", { name: "clipboard.png" })).toBeVisible();
   await row.hover();
   await row.getByRole("button", { name: "消息操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "编辑并重新处理" }).click();
@@ -102,6 +107,7 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await expect.poll(() => editor.evaluate((field) => field.scrollHeight - field.clientHeight - field.scrollTop)).toBeLessThan(32);
   await editor.press("Enter");
   await expect(page.locator(".message-turn.user")).toContainText(`@${writer} 检查`);
+  await expect(page.locator(".message-turn.user .message-bot-mention")).toHaveText(`@${writer}`);
 });
 
 test("positions the scrollable Bot menu at the caret and ignores IME confirmation", async ({ page, request }, info) => {

@@ -1,9 +1,42 @@
 import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Agent } from "@entra/contracts";
-import { Avatar } from "./avatar";
+import { Avatar, avatarSwatch, resolveAvatarColor } from "./avatar";
 import { t } from "./preferences";
 import { editorCaretRect } from "./ui";
+
+export function BotMentionText(p: { text: string; agents: readonly Agent[] }) {
+  const parts = createMemo(() => {
+    const text = p.text;
+    const mentions = [...text.matchAll(/(^|[\s(（])@/gu)];
+    if (!mentions.length) return [{ text }];
+    const ordered = [...p.agents].sort((first, second) => second.name.length - first.name.length);
+    const result: { text: string; agent?: Agent }[] = [];
+    let start = 0;
+    for (const mention of mentions) {
+      const position = mention.index + mention[1].length;
+      if (position < start) continue;
+      const suffix = text.slice(position + 1);
+      const matches = ordered.filter(({ name }) => suffix.startsWith(name) &&
+        (suffix.length === name.length || /[\s\p{P}]/u.test(suffix[name.length])));
+      const name = matches[0]?.name;
+      const named = matches.filter((agent) => agent.name === name);
+      const explicitId = /^ \(Bot ID ([^)]+)\)/u.exec(suffix.slice(name?.length));
+      const agent = explicitId ? named.find(({ id }) => id === explicitId[1]) : named.length === 1 ? named[0] : undefined;
+      if (!agent) continue;
+      const end = position + 1 + agent.name.length + (explicitId?.[0].length ?? 0);
+      result.push({ text: text.slice(start, position) }, { text: text.slice(position, end), agent });
+      start = end;
+    }
+    result.push({ text: text.slice(start) });
+    return result;
+  });
+  return <For each={parts()}>{(part) => <Show when={part.agent} fallback={part.text}>{(agent) =>
+    <span class="message-bot-mention" style={{ "--mention-color": avatarSwatch(resolveAvatarColor(agent().avatarId, agent().id)) }}>
+      <Avatar agent={agent()} size="tiny" />{part.text}
+    </span>
+  }</Show>}</For>;
+}
 
 export function createBotMentions(agents: () => Agent[], write: (value: string) => void, hostName: (id: string) => string | undefined) {
   const listId = createUniqueId();

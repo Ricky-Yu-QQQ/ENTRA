@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Dynamic, Portal } from "solid-js/web";
-import { Check, Pin, Reply, X } from "./icons";
+import { Check, Messages, Pin, Reply, X } from "./icons";
 import { messageExcerpt, type MessagePin } from "./message-marks";
 import { stamp, t } from "./preferences";
 import { IconButton, copyText } from "./ui";
@@ -171,16 +171,13 @@ export function PinnedMessages(p: { pins: MessagePin[]; jump(pin: MessagePin): v
 }
 
 export function ReplyPreview(p: { author?: string; content: string; jump?(): void; cancel?(): void }) {
-  const excerpt = () => messageExcerpt(p.content);
+  const excerpt = () => messageExcerpt(p.content) || t("引用消息", "Quoted message");
   return (
-    <div class="message-reply">
+    <div class="message-reply" classList={{ "message-reply-draft": !!p.cancel }}>
       <Dynamic component={p.jump ? "button" : "div"} type={p.jump ? "button" : undefined}
-        class="message-reply-text" onClick={p.jump}>
-        <Reply size={14} aria-hidden={true} />
-        <div>
-          <Show when={p.author}><strong>{p.author}</strong></Show>
-          <span>{excerpt() || t("引用消息", "Quoted message")}</span>
-        </div>
+        class="message-reply-text" title={p.author ? p.author + " · " + excerpt() : excerpt()} onClick={p.jump}>
+        <Show when={p.cancel}><Messages size={14} aria-hidden={true} /></Show>
+        <span>{p.cancel ? "“" + excerpt() + "”" : excerpt()}</span>
       </Dynamic>
       <Show when={p.cancel}>
         <IconButton icon={X} label={t("取消回复", "Clear reply")} onClick={p.cancel} />

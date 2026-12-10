@@ -130,17 +130,15 @@ export function RunnerPicker(p: {
     }
   }
   return (
-    <Modal class="runner-picker-dialog" title={t("切换运行时", "Switch runtime")} close={() => !busy() && p.close()}>
+    <Modal class="runner-picker-dialog" title={t("切换运行时", "Switch runtime")} showHeader={false} close={() => !busy() && p.close()}>
       <RuntimeModelPicker runtimes={p.runners} catalog={p.catalog} value={choice()} change={setChoice} manage={p.details}
-        compact disabled={busy()} />
+        capsule disabled={busy()} />
       <Show when={levels().length > 1}>
         <div class="runner-effort-slider">
-          <label>
-            <span>{t("推理强度", "Reasoning effort")} <strong>{reasoningLabel(levels()[effortIndex()])}</strong></span>
-            <input type="range" min="0" max={levels().length - 1} step="1" value={effortIndex()} disabled={busy()}
-              aria-label={t("推理强度", "Reasoning effort")} aria-valuetext={reasoningLabel(levels()[effortIndex()])}
-              onInput={(event) => setChoice({ ...choice(), reasoningEffort: levels()[Number(event.currentTarget.value)] })} />
-          </label>
+          <input type="range" min="0" max={levels().length - 1} step="1" value={effortIndex()} disabled={busy()}
+            style={{ "--effort-progress": `${effortIndex() / (levels().length - 1) * 100}%` }}
+            aria-label={t("推理强度", "Reasoning effort")} aria-valuetext={reasoningLabel(levels()[effortIndex()])}
+            onInput={(event) => setChoice({ ...choice(), reasoningEffort: levels()[Number(event.currentTarget.value)] })} />
           <IconButton icon={RotateCcw} label={t("重置推理强度", "Reset reasoning effort")} disabled={busy()}
             onClick={() => setChoice({ ...choice(), reasoningEffort: model()?.defaultReasoningEffort ?? "" })} />
         </div>

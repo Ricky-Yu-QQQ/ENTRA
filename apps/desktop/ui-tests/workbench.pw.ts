@@ -253,8 +253,8 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await detailsButton(page).click();
   const details = page.getByRole("complementary", { name: "助手资料" });
   await expect(details.getByRole("heading", { name: "值班助手" })).toBeVisible();
-  await expect(details.getByRole("button", { name: "助手设置", exact: true })).toHaveCount(0);
-  await details.getByRole("button", { name: "切换运行时与模型" }).click();
+  await details.getByRole("button", { name: "助手设置", exact: true }).click();
+  await details.getByRole("navigation", { name: "助手设置" }).getByRole("button", { name: "运行时与模型", exact: true }).click();
   const switcher = page.getByRole("dialog", { name: "切换运行时" });
   await switcher.getByRole("button", { name: "运行时和模型", exact: true }).click();
   await expect(switcher.getByRole("button", { name: "Grok Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -372,10 +372,11 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(first).toHaveAccessibleName(research.name);
   await expect(tabs.getByRole("tab", { name: researchFirst.title, exact: true })).toHaveCount(0);
   await expect(first.locator(".avatar")).toBeVisible();
-  await expect(second.locator(".side-thread-icon")).toBeVisible();
+  await expect(second.locator(".side-thread-icon")).toBeHidden();
   await expect(second.locator(".avatar")).toHaveCount(0);
   await editor.fill("资料整理的草稿");
   await openChatPicker(page);
+  await expect(second.locator(".side-thread-icon")).toBeVisible();
   await first.press("ArrowDown");
   await expect(second).toBeFocused();
   await second.press("Enter");
@@ -766,14 +767,16 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const picker = chatPicker(page);
   await picker.hover();
   await expect(tabs.getByRole("tab", { name: "本周安排" })).toBeVisible();
+  await expect(page.getByRole("searchbox", { name: "搜索工作区" })).toHaveCount(0);
   const switcher = page.locator(".conversation-switcher > .workspace-popover-panel");
   await expect(tabs).toHaveAttribute("aria-orientation", "vertical");
   const pickerBox = (await picker.boundingBox())!;
   const dialog = switcher.getByRole("dialog");
-  await expect.poll(async () => Math.abs((await dialog.boundingBox())!.x - pickerBox.x)).toBeLessThan(1);
+  const leading = (await page.locator(".chat-header-leading").boundingBox())!;
+  await expect.poll(async () => Math.abs((await dialog.boundingBox())!.x - leading.x)).toBeLessThan(1);
   const menu = (await dialog.boundingBox())!;
   // Chromium's bounding boxes can differ from whole CSS pixels by a fraction.
-  expect(Math.round(menu.width)).toBeLessThanOrEqual(576);
+  expect(Math.round(menu.width)).toBeLessThanOrEqual(288);
   expect(Math.round(menu.y - pickerBox.y - pickerBox.height)).toBeGreaterThanOrEqual(0);
   await page.mouse.move(pickerBox.x + 10, menu.y + 10, { steps: 8 });
   await expect(dialog).toBeVisible();
@@ -949,6 +952,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await panelButton("返回列表").click();
   await panelButton("返回助手资料").click();
 
+  await panelButton("记忆与整理").click();
   await panelButton("记忆整理").click();
   await panelButton("开始整理").click();
   await page.getByRole("dialog", { name: /开始整理/u }).getByRole("button", { name: "开始整理" }).click();
@@ -960,6 +964,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await panelButton("返回列表").click();
   await panelButton("返回助手资料").click();
 
+  await panelButton("技能与指令").click();
   await panelButton("技能").click();
   await panelButton(/周报归档/u).click();
   await expect(record.getByRole("heading", { name: "周报归档", exact: true }).first()).toBeVisible();
@@ -974,7 +979,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
 
   await conversationList(page).getByRole("button", { name: other.name, exact: true }).click();
   await expect(panel.getByRole("heading", { name: other.name })).toBeVisible();
-  await panelButton("任务").click();
+  await panelButton("任务与自动化").click();
   await expect(panelButton(/其他 Bot 的任务/u)).toBeVisible();
   await expect(panelButton(/整理本周资料/u)).toHaveCount(0);
   await page.evaluate((id) => { location.hash = `#memory/${id}`; }, memory.id);
@@ -984,7 +989,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => localStorage.setItem("entra.theme", "light"));
   await page.reload();
-  await panelButton("记忆").click();
+  await panelButton("记忆与整理").click();
   await panelButton(/简报习惯/u).click();
   await expect(panel).toBeInViewport({ ratio: 1 });
   await expect(detailsButton(page)).toBeInViewport({ ratio: 1 });
@@ -1317,6 +1322,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(picker.getByRole("button", { name: "Codex Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("button", { name: "取消", exact: true }).click();
 
+  await action("技能与指令").click();
   await action("指令").click();
   const source = panel.getByRole("textbox", { name: "AGENTS.md" });
   const rule = "# 周报指令\n\n保留项目资料的来源。\n";
@@ -1337,6 +1343,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await screenshot(page, info, "bot-agents-md");
   await action("返回助手资料").click();
 
+  await action("任务与自动化").click();
   await action("自动化任务").click();
   await expect(panel.getByText("还没有自动化任务")).toBeVisible();
   await expect(panel.getByText("另一位助手的自动化")).toHaveCount(0);
@@ -1379,6 +1386,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(look.getByRole("button", { name: "翡翠", exact: true })).toHaveAttribute("aria-pressed", "true");
   await screenshot(page, info, "edit-bot-avatar-narrow-light");
   await look.getByRole("button", { name: "取消" }).click();
+  await action("技能与指令").click();
   await action("指令").click();
   await expect(source).toHaveValue(rule + "外部修改。\n");
   await expect(panel).toBeInViewport({ ratio: 1 });
