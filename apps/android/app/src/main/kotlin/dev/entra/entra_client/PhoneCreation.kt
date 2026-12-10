@@ -92,10 +92,10 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
             }
         }, enabled = canCreate)
     }) {
-        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 88.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.clickable(enabled = !sending, role = Role.Button) { editAppearance = true }
                 .semantics { contentDescription = "更多助手形象设置" }) {
-                BotAvatar(look.color, look.design(), 80.dp)
+                BotAvatar(look.color, look.design(), 58.dp)
             }
         }
         OutlinedTextField(name, { name = it.take(160) }, modifier = Modifier.fillMaxWidth()
@@ -109,14 +109,14 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
             ))
         CompactAvatarPicker(look, !sending) { look = it }
         PhoneCard {
-            PhoneRow("默认模型", value = runtime.model.ifBlank { "选择模型" }, enabled = host?.connected == true && !sending) {
+            PhoneRow("默认模型", value = runtime.model.ifBlank { "选择模型" }, enabled = host?.connected == true && !sending, compact = true) {
                 selectingRuntime = "model"
             }
             PanelDivider()
             PhoneRow("推理强度", enabled = host?.connected == true && runtime.model.isNotBlank() && !sending,
-                trailing = { ReasoningIndicator(runtime.reasoning) }) { selectingRuntime = "effort" }
+                compact = true, trailing = { ReasoningIndicator(runtime.reasoning) }) { selectingRuntime = "effort" }
             PanelDivider()
-            PhoneRow("所在主机", value = host?.displayHost ?: "选择主机", enabled = !sending) { selectingHost = true }
+            PhoneRow("所在主机", value = host?.displayHost ?: "选择主机", enabled = !sending, compact = true) { selectingHost = true }
         }
         issue?.let { Text(it, color = colors.error) }
     }

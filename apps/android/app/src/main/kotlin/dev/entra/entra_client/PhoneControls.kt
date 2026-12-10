@@ -135,17 +135,19 @@ internal fun PhoneRow(
     selected: Boolean = false,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    compact: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
     click: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = if (click == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = click)
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).then(interaction).padding(horizontal = 14.dp, vertical = 10.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 43.dp else 52.dp).then(interaction)
+        .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         if (leading != null) leading()
         else if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium,
+            Text(title, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
                 color = when {
                     destructive -> colors.error
                     !enabled -> colors.onSurfaceVariant
@@ -161,7 +163,7 @@ internal fun PhoneRow(
         }
         trailing?.invoke()
         if (selected) Icon(Icons.Outlined.Check, "已选择", Modifier.size(18.dp), tint = colors.primary)
-        else if (click != null && !destructive) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+        else if (click != null && !destructive && trailing == null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
             Modifier.size(18.dp), tint = colors.onSurfaceVariant)
     }
 }

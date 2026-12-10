@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -257,7 +258,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         }
                     }
                     val shape = RoundedCornerShape(24.dp)
-                    Column(Modifier.fillMaxWidth().border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
+                    val elevation = if (LocalDarkAppearance.current) 0.dp else 2.dp
+                    Column(Modifier.fillMaxWidth().shadow(elevation, shape)
+                        .border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
                         .background(colors.surfaceContainer, shape).padding(6.dp)) {
                         if (replyId != null) {
                             val quoted = reply?.content.orEmpty()
@@ -751,7 +754,7 @@ private fun MessageBubble(
                 val width = if (message.mine) maxWidth * .85f else maxWidth
                 val cap = width.coerceAtMost(if (selected) (maxWidth - actionSpace).coerceAtLeast(0.dp) else maxWidth)
                     .coerceAtMost(680.dp)
-                val bubble = Modifier.widthIn(max = cap)
+                val bubble = if (message.mine) Modifier.widthIn(max = cap) else Modifier.width(cap)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (message.mine && selected) MessageActions(message, reply, pin, branch, edit)
                     Surface(

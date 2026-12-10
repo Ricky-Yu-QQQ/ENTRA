@@ -182,12 +182,12 @@ private fun AssistantInfo(
             click = workbenches)
     }
     PhoneSection("环境与模型") {
-        PhoneRow("所在主机", value = model.displayHost ?: "等待同步")
+        PhoneRow("所在主机", value = model.displayHost ?: "等待同步", compact = true)
         PanelDivider()
-        PhoneRow("默认模型", value = bot.model.ifBlank { "默认" }, enabled = canChangeRuntime, click = openRuntime)
+        PhoneRow("默认模型", value = bot.model.ifBlank { "默认" }, enabled = canChangeRuntime, compact = true, click = openRuntime)
         if (bot.role.isNotBlank() && bot.role != "Assistant") {
             PanelDivider()
-            PhoneRow("角色", value = bot.role)
+            PhoneRow("角色", value = bot.role, compact = true)
         }
     }
     val paths = (listOf(bot.workspace) + model.threads.filter { it.botId == bot.id }.map { it.workspace })
@@ -197,11 +197,11 @@ private fun AssistantInfo(
         Directories(paths, bot.workspace)
         PanelDivider()
         PhoneRow(assistantCapabilities[0].first, icon = Icons.AutoMirrored.Outlined.List,
-            value = taskCount.takeIf { it > 0 }?.toString()) { open(assistantCapabilities[0].first) }
+            value = taskCount.takeIf { it > 0 }?.toString(), compact = true) { open(assistantCapabilities[0].first) }
         PanelDivider()
-        PhoneRow(assistantCapabilities[1].first, icon = Icons.Outlined.Info) { open(assistantCapabilities[1].first) }
+        PhoneRow(assistantCapabilities[1].first, icon = Icons.Outlined.Info, compact = true) { open(assistantCapabilities[1].first) }
         PanelDivider()
-        PhoneRow(assistantCapabilities[2].first, icon = Icons.Outlined.Star) { open(assistantCapabilities[2].first) }
+        PhoneRow(assistantCapabilities[2].first, icon = Icons.Outlined.Star, compact = true) { open(assistantCapabilities[2].first) }
     }
 }
 
@@ -255,7 +255,7 @@ private fun Directories(paths: List<String>, defaultPath: String) {
     val focus = LocalFocusManager.current
     PhoneRow("工作目录", value = if (expanded) "收起" else if (paths.isEmpty()) "暂无目录" else null,
         leading = { MobileIcon(R.drawable.ic_mobile_folder, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-        enabled = paths.isNotEmpty()) {
+        enabled = paths.isNotEmpty(), compact = true) {
         focus.clearFocus()
         expanded = !expanded
     }
