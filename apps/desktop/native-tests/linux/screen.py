@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import gi
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageOps, ImageStat
 
 gi.require_version("Atspi", "2.0")
 gi.require_version("Gdk", "3.0")
@@ -210,23 +210,27 @@ def new_agent_paints(desktop):
     desktop.click(desktop.control("新建助手"))
     name = desktop.control("助手名称", Atspi.Role.ENTRY, exact=False)
     bounds = Rect.from_accessible(name)
-    outline = Rect(bounds.x + 10, bounds.y - 5, bounds.width - 20, 5)
     crop_side = max(8, (bounds.width - 128) // 2)
-    value = bounds.inset(crop_side, 3, crop_side, 3)
-    before_focus = desktop.paint("01-empty-name", bounds.inset(8, 3, 8, 3), lambda text: contains_text(text, "名称"),
-                                 language="chi_sim")
+    desktop.paint("01-empty-name", bounds.inset(8, 3, 8, 3), lambda text: contains_text(text, "名称"),
+                  language="chi_sim")
+
+    def has_focus_border(frame):
+        field = Rect.from_accessible(name)
+        edge = frame.crop(Rect(field.x + 16, field.y, field.width - 32, 3))
+        blue_pixels = sum(green - red > 40 and blue - red > 80 for red, green, blue in edge.getdata())
+        return blue_pixels >= edge.width // 2
+
+    assert not has_focus_border(desktop.frame()), "The name border is already blue before focusing"
 
     desktop.click(name)
     desktop.wait_for("AT-SPI name field focus", lambda: has_state(name, Atspi.StateType.FOCUSED))
 
     def painted_focus():
         frame = desktop.frame()
-        diff = ImageChops.difference(frame.crop(outline), before_focus.crop(outline)).convert("L")
-        if sum(diff.histogram()[20:]) >= bounds.width // 5:
-            return frame
-        return None
+        return frame if has_focus_border(frame) else None
 
-    focus_frame = desktop.wait_for("focus outline on the X11 framebuffer", painted_focus)
+    focus_frame = desktop.wait_for("blue focus border on the X11 framebuffer", painted_focus)
+    value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
     focus_frame.image.save(desktop.output / "02-focused-name.png")
 
     expected = "42"

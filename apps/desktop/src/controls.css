@@ -97,6 +97,7 @@ dialog.agent-create-modal {
   text-align: center;
   font-weight: 500;
 }
+.agent-create-name:focus { border-color: var(--accent); }
 .create-avatar-shapes {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
