@@ -219,9 +219,7 @@ function FilePreview(p: { item: PreviewArtifact; close(): void }) {
 function ArtifactDownload(p: { item: GalleryImage; url: string }) {
   const [saving, setSaving] = createSignal(false);
   const [status, setStatus] = createSignal<{ saved: boolean; error?: string }>();
-  async function save() {
-    const item = p.item;
-    if (item instanceof File) return;
+  async function save(item: PreviewArtifact) {
     setStatus(undefined);
     setSaving(true);
     try {
@@ -232,17 +230,17 @@ function ArtifactDownload(p: { item: GalleryImage; url: string }) {
       setSaving(false);
     }
   }
-  return <Show when={native && !(p.item instanceof File)} fallback={
+  return <Show when={native && !(p.item instanceof File) && p.item} fallback={
     <a class="artifact-save" href={p.url} download={p.item.name}>
       <Download size={15} aria-hidden="true" />
       {t("下载", "Download")}
     </a>
-  }>
-    <button type="button" class="artifact-save" disabled={saving()} onClick={() => void save()}>
+  }>{(item) => <>
+    <button type="button" class="artifact-save" disabled={saving()} onClick={() => void save(item())}>
       <Download size={15} aria-hidden="true" />
       {t("保存文件", "Save file")}
     </button>
     <Show when={status()?.saved}><span class="artifact-saved muted" role="status">{t("已保存", "Saved")}</span></Show>
     <Show when={status()?.error}><p class="error" role="alert">{status()?.error}</p></Show>
-  </Show>;
+  </>}</Show>;
 }

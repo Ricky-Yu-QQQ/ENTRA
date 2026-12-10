@@ -215,6 +215,25 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
   await expect(page.locator(".transcript .message-file-tile")).toHaveCount(0);
   await expect(editor).toHaveValue("Fixture reply: 图片已收到");
   await expect(page.getByRole("button", { name: /移除附件 image-/u })).toHaveCount(5);
+  const capability = "**/api/conversations?attachmentLimits=1";
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(capability, async (route) => {
+    checking.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  await editor.press("Enter");
+  await checking.promise;
+  try {
+    await page.getByRole("button", { name: "停止生成" }).click();
+    await expect(page.getByRole("button", { name: "正在停止" })).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+  await expect(page.locator(".transcript .message-file-tile")).toHaveCount(0);
+  await expect(editor).toHaveValue("Fixture reply: 图片已收到");
   await editor.press("Enter");
   const sent = page.locator(".transcript .message-file-tile");
   await expect(sent).toHaveCount(5);

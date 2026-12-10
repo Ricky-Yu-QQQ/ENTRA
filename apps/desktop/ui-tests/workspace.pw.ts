@@ -471,7 +471,9 @@ test("keeps saved remote history until that conversation has refreshed", async (
     expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
     const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
     const { tab } = owner;
-    let offline = false, historyError = 403, afterOutage = false;
+    let offline = false, historyError = 403, afterOutage = false, holdHistory = false;
+    const staleRead = Promise.withResolvers<void>();
+    const releaseStaleRead = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     await tab.route((url) => url.pathname === "/api/workspace", async (route) => {
@@ -482,7 +484,14 @@ test("keeps saved remote history until that conversation has refreshed", async (
     });
     await tab.route(`**/api/workspace/hosts/${hostId}/relay`, async (route) => {
       const { resource } = route.request().postDataJSON();
-      if (afterOutage && resource.startsWith(`conversations/${linux.conversationId}/messages`)) {
+      if (!resource.startsWith(`conversations/${linux.conversationId}/messages`)) return route.continue();
+      if (holdHistory) {
+        holdHistory = false;
+        staleRead.resolve();
+        await releaseStaleRead.promise;
+        return route.fulfill({ json: { messages: [] } });
+      }
+      if (afterOutage) {
         if (historyError) return route.fulfill({ status: historyError, json: { message: "History unavailable" } });
         entered.resolve();
         await release.promise;
@@ -524,12 +533,20 @@ test("keeps saved remote history until that conversation has refreshed", async (
       async function signalWorkspaceChange(name: string) {
         await expect(await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
       }
+      holdHistory = true;
+      await local.click();
+      await remote.click();
+      await staleRead.promise;
       offline = true;
       await signalWorkspaceChange("Offline test marker");
       const dock = tab.locator(".chat-dock");
       const saved = dock.getByText("正在显示已保存的消息", { exact: true });
       const current = dock.getByText("已是最新", { exact: true });
       await expect(saved).toBeVisible();
+      const obsolete = tab.waitForResponse((response) =>
+        response.url().endsWith("/relay") && response.request().postDataJSON().resource === `conversations/${linux.conversationId}/messages?replyParts=1`);
+      releaseStaleRead.resolve();
+      await (await obsolete).finished();
       await expect(transcript).toContainText("Saved history fixture");
       await tab.screenshot({ path: info.outputPath("saved-remote-messages.png") });
 
@@ -565,6 +582,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
       await expect(transcript).toContainText(missed);
       await tab.screenshot({ path: info.outputPath("refreshed-remote-messages.png") });
     } finally {
+      releaseStaleRead.resolve();
       release.resolve();
     }
   } finally {
