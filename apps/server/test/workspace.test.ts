@@ -457,7 +457,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
     for (const host of network) {
       const db = new DatabaseSync(join(root, host.name, "entra.sqlite"));
       try {
-        db.exec("DROP TABLE workspace_mesh_records; DROP TABLE workspace_mesh; PRAGMA user_version = 16;");
+        db.exec("DROP TABLE workspace_mesh_records; DROP TABLE workspace_mesh; ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 16;");
         if (host === original) {
           const insert = db.prepare("INSERT INTO workspace_hosts (id, public_key, name, platform) VALUES (?, ?, ?, 'linux')");
           for (const member of members) insert.run(member.id, member.publicKey, member.name);

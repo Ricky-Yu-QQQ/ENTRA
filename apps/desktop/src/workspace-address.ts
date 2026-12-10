@@ -28,7 +28,7 @@ const referenceFields = new Set([
 const referenceLists = new Set(["memberIds", "targetAgentIds", "artifactIds"]);
 const idMaps = new Set(["previews", "replySeqs", "replyParts"]);
 const opaqueFields = new Set([
-  "a2uiSurfaces", "surface", "args", "output", "parameters", "availableDecisions", "traceSteps", "avatarDesign",
+  "a2uiSurfaces", "surface", "args", "output", "parameters", "interaction", "availableDecisions", "traceSteps", "avatarDesign",
 ]);
 
 export function routedRequest(resource: string, body: unknown) {

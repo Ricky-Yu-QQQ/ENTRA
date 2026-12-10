@@ -5,7 +5,7 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
+  approvalAnswers, forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
   type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
   type ConversationThread, type Message, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
@@ -131,6 +131,7 @@ interface Execution {
   mcpSkillReads?: Map<string, Skill>;
   mcp?: RunMcpBinding;
   memoryApprovals?: Map<string, PendingMemoryForget>;
+  approvalDelivery?: { id: string; events: ProviderEvent[]; promise: Promise<Approval> };
   assistantRequest?: AssistantMessageRecord;
   channelDelivery?: ChannelDelivery;
   disposeAssistantInbox?: () => void;
@@ -707,6 +708,10 @@ export class ExecutionCoordinator {
         execution.cancellation || execution.completion) {
       throw new ServiceError(409, "This approval has no available provider session");
     }
+    if (execution.approvalDelivery) {
+      if (execution.approvalDelivery.id === id) return execution.approvalDelivery.promise;
+      throw new ServiceError(409, "Another approval decision is being delivered");
+    }
 
     const decision = approved ? "approved" : "rejected";
     if (previous.toolName === forgetMemoryApprovalTool) {
@@ -717,17 +722,36 @@ export class ExecutionCoordinator {
       return approval;
     }
 
-    if (!execution.provider.resolveApproval) throw new ServiceError(409, "This approval has no available provider session");
-    const approval = this.settleApproval(execution, previous, decision, note, { parameters });
-
+    const { interaction } = previous;
+    if (approved && interaction?.type === "blocked") throw new ServiceError(422, interaction.reason);
+    const resolve = execution.provider.resolveApproval;
+    if (!resolve) throw new ServiceError(409, "This approval has no available provider session");
+    const sessionId = execution.handle.id;
+    const providerApprovalId = previous.idempotencyKey.slice(previous.runId.length + 1);
+    let answers: ReturnType<typeof approvalAnswers> | undefined;
     try {
-      const providerApprovalId = previous.idempotencyKey.slice(previous.runId.length + 1);
-      await execution.provider.resolveApproval(execution.handle.id, providerApprovalId, decision);
+      if (approved && interaction?.type === "form") answers = approvalAnswers(interaction.fields, parameters ?? {});
     } catch (cause) {
-      this.fail(execution, cause);
-      throw new ServiceError(502, "The provider could not receive the approval decision", { cause });
+      throw new ServiceError(422, cause instanceof Error ? cause.message : "Invalid answers", { cause });
     }
-    return approval;
+    const events: ProviderEvent[] = [];
+    const promise = Promise.resolve().then(async () => {
+      try {
+        try {
+          await resolve.call(execution.provider, sessionId, providerApprovalId, decision, ...(answers ? [answers] : []));
+        } catch (cause) {
+          throw new ServiceError(502, "The provider could not receive the approval decision", { cause });
+        }
+        // Form answers can include private input and are delivered only to the runner.
+        return this.settleApproval(execution, previous, decision, note, interaction ? {} : { parameters });
+      } finally {
+        execution.approvalDelivery = undefined;
+        for (const event of events) this.receiveProviderEvent(execution, event);
+      }
+    });
+    // A fast runner can finish as soon as it receives the decision. Record delivery before processing those events.
+    execution.approvalDelivery = { id, events, promise };
+    return promise;
   }
 
   beginIdleShutdown(): boolean {
@@ -903,15 +927,7 @@ export class ExecutionCoordinator {
       });
       if (!ready) return;
       execution.run = ready;
-      execution.unsubscribe = await provider.subscribe(sessionHandle.id, (event) => {
-        if (event.runId !== run.id || event.sessionId !== sessionHandle.id
-          || !this.isActive(execution) || execution.completion) return;
-        try {
-          this.onProviderEvent(execution, event);
-        } catch (error) {
-          this.fail(execution, error);
-        }
-      });
+      execution.unsubscribe = await provider.subscribe(sessionHandle.id, (event) => this.receiveProviderEvent(execution, event));
       if (!this.isActive(execution) || execution.cancellation) return;
       if (!this.hasCurrentAccess(execution, accessKey)) throw new ServiceError(409, "The run's access changed during startup");
       const mcpName = execution.mcp?.server.name;
@@ -1001,6 +1017,20 @@ export class ExecutionCoordinator {
   private async waitForProviderCleanup(execution: Execution): Promise<void> {
     if (execution.handle || this.database.getProvider(execution.provider.id)?.isolationMode === "l3-docker") {
       await execution.closing;
+    }
+  }
+
+  private receiveProviderEvent(execution: Execution, event: ProviderEvent): void {
+    if (event.runId !== execution.run.id || event.sessionId !== execution.handle?.id
+        || !this.isActive(execution) || execution.completion) return;
+    if (execution.approvalDelivery) {
+      execution.approvalDelivery.events.push(event);
+      return;
+    }
+    try {
+      this.onProviderEvent(execution, event);
+    } catch (error) {
+      this.fail(execution, error);
     }
   }
 
@@ -1131,15 +1161,17 @@ export class ExecutionCoordinator {
 
   private requestApproval(execution: Execution,
     event: Pick<Extract<ProviderEvent, { type: "approval_requested" }>,
-      "approvalId" | "toolName" | "summary" | "commandOrArgs" | "riskLevel" | "toolCallId">, now: string) {
+      "approvalId" | "toolName" | "summary" | "commandOrArgs" | "riskLevel" | "toolCallId" | "interaction">, now: string) {
     const { run } = execution;
     const idempotencyKey = `${run.id}:${event.approvalId}`;
     return this.journal.commit((append) => {
       if (!this.isActive(execution) || this.database.getApprovalByIdempotencyKey(idempotencyKey)) return;
-      const { toolName, summary, commandOrArgs, riskLevel, toolCallId } = event;
+      const { toolName, summary, riskLevel, toolCallId, interaction } = event;
+      const change = toolName === "fileChange" ? run.traceSteps.find(({ id }) => id === toolCallId)?.detail : undefined;
+      const commandOrArgs = change ? [event.commandOrArgs, change].filter(Boolean).join("\n\n") : event.commandOrArgs;
       const approval = this.database.createApproval({
         id: randomUUID(), taskId: run.taskId, runId: run.id, conversationId: run.conversationId,
-        toolName, summary, commandOrArgs, riskLevel, idempotencyKey, status: "pending", createdAt: now,
+        toolName, summary, commandOrArgs, riskLevel, interaction, idempotencyKey, status: "pending", createdAt: now,
       });
       const traceSteps = replaceSteps(run.traceSteps, [{
         id: approval.id, kind: "approval", label: summary, status: "waiting", detail: commandOrArgs,

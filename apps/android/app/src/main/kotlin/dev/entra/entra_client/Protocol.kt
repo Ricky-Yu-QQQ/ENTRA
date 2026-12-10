@@ -144,7 +144,15 @@ internal data class Pending(
     val detail: String,
     val fields: Map<String, String>,
     val question: Boolean,
+    val toolName: String,
+    val interaction: ApprovalInteraction?,
 ) {
+    val forgetMemory get() = toolName == "entra.forget_memory"
+
+    fun canApprove(memoryReady: Boolean, loginOpened: Boolean) =
+        (!forgetMemory || memoryReady) && (interaction !is ApprovalInteraction.Login || loginOpened) &&
+            interaction !is ApprovalInteraction.Blocked
+
     companion object {
         fun from(event: Event): Pending? {
             val row = event.payload.optJSONObject("approval") ?: event.payload
@@ -155,7 +163,7 @@ internal data class Pending(
                 row.string("conversationId") ?: event.conversationId ?: return null,
                 event.runId, row.string("summary") ?: row.string("title") ?: "需要确认",
                 row.text("commandOrArgs"), fields?.keys()?.asSequence()?.associateWith { fields.text(it) }.orEmpty(),
-                event.type == "human_interrupt",
+                event.type == "human_interrupt", row.text("toolName"), row.optJSONObject("interaction")?.let(ApprovalInteraction::from),
             )
         }
     }

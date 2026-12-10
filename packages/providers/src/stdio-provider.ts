@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import type { ProviderCapabilities, RunnerExecutableSource } from "@entra/contracts";
+import type { ApprovalAnswer, ProviderCapabilities, RunnerExecutableSource } from "@entra/contracts";
 import { DockerSandboxExecutor, dockerIsolatedHome, dockerWorkspace } from "./docker-sandbox.js";
 import {
   buildHostRunnerEnv, buildIsolatedEnv, ensureIsolatedHome, ensureRunnerStateDirectory, protectConfigPaths,
 } from "./env-isolation.js";
-import { ProviderRun, dispatch, type RunEvent, type TerminalEvent } from "./provider-run.js";
+import { ProviderRun, dispatch, type ApprovalResponder, type RunEvent, type TerminalEvent } from "./provider-run.js";
 import { resolveRunnerExecutable } from "./runner-executable.js";
 import { RunnerStartupError } from "./runner-startup.js";
 import { buildSandboxCommand, type SpawnCommand } from "./sandbox.js";
@@ -103,10 +103,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     }
   }
 
-  async resolveApproval(sessionId: string, approvalId: string, decision: ApprovalDecision): Promise<void> {
+  async resolveApproval(sessionId: string, approvalId: string, decision: ApprovalDecision, answers?: Record<string, ApprovalAnswer>): Promise<void> {
     const run = this.session(sessionId).run;
     if (!run) throw new Error(`No active run for session: ${sessionId}`);
-    run.resolveApproval(approvalId, decision);
+    await run.resolveApproval(approvalId, decision, answers);
   }
 
   abstract prompt(sessionId: string, input: AgentInput): Promise<void>;
@@ -147,7 +147,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
 
   protected requestApproval(session: LiveSession<Run, State>, run: Run,
     event: Omit<Extract<RunEvent, { type: "approval_requested" }>, "type" | "approvalId">,
-    respond: (decision: ApprovalDecision | "cancelled") => void, id: string = randomUUID()): string {
+    respond: ApprovalResponder, id: string = randomUUID()): string {
     run.approvals.set(id, respond);
     this.emit(session, run, { ...event, type: "approval_requested", approvalId: id });
     return id;

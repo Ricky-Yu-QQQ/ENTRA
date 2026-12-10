@@ -291,6 +291,125 @@ test("imports an invitation and keeps peer chats working after the first host st
   }
 });
 
+test("drops a settled remote approval after reconnect and restores an approval still pending", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await owner.context.request.post(mac.url + "/api/workspace/invites", { data: { endpoint: mac.url } });
+    await expect(invite).toBeOK();
+    const joined = await peer.context.request.post(linux.url + "/api/workspace/join", { data: (await invite.json()).invite });
+    expect(joined.status()).toBe(204);
+    const directory = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const remoteId = directory.hostId as string;
+    let offline = false;
+    await owner.tab.route((url) => url.pathname === "/api/workspace", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (offline) data.hosts = data.hosts.map((host: { id: string }) => host.id === remoteId ? { ...host, online: false } : host);
+      await route.fulfill({ response, json: data });
+    });
+    await owner.tab.route((url) => url.pathname === `/api/workspace/hosts/${remoteId}/events`, (route) =>
+      offline ? route.fulfill({ json: { reset: false, events: [] } }) : route.continue());
+    await owner.tab.reload();
+    await owner.tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();
+    const card = owner.tab.locator(".chat-approval");
+    const prompt = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/prompt`, {
+      data: { content: "Request approval for the fixture inspection" },
+    });
+    expect(prompt.status()).toBe(202);
+    const { runId, taskId } = await prompt.json();
+    await expect(card.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+    const { events } = await (await peer.context.request.get(linux.url + `/api/tasks/${taskId}/events`)).json();
+    const approval = events.find((event: { type: string }) => event.type === "approval_requested").payload.approvalId;
+
+    async function announceHostChange(name: string) {
+      const update = await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } });
+      await expect(update).toBeOK();
+    }
+    offline = true;
+    await announceHostChange("Offline fixture marker");
+    await expect(card.getByRole("button", { name: "批准", exact: true })).toBeDisabled();
+    const resolved = await peer.context.request.post(linux.url + `/api/approvals/${approval}/resolve`, { data: { approved: false } });
+    await expect(resolved).toBeOK();
+    await expect.poll(async () => (await (await peer.context.request.get(linux.url + `/api/runs/${runId}/trace`)).json()).run.status)
+      .toBe("COMPLETED");
+    const second = await peer.context.request.post(linux.url + "/api/agents", {
+      data: { name: "Linux 持续审批 Bot", providerId: "simulated", greetingLanguage: "zh-CN" },
+    });
+    await expect(second).toBeOK();
+    const { conversation: other } = await second.json();
+    const otherPrompt = await peer.context.request.post(linux.url + `/api/conversations/${other.id}/prompt`, {
+      data: { content: "Request approval for the second fixture inspection" },
+    });
+    expect(otherPrompt.status()).toBe(202);
+    const otherRun = (await otherPrompt.json()).runId;
+    await expect.poll(async () => (await (await peer.context.request.get(linux.url + `/api/runs/${otherRun}/trace`)).json()).run.status)
+      .toBe("WAITING_APPROVAL");
+
+    offline = false;
+    await announceHostChange("Online fixture marker");
+    await expect(owner.tab.locator(".transcript").getByText("The workspace inspection was declined.", { exact: false })).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await owner.tab.getByRole("button", { name: "Linux 持续审批 Bot", exact: true }).click();
+    await expect(card.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+    await owner.tab.screenshot({ path: info.outputPath("reconnected-pending-approval.png") });
+    await card.getByRole("button", { name: "批准", exact: true }).click();
+    await expect(card).toHaveCount(0);
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
+test("waits for the target host memory preview before offering delegation approval", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await owner.context.request.post(mac.url + "/api/workspace/invites", { data: { endpoint: mac.url } });
+    await expect(invite).toBeOK();
+    const joined = await peer.context.request.post(linux.url + "/api/workspace/join", { data: (await invite.json()).invite });
+    expect(joined.status()).toBe(204);
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    await owner.tab.route("**/api/workspace/delegations?*", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const delegation of data.delegations) {
+        delegation.approvals = delegation.approvals?.map((approval: object) => ({
+          ...approval, toolName: "entra.forget_memory", summary: "Forget memory?", commandOrArgs: "",
+        }));
+      }
+      await route.fulfill({ response, json: data });
+    });
+    let previewReads = 0;
+    await owner.tab.route(`**/api/workspace/hosts/${hostId}/relay`, (route) => {
+      const { method, resource } = route.request().postDataJSON();
+      if (method !== "GET" || !/^approvals\/[^/]+\/memory$/u.test(resource)) return route.continue();
+      previewReads++;
+      return previewReads === 1 ? route.fulfill({ status: 503, json: { message: "Fixture preview not available" } })
+        : route.fulfill({ json: { title: "测试记忆", content: "等待用户核对的内容。" } });
+    });
+    await owner.tab.goto(mac.url + "/#chat/" + mac.conversationId);
+    await seedDelegation(owner.context.request, mac, "Linux 测试 Bot", "Request approval for the delegated fixture");
+    await owner.tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
+    const card = owner.tab.locator(".workspace-delegation .chat-approval");
+    const approve = card.getByRole("button", { name: "批准", exact: true });
+    await expect(card.getByRole("status")).toContainText("无法读取待遗忘的记忆");
+    await expect(approve).toBeDisabled();
+    await card.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(card.getByText("测试记忆", { exact: true })).toBeVisible();
+    await expect(card.getByText("等待用户核对的内容。", { exact: true })).toBeVisible();
+    await expect(approve).toBeEnabled();
+    await owner.tab.screenshot({ path: info.outputPath("delegation-memory-approval.png") });
+    await approve.click();
+    await expect(owner.tab.locator(".workspace-delegation").getByRole("status")).toContainText("已完成");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
 test("reports expired invitations and allows the host to generate a fresh invitation", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
   try {

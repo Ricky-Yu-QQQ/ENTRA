@@ -96,7 +96,7 @@ export class SimulatedProviderDriver implements AgentProvider {
   async resolveApproval(sessionId: string, approvalId: string, decision: ApprovalDecision): Promise<void> {
     const run = this.session(sessionId).run;
     if (!run) throw new Error(`No active run for session: ${sessionId}`);
-    run.resolveApproval(approvalId, decision);
+    await run.resolveApproval(approvalId, decision);
   }
 
   async cancel(sessionId: string): Promise<void> {

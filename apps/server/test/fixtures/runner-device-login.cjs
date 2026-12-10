@@ -68,12 +68,46 @@ if (grok && process.argv[2] === "--version") {
     options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
   };
   const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
+  function requestInteraction(lines, scope, finish, codex) {
+    const input = codex && lines.includes("Fixture Codex question");
+    const form = lines.includes("Fixture runtime form");
+    const login = lines.includes("Fixture connector login");
+    if (!input && !form && !login) return false;
+    pendingApproval = { id: randomUUID(), resolve: (result) => {
+      if (login) finish(result?.action === "accept" ? "连接器收到登录确认。" : "登录请求已取消。");
+      else if (input) {
+        const answers = result?.answers;
+        finish(answers?.scope?.answers?.[0] === "预览" && answers?.review?.answers?.[0] === "fixture-private"
+          ? "Codex 收到回答。" : "Codex 未收到回答。");
+      } else {
+        const content = result?.content;
+        finish(result?.action === "accept" && content?.scope === "preview" && content?.count === 3 && content?.notify === false
+          ? "运行器收到表单。" : "表单已取消或未送达。");
+      }
+    } };
+    const method = input ? "item/tool/requestUserInput" : codex ? "mcpServer/elicitation/request" : "elicitation/create";
+    const server = codex ? { serverName: "fixture", environmentId: null, _meta: null } : {};
+    const interaction = input ? { isBlocking: true, autoResolutionMs: null, questions: [
+      { id: "scope", header: "发布范围", question: "选择本次验收范围", isSecret: false, isOther: false,
+        options: [{ label: "预览", description: "在预览环境检查" }, { label: "正式", description: "覆盖正式环境" }] },
+      { id: "review", header: "验收短码", question: "输入测试短码", isSecret: true, isOther: false, options: null },
+    ] } : login ? { ...server, mode: "url", message: "登录测试连接器", url: "https://login.example.invalid/connect", elicitationId: "fixture-login" }
+      : { ...server, mode: "form", message: "填写回归表单", requestedSchema: {
+        type: "object", required: ["scope", "count", "notify"], properties: {
+          scope: { type: "string", title: "范围", oneOf: [{ const: "preview", title: "预览" }, { const: "stable", title: "正式" }] },
+          count: { type: "integer", title: "次数", minimum: 1, maximum: 5, default: 3 },
+          notify: { type: "boolean", title: "发送通知", default: false },
+        },
+      } };
+    send({ id: pendingApproval.id, method, params: { ...scope, ...interaction } });
+    return true;
+  }
   createInterface({ input: process.stdin }).on("line", (line) => {
     const { id, method, params, result } = JSON.parse(line);
     if (!method && pendingApproval && id === pendingApproval.id) {
       const approval = pendingApproval;
       pendingApproval = undefined;
-      approval.complete(result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。");
+      approval.resolve(result);
       return;
     }
     const reply = (result) => send({ id, result });
@@ -152,6 +186,21 @@ if (grok && process.argv[2] === "--version") {
         if (nativeForks) writeTurns(params.sessionId, [...readTurns(params.sessionId), turn]);
         const update = (value) => notify("session/update", { sessionId: params.sessionId, update: value });
         const lines = turn.text.split("\n");
+        const finishInteraction = (text) => {
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+          reply({ stopReason: "end_turn" });
+        };
+        if (requestInteraction(lines, { sessionId: params.sessionId }, finishInteraction, false)) break;
+        if (lines.includes("Fixture permanent permission")) {
+          pendingApproval = { id: randomUUID(), resolve: (result) => finishInteraction(
+            result?.outcome?.optionId === "reject" ? "本次权限已拒绝。" : "未收到拒绝决定。",
+          ) };
+          send({ id: pendingApproval.id, method: "session/request_permission", params: {
+            sessionId: params.sessionId, toolCall: { toolCallId: "fixture-permission", title: "检查文件", kind: "read" },
+            options: [{ optionId: "always", kind: "allow_always" }, { optionId: "reject", kind: "reject_once" }],
+          } });
+          break;
+        }
         const detailedReview = lines.includes("打开带检查记录的发布确认表单。");
         const review = detailedReview || lines.includes("打开发布确认表单。");
         if (review) {
@@ -208,6 +257,18 @@ if (grok && process.argv[2] === "--version") {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        const scope = { threadId: params.threadId, turnId: turn.id };
+        if (requestInteraction(lines, scope, complete, true)) break;
+        if (lines.includes("Fixture file change approval")) {
+          const itemId = "fixture-file-change";
+          notify("item/started", { ...scope, item: { id: itemId, type: "fileChange", status: "inProgress",
+            changes: [{ path: "fixture/notes.txt", kind: { type: "update" }, diff: "-old line\n+new line" }] } });
+          pendingApproval = { id: randomUUID(), resolve: (result) => complete(
+            result?.decision === "accept" ? "已批准测试修改。" : "已取消测试修改。",
+          ) };
+          send({ id: pendingApproval.id, method: "item/fileChange/requestApproval", params: { ...scope, itemId } });
+          break;
+        }
         const usagePrompt = "Fixture metered reply: ";
         const metered = lines.findLast((line) => line.startsWith(usagePrompt));
         if (metered) {
@@ -221,6 +282,21 @@ if (grok && process.argv[2] === "--version") {
         if (failed) {
           notify("turn/completed", { threadId: params.threadId, turn: {
             ...turn, status: "failed", error: { message: failed.slice(failurePrefix.length) },
+          } });
+          break;
+        }
+        if (lines.includes("Fixture create GitHub issue")) {
+          pendingApproval = { id: randomUUID(), resolve: (result) => {
+            if (result?.action === "accept") complete("测试 Issue 已创建。");
+            else if (result?.action === "decline") complete("测试 Issue 未创建。");
+            else complete("GitHub 审批请求未处理。");
+          } };
+          send({ id: pendingApproval.id, method: "mcpServer/elicitation/request", params: {
+            threadId: params.threadId, turnId: lines.includes("Fixture thread scope") ? null : turn.id,
+            serverName: "codex_apps", environmentId: null,
+            mode: "form", message: "允许创建 GitHub Issue？", requestedSchema: { type: "object", properties: {} },
+            _meta: { codex_approval_kind: "mcp_tool_call", source: "connector", connector_name: "GitHub",
+              tool_name: "github.create_issue", tool_params: { owner: "fixture-owner", repo: "fixture-repo", title: "Approval fixture" } },
           } });
           break;
         }
@@ -248,7 +324,9 @@ if (grok && process.argv[2] === "--version") {
               emitDelta("检查**", "intro");
               emitDelta("分段\n- 验证 Markdown", "checklist");
             }
-            pendingApproval = { id: randomUUID(), complete: (text) => complete(text, split ? "result" : undefined) };
+            pendingApproval = { id: randomUUID(), resolve: (result) => complete(
+              result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。", split ? "result" : undefined,
+            ) };
             send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
               threadId: params.threadId, turnId: turn.id, reason: approval.slice("Fixture approval: ".length),
               command: "fixture approval",

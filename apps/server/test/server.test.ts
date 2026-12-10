@@ -1315,6 +1315,7 @@ describe("Entra server", () => {
           DROP TABLE workspace_invites;
           DROP TABLE workspace_hosts;
           ALTER TABLE messages DROP COLUMN reply_to_part;
+          ALTER TABLE approvals DROP COLUMN interaction;
           PRAGMA user_version = 12;
         `);
       });
@@ -1932,7 +1933,7 @@ describe("Entra server", () => {
       .toMatchObject([{ id: interruptedDream.id, status: "failed", failureReason: "daemon_restarted", finishedAt: expect.any(String) }]);
   });
 
-  it("requeues an interrupted leased task before dispatch and replays recovery over WebSocket", async () => {
+  it("requeues an interrupted leased task and replays its cancelled approval over WebSocket", async () => {
     const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-leased-restart-"));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
     const options = { dataDir, simulatedProviders: true, worktrees: false, tailscale: unavailableTailscale(), routinePollIntervalMs: 0 };
@@ -1946,6 +1947,7 @@ describe("Entra server", () => {
     const conversationId = randomUUID();
     const taskId = randomUUID();
     const runId = randomUUID();
+    const approvalId = randomUUID();
     let cursor: number;
     try {
       const conversation = db.upsertConversation({
@@ -1954,15 +1956,18 @@ describe("Entra server", () => {
       });
       db.upsertTask({
         id: taskId, conversationId, agentId: agent.id, title: "Interrupted", description: "Review totals",
-        status: "RUNNING", attemptCount: 1, maxAttempts: 2, leaseOwner: "previous-daemon",
+        status: "WAITING_APPROVAL", attemptCount: 1, maxAttempts: 2, leaseOwner: "previous-daemon",
         leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(), createdAt: now, updatedAt: now,
       });
       db.upsertTaskRun({
         id: runId, taskId, conversationId, agentId: agent.id, providerId: agent.providerId,
-        attempt: 1, status: "RUNNING", startedAt: now,
+        attempt: 1, status: "WAITING_APPROVAL", startedAt: now,
       });
       db.upsertConversation({ ...conversation, activeRunId: runId });
-      cursor = db.appendEvent({ id: randomUUID(), taskId, runId, conversationId, type: "run_started", payload: {}, createdAt: now }).seq;
+      const approval = db.createApproval({ id: approvalId, taskId, runId, conversationId, toolName: "fixture",
+        summary: "Check totals?", commandOrArgs: "", riskLevel: "low", idempotencyKey: `${runId}:fixture`, createdAt: now });
+      cursor = db.appendEvent({ id: randomUUID(), taskId, runId, conversationId,
+        type: "approval_requested", payload: { approvalId, approval }, createdAt: now }).seq;
     } finally {
       db.close();
     }
@@ -1970,6 +1975,8 @@ describe("Entra server", () => {
     const restarted = createApp(options);
     const http = await cognitionHttp(restarted);
     const stream = await connect(restarted, cursor);
+    const closedApproval = await stream.wait(runId, "approval_resolved");
+    expect(closedApproval.payload).toMatchObject({ approvalId, approval: { status: "rejected" } });
     const failure = await stream.wait(runId, "run_failed");
     expect(failure).toMatchObject({ taskId, payload: { error: "Daemon restarted while the task was active" } });
     const recovered = await stream.wait(runId, "task_updated");
@@ -1982,7 +1989,8 @@ describe("Entra server", () => {
     });
     const { run } = await http(200, { url: `/api/runs/${runId}/trace` });
     expect(run).toMatchObject({ status: "FAILED", finishedAt: expect.any(String) });
-    expect(failure.seq).toBe(cursor + 1);
+    expect(closedApproval.seq).toBe(cursor + 1);
+    expect(failure.seq).toBe(closedApproval.seq + 1);
     expect(recovered.seq).toBe(failure.seq + 1);
     const { events } = await http(200, { url: `/api/tasks/${taskId}/events` });
     const claimed = TaskEventSchema.array().parse(events).find((event) =>

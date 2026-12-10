@@ -796,6 +796,18 @@ details[open].timeline-tasks > .timeline-link {
 .chat-approval { border-radius: 16px; border-color: var(--border-subtle); }
 .chat-approval .structured-actions > button { border-radius: 999px; }
 .chat-approval .structured-actions > .primary { background: var(--inverse); color: var(--on-inverse); }
+.chat-approval .structured-field select {
+  min-height: 32px;
+  width: 100%;
+  padding-inline: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--canvas);
+  color: var(--text);
+}
+.chat-approval .approval-choice { display: flex; align-items: center; gap: 8px; }
+.chat-approval .approval-choice input { width: auto; min-height: 0; }
+.approval-login { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; overflow-wrap: anywhere; }
 .structured-actions button,
 .structured-button { min-height: 30px; }
 .structured-button { justify-self: start; }

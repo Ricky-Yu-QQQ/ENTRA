@@ -362,8 +362,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           batch(() => showIndexes(indexes(), false));
           if (initialize && index.maxSeq !== undefined && index.journalGeneration) {
             const through = index.maxSeq;
-            await rebuildActive(index, through);
-            if (!disposed && request === indexRequest) remoteCursors.set(host.id, { lastSeq: through, journalGeneration: index.journalGeneration });
+            const events = await readActive(index, through);
+            if (disposed || request !== indexRequest) return;
+            batch(() => {
+              clearHostRuns(host.id);
+              for (const event of events) apply(event, true);
+            });
+            remoteCursors.set(host.id, { lastSeq: through, journalGeneration: index.journalGeneration });
           }
         } catch { /* Keep the previous index while this host reconnects. */ }
       }));
@@ -394,14 +399,26 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     }
     setReplySeqs(replies);
   }
-  async function rebuildActive(index: ChatIndex, through: number) {
-    await Promise.allSettled(index.conversations.flatMap((conversation) => !conversation.activeRunId ? [] : [(async () => {
+  async function readActive(index: ChatIndex, through: number) {
+    const results = await Promise.all(index.conversations.flatMap((conversation) => !conversation.activeRunId ? [] : [(async () => {
       const { run } = await api<{ run: { taskId: string } }>(`runs/${encodeURIComponent(conversation.activeRunId!)}/trace`);
       const { events } = await api<{ events: TaskEvent[] }>(`tasks/${encodeURIComponent(run.taskId)}/events`);
-      if (!disposed) for (const event of events) {
-        if (event.runId === conversation.activeRunId && event.seq <= through) apply(event, true);
-      }
+      return events.filter((event) => event.runId === conversation.activeRunId && event.seq <= through);
     })()]));
+    return results.flat();
+  }
+  function clearHostRuns(id: string) {
+    const fromAnotherHost = ([key]: [string, unknown]) => parseWorkspaceItemId(key)?.hostId !== id;
+    setLive((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
+    setApprovals((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
+  }
+  function removeApproval(id: string) {
+    setApprovals((records) => {
+      if (!Object.hasOwn(records, id)) return records;
+      const next = { ...records };
+      delete next[id];
+      return next;
+    });
   }
   async function pollHosts() {
     const peers = directory()?.hosts.filter(({ id }) => id !== directory()?.hostId) ?? [];
@@ -418,8 +435,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           if (disposed || remoteCursors.get(id) !== cursor) return;
           if (page.reset) {
             remoteCursors.delete(id);
-            setLive((records) => Object.fromEntries(Object.entries(records).filter(([key]) => parseWorkspaceItemId(key)?.hostId !== id)));
-            setApprovals((records) => Object.fromEntries(Object.entries(records).filter(([key]) => parseWorkspaceItemId(key)?.hostId !== id)));
+            clearHostRuns(id);
             queueRefresh();
             return;
           }
@@ -466,6 +482,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       queueRefresh();
     if (!conversationId || !runId) return;
     if (type === "run_finished" || type === "run_failed" || type === "run_cancelled") {
+      for (const approval of Object.values(approvals())) if (approval.runId === runId) removeApproval(approval.id);
       setLive((previous) => {
         if (previous[conversationId]?.id !== runId) return previous;
         const next = { ...previous };
@@ -530,9 +547,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     if (disposed || !snapshot) return;
     let cursor: Cursor | undefined;
     if (typeof snapshot.maxSeq === "number" && snapshot.journalGeneration) {
-      cursor = { lastSeq: snapshot.maxSeq, journalGeneration: snapshot.journalGeneration };
       // Rebuild only unfinished replies. All writes after the snapshot are replayed by the journal.
-      await rebuildActive(snapshot, cursor.lastSeq);
+      try {
+        const events = await readActive(snapshot, snapshot.maxSeq);
+        if (disposed) return;
+        batch(() => { for (const event of events) apply(event, true); });
+        cursor = { lastSeq: snapshot.maxSeq, journalGeneration: snapshot.journalGeneration };
+      } catch { /* The journal can recover the active conversations from the beginning. */ }
     }
     if (disposed) return;
     if (selectionVersion === selectionAtStart) {
@@ -727,6 +748,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     run,
     running,
     approvals,
+    removeApproval,
     draft,
     draftKey,
     writeDraft,

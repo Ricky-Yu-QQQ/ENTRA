@@ -361,6 +361,7 @@ export const approvals = sqliteTable("approvals", {
   resolutionNote: text("resolution_note"),
   createdAt: text("created_at").notNull(),
   resolvedAt: text("resolved_at"),
+  interaction: text("interaction", { mode: "json" }).$type<Approval["interaction"]>(),
 }, (t) => [index("approvals_run_idx").on(t.runId, t.createdAt)]);
 
 export const pairingSessions = sqliteTable("pairing_sessions", {

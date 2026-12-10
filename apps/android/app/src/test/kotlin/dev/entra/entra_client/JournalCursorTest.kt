@@ -1,5 +1,7 @@
 package dev.entra.entra_client
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -48,5 +50,31 @@ class JournalCursorTest {
         assertEquals("run", pending.run)
         assertEquals(mapOf("Project" to "Default"), pending.fields)
         assertTrue(pending.question)
+    }
+
+    @Test fun pendingCardsDecodeRunnerFormsAndRequireSafeLoginAndMemoryPreview() {
+        fun pending(tool: String, interaction: JSONObject? = null): Pending {
+            val event = JournalCursor().read(frame(1, "approval_requested", json("approval" to json(
+                "id" to "approval", "toolName" to tool, "summary" to "Fixture request", "interaction" to interaction,
+            )))) { error("Unexpected journal reset") }!!
+            return Pending.from(event)!!
+        }
+
+        val form = pending("Grok", json("type" to "form", "fields" to JSONArray(listOf(
+            json("id" to "count", "label" to "Count", "kind" to "integer", "defaultValue" to 3),
+            json("id" to "note", "label" to "Note", "kind" to "text", "secret" to true),
+        )))).interaction as ApprovalInteraction.Form
+        assertEquals(3, form.fields.first().defaultValue)
+        assertTrue(form.fields.last().secret)
+
+        val login = pending("Grok", json("type" to "url", "url" to "https://login.example.invalid/connect"))
+        assertTrue(login.interaction is ApprovalInteraction.Login)
+        assertFalse(login.canApprove(memoryReady = true, loginOpened = false))
+        assertTrue(login.canApprove(memoryReady = true, loginOpened = true))
+        assertTrue(pending("Grok", json("type" to "url", "url" to "file:///fixture")).interaction is ApprovalInteraction.Blocked)
+
+        val memory = pending("entra.forget_memory")
+        assertFalse(memory.canApprove(memoryReady = false, loginOpened = true))
+        assertTrue(memory.canApprove(memoryReady = true, loginOpened = false))
     }
 }

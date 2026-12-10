@@ -236,7 +236,7 @@ describe("EntraDatabase", () => {
     }
     legacy.sqlite.prepare(`INSERT INTO memory_forget_markers (scope, owner_id, kind, value)
       VALUES ('agent.private', ?, 'content', 'fixture-fingerprint')`).run(agent.id);
-    legacy.sqlite.exec("PRAGMA user_version = 18");
+    legacy.sqlite.exec("ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 18");
     legacy.close();
 
     const upgraded = new EntraDatabase(legacyPath);
