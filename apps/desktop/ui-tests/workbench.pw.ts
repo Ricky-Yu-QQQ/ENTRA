@@ -208,7 +208,9 @@ test("creates an agent in the modal and preserves drafts and chat state across n
     rowWidth: bubble.closest(".message-turn")!.getBoundingClientRect().width,
   }));
   expect(bubbleWidth).toBeCloseTo(rowWidth * .8, 0);
-  await transcript.evaluate((element) => { element.scrollTop = 45; });
+  await transcript.hover();
+  const offset = await transcript.evaluate((element) => element.scrollTop);
+  await page.mouse.wheel(0, 45 - offset);
   await expect.poll(() => transcript.evaluate((element) => element.scrollTop)).toBe(45);
   await editor.fill("尚未发送的草稿");
   await expect(composer(page)).toBeInViewport();

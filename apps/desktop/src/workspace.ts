@@ -273,7 +273,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           setHistory(result);
           setHistoryLoaded(true);
         }
-        if (finishedRun && live()[current]?.id === finishedRun) clearLiveRun(current, finishedRun);
+        const streamed = live()[current];
+        if (streamed && (streamed.id === finishedRun ||
+            result.messages.some(({ role, runId }) => role === "assistant" && runId === streamed.id))) {
+          clearLiveRun(current, streamed.id);
+        }
       });
     } catch (error) {
       if (!peer || !(error instanceof ApiError) || error.status !== 503) throw error;
