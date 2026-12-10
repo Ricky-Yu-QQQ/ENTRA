@@ -319,10 +319,15 @@ def remote_profile_paints(desktop, renamed):
     show_attachments("06-attachments-after-avatar")
 
 
+long_prompt = "\n".join(f"History position fixture {line}" for line in range(1, 33)) + "\nRequest approval now."
+
+
 def clipboard_owner(kind):
     clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     if kind == "text":
         clipboard.set_text("Clipboard text across hosts", -1)
+    elif kind == "long-prompt":
+        clipboard.set_text(long_prompt, -1)
     else:
         image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 32, 20)
         image.fill(0xF05090FF)
@@ -367,7 +372,8 @@ def clipboard_chat(desktop):
     desktop.control(f"移除附件 {filename}")
     desktop.click(desktop.control("发送"))
     desktop.click(desktop.control(filename))
-    preview = desktop.control(filename, Atspi.Role.IMAGE)
+    received_preview = desktop.control(filename, Atspi.Role.DIALOG)
+    preview = desktop.control(filename, Atspi.Role.IMAGE, root=received_preview)
 
     def image_drawn():
         frame = desktop.frame()
@@ -376,6 +382,27 @@ def clipboard_chat(desktop):
         return frame if all(abs(color - value) < 5 for color, value in zip(rgb, (240, 80, 144))) else None
 
     desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "03-remote-preview.png")
+    desktop.click(desktop.control("关闭", root=received_preview))
+    desktop.control("发送")
+    desktop.click(editor)
+    with owned_clipboard("long-prompt"):
+        command("xdotool", "key", "--clearmodifiers", "ctrl+v")
+        desktop.wait_for("pasting the overflowing prompt", lambda: read_text(editor) == long_prompt)
+    desktop.click(desktop.control("发送"))
+    desktop.click(desktop.control("拒绝"))
+
+    def final_reply_is_visible():
+        composer = Rect.from_accessible(editor)
+        for node in descendants(desktop.window):
+            if not visible(node) or not contains_text(read_text(node), "The workspace inspection was declined."):
+                continue
+            bounds = Rect.from_accessible(node)
+            if bounds.height > 0 and desktop.bounds.y + 60 < bounds.y < bounds.y + bounds.height <= composer.y:
+                return True
+        return False
+
+    desktop.wait_for("the newest reply after the remote run finishes", final_reply_is_visible)
+    desktop.frame().image.save(desktop.output / "04-latest-remote-reply.png")
 
 
 def main():

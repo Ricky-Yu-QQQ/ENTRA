@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 use tauri::{
-    utils::platform::{bundle_type, BundleType},
+    utils::{config::BundleType, platform::bundle_type},
     AppHandle, Manager, Runtime,
 };
 

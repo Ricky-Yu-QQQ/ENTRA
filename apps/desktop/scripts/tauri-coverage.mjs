@@ -12,8 +12,10 @@ const manifest = join(desktop, 'src-tauri/Cargo.toml');
 const output = join(root, 'coverage/entra-rust');
 const src = join(dirname(manifest), 'src');
 const nativeTests = join(desktop, 'native-tests');
+// The AppImage launcher is compiled and tested by the Linux job.
+const outsideMacosCoverage = new Set(['native_ui.rs', 'linux_launcher.rs']);
 const sources = readdirSync(src)
-  .filter((name) => name.endsWith('.rs') && name !== 'native_ui.rs')
+  .filter((name) => name.endsWith('.rs') && !outsideMacosCoverage.has(name))
   .map((name) => join(src, name));
 const { values } = parseArgs({
   options: {
