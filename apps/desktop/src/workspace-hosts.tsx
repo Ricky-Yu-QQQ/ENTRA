@@ -5,9 +5,10 @@ import {
 } from "@entra/contracts";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ApiError, api, native } from "./api";
-import { ExternalLink, Link2, QrCode } from "./icons";
+import { ClipboardPaste, ExternalLink, Link2, QrCode, X } from "./icons";
 import { t } from "./preferences";
-import { Modal, textField } from "./ui";
+import { IconButton, Modal, textField } from "./ui";
+import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 import type { ManagementProps } from "./workbench";
 
 function InviteHost(p: { close(): void }) {
@@ -175,14 +176,22 @@ function joinProgressLabel(phase: WorkspaceJoinAttempt["phase"] | undefined) {
 const joinAttemptsPath = "workspace/join/attempts";
 const joinFinished = (state: WorkspaceJoinAttempt) => ["joined", "failed", "cancelled"].includes(state.phase);
 
-function JoinWorkspace(p: { close(): void; joined(): void }) {
+export function JoinWorkspace(p: { close(): void; joined(): void }) {
+  const [pasting, setPasting] = createSignal(false);
   const [text, setText] = createSignal("");
   const [invite, setInvite] = createSignal<WorkspaceInvite>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [progress, setProgress] = createSignal<WorkspaceJoinAttempt>();
   const [cancelling, setCancelling] = createSignal(false);
+  const choosing = () => !invite() && !pasting();
+  let picker!: HTMLInputElement;
+  let invitationField: HTMLTextAreaElement | undefined;
   let reading = 0;
+  function showPaste() {
+    setPasting(true);
+    queueMicrotask(() => invitationField?.focus());
+  }
   const activeAttempt = () => {
     const current = progress();
     return current && !joinFinished(current) ? current : undefined;
@@ -284,28 +293,51 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
       if (attempt === reading) setBusy(false);
     }
   }
-  return <Modal title={t("加入工作区", "Join workspace")} close={() => void close()}>
+  return <Modal title={t("加入工作区", "Join workspace")} close={() => void close()}
+    class={choosing() ? "workspace-entry-dialog" : "workspace-join-dialog"} showHeader={!choosing()}>
     <form onSubmit={(event) => { event.preventDefault(); void join(); }} onPaste={(event) => {
       const image = [...(event.clipboardData?.items ?? [])].find((item) => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
       if (image) { event.preventDefault(); void scan(image); }
     }}>
+      <input ref={picker} type="file" hidden aria-label={t("二维码图片", "QR code image")}
+        accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy()} onChange={(event) => {
+          void scan(event.currentTarget.files?.[0]);
+          event.currentTarget.value = "";
+        }} />
       <Show when={invite()} fallback={
-        <>
-          <label class="field">
-            {t("二维码图片", "QR code image")}
-            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy()}
-              onChange={(event) => {
-                void scan(event.currentTarget.files?.[0]);
-                event.currentTarget.value = "";
-              }} />
-          </label>
+        <Show when={pasting()} fallback={
+          <div class="workspace-entry-content">
+            <div class="login-bar" data-tauri-drag-region />
+            <IconButton class="workspace-entry-close" icon={X} label={t("关闭", "Close")} onClick={() => void close()} />
+            <div class="workspace-entry-card">
+              <header class="workspace-entry-brand">
+                <WorkspaceBrandIcon alt="ENTRA" />
+                <WorkspaceWordmark />
+                <p>{t("扫码或使用邀请信息接入工作区", "Scan a QR code or paste an invitation to join a workspace")}</p>
+              </header>
+              <div class="workspace-entry-actions" aria-label={t("登录方式", "Sign-in method")}>
+                <button type="button" class="workspace-entry-scan" disabled={busy()} onClick={() => picker.click()}>
+                  <QrCode size={20} />{t("扫码登录", "Scan QR code")}
+                </button>
+                <button type="button" disabled={busy()} onClick={showPaste}>
+                  <ClipboardPaste size={20} />{t("粘贴邀请信息登录", "Paste an invitation")}
+                </button>
+              </div>
+              <Show when={busy()}><p class="muted" role="status">{t("正在读取二维码…", "Reading QR code…")}</p></Show>
+              <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+            </div>
+          </div>
+        }>
           <label class="field">
             {t("邀请内容", "Invitation text")}
-            <textarea rows={3} value={text()} maxLength={2048} disabled={busy()}
+            <textarea ref={invitationField} rows={3} value={text()} maxLength={2048} disabled={busy()}
               placeholder={t("也可以在这里粘贴二维码截图", "You can paste a QR screenshot here, too")}
               onInput={(event) => setText(event.currentTarget.value)} />
           </label>
-        </>
+          <button type="button" disabled={busy()} onClick={() => picker.click()}>
+            <QrCode size={16} />{t("选择二维码图片", "Choose QR image")}
+          </button>
+        </Show>
       }>{(value) =>
         <div class="workspace-join-review">
           <strong>{value().name}</strong><span>{value().endpoint}</span>
@@ -314,30 +346,32 @@ function JoinWorkspace(p: { close(): void; joined(): void }) {
             onClick={() => { setInvite(undefined); setProgress(undefined); setError(""); }}>{t("换一个邀请", "Use another invitation")}</button>
         </div>
       }</Show>
-      <Show when={busy() && invite()}><p role="status">{joinProgressLabel(progress()?.phase)}</p></Show>
-      <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-      <div class="form-footer">
-        <button type="button" disabled={cancelling() || progress()?.phase === "redeeming"} onClick={() => void close()}>
-          {busy() && invite() ? t("取消加入", "Cancel join") : t("关闭", "Close")}
-        </button>
-        <Show when={!busy()}>
-          <Show when={progress()?.canSwitchTailnet}>
-            <button type="button" onClick={() => void join(true)}>{t("重新登录 Tailscale", "Sign in to Tailscale again")}</button>
-          </Show>
-          <button class="primary" disabled={cancelling() || !invite() && !text().trim()}>
-            {invite() ? t("确认加入", "Confirm and join") : t("读取邀请", "Read invitation")}
+      <Show when={!choosing()}>
+        <Show when={busy() && invite()}><p role="status">{joinProgressLabel(progress()?.phase)}</p></Show>
+        <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+        <div class="form-footer">
+          <button type="button" disabled={cancelling() || progress()?.phase === "redeeming"} onClick={() => void close()}>
+            {busy() && invite() ? t("取消加入", "Cancel join") : t("关闭", "Close")}
           </button>
-        </Show>
-        <Show when={progress()?.loginUrl}>{(url) => <a class="primary runner-browser-link" href={url()} target="_blank"
-          rel="noopener noreferrer" onClick={(event) => {
-            if (native) {
-              event.preventDefault();
-              void openLogin(url());
-            }
-          }}>
-          {t("打开 Tailscale 登录", "Open Tailscale sign-in")} <ExternalLink size={13} />
-        </a>}</Show>
-      </div>
+          <Show when={!busy()}>
+            <Show when={progress()?.canSwitchTailnet}>
+              <button type="button" onClick={() => void join(true)}>{t("重新登录 Tailscale", "Sign in to Tailscale again")}</button>
+            </Show>
+            <button class="primary" disabled={cancelling() || !invite() && !text().trim()}>
+              {invite() ? t("确认加入", "Confirm and join") : t("读取邀请", "Read invitation")}
+            </button>
+          </Show>
+          <Show when={progress()?.loginUrl}>{(url) => <a class="primary runner-browser-link" href={url()} target="_blank"
+            rel="noopener noreferrer" onClick={(event) => {
+              if (native) {
+                event.preventDefault();
+                void openLogin(url());
+              }
+            }}>
+            {t("打开 Tailscale 登录", "Open Tailscale sign-in")} <ExternalLink size={13} />
+          </a>}</Show>
+        </div>
+      </Show>
     </form>
   </Modal>;
 }

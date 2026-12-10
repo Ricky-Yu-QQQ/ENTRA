@@ -1,4 +1,6 @@
-import { Show, createEffect, createSignal, createUniqueId, onCleanup, type JSX } from "solid-js";
+import { Show, createEffect, createSignal, createUniqueId, onCleanup, type Accessor, type JSX } from "solid-js";
+
+type OpenMode = "hover" | "click";
 
 export function WorkspacePopover(p: {
   label: string;
@@ -6,9 +8,9 @@ export function WorkspacePopover(p: {
   trigger: JSX.Element;
   class?: string;
   hover?: boolean;
-  children(close: (restoreFocus?: boolean) => void): JSX.Element;
+  children(close: (restoreFocus?: boolean) => void, mode: Accessor<OpenMode | undefined>): JSX.Element;
 }) {
-  const [mode, setMode] = createSignal<"hover" | "click">();
+  const [mode, setMode] = createSignal<OpenMode>();
   const id = createUniqueId();
   let root!: HTMLDivElement, button!: HTMLButtonElement, popup: HTMLDivElement | undefined;
   function close(restoreFocus = false) {
@@ -55,7 +57,7 @@ export function WorkspacePopover(p: {
     }}>
     {trigger}
     <Show when={mode()}><div id={id} class="workspace-popover-panel" ref={popup}>
-      {p.children(close)}
+      {p.children(close, mode)}
     </div></Show>
   </div>;
 }

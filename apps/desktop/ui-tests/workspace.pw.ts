@@ -256,9 +256,13 @@ test("imports an invitation and keeps peer chats working after the first host st
 
       await read(right.tab, "加入工作区").click();
       const join = right.tab.getByRole("dialog", { name: "加入工作区" });
-      const picker = right.tab.getByLabel("二维码图片");
-      await picker.setInputFiles({ name: "workspace-notes.txt", mimeType: "text/plain", buffer: Buffer.from("not an image") });
+      const [chooser] = await Promise.all([
+        right.tab.waitForEvent("filechooser"),
+        join.getByRole("button", { name: "扫码登录", exact: true }).click(),
+      ]);
+      await chooser.setFiles({ name: "workspace-notes.txt", mimeType: "text/plain", buffer: Buffer.from("not an image") });
       await expect(join.getByRole("alert")).toHaveText("请选择 12 MB 以内的 PNG、JPEG、WebP 或 GIF 图片。");
+      const picker = join.getByLabel("二维码图片", { exact: true });
       await picker.setInputFiles({ name: "invalid.png", mimeType: "image/png", buffer: Buffer.from("not a PNG") });
       await expect(join.getByRole("alert")).toBeVisible();
       await picker.setInputFiles({ name: "workspace-invite.png", mimeType: "image/png", buffer: image });
@@ -272,6 +276,7 @@ test("imports an invitation and keeps peer chats working after the first host st
       await expect(join).toBeHidden();
       await read(right.tab, "加入工作区").click();
       await right.tab.setViewportSize({ width: 390, height: 844 });
+      await join.getByRole("button", { name: "粘贴邀请信息登录", exact: true }).click();
       await right.tab.getByRole("textbox", { name: "邀请内容" }).evaluate((element, data) => {
         const transfer = new DataTransfer();
         transfer.items.add(new File([Uint8Array.from(atob(data), (value) => value.charCodeAt(0))], "screenshot.png", { type: "image/png" }));
@@ -915,6 +920,7 @@ test("reports expired invitations and allows the host to generate a fresh invita
 
       await guest.tab.getByRole("button", { name: "加入工作区", exact: true }).click();
       const join = guest.tab.getByRole("dialog", { name: "加入工作区" });
+      await join.getByRole("button", { name: "粘贴邀请信息登录", exact: true }).click();
       const text = join.getByRole("textbox", { name: "邀请内容" });
       const read = join.getByRole("button", { name: "读取邀请" });
       await expect(read).toBeDisabled();
@@ -978,6 +984,7 @@ test("reports expired invitations and allows the host to generate a fresh invita
       expect(cancelAttempts).toBe(2);
 
       await guest.tab.getByRole("button", { name: "加入工作区", exact: true }).click();
+      await join.getByRole("button", { name: "粘贴邀请信息登录", exact: true }).click();
       await text.fill(JSON.stringify(renewed));
       await read.click();
       const delayedId = randomUUID();
@@ -1000,6 +1007,7 @@ test("reports expired invitations and allows the host to generate a fresh invita
       await expect(join).toBeHidden();
 
       await guest.tab.getByRole("button", { name: "加入工作区", exact: true }).click();
+      await join.getByRole("button", { name: "粘贴邀请信息登录", exact: true }).click();
       await text.fill(JSON.stringify(renewed));
       await read.click();
       await guest.tab.route("**/api/workspace/join/attempts", (route) => route.fulfill({ status: 404 }), { times: 1 });

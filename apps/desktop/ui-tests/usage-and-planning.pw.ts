@@ -257,7 +257,7 @@ test("starts, filters and cancels an approval task and retries it from its activ
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
   const details = page.getByRole("complementary", { name: "助手资料", exact: true });
-  await details.getByRole("button", { name: "任务", exact: true }).click();
+  await details.getByRole("button", { name: "任务与自动化", exact: true }).click();
   const search = details.getByRole("searchbox", { name: "搜索任务", exact: true });
   await search.fill("不匹配的任务");
   await expect(details.getByRole("button", { name: /等待审批的验收/u })).toHaveCount(0);

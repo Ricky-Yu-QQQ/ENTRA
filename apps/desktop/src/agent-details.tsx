@@ -5,7 +5,7 @@ import { api } from "./api";
 import { AgentInstructions } from "./agent-instructions";
 import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
 import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Waypoints, X } from "./icons";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Settings, Waypoints, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
 import { AgentRoutines, AgentTasks } from "./planning";
 import { t } from "./preferences";
@@ -14,13 +14,19 @@ import { reasoningLabel } from "./runtime-model-picker";
 import { AgentSkills } from "./skills";
 import { Avatar, EditDialog, IconButton } from "./ui";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
-import { agentSectionOrder, agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
+import { agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
 import type { Workspace } from "./workspace";
 import { hostStatusLabel } from "./workspace-hosts";
+import { WorkspacePopover } from "./workspace-popover";
 
 export const agentDetailsId = "bot-details";
 export type DetailSelection = { section: AgentSection; recordId?: string };
 type ListedArtifact = PreviewArtifact & Pick<ArtifactRef, "sizeBytes"> & { conversationTitle: string };
+const capabilities = [
+  { sections: ["tasks", "automations"], zh: "任务与自动化", en: "Tasks and automation" },
+  { sections: ["memory", "dream"], zh: "记忆与整理", en: "Memory and Dream" },
+  { sections: ["skills", "instructions"], zh: "技能与指令", en: "Skills and instructions" },
+] as const satisfies readonly { sections: readonly AgentSection[]; zh: string; en: string }[];
 
 function AgentFiles(p: { agentId: string; revision: number }) {
   const [file, setFile] = createSignal<ListedArtifact>();
@@ -100,7 +106,8 @@ function AgentProfileHeader(p: {
       <AgentProfileName agent={p.agent} save={p.w.updateAgentProfile} report={p.w.report} />
       <span class="context-status">
         <Show when={p.running}><i class="status-dot online" aria-hidden="true" /></Show>
-        {p.running ? t("运行中", "Running") : p.agent.status === "paused" ? t("已暂停", "Paused") : t("空闲", "Idle")}
+        <span>{p.running ? t("运行中", "Running") : p.agent.status === "paused" ? t("已暂停", "Paused") : t("空闲", "Idle")}</span>
+        <Show when={p.w.hostFor(p.agent.id)}>{(host) => <> · {host().name}</>}</Show>
       </span>
     </div>
   );
@@ -186,6 +193,7 @@ function AgentSummary(p: {
           <EditAgentAvatar agent={p.agent} trigger={trigger} save={p.w.updateAgentProfile} report={p.w.report}
             close={() => setAvatarEdit(undefined)} />
         )}</Show>
+        <h3 class="context-section-caption">{t("环境与模型", "Environment and model")}</h3>
         <dl class="context-facts">
           <Show when={p.w.hostFor(p.agent.id)}>{(host) => (
             <div>
@@ -203,8 +211,7 @@ function AgentSummary(p: {
                 aria-label={t("切换运行时与模型", "Switch runtime and model")} onClick={p.switchRunner}>
                 <RuntimeIcon kind={p.provider?.kind} size={14} />
                 <span class="context-runtime-text">
-                  <span>{runtime()}</span>
-                  <Show when={model()}><small>{model()}</small></Show>
+                  {runtime()}<Show when={model()}>{(name) => <> · {name()}</>}</Show>
                 </span>
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
@@ -214,16 +221,16 @@ function AgentSummary(p: {
             <div><dt>{t("角色", "Role")}</dt><dd>{p.agent.role}</dd></div>
           </Show>
         </dl>
-        <Show when={p.agent.id} keyed>
-          {(_id) => <AgentDirectories w={p.w} agent={p.agent} />}
-        </Show>
-        <h4 class="context-section-caption">{t("工作台入口", "Workbench")}</h4>
+        <h3 class="context-section-caption">{t("工作区与能力", "Workspace and capabilities")}</h3>
         <div class="context-links context-workbench-links">
-          <For each={agentSectionOrder}>
-            {(section) => (
-              <button type="button" onClick={() => p.open(section)}>
-                <Dynamic component={agentSections[section]} size={16} aria-hidden="true" />
-                {sectionLabel(section)}
+          <Show when={p.agent.id} keyed>
+            {(_id) => <AgentDirectories w={p.w} agent={p.agent} />}
+          </Show>
+          <For each={capabilities}>
+            {({ sections, zh, en }) => (
+              <button type="button" onClick={() => p.open(sections[0])}>
+                <Dynamic component={agentSections[sections[0]]} size={16} aria-hidden="true" />
+                {t(zh, en)}
                 <ChevronRight size={14} aria-hidden="true" />
               </button>
             )}
@@ -244,6 +251,7 @@ function AgentSectionContent(p: {
   const actions = createRecordActions(p.w);
   const runningWorkspaces = () => p.w.chatsFor(p.agent.id)
     .filter((chat) => p.w.threadFor(chat.id)?.kind === "side" && p.w.isRunning(chat));
+  const group = () => capabilities.find(({ sections }) => sections.some((section) => section === p.view?.section));
   let active = true;
   onCleanup(() => { active = false; });
   const props: AgentSectionProps = {
@@ -259,6 +267,15 @@ function AgentSectionContent(p: {
   };
   return (
     <>
+      <Show when={!p.view?.recordId && group()}>{(entry) =>
+        <nav class="context-capability-tabs" aria-label={t(entry().zh, entry().en)}>
+          <For each={entry().sections}>{(section) =>
+            <button type="button" aria-current={p.view?.section === section ? "page" : undefined} onClick={() => p.open(section)}>
+              {sectionLabel(section)}
+            </button>
+          }</For>
+        </nav>
+      }</Show>
       <Switch>
         <Match when={p.view?.section === "tasks"}>
           <Show when={!p.view?.recordId && runningWorkspaces().length}>
@@ -310,8 +327,20 @@ export function AgentDetails(p: {
   ));
   return (
     <aside class="context" id={agentDetailsId} aria-label={t("助手资料", "Agent details")}>
-      <div class="context-head">
-        <Show when={p.view}>
+      <div class="context-head" classList={{ "context-summary-head": !p.view }}>
+        <Show when={p.view} fallback={
+          <WorkspacePopover class="context-agent-settings" placement="bottom" label={t("助手设置", "Agent settings")}
+            trigger={<Settings size={16} />}>
+            {(close) => <nav aria-label={t("助手设置", "Agent settings")}>
+              <button type="button" class="nav-row" disabled={p.running} onClick={() => { close(); p.switchRunner(); }}>
+                {t("运行时与模型", "Runtime and model")}
+              </button>
+              <button type="button" class="nav-row" onClick={() => { close(); p.open("instructions"); }}>
+                {t("指令", "Instructions")}
+              </button>
+            </nav>}
+          </WorkspacePopover>
+        }>
           {(view) => <IconButton icon={ArrowLeft} label={view().recordId
             ? t("返回列表", "Back to list") : t("返回助手资料", "Back to agent details")} onClick={p.back} />}
         </Show>

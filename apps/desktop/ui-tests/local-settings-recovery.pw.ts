@@ -29,6 +29,7 @@ test("recovers from a disk conflict and preserves the workspace instruction file
     const edited = "# 每日复盘\n核对出处。\n保留发布日期。\n";
     await writeFile(file, original);
     const { panel, instructions } = await openAgent(page, request, await realpath(root), "换行保留助手");
+    await panel.getByRole("button", { name: "技能与指令", exact: true }).click();
     await panel.getByRole("button", { name: "指令", exact: true }).click();
     const editor = panel.getByRole("textbox", { name: "AGENTS.md" });
     const save = panel.getByRole("button", { name: "保存指令", exact: true });
@@ -63,6 +64,7 @@ test("recovers from a disk conflict and preserves the workspace instruction file
 
     await writeFile(file, "# Mixed line endings\r\nKeep the source date.\n");
     await panel.getByRole("button", { name: "返回助手资料" }).click();
+    await panel.getByRole("button", { name: "技能与指令", exact: true }).click();
     await panel.getByRole("button", { name: "指令", exact: true }).click();
     await expect(editor).toHaveValue("# Mixed line endings\nKeep the source date.\n");
     await editor.fill("# Normalized instructions\nKeep the date.\n");
@@ -84,6 +86,7 @@ test("retries unavailable instructions and a failed save without losing the draf
     const { panel, instructions } = await openAgent(page, request, await realpath(workspace), "指令恢复助手");
     // Reproduce only the route missing from an earlier daemon. Retry requests reach the real fixture.
     await page.route(`**${instructions}`, (route) => route.fulfill({ status: 404 }), { times: 1 });
+    await panel.getByRole("button", { name: "技能与指令", exact: true }).click();
     await panel.getByRole("button", { name: "指令", exact: true }).click();
     const alert = panel.getByRole("alert");
     const retry = panel.getByRole("button", { name: "重试", exact: true });

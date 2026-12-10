@@ -22,7 +22,7 @@ function attachmentSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function ArtifactTile(p: { item: ArtifactRef; open(): void }) {
+export function ArtifactTile(p: { item: ArtifactRef; compact?: boolean; open(): void }) {
   const mime = () => mimeType(p.item.mimeType);
   const visual = () => imageType(mime()) || videoType(mime());
   const [visible, setVisible] = createSignal(false);
@@ -40,7 +40,9 @@ export function ArtifactTile(p: { item: ArtifactRef; open(): void }) {
     observer.observe(tile);
     onCleanup(() => observer.disconnect());
   });
-  return <button type="button" class="artifact message-file-tile" classList={{ "message-media-tile": visual() }}
+  return <button type="button" class="artifact message-file-tile" classList={{
+    "message-media-tile": visual(), "message-inline-image": p.compact,
+  }}
     ref={tile} aria-label={p.item.name} title={p.item.name} onClick={p.open}>
     <Show when={data()}>{(asset) => <Show when={imageType(mime())} fallback={
       <video src={asDataUrl(mime(), asset().content)} muted preload="metadata" tabindex={-1} aria-hidden="true" />
@@ -48,7 +50,9 @@ export function ArtifactTile(p: { item: ArtifactRef; open(): void }) {
     <Show when={visual() && (videoType(mime()) || !data())}><span class="media-tile-icon" aria-hidden="true">
       <Show when={videoType(mime())} fallback={<FileText size={17} />}><Play size={16} /></Show>
     </span></Show>
-    <Show when={!visual()}><span class="file-tile-icon"><FileText size={17} aria-hidden="true" /></span></Show>
+    <Show when={!visual()}><span class="file-tile-icon" aria-hidden="true">
+      <Show when={audioType(mime())} fallback={<FileText size={17} />}><Play size={16} /></Show>
+    </span></Show>
     <span class="file-tile-label"><strong>{p.item.name}</strong><small>{attachmentSize(p.item.sizeBytes)}</small></span>
   </button>;
 }

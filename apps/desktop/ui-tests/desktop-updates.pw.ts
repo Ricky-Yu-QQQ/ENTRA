@@ -141,8 +141,9 @@ test("checks releases automatically, remembers dismissal, and reports every inst
   });
 
   await page.clock.install();
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#chat");
-  await expect(page.getByRole("button", { name: "设置", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "打开工作区导航", exact: true })).toBeVisible();
   expect(checkCount).toBe(0);
   await page.clock.fastForward(12_000);
   const reminder = page.locator(".toast").filter({ hasText: /^ENTRA 1\.1\.0 可更新/u });
@@ -150,14 +151,15 @@ test("checks releases automatically, remembers dismissal, and reports every inst
   await reminder.getByRole("button", { name: "关闭桌面更新提醒", exact: true }).click();
   await expect(reminder).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole("button", { name: "设置", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "打开工作区导航", exact: true })).toBeVisible();
   await page.clock.fastForward(12_000);
   await expect.poll(() => checkCount).toBe(2);
   await expect(reminder).toHaveCount(0);
 
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.setViewportSize({ width: 990, height: 865 });
+  await page.getByRole("button", { name: "有可用更新，点击升级", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "桌面更新", exact: true }).click();
+  await expect(settings.getByRole("heading", { name: "桌面更新", exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "查看发行版", exact: true }).click();
   await expect(settings.getByRole("alert")).toContainText("无法打开发布页面。 Browser handler unavailable");
   const check = settings.getByRole("button", { name: "检查更新", exact: true });
