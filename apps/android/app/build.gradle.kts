@@ -8,8 +8,16 @@ val syncMobileAssets = tasks.register<Sync>("syncMobileAssets") {
         include("fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")
     }
     from("../../desktop/src/assets") { include("entra-wordmark-dark.jpeg", "entra-wordmark-light.jpeg") }
+    from("../../desktop/public") { include("THIRD-PARTY-ICONS.txt") }
     from("../../../packages/contracts/workbench.json")
     into(layout.buildDirectory.dir("generated/mobile-assets"))
+}
+
+val desktopBrandResources = layout.buildDirectory.dir("generated/desktop-brand")
+val syncDesktopBrand = tasks.register<Sync>("syncDesktopBrand") {
+    from("../../desktop/src-tauri/icons/icon.png") { rename { "ic_entra.png" } }
+    from("../../desktop/src/assets/workspace-icon.jpeg") { rename { "ic_entra_workspace.jpeg" } }
+    into(desktopBrandResources.map { it.dir("drawable-nodpi") })
 }
 
 android {
@@ -33,6 +41,7 @@ android {
     buildFeatures { compose = true }
 
     sourceSets["main"].kotlin.directories.add("../platform/src/main/kotlin")
+    sourceSets["main"].res.directories.add(desktopBrandResources.get().asFile.path)
     sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/mobile-assets").get().asFile.path)
 
     compileOptions {
@@ -42,7 +51,7 @@ android {
     }
 }
 
-tasks.named("preBuild") { dependsOn(syncMobileAssets) }
+tasks.named("preBuild") { dependsOn(syncMobileAssets, syncDesktopBrand) }
 
 val nativeTailnet = rootProject.layout.projectDirectory.dir("../server/native-tailnet")
 val tailnetArchive = layout.buildDirectory.file("generated/tailnet/entra-tailnet.aar")

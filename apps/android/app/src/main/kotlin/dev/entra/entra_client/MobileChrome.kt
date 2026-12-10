@@ -3,7 +3,6 @@ package dev.entra.entra_client
 import android.graphics.BitmapFactory
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
-
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,12 +15,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.Place
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -34,12 +27,10 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -51,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 
@@ -64,8 +56,14 @@ internal fun MonoLabel(text: String, modifier: Modifier = Modifier, color: Color
 }
 
 @Composable
-internal fun MobileIcon(@DrawableRes icon: Int, size: Dp = 20.dp, tint: Color = LocalContentColor.current) {
-    Icon(painterResource(icon), null, Modifier.size(size), tint = tint)
+internal fun MobileIcon(
+    @DrawableRes icon: Int, size: Dp = 20.dp, tint: Color = LocalContentColor.current,
+    contentDescription: String? = null,
+) {
+    val mirror = LocalLayoutDirection.current == LayoutDirection.Rtl &&
+        (icon == R.drawable.kubai_arrow_left || icon == R.drawable.kubai_chevron_right)
+    val modifier = if (mirror) Modifier.size(size).graphicsLayer(scaleX = -1f) else Modifier.size(size)
+    Icon(painterResource(icon), contentDescription, modifier, tint = tint)
 }
 
 @Composable
@@ -91,9 +89,9 @@ internal fun HeaderButton(
 }
 
 @Composable
-internal fun HeaderButton(label: String, icon: ImageVector, onClick: () -> Unit, filled: Boolean = true, accent: Boolean = false) =
+internal fun HeaderButton(label: String, @DrawableRes icon: Int, onClick: () -> Unit, filled: Boolean = true, accent: Boolean = false) =
     HeaderButton(label, onClick, filled = filled, accent = accent) {
-        Icon(icon, null, Modifier.size(20.dp))
+        MobileIcon(icon)
     }
 
 private val wordmarkContrast = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
@@ -129,23 +127,10 @@ internal fun EntraWordmark() {
 }
 
 @Composable
-internal fun OverflowGlyph() {
-    val color = LocalContentColor.current
-    Canvas(Modifier.size(16.dp)) {
-        for (offset in listOf(.25f, .5f, .75f)) {
-            drawCircle(color, size.width * .09f, Offset(size.width * offset, size.height * .5f))
-        }
-    }
-}
-
-@Composable
-internal fun BrandWell(size: Dp, mark: Dp) {
-    val colors = MaterialTheme.colorScheme
+internal fun BrandWell(size: Dp) {
     val shape = RoundedCornerShape(size * .28f)
-    Box(Modifier.size(size).background(colors.surfaceContainerHigh, shape).border(1.dp, colors.outline, shape),
-        contentAlignment = Alignment.Center) {
-        Image(painterResource(R.drawable.ic_entra), null, Modifier.size(mark))
-    }
+    Image(painterResource(R.drawable.ic_entra_workspace), null,
+        Modifier.size(size).clip(shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape))
 }
 
 @Composable
@@ -153,7 +138,7 @@ internal fun MobilePageHeader(title: String, onBack: () -> Unit, connection: Boo
     Column(Modifier.statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HeaderButton("返回", Icons.AutoMirrored.Outlined.ArrowBack, onBack)
+            HeaderButton("返回", R.drawable.kubai_arrow_left, onBack)
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             connection?.let {
                 Text(if (it) "已连接" else "等待连接", color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -174,24 +159,24 @@ internal fun WorkspaceDrawer(
         .padding(horizontal = 14.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             Box(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = close)
-                .semantics { contentDescription = "关闭工作区" }) { BrandWell(44.dp, 24.dp) }
+                .semantics { contentDescription = "关闭工作区" }) { BrandWell(44.dp) }
             Column(Modifier.weight(1f)) {
                 Text("ENTRA", style = MaterialTheme.typography.titleLarge)
                 Text(stringResource(model.workspaceConnection.label), style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
             }
-            HeaderButton("设置", Icons.Outlined.Settings, { goTo("preferences") })
+            HeaderButton("设置", R.drawable.kubai_settings, { goTo("preferences") })
         }
         Spacer(Modifier.height(20.dp))
         Panel {
             for ((index, item) in navigation.workspace.withIndex()) {
                 if (index > 0) PanelDivider()
-                DetailRow(item.label, icon = if (item.id == "routines") Icons.Outlined.DateRange else Icons.Outlined.Place) {
+                DetailRow(item.label, icon = if (item.id == "routines") R.drawable.kubai_calendar_clock else R.drawable.kubai_target) {
                     goTo(item.id)
                 }
             }
             PanelDivider()
-            DetailRow(navigation.settings.first { it.id == "a2ui" }.label) { goTo("a2ui") }
+            DetailRow(navigation.settings.first { it.id == "a2ui" }.label, icon = R.drawable.kubai_grid) { goTo("a2ui") }
         }
     }
 }
@@ -234,7 +219,7 @@ internal fun PanelDivider() {
 internal fun DetailRow(
     label: String,
     detail: String? = null,
-    icon: ImageVector? = null,
+    @DrawableRes icon: Int? = null,
     enabled: Boolean = true,
     open: (() -> Unit)? = null,
 ) {
@@ -242,7 +227,7 @@ internal fun DetailRow(
     val action = if (open == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = open)
     Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).then(action).padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        icon?.let { Icon(it, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant) }
+        icon?.let { MobileIcon(it, 19.dp, colors.onSurfaceVariant) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge, color = if (enabled) colors.onSurface else colors.onSurfaceVariant)
             detail?.takeIf(String::isNotBlank)?.let {
@@ -250,6 +235,6 @@ internal fun DetailRow(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (open != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+        if (open != null) MobileIcon(R.drawable.kubai_chevron_right, 17.dp, tint = colors.onSurfaceVariant)
     }
 }

@@ -17,12 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -231,13 +225,13 @@ private fun HomeHeader(model: Workbench, openWorkbenches: () -> Unit, create: ()
             modifier = Modifier.semantics { contentDescription = "$running 个助手运行中" }) {
             Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Outlined.Refresh, null, Modifier.size(14.dp), tint = colors.primary)
+                MobileIcon(R.drawable.kubai_rotate_cw, 14.dp, tint = colors.primary)
                 MonoLabel(running.toString(), color = colors.onSurface)
             }
         }
         Spacer(Modifier.weight(1f))
-        HeaderButton("后台工作台", openWorkbenches) { MobileIcon(R.drawable.ic_mobile_grid) }
-        HeaderButton("新建会话", Icons.Outlined.Add, create, accent = true)
+        HeaderButton("后台工作台", R.drawable.kubai_grid, openWorkbenches)
+        HeaderButton("新建会话", R.drawable.kubai_plus, create, accent = true)
     }
 }
 
@@ -251,11 +245,11 @@ private fun HomeDock(openWorkspace: () -> Unit, openSettings: () -> Unit) {
             Row(Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = openWorkspace)
                 .semantics { contentDescription = "ENTRA 工作区" }.padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrandWell(28.dp, 23.dp)
+                BrandWell(28.dp)
                 EntraWordmark()
             }
             Spacer(Modifier.weight(1f))
-            HeaderButton("设置", Icons.Outlined.Settings, openSettings, filled = false)
+            HeaderButton("设置", R.drawable.kubai_settings, openSettings, filled = false)
         }
     }
 }
@@ -307,7 +301,7 @@ private fun AssistantList(model: Workbench, active: ChatKey?) {
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(colors.surfaceContainer, CircleShape)
                 .border(1.dp, if (focused) colors.primary else colors.outlineVariant, CircleShape).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                MobileIcon(R.drawable.kubai_search, 18.dp, tint = colors.onSurfaceVariant)
                 BasicTextField(search, { search = it }, Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }
                     .semantics { contentDescription = hint },
                     singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
@@ -424,7 +418,7 @@ internal fun GroupAvatar(members: List<Bot>, size: Dp = 46.dp) {
     Box(Modifier.size(size).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
         contentAlignment = Alignment.Center) {
         when (members.size) {
-            0 -> Icon(Icons.Outlined.Email, null, Modifier.size(size * .44f), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            0 -> MobileIcon(R.drawable.kubai_messages, size * .44f, tint = MaterialTheme.colorScheme.onSecondaryContainer)
             1 -> BotAvatar(members.first(), size * .83f)
             else -> {
                 Box(Modifier.align(Alignment.TopStart).padding(size * .07f)) { BotAvatar(members[0], size * .58f) }

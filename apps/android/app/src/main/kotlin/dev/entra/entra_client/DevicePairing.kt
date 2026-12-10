@@ -9,11 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Phone
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,7 +96,7 @@ private fun PairingViewfinder() {
                 drawLine(tint, corner, corner + Offset(0f, y), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
             }
         }
-        BrandWell(46.dp, 25.dp)
+        BrandWell(46.dp)
     }
 }
 
@@ -153,18 +148,18 @@ private fun PairingStatusPage(
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            BrandWell(44.dp, 26.dp)
+            BrandWell(44.dp)
             Text(question, style = MaterialTheme.typography.headlineMedium)
             if (!allowed) Text("入网后会继续这次配对。", color = colors.onSurfaceVariant)
             PhoneCard {
                 PhoneRow("连接 Tailnet", leading = {
-                    if (allowed) Icon(Icons.Outlined.Check, "已连接", Modifier.size(19.dp), tint = colors.primary)
+                    if (allowed) MobileIcon(R.drawable.kubai_check, 19.dp, contentDescription = "已连接", tint = colors.primary)
                     else CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 })
                 PanelDivider()
                 PhoneRow("验证并授权工作区", leading = {
                     if (allowed) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Outlined.Info, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
+                    else MobileIcon(R.drawable.kubai_info, 19.dp, tint = colors.onSurfaceVariant)
                 })
             }
             issue?.let { Text(it, color = colors.error, textAlign = TextAlign.Start) }
@@ -184,7 +179,7 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
     RecordList {
         PhoneSection("本机") {
             PhoneRow(current?.text("name") ?: "Android · " + Build.MODEL,
-                detail = model.workspaceName ?: credentials?.host?.host, icon = Icons.Outlined.Phone)
+                detail = model.workspaceName ?: credentials?.host?.host, icon = R.drawable.kubai_monitor_smartphone)
             PanelDivider()
             PhoneRow("工作区连接", value = stringResource(model.workspaceConnection.label),
                 leading = { ConnectionDot(model.workspaceConnection == WorkspaceConnection.Connected) })
@@ -195,7 +190,7 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
             if (!model.connected) {
                 PanelDivider()
                 val login = model.loginUrl?.let(::tailscaleLoginUrl)
-                PhoneRow(if (login == null) "重新连接" else "打开 Tailscale 登录", icon = Icons.Outlined.Refresh,
+                PhoneRow(if (login == null) "重新连接" else "打开 Tailscale 登录", icon = R.drawable.kubai_rotate_cw,
                     enabled = !model.busy && !model.unlinking && model.workspaceConnection != WorkspaceConnection.Connecting, click = {
                         if (login == null) model.reconnect()
                         else if (!openLogin(login)) model.report("无法打开浏览器")
@@ -207,7 +202,7 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
             for ((index, device) in other.withIndex()) {
                 if (index > 0) PanelDivider()
                 PhoneRow(device.text("name"), value = device.text("platform").replaceFirstChar(Char::uppercaseChar),
-                    icon = Icons.Outlined.Phone)
+                    icon = R.drawable.kubai_monitor_smartphone)
             }
         }
         PhoneCard {

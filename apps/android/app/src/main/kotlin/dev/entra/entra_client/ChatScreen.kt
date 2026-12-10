@@ -21,18 +21,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -274,7 +268,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box {
                                 ComposerButton("添加附件或工具", enabled = true, highlighted = false, { addMenu = true }) {
-                                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                                    MobileIcon(R.drawable.kubai_plus, 18.dp)
                                 }
                                 DropdownMenu(addMenu, { addMenu = false }) {
                                     DropdownMenuItem(text = { Text("附件") }, onClick = { addMenu = false; sheet = "attachment" })
@@ -323,7 +317,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 } catch (_: ActivityNotFoundException) {
                                     scope.launch { snackbar.showSnackbar("此设备没有可用的语音输入服务") }
                                 }
-                            }) { MobileIcon(R.drawable.ic_mobile_mic, 17.dp, colors.onSurfaceVariant) }
+                            }) { MobileIcon(R.drawable.kubai_mic, 17.dp, colors.onSurfaceVariant) }
                             val label = when {
                                 stopBusy -> "正在停止"
                                 canStop -> "停止生成"
@@ -335,8 +329,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 when {
                                     stopBusy || sending && !canStop ->
                                         CircularProgressIndicator(Modifier.size(16.dp), color = colors.inverseOnSurface, strokeWidth = 2.dp)
-                                    canStop -> Box(Modifier.size(10.dp).background(colors.inverseOnSurface, RoundedCornerShape(2.dp)))
-                                    else -> Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(19.dp).rotate(90f),
+                                    canStop -> MobileIcon(R.drawable.kubai_square, 14.dp, colors.inverseOnSurface)
+                                    else -> MobileIcon(R.drawable.kubai_arrow_up, 19.dp,
                                         tint = colors.inverseOnSurface.copy(alpha = if (sendEnabled) 1f else .55f))
                                 }
                             }
@@ -439,7 +433,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                 ChatFade(Modifier.align(Alignment.BottomCenter), top = false)
                 if (away) FilledTonalButton({ scope.launch { lazy.scrollToItem(0) } },
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, null)
+                    MobileIcon(R.drawable.kubai_chevron_down, 24.dp)
                     Text("回到最新")
                 }
             }
@@ -509,7 +503,7 @@ private fun ChatHeader(
     val border = BorderStroke(1.dp, colors.outlineVariant)
     Box(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)) {
         HeaderButton(if (hasParent) "返回上级对话" else "返回助手列表", back, Modifier.align(Alignment.CenterStart)) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(20.dp))
+            MobileIcon(R.drawable.kubai_arrow_left, 20.dp)
         }
         Surface(onClick = inspect, modifier = Modifier.align(Alignment.Center).padding(horizontal = 66.dp)
             .widthIn(max = 420.dp).semantics { contentDescription = if (chat.group) "群聊成员" else "助手资料" },
@@ -519,7 +513,7 @@ private fun ChatHeader(
                 if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp)
                 Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (chat.group) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp),
+                if (chat.group) MobileIcon(R.drawable.kubai_chevron_right, 16.dp,
                     tint = colors.onSurfaceVariant)
                 else ConnectionDot(model.connected)
             }
@@ -533,7 +527,7 @@ private fun ChatHeader(
                 shape = CircleShape, color = pillColor, border = border) {
                 Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MobileIcon(R.drawable.ic_mobile_bolt, 16.dp, colors.primary)
+                    MobileIcon(R.drawable.kubai_zap, 16.dp, colors.primary)
                     Text(effort, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -582,7 +576,7 @@ private fun AssistantExchange(
     Column(Modifier.fillMaxSize().background(colors.surface).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            HeaderButton("返回对话", Icons.AutoMirrored.Outlined.ArrowBack, close)
+            HeaderButton("返回对话", R.drawable.kubai_arrow_left, close)
             Surface(Modifier.weight(1f), shape = CircleShape, color = colors.surfaceContainer,
                 border = BorderStroke(1.dp, colors.outlineVariant)) {
                 Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
@@ -720,7 +714,7 @@ private fun MessageBubble(
             }
             ChatActivity(openLinked) {
                 Text(label)
-                MobileIcon(R.drawable.ic_mobile_terminal, 15.dp)
+                MobileIcon(R.drawable.kubai_waypoints, 15.dp)
                 if (title.isNotEmpty()) Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             return
@@ -791,7 +785,7 @@ private fun ChatActivity(open: () -> Unit, content: @Composable RowScope.() -> U
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {
                 ProvideTextStyle(MaterialTheme.typography.labelSmall) { content() }
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(14.dp))
+                MobileIcon(R.drawable.kubai_chevron_right, 14.dp)
             }
         }
     }
@@ -858,7 +852,7 @@ private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<Str
         Box {
             Box(Modifier.size(36.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { menu = true }
                 .semantics { contentDescription = "消息操作" }, contentAlignment = Alignment.Center) {
-                OverflowGlyph()
+                MobileIcon(R.drawable.kubai_more_horizontal, 16.dp)
             }
             DropdownMenu(menu, { menu = false }) {
                 if (message.content.isNotBlank()) DropdownMenuItem(text = { Text("复制") }, onClick = {

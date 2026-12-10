@@ -10,12 +10,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,12 +68,12 @@ internal fun ProfilePage(
         topBar = {
             Box(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 HeaderButton("返回", back, Modifier.align(Alignment.CenterStart)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(20.dp))
+                    MobileIcon(R.drawable.kubai_arrow_left, 20.dp)
                 }
                 Text(title, Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
                     style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (bot != null && capability == null) Box(Modifier.align(Alignment.CenterEnd)) {
-                    HeaderButton("助手设置", Icons.Outlined.Settings, { menu = true })
+                    HeaderButton("助手设置", R.drawable.kubai_settings, { menu = true })
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("默认模型") }, enabled = canChangeRuntime, onClick = {
                             menu = false
@@ -178,7 +172,7 @@ private fun AssistantInfo(
     PhoneSection("当前工作台") {
         PhoneRow(current?.title ?: bot.workspace.ifBlank { "主聊天" },
             detail = if (running > 0) "$running 个后台工作台运行中" else "${sides.size} 个后台工作台",
-            leading = { MobileIcon(R.drawable.ic_mobile_terminal, tint = MaterialTheme.colorScheme.primary) },
+            leading = { MobileIcon(R.drawable.kubai_waypoints, tint = MaterialTheme.colorScheme.primary) },
             titleLines = 1, click = workbenches)
     }
     PhoneSection("环境与模型") {
@@ -196,12 +190,12 @@ private fun AssistantInfo(
     PhoneSection("工作区与能力") {
         Directories(paths, bot.workspace)
         PanelDivider()
-        PhoneRow(assistantCapabilities[0].first, icon = Icons.AutoMirrored.Outlined.List,
+        PhoneRow(assistantCapabilities[0].first, icon = R.drawable.kubai_list_check,
             value = taskCount.takeIf { it > 0 }?.toString(), compact = true) { open(assistantCapabilities[0].first) }
         PanelDivider()
-        PhoneRow(assistantCapabilities[1].first, icon = Icons.Outlined.Info, compact = true) { open(assistantCapabilities[1].first) }
+        PhoneRow(assistantCapabilities[1].first, icon = R.drawable.kubai_database, compact = true) { open(assistantCapabilities[1].first) }
         PanelDivider()
-        PhoneRow(assistantCapabilities[2].first, icon = Icons.Outlined.Star, compact = true) { open(assistantCapabilities[2].first) }
+        PhoneRow(assistantCapabilities[2].first, icon = R.drawable.kubai_sparkles, compact = true) { open(assistantCapabilities[2].first) }
     }
 }
 
@@ -254,7 +248,7 @@ private fun Directories(paths: List<String>, defaultPath: String) {
     val clipboard = LocalClipboardManager.current
     val focus = LocalFocusManager.current
     PhoneRow("工作目录", value = if (expanded) "收起" else if (paths.isEmpty()) "暂无目录" else null,
-        leading = { MobileIcon(R.drawable.ic_mobile_folder, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        leading = { MobileIcon(R.drawable.kubai_folder, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
         enabled = paths.isNotEmpty(), compact = true) {
         focus.clearFocus()
         expanded = !expanded

@@ -1,15 +1,14 @@
 package dev.entra.entra_client
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -33,16 +32,18 @@ private fun providerStatus(provider: JSONObject): String = when (provider.text("
 }
 
 @Composable
-private fun RuntimeBadge(provider: String, name: String) {
-    val accent = when (provider) {
-        "codex-app-server" -> Color(0xFF809BFA)
-        "grok-acp" -> MaterialTheme.colorScheme.onSurface
-        "opencode-acp" -> Color(0xFF62C6A3)
-        else -> MaterialTheme.colorScheme.primary
+private fun RuntimeBadge(runner: JSONObject) {
+    val kind = runner.string("kind") ?: runner.text("id")
+    val dark = LocalDarkAppearance.current
+    val icon = when (kind) {
+        "codex-app-server" -> if (dark) R.drawable.runtime_codex_dark else R.drawable.runtime_codex_light
+        "grok-acp" -> if (dark) R.drawable.runtime_grok_dark else R.drawable.runtime_grok_light
+        "opencode-acp" -> if (dark) R.drawable.runtime_opencode_dark else R.drawable.runtime_opencode_light
+        else -> null
     }
-    Box(Modifier.size(35.dp).background(accent.copy(alpha = .14f), RoundedCornerShape(10.dp)),
-        contentAlignment = Alignment.Center) {
-        Text(name.firstOrNull()?.uppercase().orEmpty(), color = accent, style = MaterialTheme.typography.titleMedium)
+    Box(Modifier.size(35.dp), contentAlignment = Alignment.Center) {
+        if (icon == null) MobileIcon(R.drawable.kubai_cpu, 19.dp)
+        else Image(painterResource(icon), null, Modifier.size(if (kind == "codex-app-server") 32.dp else 19.dp))
     }
 }
 
@@ -59,7 +60,7 @@ private fun RuntimeRows(data: Resource, current: String = "", choose: (String) -
             val id = runner.text("id")
             val name = providerLabel(id, runner.string("name"))
             PhoneRow(name, value = providerStatus(runner), selected = id == current,
-                leading = { RuntimeBadge(id, name) }, click = { choose(id) })
+                leading = { RuntimeBadge(runner) }, click = { choose(id) })
         }
     }
 }
@@ -98,14 +99,14 @@ internal fun RuntimePicker(
                     !available -> {
                         val name = providerLabel(id, runner.string("name"))
                         PhoneCard {
-                            PhoneRow(name, value = providerStatus(runner), leading = { RuntimeBadge(id, name) })
+                            PhoneRow(name, value = providerStatus(runner), leading = { RuntimeBadge(runner) })
                         }
                         Text("请在 Mac 的「运行时」中连接或检查这个运行时。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     pickedModel == null -> {
                         val name = providerLabel(id, runner.string("name"))
                         PhoneCard {
-                            PhoneRow(name, leading = { RuntimeBadge(id, name) })
+                            PhoneRow(name, leading = { RuntimeBadge(runner) })
                         }
                         ResourceFeedback(catalog)
                         if (catalog.data != null && offerings.isEmpty()) EmptyState("暂无可选模型", "可在 Mac 上检查运行时的模型列表。")

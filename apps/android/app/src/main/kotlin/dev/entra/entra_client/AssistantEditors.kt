@@ -8,8 +8,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -88,7 +86,7 @@ internal fun AvatarPicker(look: BotLook, change: (BotLook) -> Unit) {
                     .background(color, CircleShape).selectable(look.color == id, role = Role.RadioButton,
                         onClick = { change(look.copy(color = id)) }).semantics { contentDescription = names[id] ?: id },
                     contentAlignment = Alignment.Center) {
-                    if (look.color == id) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = Color(0xFF1B1A2C))
+                    if (look.color == id) MobileIcon(R.drawable.kubai_check, 18.dp, tint = Color(0xFF1B1A2C))
                 }
             }
         }
