@@ -5,7 +5,7 @@ import { codexQuestions, elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TerminalEvent, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
 import { RpcError, asArray, asString, errorMessage, record, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
-import type { AcpMcpServer, AgentInput, ApprovalDecision, AuthStatus, DeviceLogin, NativeForkPoint, SessionConfig, StdioProviderOptions } from "./types.js";
+import { SteerUnavailableError, type AcpMcpServer, type AgentInput, type ApprovalDecision, type AuthStatus, type DeviceLogin, type NativeForkPoint, type SessionConfig, type StdioProviderOptions } from "./types.js";
 
 const CAPABILITIES: ProviderCapabilities = {
   nativeSystemPrompt: true,
@@ -234,14 +234,23 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   async steer(sessionId: string, input: AgentInput): Promise<void> {
     const session = this.session(sessionId);
     const run = session.run;
-    if (!run || run.interrupting) throw new Error(`No steerable Codex turn for session: ${sessionId}`);
+    if (!run || run.interrupting || (input.runId && input.runId !== run.id)) {
+      throw new SteerUnavailableError(`No steerable Codex turn for session: ${sessionId}`);
+    }
     const turnId = run.turnId ?? await run.started;
-    if (session.run !== run || !turnId) throw new Error(`No active Codex turn for session: ${sessionId}`);
-    await session.rpc.request("turn/steer", {
-      threadId: session.handle.externalSessionId,
-      expectedTurnId: turnId,
-      input: codexInput(input),
-    });
+    if (session.run !== run || run.interrupting || !turnId) {
+      throw new SteerUnavailableError(`No active Codex turn for session: ${sessionId}`);
+    }
+    try {
+      await session.rpc.request("turn/steer", {
+        threadId: session.handle.externalSessionId,
+        expectedTurnId: turnId,
+        input: codexInput(input),
+      });
+    } catch (error) {
+      if (error instanceof RpcError) throw new SteerUnavailableError(error.message, { cause: error });
+      throw error;
+    }
   }
 
   async cancel(sessionId: string): Promise<void> {

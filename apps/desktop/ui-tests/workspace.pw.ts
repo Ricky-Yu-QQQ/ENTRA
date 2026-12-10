@@ -524,11 +524,11 @@ test("keeps saved remote history until that conversation has refreshed", async (
       await expect(transcript).toContainText("Saved history fixture");
       await expect(transcript.locator(".message-file-tile")).toHaveCount(5);
       await transcript.getByRole("button", { name: "remote-5.png" }).click();
-      const viewer = tab.getByRole("dialog", { name: /remote-/u });
+      const viewer = tab.getByRole("region", { name: /remote-/u });
       await expect(viewer.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
       await viewer.getByRole("button", { name: "上一张", exact: true }).click();
       await expect(viewer.getByRole("img")).toHaveAccessibleName("remote-4.png");
-      await viewer.getByRole("button", { name: "关闭", exact: true }).click();
+      await viewer.getByRole("button", { name: "关闭图片", exact: true }).click();
 
       async function signalWorkspaceChange(name: string) {
         await expect(await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
@@ -585,6 +585,67 @@ test("keeps saved remote history until that conversation has refreshed", async (
       releaseStaleRead.resolve();
       release.resolve();
     }
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
+test("steers a remote Codex turn and queues retryable follow-ups on a remote simulated runner", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    await owner.tab.reload();
+    await owner.tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();
+    const live = owner.tab.getByRole("textbox", { name: "消息", exact: true });
+    await live.fill("Fixture hold for follow-up");
+    await live.press("Enter");
+    await expect(live).toBeEmpty();
+    const follow = owner.tab.getByRole("button", { name: "追加发送", exact: true });
+    await expect(follow).toBeVisible();
+    const remotePrompt = owner.tab.waitForResponse((response) =>
+      response.url().endsWith("/relay") && response.request().postDataJSON().resource?.endsWith("/prompt"));
+    await live.fill("Remote steer reached the current turn");
+    await follow.click();
+    expect(await (await remotePrompt).json()).toMatchObject({ delivery: "steered" });
+    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote steer reached the current turn");
+
+    await peer.tab.reload();
+    await peer.tab.getByRole("button", { name: "Mac 开发 Bot", exact: true }).click();
+    const editor = peer.tab.getByRole("textbox", { name: "消息", exact: true });
+    await editor.fill("Request approval for a fixture");
+    await editor.press("Enter");
+    await expect(peer.tab.getByRole("button", { name: "批准", exact: true })).toBeVisible();
+
+    await peer.tab.route("**/api/workspace/hosts/*/relay", async (route) => {
+      const { resource, body } = route.request().postDataJSON();
+      if (!resource.endsWith("/prompt") || body.content !== "First remote follow-up") return route.fallback();
+      const accepted = await route.fetch();
+      expect((await accepted.json()).delivery).toBe("queued");
+      await route.fulfill({ status: 503, json: { message: "The host did not respond" } });
+    });
+    await editor.fill("First remote follow-up");
+    await editor.press("Enter");
+    await expect(peer.tab.getByText("未收到发送确认，草稿已保留。", { exact: false })).toBeVisible();
+    await expect(editor).toHaveValue("First remote follow-up");
+    await peer.tab.unroute("**/api/workspace/hosts/*/relay");
+    await editor.press("Enter");
+    await expect(editor).toBeEmpty();
+    await editor.fill("Second remote follow-up");
+    await editor.press("Enter");
+    const pending = peer.tab.getByRole("list", { name: "待处理的消息" });
+    await expect(pending.getByRole("listitem")).toHaveText([
+      "First remote follow-up等待当前回复结束", "Second remote follow-up等待当前回复结束",
+    ]);
+    await peer.tab.screenshot({ path: info.outputPath("chat-followups-queued.png") });
+    await peer.tab.getByRole("button", { name: "停止生成", exact: true }).click();
+    const transcript = peer.tab.locator(".transcript article.user");
+    await expect(transcript).toHaveText([/^Request approval for a fixture/u, /^First remote follow-up/u, /^Second remote follow-up/u]);
+    await expect(pending).toBeHidden();
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();

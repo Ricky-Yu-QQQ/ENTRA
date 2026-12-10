@@ -5,6 +5,7 @@ import {
   BookOpen,
   CalendarClock,
   ChevronRight,
+  ChevronDown,
   LoaderCircle,
   Plus,
   Square,
@@ -12,7 +13,7 @@ import {
   X,
 } from "./icons";
 import { Markdown } from "./markdown";
-import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } from "./artifact-preview";
+import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview, isPreviewImage } from "./artifact-preview";
 import { AssistantChatPane } from "./assistant-chat";
 import { botColor, resolveAvatarColor } from "./avatar";
 import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
@@ -152,15 +153,42 @@ export function Chat(p: {
     composing = false;
   const [artifact, setArtifact] = createSignal<{ item: ArtifactRef; items: ArtifactRef[] }>();
   const [draftImage, setDraftImage] = createSignal<File>();
+  const [historyExpanded, setHistoryExpanded] = createSignal(false);
+  const imageArtifact = () => {
+    const selected = artifact();
+    return selected && isPreviewImage(selected.item.mimeType) ? selected : undefined;
+  };
+  const imageMode = () => !!(draftImage() || imageArtifact());
+  const historyVisible = () => !imageMode() || historyExpanded();
+  const historyToggle = () => historyExpanded() ? t("收起聊天记录", "Collapse chat history") : t("展开聊天记录", "Expand chat history");
+
+  function openImage() {
+    if (imageMode()) return;
+    lastOffset = scroll.scrollTop;
+    setHistoryExpanded(false);
+  }
+  function closeImage() {
+    setArtifact(undefined);
+    setDraftImage(undefined);
+    editor?.focus({ preventScroll: true });
+  }
+  createEffect(on(historyVisible, (visible) => {
+    if (!visible) return;
+    const frame = requestAnimationFrame(() => {
+      if (follow) scrollToEnd();
+      else scroll.scrollTop = lastOffset;
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  }, { defer: true }));
   const [trace, setTrace] = createSignal<string>();
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement; delegationId?: string;
   }>();
   const [editing, setEditing] = createSignal<Message>();
   const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name);
-  const stop = () => w.running() || w.sending() || w.stopping();
-  const composerAction = () => w.stopping() ? t("正在停止", "Stopping")
-    : stop() ? t("停止生成", "Stop generating") : t("发送", "Send");
+  const stop = w.canStop;
+  const stopLabel = () => w.stopping() ? t("正在停止", "Stopping") : t("停止生成", "Stop generating");
+  const sendLabel = () => w.running() ? t("追加发送", "Send follow-up") : t("发送", "Send");
   const pins = () => w.messageMarks.pins(w.id());
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
@@ -208,6 +236,7 @@ export function Chat(p: {
   createEffect(on(() => [w.id(), p.active], () => {
     setArtifact(undefined);
     setDraftImage(undefined);
+    setHistoryExpanded(false);
     setTrace(undefined);
     setAssistantChat(undefined);
     setEditing(undefined);
@@ -286,7 +315,7 @@ export function Chat(p: {
           lastOffset = 0;
           unreadOnOpen = unread();
         }
-        if (!active || (!follow && previous?.[0])) return;
+        if (!active || !historyVisible() || (!follow && previous?.[0])) return;
         const frame = requestAnimationFrame(() => {
           if (!p.active) return;
           if (unreadOnOpen && jumpToMessage(scroll, unreadOnOpen)) {
@@ -320,7 +349,7 @@ export function Chat(p: {
   });
   createEffect(() => {
     const observer = new ResizeObserver(() => {
-      if (p.active && follow) scrollToEnd();
+      if (p.active && historyVisible() && follow) scrollToEnd();
     });
     observer.observe(feed);
     observer.observe(scroll);
@@ -330,10 +359,34 @@ export function Chat(p: {
     <div class="chat-panel">
     <main class="chat-main" aria-hidden={assistantChat() ? "true" : undefined}
       data-bot-tone={resolveAvatarColor(w.agent()?.avatarId, w.agent()?.id)}
+      classList={{ "chat-image-mode": imageMode(), "chat-history-collapsed": !historyVisible() }}
+      onKeyDown={(event) => {
+        if (imageMode() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !composing &&
+            !(event.target instanceof Element && event.target.closest("dialog[open]"))) {
+          event.stopPropagation();
+          closeImage();
+        }
+      }}
       style={{ "--bot-color": botColor(w.agent()) }}>
       <header class="chat-identity-bar">
         <div class="chat-header-row" classList={{ "native-chat-header": native }} data-tauri-drag-region>{p.identity}</div>
       </header>
+      <Show when={imageArtifact()} keyed>
+        {({ item, items }) => <ArtifactPreview item={item} items={items} close={closeImage} inline />}
+      </Show>
+      <Show when={draftImage()} keyed>
+        {(file) => <DraftImagePreview file={file} files={w.attachments()} close={closeImage} />}
+      </Show>
+      <Show when={imageMode()}>
+        <button class="chat-image-history" type="button" aria-label={historyToggle()} aria-expanded={historyExpanded()}
+          onClick={() => {
+            if (historyExpanded()) lastOffset = scroll.scrollTop;
+            setHistoryExpanded(!historyExpanded());
+          }}>
+          <span><Show when={w.chat()} fallback={w.agent()?.name}>{(conversation) => w.chatTitle(conversation())}</Show></span>
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+      </Show>
       <PinnedMessages pins={pins().filter(({ id }) => messageRowIds().has(id))}
         jump={(pin) => jump(pin.id)} unpin={(pin) => w.messageMarks.togglePin(w.id(), pin)} />
       <div
@@ -346,7 +399,7 @@ export function Chat(p: {
           if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) allowReadingScroll();
         }}
         onScroll={() => {
-          if (!p.active) return;
+          if (!p.active || !historyVisible()) return;
           const end = scroll.scrollHeight - scroll.clientHeight;
           if (lastOffset === scroll.scrollTop && end === lastScrollEnd) return;
           const now = performance.now();
@@ -450,7 +503,10 @@ export function Chat(p: {
                           <Show when={lastPart(partIndex)}>
                             <Show when={m.artifacts?.length}>
                               <div class="message-artifacts">
-                                <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => setArtifact({ item: a, items: m.artifacts })} />}</For>
+                                <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => {
+                                  if (isPreviewImage(a.mimeType)) openImage();
+                                  setArtifact({ item: a, items: m.artifacts });
+                                }} />}</For>
                               </div>
                             </Show>
                             <For each={m.a2uiSurfaces}>
@@ -630,6 +686,18 @@ export function Chat(p: {
           </Switch>
         </p>
       </Show>
+      <Show when={w.queuedPrompts().length}>
+        <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">
+          <For each={w.queuedPrompts()}>{(entry) => <li>
+            <span>{entry.content.trim() || t(`${entry.artifacts.length} 个附件`, `${entry.artifacts.length} attachments`)}</span>
+            <small><Switch>
+              <Match when={entry.status === "queued"}>{t("等待当前回复结束", "Waiting for the current reply")}</Match>
+              <Match when={entry.status === "failed"}>{t("消息未处理", "Message could not be processed")}</Match>
+              <Match when={entry.status === "cancelled"}>{t("已取消", "Cancelled")}</Match>
+            </Switch></small>
+          </li>}</For>
+        </ul>
+      </Show>
       <Show when={writable()} fallback={
         <Show when={w.threadFor(w.id())?.archivedAt} fallback={<p class="thread-readonly muted">{t("在群聊页面发送消息。", "Send messages from the channel.")}</p>}>
           <div class="thread-readonly composer-archived">
@@ -651,6 +719,7 @@ export function Chat(p: {
       )}</Show>
       <form
         class="composer"
+        classList={{ "composer-can-stop": stop() }}
         onSubmit={(e) => {
           e.preventDefault();
           follow = true;
@@ -725,35 +794,30 @@ export function Chat(p: {
         />
         <Show when={w.attachments().length}>
           <div class="composer-files">
-            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => setDraftImage(file)}
+            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => { openImage(); setDraftImage(file); }}
               remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
           </div>
         </Show>
         <div class="composer-toolbar">
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
-          <button type={stop() ? "button" : "submit"} classList={{ send: !stop(), stop: stop() }}
-            aria-label={composerAction()} title={composerAction()} aria-busy={w.stopping() || undefined}
-            disabled={stop() ? w.stopping() : (!w.draft().trim() && !w.attachments().length) || w.sendBusy() || !w.agent() || pendingConversation()}
-            onClick={(event) => {
-              if (stop()) {
-                event.preventDefault();
-                void w.cancel().catch(w.report);
-              }
-            }}>
-            <Switch fallback={<ArrowUp size={17} aria-hidden="true" />}>
-              <Match when={w.stopping()}><LoaderCircle size={17} class="run-spinner" aria-hidden="true" /></Match>
-              <Match when={stop()}><Square size={17} aria-hidden="true" /></Match>
-            </Switch>
+          <button type="submit" class="send" aria-label={sendLabel()} title={sendLabel()}
+            disabled={(!w.draft().trim() && !w.attachments().length) || w.sendBusy() || !w.agent() || pendingConversation()}>
+            <ArrowUp size={17} aria-hidden="true" />
           </button>
+          <Show when={stop()}>
+            <button type="button" class="stop" aria-label={stopLabel()} title={stopLabel()} aria-busy={w.stopping() || undefined}
+              disabled={w.stopping()} onClick={() => void w.cancel().catch(w.report)}>
+              <Show when={w.stopping()} fallback={<Square size={17} aria-hidden="true" />}>
+                <LoaderCircle size={17} class="run-spinner" aria-hidden="true" />
+              </Show>
+            </button>
+          </Show>
         </div>
       </form>
       </Show>
       </div>
-      <Show when={artifact()} keyed>
+      <Show when={artifact() && !imageArtifact() && artifact()} keyed>
         {({ item, items }) => <ArtifactPreview item={item} items={items} close={() => setArtifact(undefined)} />}
-      </Show>
-      <Show when={draftImage()} keyed>
-        {(file) => <DraftImagePreview file={file} files={w.attachments()} close={() => setDraftImage(undefined)} />}
       </Show>
       <Show when={trace()} keyed>
         {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}

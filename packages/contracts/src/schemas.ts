@@ -328,6 +328,10 @@ export const MessageSchema = z.object({
 });
 export type Message = z.infer<typeof MessageSchema>;
 
+export type QueuedChatPrompt = Pick<Message, "id" | "content" | "artifacts"> & {
+  status: "queued" | "failed" | "cancelled";
+};
+
 export const TaskStatusSchema = z.enum([
   "CREATED",
   "QUEUED",

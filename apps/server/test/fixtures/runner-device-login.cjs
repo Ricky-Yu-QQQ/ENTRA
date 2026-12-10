@@ -57,7 +57,8 @@ if (grok && process.argv[2] === "--version") {
   let selectedModel = "";
   let selectedEffort = "";
   let codexMcp;
-  let pendingApproval;
+  let heldForSteer;
+let pendingApproval;
   const grokModels = [
     { value: "grok-fast", name: "Grok Fast" },
     { value: "grok-deep", name: "Grok Deep" },
@@ -246,6 +247,17 @@ if (grok && process.argv[2] === "--version") {
       case "thread/turns/list":
         reply({ data: readTurns(params.threadId).slice(-1) });
         break;
+      case "turn/steer": {
+        if (!heldForSteer || heldForSteer.turnId !== params.expectedTurnId || heldForSteer.threadId !== params.threadId) {
+          send({ id, error: { code: -32602, message: "No matching active fixture turn" } });
+          break;
+        }
+        const active = heldForSteer;
+        heldForSteer = undefined;
+        reply({ turnId: active.turnId });
+        active.complete(params.input.find(({ type }) => type === "text").text);
+        break;
+      }
       case "turn/start": {
         const turn = { id: nativeForks ? randomUUID() : "fixture-turn", status: "completed" };
         if (nativeForks) writeTurns(params.threadId, [...readTurns(params.threadId), turn]);
@@ -258,6 +270,10 @@ if (grok && process.argv[2] === "--version") {
           notify("turn/completed", { threadId: params.threadId, turn });
         };
         const scope = { threadId: params.threadId, turnId: turn.id };
+        if (lines.includes("Fixture hold for follow-up")) {
+          heldForSteer = { ...scope, complete };
+          break;
+        }
         if (requestInteraction(lines, scope, complete, true)) break;
         if (lines.includes("Fixture file change approval")) {
           const itemId = "fixture-file-change";

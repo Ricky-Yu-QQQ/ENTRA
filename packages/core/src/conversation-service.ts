@@ -7,10 +7,10 @@ import {
 import {
   approvalAnswers, forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
   type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
-  type ConversationThread, type Message, type ReplyPartQuote,
+  type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPartQuote,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
-import { dockerIsolatedHome, type AgentProvider, type AgentSessionHandle, type NativeForkPoint, type NativeTurnPosition,
+import { dockerIsolatedHome, SteerUnavailableError, type AgentProvider, type AgentSessionHandle, type NativeForkPoint, type NativeTurnPosition,
   type ProviderEvent, type SessionConfig, type ToolStatus, type Unsubscribe } from "@entra/providers";
 import type { AssistantMessageRecord, ChannelDelivery, EntraDatabase, MessageRecord } from "@entra/storage";
 import { AgentService } from "./agent-service.js";
@@ -83,6 +83,9 @@ export interface ExecutionCoordinatorOptions {
   workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
   workspaceInteraction?: (run: TaskRun) => AssistantInteraction | undefined;
   onConversationReleased?: (conversationId: string) => void;
+  enqueueChatPrompt?: (conversation: Conversation, content: string, options: {
+    id: string; checkpointJson: string; createdAt: string;
+  }) => Task;
 }
 
 type TerminalEvent = Extract<ProviderEvent, { type: "run_finished" | "run_failed" | "run_cancelled" }>;
@@ -95,6 +98,41 @@ type ReplyContext = { message: Message; part?: ReplyPartQuote };
 interface PromptOptions {
   runId?: string;
   attachments?: { name: string; mimeType: string; content: Buffer }[];
+}
+
+type ChatSubmission = PromptRun
+  | (PromptRun & { requestId: string; delivery: "steered" })
+  | { requestId: string; taskId: string; conversationId: string; delivery: "queued" };
+
+type QueuedPrompt = {
+  type: "chat-prompt";
+  artifacts: ArtifactRef[];
+  replyToMessageId?: string;
+  replyToContent?: string;
+  replyToPart?: ReplyPartQuote;
+};
+
+function queuedPrompt(task?: Task): QueuedPrompt | undefined {
+  if (!task?.checkpointJson) return;
+  try {
+    const entry = JSON.parse(task.checkpointJson) as QueuedPrompt | null;
+    if (entry?.type === "chat-prompt" && Array.isArray(entry.artifacts)) return entry;
+  } catch {
+    // Other task checkpoints may use a different format.
+  }
+}
+
+function withReplyContext(content: string, replyTo?: ReplyContext) {
+  if (!replyTo) return content;
+  return [
+    "<reply_context>",
+    encodePromptData({ messageId: replyTo.message.id, role: replyTo.message.role, partIndex: replyTo.part?.index,
+      content: replyTo.part?.content ?? replyTo.message.content.slice(0, 4000) }),
+    "</reply_context>",
+    "Use the quoted text to understand what the user is referring to. Answer the request below in this conversation.",
+    ...(!replyTo.part ? ["If you need the full quoted message, use history_read with its messageId when the tool is available."] : []),
+    "", content,
+  ].join("\n");
 }
 
 const pendingStopLifetimeMs = 60_000;
@@ -254,6 +292,31 @@ export class ConversationService {
 
   startPromptRun(conversationId: string, content: string, replyToMessageId?: string, replyToPartIndex?: number,
     options?: PromptOptions): PromptRun {
+    const { conversation, replyTo } = this.promptContext(conversationId, replyToMessageId, replyToPartIndex);
+    return this.execution.startPromptRun(conversation, content, replyTo, options);
+  }
+
+  submitChatPrompt(conversationId: string, content: string, replyToMessageId?: string, replyToPartIndex?: number,
+    options?: PromptOptions): Promise<ChatSubmission> {
+    return this.execution.submitChatPrompt(conversationId, content,
+      () => this.promptContext(conversationId, replyToMessageId, replyToPartIndex), options);
+  }
+
+  queuedChatPrompts(conversationId: string): QueuedChatPrompt[] {
+    return this.database.listTasks({ conversationId }).sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+      .flatMap((task): QueuedChatPrompt[] => {
+      const queued = queuedPrompt(task);
+      if (!queued) return [];
+      const { id, description: content, status } = task;
+      if (status === "QUEUED") return [{ id, content, artifacts: queued.artifacts, status: "queued" }];
+      if ((status === "FAILED" || status === "CANCELLED") && !this.database.getMessage(id)) {
+        return [{ id, content, artifacts: queued.artifacts, status: status === "FAILED" ? "failed" : "cancelled" }];
+      }
+      return [];
+    });
+  }
+
+  private promptContext(conversationId: string, replyToMessageId?: string, replyToPartIndex?: number) {
     if (this.database.getThread(conversationId)?.kind === "channel") {
       throw new ServiceError(409, "Send messages from the channel.");
     }
@@ -271,7 +334,7 @@ export class ConversationService {
       if (quoted === undefined) throw new ServiceError(404, "The selected reply part was not found in this conversation.");
       part = { index: replyToPartIndex, content: quoted.slice(0, 4000) };
     }
-    return this.execution.startPromptRun(conversation, content, target ? { message: target, part } : undefined, options);
+    return { conversation, replyTo: target ? { message: target, part } : undefined };
   }
 
   reprocessMessage(conversationId: string, messageId: string, expectedRunId: string, content: string): Promise<PromptRun> {
@@ -340,6 +403,7 @@ export class ExecutionCoordinator {
   private readonly userId: string;
   private readonly skills: SkillEngine;
   private readonly ownsSkills: boolean;
+  private readonly chatSubmissions = new Map<string, Promise<ChatSubmission>>();
   private stopping = false;
 
   constructor(
@@ -408,7 +472,12 @@ export class ExecutionCoordinator {
     const firstEvent = this.database.sqlite.prepare(
       "SELECT type FROM task_events WHERE run_id = ? AND type IN ('run_started', 'task_updated') ORDER BY seq LIMIT 1",
     ).get(latest.run_id);
-    if (firstEvent?.type === "run_started") return latest.id;
+    if (firstEvent?.type === "run_started") {
+      const first = this.database.sqlite.prepare(
+        "SELECT id FROM messages WHERE run_id = ? AND role = 'user' ORDER BY seq LIMIT 1",
+      ).get(latest.run_id);
+      if (first?.id === latest.id) return latest.id;
+    }
   }
 
   private editableMessage(conversationId: string, messageId: string, expectedRunId: string): MessageRecord {
@@ -487,6 +556,110 @@ export class ExecutionCoordinator {
     return { runId: run.id, taskId: task.id, conversationId: conversation.id };
   }
 
+  submitChatPrompt(conversationId: string, content: string, context: () => { conversation: Conversation; replyTo?: ReplyContext },
+    options: PromptOptions = {}): Promise<ChatSubmission> {
+    const predecessor = this.chatSubmissions.get(conversationId);
+    const pending = (predecessor ? predecessor.catch(() => undefined) : Promise.resolve()).then(() => {
+      const { conversation, replyTo } = context();
+      return this.deliverChatPrompt(conversation, content, replyTo, options);
+    }).finally(() => {
+      if (this.chatSubmissions.get(conversationId) === pending) this.chatSubmissions.delete(conversationId);
+    });
+    this.chatSubmissions.set(conversationId, pending);
+    return pending;
+  }
+
+  private async deliverChatPrompt(conversation: Conversation, content: string, replyTo: ReplyContext | undefined,
+    options: PromptOptions): Promise<ChatSubmission> {
+    const { id: conversationId } = conversation;
+    const requestId = options.runId ?? randomUUID();
+    const inputFiles = options.attachments ?? [];
+    this.checkPrompt(conversation, content.trim() || (inputFiles.length ? "See the attached files." : ""));
+    if (this.reprocessing.has(conversationId)) throw new ServiceError(409, "This conversation is reprocessing a message");
+
+    const queueReceipt = (task: Task) => ({ requestId, taskId: task.id, conversationId, delivery: "queued" as const });
+    const queuedTask = this.database.getTask(requestId);
+    const queued = queuedPrompt(queuedTask);
+    const priorRun = this.database.getTaskRun(requestId);
+    const priorMessage = this.database.getMessage(requestId) ?? (priorRun &&
+      this.database.listMessages(conversationId).find((message) => message.role === "user" && message.runId === priorRun.id));
+    if (queuedTask || priorRun || priorMessage) {
+      const record = queued && queuedTask ? { ...queued, content: queuedTask.description, conversationId: queuedTask.conversationId }
+        : priorMessage;
+      const files = record?.artifacts ?? [];
+      if (record?.conversationId !== conversationId || record.content !== content ||
+          (record.replyToMessageId ?? undefined) !== replyTo?.message.id ||
+          record.replyToPart?.index !== replyTo?.part?.index || files.length !== inputFiles.length ||
+          !files.every((file, index) => file.name === inputFiles[index].name && file.mimeType === inputFiles[index].mimeType &&
+            this.artifacts.read(file.id).content.equals(inputFiles[index].content))) {
+        throw new ServiceError(409, "This message request ID has already been used");
+      }
+      if (queued && queuedTask) return queueReceipt(queuedTask);
+      if (priorRun) return { runId: priorRun.id, taskId: priorRun.taskId, conversationId };
+      const run = this.database.getTaskRun(priorMessage?.runId ?? "");
+      if (!run || priorMessage?.role !== "user") throw new ServiceError(409, "This message request ID has already been used");
+      return { requestId, runId: run.id, taskId: run.taskId, conversationId, delivery: "steered" };
+    }
+
+    const waiting = () => this.database.listTasks({ conversationId, status: "QUEUED" });
+    const active = conversation.activeRunId ? this.active.get(conversation.activeRunId) : undefined;
+    if (!conversation.activeRunId && !waiting().length) {
+      return this.startPromptRun(conversation, content, replyTo, { ...options, runId: requestId });
+    }
+
+    const attachments = () => inputFiles.map(({ name, mimeType, content }) =>
+      this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
+    const enqueue = (files: ArtifactRef[]) => {
+      const current = this.database.getConversation(conversationId);
+      if (!current) throw new ServiceError(404, "The conversation was not found");
+      this.checkPrompt(current, content.trim() || (files.length ? "See the attached files." : ""));
+      if (!this.options.enqueueChatPrompt) throw new ServiceError(503, "The conversation queue is unavailable");
+      const latest = Math.max(0, ...waiting().map(({ createdAt }) => Date.parse(createdAt)));
+      const meta: QueuedPrompt = {
+        type: "chat-prompt", artifacts: files, replyToMessageId: replyTo?.message.id,
+        replyToContent: replyTo?.message.content.slice(0, 4000), replyToPart: replyTo?.part,
+      };
+      const task = this.options.enqueueChatPrompt(current, content, {
+        id: requestId, checkpointJson: JSON.stringify(meta), createdAt: new Date(Math.max(Date.now(), latest + 1)).toISOString(),
+      });
+      if (!this.database.getConversation(conversationId)?.activeRunId) this.options.onConversationReleased?.(conversationId);
+      return queueReceipt(task);
+    };
+    if (active?.provider.steer && !active.submitted && !active.cancellation && !waiting().length) {
+      await active.startup;
+    }
+    if (active?.handle && this.isActive(active) && active.submitted && !active.cancellation && !active.completion &&
+        active.provider.steer && !waiting().length && (!inputFiles.length || active.handle.supportsMediaInput &&
+        inputFiles.every(({ mimeType }) => /^image\/(?:png|jpeg|gif|webp)$/u.test(mimeType)))) {
+      const files = attachments();
+      let accepted = false;
+      try {
+        await active.provider.steer(active.handle.id, {
+          runId: active.run.id, text: withReplyContext(content, replyTo),
+          attachments: inputFiles.map(({ content, mimeType }) => ({ type: "image", data: content.toString("base64"), mimeType })),
+        });
+        accepted = true;
+      } catch (error) {
+        if (!(error instanceof SteerUnavailableError)) {
+          throw new ServiceError(502, "Could not confirm the follow-up with the running provider. Try sending it again.");
+        }
+      }
+      if (accepted) {
+        const now = new Date().toISOString();
+        this.journal.commit((append) => {
+          const message = this.database.upsertMessage({
+            id: requestId, conversationId, runId: active.run.id, role: "user", content, createdAt: now,
+            artifacts: files, replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
+          });
+          append(runEvent(active.run, "message_added", { message }, now));
+        });
+        return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
+      }
+      return enqueue(files);
+    }
+    return enqueue(attachments());
+  }
+
   startTaskRun(conversation: Conversation, task: Task, claimedRun: TaskRun): Promise<void> {
     let resolve!: () => void;
     const promise = new Promise<void>((settle) => { resolve = settle; });
@@ -500,15 +673,28 @@ export class ExecutionCoordinator {
           this.active.has(run.id)) {
         throw new ServiceError(409, "The task run has no available claim");
       }
-      const content = current.description.trim() ? current.description : current.title;
+      const queued = queuedPrompt(current);
+      const content = current.description.trim() ? current.description : queued ? "See the attached files." : current.title;
+      const quoted = queued?.replyToMessageId ? this.database.getMessage(queued.replyToMessageId) : undefined;
+      const replyTo = quoted?.conversationId === conversation.id ? {
+        message: { ...quoted, content: queued?.replyToContent ?? quoted.content }, part: queued?.replyToPart,
+      } : undefined;
       const assistantRequest = this.options.assistantMessaging?.getRequest(run, conversation);
       const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), surfaces: new Map(),
-        settled: resolve, assistantRequest, channelDelivery,
+        settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: queued?.artifacts,
       };
-      if (!this.database.assistantReplyForTask(run.taskId)) this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
+      if (queued) {
+        const message = this.database.upsertMessage({
+          id: task.id, conversationId: conversation.id, runId: run.id, role: "user", content: current.description,
+          createdAt: run.startedAt, artifacts: queued.artifacts, replyToMessageId: quoted?.id, replyToPart: queued.replyToPart,
+        });
+        this.journal.append(runEvent(run, "message_added", { message }, run.startedAt));
+      } else if (!this.database.assistantReplyForTask(run.taskId)) {
+        this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
+      }
       this.database.afterCommit(() => {
         this.active.set(run.id, execution);
         this.launch(execution, agent, conversation, accessKey, content);
@@ -941,16 +1127,7 @@ export class ExecutionCoordinator {
       const included = new Set([...stable, ...memories].map(({ id }) => id));
       const relatedMemories = recallPromptMemories(content, authorized.filter(({ id }) => !included.has(id)));
       const channelPrompt = execution.channelDelivery && this.options.channels?.prompt(execution.channelDelivery, run);
-      const replyTo = execution.replyTo;
-      const input = channelPrompt || (replyTo ? [
-        "<reply_context>",
-        encodePromptData({ messageId: replyTo.message.id, role: replyTo.message.role, partIndex: replyTo.part?.index,
-          content: replyTo.part?.content ?? replyTo.message.content.slice(0, 4000) }),
-        "</reply_context>",
-        "Use the quoted text to understand what the user is referring to. Answer the request below in this conversation.",
-        ...(!replyTo.part ? ["If you need the full quoted message, use history_read with its messageId when the tool is available."] : []),
-        "", content,
-      ].join("\n") : content);
+      const input = channelPrompt || withReplyContext(content, execution.replyTo);
       const runnerHome = profile?.isolationMode === "l3-docker" ? dockerIsolatedHome : home;
       const files = execution.attachments?.length
         ? this.artifacts.stage(run.id, home, execution.attachments, sessionHandle.supportsMediaInput === true, runnerHome) : undefined;

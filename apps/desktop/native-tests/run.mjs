@@ -161,7 +161,7 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
     }
     document.querySelector(".composer textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
   });
-  const viewer = "dialog.image-viewer";
+  const viewer = ".chat-image-viewer";
   const canvasFits = (name, ratio) => win.evaluate((name, ratio) => {
     const frame = document.querySelector(".image-viewport").getBoundingClientRect();
     const image = document.querySelector(".image-viewport img");
@@ -182,12 +182,19 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   }));
   await win.click("适应窗口", { root: viewer });
   await waitFor("the whole portrait after zoom", () => canvasFits("Portrait.png", 0.25));
-  await win.click("关闭", { root: viewer });
+  await win.click("关闭图片", { root: viewer });
   await win.click("移除附件 Portrait.png", { root: ".composer" });
   assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
   await win.click("预览 Landscape.png", { root: ".composer" });
   await waitFor("the remaining image to reopen", () => canvasFits("Landscape.png", 4));
-  await win.click("关闭", { root: viewer });
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Send while the image is open");
+  await win.click("发送", { root: ".composer" });
+  await win.click("展开聊天记录", { selector: ".chat-image-history" });
+  await win.text(".transcript", "The simulated review is complete");
+  await waitFor("the image to stay visible beside the reply", () => canvasFits("Landscape.png", 4));
+  await win.screenshot("native-chat-image-reply");
+  await win.click("关闭图片", { root: viewer });
   await exitDesktop(win, host, "close");
 });
 

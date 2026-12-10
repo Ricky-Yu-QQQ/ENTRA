@@ -60,6 +60,9 @@ jobs:
             apps/desktop/build/ui-review/browser-coverage/**/draft-portrait.png
             apps/desktop/build/ui-review/browser-coverage/**/saved-remote-messages.png
             apps/desktop/build/ui-review/browser-coverage/**/refreshed-remote-messages.png
+            apps/desktop/build/ui-review/browser-coverage/**/large-image-chat-collapsed.png
+            apps/desktop/build/ui-review/browser-coverage/**/large-image-chat-expanded.png
+            apps/desktop/build/ui-review/browser-coverage/**/chat-followups-queued.png
 
   linux:
     name: Linux WebKitGTK clicks and screen checks

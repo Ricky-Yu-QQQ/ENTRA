@@ -131,7 +131,7 @@ test("opens transcript media in the preview and keeps large videos out of the in
   const missing = transcript.getByRole("button", { name: "失效附件.png", exact: true });
   await expect(missing.locator("img")).toHaveCount(0);
   await missing.click();
-  await expect(page.getByRole("dialog", { name: "失效附件.png" }).getByRole("alert")).toHaveText("附件已过期");
+  await expect(page.getByRole("region", { name: "失效附件.png" }).getByRole("alert")).toHaveText("附件已过期");
 });
 
 test("pairs a device, filters the list, and confirms revocation from its details", async ({ page, request }, info) => {

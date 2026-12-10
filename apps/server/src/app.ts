@@ -118,6 +118,7 @@ const promptBody = z.object({
   replyToMessageId: z.string().min(1).max(128).optional(),
   replyToPartIndex: z.number().int().nonnegative().optional(),
   runId: z.string().uuid().optional(),
+  allowFollowUp: z.boolean().optional(),
   attachments: z.array(attachmentBody).max(maxChatAttachments, `A message can have up to ${maxChatAttachments} attachments`).default([]),
 }).refine(({ replyToMessageId, replyToPartIndex }) => replyToPartIndex === undefined || replyToMessageId !== undefined,
   "A reply part requires a message ID").refine(({ content, attachments }) => content.trim() || attachments.length, "Content is required")
@@ -429,6 +430,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         }),
         dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
         onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
+        enqueueChatPrompt: (conversation, description, options) => tasks.createTask({
+          agentId: conversation.agentId, conversationId: conversation.id, title: conversation.title, description, autoStart: true,
+        }, { ...options, deferStart: true }),
       });
       conversations = new ConversationService(database, agents, execution, journal);
       tasks = new TaskEngine(database, journal, conversations, outcomes, assistantMessaging, channels);
@@ -1116,7 +1120,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       "/api/conversations/:id/messages", ({ params, query }) => ({
         messages: conversations.listMessages(params.id),
         editableMessageId: conversations.latestEditableMessageId(params.id),
-        ...(query.replyParts === "1" ? { replyParts: database!.listReplyParts(params.id), canReplyToParts: true } : {}),
+        ...(query.replyParts === "1" ? {
+          replyParts: database!.listReplyParts(params.id), canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
+        } : {}),
         ...journal.snapshot(),
       }),
     );
@@ -1127,11 +1133,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       return assistantMessaging.readChat(id, messageId);
     });
-    routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: maxChatRequestBytes }, (request, reply) => {
-      const { content, replyToMessageId, replyToPartIndex, runId, attachments } = parseBody(promptBody, request.body);
-      return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId, replyToPartIndex, {
-        runId, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })),
-      }));
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
+      const { content, replyToMessageId, replyToPartIndex, runId, attachments, allowFollowUp } = parseBody(promptBody, request.body);
+      const options = { runId, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })) };
+      const { id } = request.params;
+      const result = allowFollowUp
+        ? await conversations.submitChatPrompt(id, content, replyToMessageId, replyToPartIndex, options)
+        : conversations.startPromptRun(id, content, replyToMessageId, replyToPartIndex, options);
+      return reply.code(202).send(result);
     });
     routes.post<{ Params: { id: string; messageId: string } }>(
       "/api/conversations/:id/messages/:messageId/reprocess", async (request, reply) => {

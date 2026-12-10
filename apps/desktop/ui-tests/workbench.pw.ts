@@ -280,7 +280,8 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   await expect(greeting).toHaveCount(1);
 
   const editor = composer(page).getByRole("textbox");
-  const action = composer(page).locator("button.send, button.stop");
+  const send = composer(page).locator("button.send");
+  const stop = composer(page).getByRole("button", { name: "停止生成", exact: true });
   const promptPath = `**/api/conversations/${conversation.id}/prompt`;
   const hold = Promise.withResolvers<void>();
   await page.route(promptPath, async (route) => {
@@ -288,42 +289,42 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
     await route.continue();
   }, { times: 1 });
   await editor.fill("Fixture approval: 验证连续点击发送");
-  const box = (await action.boundingBox())!;
+  const box = (await send.boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   try {
     await page.mouse.click(x, y);
-    await expect(action).toHaveAccessibleName("停止生成");
-    await expect(action).toBeEnabled();
+    await expect(stop).toBeEnabled();
+    await expect(send).toBeDisabled();
     await screenshot(page, info, "send-pending");
   } finally { hold.resolve(); }
-  await expect(action).toHaveAccessibleName("停止生成");
-  await expect(action).toBeEnabled();
+  await expect(stop).toBeEnabled();
+  await expect(send).toHaveAccessibleName("追加发送");
   await screenshot(page, info, "send-stop-square");
   const approve = page.getByRole("button", { name: "批准", exact: true });
   await approve.click();
   await expect(replies.getByText("测试操作已批准。", { exact: true })).toBeVisible();
-  await expect(action).toHaveAccessibleName("发送");
+  await expect(send).toHaveAccessibleName("发送");
 
   await editor.fill("Fixture approval: 验证主动停止");
   const prompt = page.waitForResponse(promptPath);
-  await action.click();
+  await send.click();
   const { runId } = await (await prompt).json();
   await expect(approve).toBeVisible();
-  await expect(action).toHaveAccessibleName("停止生成");
+  await expect(stop).toBeEnabled();
   const cancelled = page.waitForResponse(`**/api/conversations/${conversation.id}/cancel`);
-  await action.click();
+  await stop.click();
   expect(await (await cancelled).json()).toEqual({ cancelled: true });
   expect((await (await request.get(`/api/runs/${runId}/trace`)).json()).run.status).toBe("CANCELLED");
-  await expect(action).toHaveAccessibleName("发送");
+  await expect(send).toHaveAccessibleName("发送");
 
   await page.route(promptPath, (route) => route.fulfill({ status: 503, json: { message: "暂时无法发送消息" } }), { times: 1 });
   const retry = "Fixture reply: 发送重试成功。";
   await editor.fill(retry);
-  await action.click();
+  await send.click();
   await expect(page.getByText("暂时无法发送消息", { exact: true })).toBeVisible();
   await expect(editor).toHaveValue(retry);
-  await action.click();
+  await send.click();
   await expect(replies.getByText("发送重试成功。", { exact: true })).toBeVisible();
   const { messages } = await (await request.get(`/api/conversations/${conversation.id}/messages`)).json();
   expect(messages.map(({ role }: { role: string }) => role)).toEqual([
@@ -1960,7 +1961,7 @@ test("keeps live approvals and stop controls available in the transcript", async
   await editor.fill("Fixture echo quote");
   const quotedPrompt = page.waitForRequest(`**/api/conversations/${conversation.id}/prompt`);
   await editor.press("Enter");
-  expect((await quotedPrompt).postDataJSON()).toEqual({ content: "Fixture echo quote", replyToMessageId: ids[1], runId: expect.any(String) });
+  expect((await quotedPrompt).postDataJSON()).toEqual({ content: "Fixture echo quote", replyToMessageId: ids[1], runId: expect.any(String), allowFollowUp: true });
   const echoed = assistantMessages.last();
   await expect(echoed.getByText("收到的引用：", { exact: true })).toBeVisible();
   await expect(echoed).toContainText("检查清单");

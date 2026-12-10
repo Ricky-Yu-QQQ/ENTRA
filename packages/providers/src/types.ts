@@ -119,6 +119,9 @@ export type ProviderEvent = { sessionId: string; runId: string } & (
 export type ProviderEventHandler = (event: ProviderEvent) => void;
 export type Unsubscribe = () => void;
 
+/** The runner confirmed this input did not enter the active turn. */
+export class SteerUnavailableError extends Error {}
+
 export interface AgentProvider {
   readonly id: string;
   initialize(): Promise<InitializeResult>;

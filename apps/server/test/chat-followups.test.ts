@@ -1,0 +1,121 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SimulatedProviderDriver, SteerUnavailableError, type AgentProvider } from "@entra/providers";
+import { expect, it, vi } from "vitest";
+import { createEntraServer } from "../src/app.js";
+
+it("queues follow-ups in submission order, preserves their images and quote, and drains after a concurrent stop", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "entra-chat-followups-"));
+  const app = createEntraServer({ dataDir: dir, simulatedProviders: true, worktrees: false, dreamIntervalMs: 0 });
+  const prompt = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
+  async function api(resource: string, payload?: object, status = 200) {
+    const response = await app.inject({ url: "/api/" + resource, method: payload ? "POST" : "GET", payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  }
+  try {
+    await app.ready();
+    const { conversation } = await api("agents", { name: "Follow-up fixture", providerId: "simulated", greetingLanguage: "en" }, 201);
+    const resource = `conversations/${conversation.id}`;
+    const warmup = await api(resource + "/prompt", { content: "Inspect this fixture" }, 202);
+    await vi.waitFor(async () => expect((await api(`runs/${warmup.runId}/trace`)).run.status).toBe("COMPLETED"), { timeout: 5000 });
+    const { messages } = await api(resource + "/messages?replyParts=1");
+    const quoted = messages.at(-1);
+    const active = await api(resource + "/prompt", { content: "Request approval for the fixture inspection" }, 202);
+    await vi.waitFor(async () => expect((await api(`runs/${active.runId}/trace`)).run.status).toBe("WAITING_APPROVAL"));
+    const first = { runId: randomUUID(), content: "First queued message", allowFollowUp: true, replyToMessageId: quoted.id,
+      attachments: [{ name: "fixture.png", mimeType: "image/png", bytes: "iVBORw0KGgo=" }] };
+    const second = { runId: randomUUID(), content: "Second queued message", allowFollowUp: true };
+    const [one, two] = await Promise.all([
+      api(resource + "/prompt", first, 202),
+      api(resource + "/prompt", second, 202),
+    ]);
+    expect(one).toMatchObject({ delivery: "queued", requestId: first.runId });
+    expect(two).toMatchObject({ delivery: "queued", requestId: second.runId });
+    expect(await api(resource + "/prompt", first, 202)).toEqual(one);
+    const waiting = await api(resource + "/messages?replyParts=1");
+    expect(waiting.queuedPrompts.map(({ content }: { content: string }) => content)).toEqual([first.content, second.content]);
+    expect(waiting.messages.map(({ content }: { content: string }) => content)).not.toContain(second.content);
+    const third = { runId: randomUUID(), content: "Third queued message", allowFollowUp: true };
+    await Promise.all([
+      api(resource + "/cancel", { runId: active.runId }),
+      api(resource + "/prompt", third, 202),
+    ]);
+    await vi.waitFor(async () => {
+      const result = await api(resource + "/messages?replyParts=1");
+      expect(result.queuedPrompts).toEqual([]);
+      expect(result.messages.filter(({ role }: { role: string }) => role === "user").map(({ content }: { content: string }) => content))
+        .toEqual(["Inspect this fixture", "Request approval for the fixture inspection", first.content, second.content, third.content]);
+      expect(result.messages.find(({ content }: { content: string }) => content === first.content))
+        .toMatchObject({ replyToMessageId: quoted.id, artifacts: [{ name: "fixture.png" }] });
+    }, { timeout: 8000 });
+    expect(prompt.mock.calls.findIndex(([, input]) => input.text.includes(second.content)))
+      .toBeGreaterThan(prompt.mock.calls.findIndex(([, input]) => input.text.includes(first.content)));
+  } finally {
+    await app.close();
+    prompt.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("records an acknowledged steer in the active turn and leaves rejected submissions retryable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "entra-chat-steer-"));
+  const app = createEntraServer({ dataDir: dir, simulatedProviders: true, worktrees: false, dreamIntervalMs: 0 });
+  const prototype: AgentProvider = SimulatedProviderDriver.prototype;
+  const steer = vi.fn<NonNullable<AgentProvider["steer"]>>()
+    .mockRejectedValueOnce(new Error("Steer acknowledgement unavailable"))
+    .mockResolvedValue(undefined);
+  prototype.steer = steer;
+  async function api(resource: string, payload?: object, status = 200) {
+    const response = await app.inject({ url: "/api/" + resource, method: payload ? "POST" : "GET", payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  }
+  try {
+    await app.ready();
+    const { conversation } = await api("agents", { name: "Live fixture", providerId: "simulated", greetingLanguage: "en" }, 201);
+    const resource = `conversations/${conversation.id}`;
+    const active = await api(resource + "/prompt", { content: "Request approval for the fixture inspection" }, 202);
+    await vi.waitFor(async () => expect((await api(`runs/${active.runId}/trace`)).run.status).toBe("WAITING_APPROVAL"));
+    const followUp = { runId: randomUUID(), content: "Keep this in the current turn", allowFollowUp: true };
+    await api(resource + "/prompt", followUp, 502);
+    const accepted = await api(resource + "/prompt", followUp, 202);
+    expect(accepted).toMatchObject({ delivery: "steered", requestId: followUp.runId, runId: active.runId });
+    expect(await api(resource + "/prompt", followUp, 202)).toEqual(accepted);
+    expect(steer).toHaveBeenCalledTimes(2);
+    expect(steer.mock.calls[1][1]).toMatchObject({ runId: active.runId, text: followUp.content });
+    const { messages, queuedPrompts } = await api(resource + "/messages?replyParts=1");
+    expect(queuedPrompts).toEqual([]);
+    expect(messages.filter(({ content }: { content: string }) => content === followUp.content))
+      .toEqual([expect.objectContaining({ role: "user", runId: active.runId })]);
+    const steering = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    steer.mockImplementationOnce(async () => {
+      steering.resolve();
+      await release.promise;
+      throw new SteerUnavailableError("The turn already ended");
+    });
+    const late = { ...followUp, runId: randomUUID(), content: "Send this after the turn stops" };
+    const submit = api(resource + "/prompt", late, 202);
+    await steering.promise;
+    try {
+      await api(resource + "/cancel", { runId: active.runId });
+    } finally {
+      release.resolve();
+    }
+    expect(await submit).toMatchObject({ delivery: "queued", requestId: late.runId });
+    await vi.waitFor(async () => {
+      const { messages } = await api(resource + "/messages?replyParts=1");
+      expect(messages.filter(({ content }: { content: string }) => content === late.content))
+        .toEqual([expect.objectContaining({ role: "user", runId: expect.not.stringMatching(active.runId) })]);
+    });
+  } finally {
+    delete prototype.steer;
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
