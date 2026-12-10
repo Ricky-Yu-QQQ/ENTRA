@@ -366,19 +366,18 @@ def clipboard_chat(desktop):
     desktop.frame().image.save(desktop.output / "01-pasted-image.png")
     def preview_image(screenshot, description):
         close = desktop.control("关闭图片")
+        history = Rect.from_accessible(desktop.control("展开聊天记录"))
+        close_bounds = Rect.from_accessible(close)
+        top = close_bounds.y + close_bounds.height
+        center = history.x + history.width // 2
+        # Sample inside the viewer, above the draft thumbnail in the composer.
+        bounds = Rect(center - 24, top, 48, history.y - top)
 
         def image_drawn():
-            # The inline viewer can replace the transcript thumbnail during a paint.
-            preview = desktop.find(filename, Atspi.Role.IMAGE)
-            if preview is None:
-                return None
-            bounds = Rect.from_accessible(preview)
-            if bounds.width != 32 or bounds.height != 20:
-                return None
             frame = desktop.frame()
-            sample = frame.crop(bounds.inset(2, 2, 2, 2))
-            rgb = ImageStat.Stat(sample).mean
-            return frame if all(abs(color - value) < 5 for color, value in zip(rgb, (240, 80, 144))) else None
+            sample = frame.crop(bounds)
+            colors = sample.getcolors(sample.width * sample.height)
+            return frame if (32 * 20, (240, 80, 144)) in colors else None
 
         desktop.wait_for(description, image_drawn).image.save(desktop.output / screenshot)
         desktop.click(close)
