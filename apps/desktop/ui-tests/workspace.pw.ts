@@ -82,15 +82,21 @@ test("creates on the selected host and retries a lost confirmation without dupli
     });
     await tab.reload();
     await expect(tab.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
-    await tab.getByRole("button", { name: "新建", exact: true }).click();
-    await tab.getByRole("button", { name: "新建助手", exact: true }).click();
+    const openForm = async () => {
+      await tab.getByRole("button", { name: "新建", exact: true }).click();
+      await tab.getByRole("button", { name: "新建助手", exact: true }).click();
+    };
+    await openForm();
     const form = tab.getByRole("dialog", { name: "创建新 Bot" });
     const name = form.getByRole("textbox", { name: "助手名称" });
     await name.fill("远端创建验收");
     const host = form.getByRole("combobox", { name: "所在主机" });
     await expect(host).toContainText("Mac fixture");
-    await host.click();
-    await tab.getByRole("option", { name: "Linux fixture · 离线", exact: true }).click();
+    const selectHost = async (label: string) => {
+      await host.click();
+      await tab.getByRole("option", { name: label, exact: true }).click();
+    };
+    await selectHost("Linux fixture · 离线");
     await expect(form.getByRole("alert")).toContainText("目标主机离线");
     await expect(form.getByRole("button", { name: "创建助手" })).toBeDisabled();
     await expect(name).toHaveValue("远端创建验收");
@@ -106,14 +112,26 @@ test("creates on the selected host and retries a lost confirmation without dupli
     await expect(host).toContainText("Linux fixture");
     await expect(form.getByRole("status")).toHaveText(/读取主机运行时失败/u);
     await form.getByRole("button", { name: "重试", exact: true }).click();
-    await form.getByRole("button", { name: "运行时和模型" }).click();
-    await form.getByRole("button", { name: "Codex Deep", exact: true }).click();
+    const runtime = form.getByRole("button", { name: "运行时和模型" });
+    const deep = form.getByRole("button", { name: "Codex Deep", exact: true });
+    await runtime.click();
+    await form.getByRole("button", { name: "Grok", exact: true }).click();
+    await expect(form.getByText("请在所选主机上配置此运行时。")).toBeVisible();
+    await form.getByRole("button", { name: "Codex", exact: true }).click();
+    await deep.click();
+    await selectHost("Linux fixture");
+    await expect(runtime).toContainText("Codex Deep");
+    await selectHost("Mac fixture");
+    await expect(runtime).toContainText("选择模型");
+    await selectHost("Linux fixture");
+    await runtime.click();
+    await deep.click();
     const effort = form.getByRole("combobox", { name: "推理强度" });
     await effort.click();
     await tab.getByRole("option", { name: "高", exact: true }).click();
     await tab.screenshot({ path: info.outputPath("remote-create-host-and-model.png") });
 
-    let sent = "", rejected = false;
+    let sent = "", rejected = false, replayed = false;
     await tab.route(relay, async (route) => {
       const request = route.request().postDataJSON();
       if (hiddenChat && request.resource.startsWith("conversations?")) {
@@ -130,6 +148,7 @@ test("creates on the selected host and retries a lost confirmation without dupli
       }
       if (sent) {
         expect(request.body.requestId).toBe(sent);
+        replayed = true;
         return route.continue();
       }
       sent = request.body.requestId;
@@ -151,12 +170,13 @@ test("creates on the selected host and retries a lost confirmation without dupli
     await tab.reload();
     await expect(form.getByRole("alert")).toContainText("未确认");
     await expect(name).toHaveValue("远端创建验收");
-    const replay = tab.waitForResponse((response) => response.url().endsWith("/relay") &&
-      response.request().postDataJSON().resource === "agents/workspace-create");
-    await form.getByRole("button", { name: "重试创建" }).click();
-    await replay;
-    await tab.waitForResponse((response) => response.url().endsWith("/relay") &&
+    await form.locator(".agent-create-actions").getByRole("button", { name: "关闭" }).click();
+    await openForm();
+    await expect(form.getByRole("alert")).toContainText("未确认");
+    const staleIndex = tab.waitForResponse((response) => replayed && response.url().endsWith("/relay") &&
       response.request().postDataJSON().resource.startsWith("conversations?"));
+    await form.getByRole("button", { name: "重试创建" }).click();
+    await staleIndex;
     await expect(form).toBeHidden();
     await expect(tab.getByRole("button", { name: "远端创建验收", exact: true })).toBeVisible();
     await expect(tab.locator(".transcript")).toContainText("你好！有什么我可以帮你的吗？");
@@ -175,7 +195,12 @@ test("creates on the selected host and retries a lost confirmation without dupli
     await expect(peer.tab.getByRole("button", { name: "远端创建验收", exact: true })).toBeVisible();
     await tab.screenshot({ path: info.outputPath("remote-create-main-chat.png") });
     hiddenAgent = hiddenChat = "";
-    await expect(tab.getByRole("button", { name: "远端创建验收", exact: true })).toBeVisible();
+    const rename = await peer.context.request.patch(linux.url + `/api/workspace/hosts/${hostId}`, {
+      data: { name: "Linux 已同步" },
+    });
+    await expect(rename).toBeOK();
+    await expect(tab.getByRole("button", { name: "远端创建验收", exact: true }).locator(".sidebar-agent-host"))
+      .toHaveText("Linux 已同步");
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();

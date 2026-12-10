@@ -96,14 +96,14 @@ export function RuntimeModelPicker(p: {
             </For>
             <Show when={p.manage}>
               <button type="button" class="runtime-picker-tab add-runtime" aria-label={t("添加运行时", "Add runtime")}
-                disabled={p.disabled} onClick={() => p.manage?.()}>
+                disabled={p.disabled} onClick={() => p.manage!()}>
                 <Plus size={17} /><span>{t("添加", "Add")}</span>
               </button>
             </Show>
           </div>
-          <Show when={runtime()} fallback={<p class="runtime-picker-empty">{p.manage
-            ? t("添加运行时后选择模型。", "Add a runtime to choose a model.")
-            : t("请在所选主机上添加运行时。", "Add a runtime on the selected host.")}</p>}>
+          <Show when={runtime()} fallback={<p class="runtime-picker-empty">
+            {t("请在所选主机上添加运行时。", "Add a runtime on the selected host.")}
+          </p>}>
             {(current) => (
               <div class="runtime-picker-main">
                 <div class="runtime-picker-info">
@@ -117,7 +117,7 @@ export function RuntimeModelPicker(p: {
                   <Show when={p.manage} fallback={<p class="runtime-picker-empty">
                     {t("请在所选主机上配置此运行时。", "Set up this runtime on the selected host.")}
                   </p>}>
-                    <button type="button" class="runtime-configure" onClick={() => p.manage?.(current().id)}>
+                    <button type="button" class="runtime-configure" onClick={() => p.manage!(current().id)}>
                       {t("前往运行时配置", "Set up runtime")}
                     </button>
                   </Show>

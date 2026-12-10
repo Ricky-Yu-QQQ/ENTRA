@@ -88,7 +88,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const [directory, setDirectory] = createSignal<WorkspaceDirectory>();
   const [remoteIndexes, setRemoteIndexes] = createSignal(new Map<string, ChatIndex>());
   // Keep acknowledged creations visible while the peer's cached roster and chat index catch up.
-  const remoteCreations = new Map<string, AgentCreation>();
+  const remoteCreations = new Map<string, Required<AgentCreation> & { hostId: string }>();
   const remoteReads = new Map<string, Promise<ChatIndex>>();
   const remoteCursors = new Map<string, Cursor>();
   const histories = new Map<string, ChatHistory>();
@@ -320,7 +320,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
   function selectNewAgent(result: AgentCreation) {
     const { agent, conversation, thread } = result;
-    if (parseWorkspaceItemId(agent.id)) remoteCreations.set(agent.id, result);
+    const remote = parseWorkspaceItemId(agent.id);
+    // The workspace creation route always returns a Bot, its main conversation and the thread.
+    if (remote) remoteCreations.set(agent.id, { hostId: remote.hostId, agent, conversation: conversation!, thread: thread! });
     batch(() => {
       setAgents((rows) => [agent, ...rows.filter(({ id }) => id !== agent.id)]);
       if (conversation) addConversation(conversation, thread);
@@ -366,21 +368,22 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     if (workspace) setLocalWorkspaceHost(workspace.hostId);
     const others = workspace?.hosts.filter((host) => host.id !== workspace.hostId) ?? [];
     const peerIds = new Set(others.map(({ id }) => id));
+    const workspaceChanged = directory()?.workspaceId !== workspace?.workspaceId;
     const known = new Map(remoteIndexes());
     for (const hostId of new Set([...known.keys(), ...remoteReads.keys(), ...remoteCursors.keys()])) {
-      if (!peerIds.has(hostId) || directory()?.workspaceId !== workspace?.workspaceId) {
+      if (workspaceChanged || !peerIds.has(hostId)) {
         known.delete(hostId);
         remoteReads.delete(hostId);
         remoteCursors.delete(hostId);
       }
     }
-    for (const agentId of remoteCreations.keys()) {
-      const peer = parseWorkspaceItemId(agentId)!;
-      if (!peerIds.has(peer.hostId) || directory()?.workspaceId !== workspace?.workspaceId) remoteCreations.delete(agentId);
+    if (workspaceChanged) remoteCreations.clear();
+    for (const { hostId, agent } of remoteCreations.values()) {
+      if (!peerIds.has(hostId)) remoteCreations.delete(agent.id);
     }
     for (const id of new Set([...histories.keys(), ...historyRequests.keys()])) {
       const peer = parseWorkspaceItemId(id);
-      if (peer && (!peerIds.has(peer.hostId) || directory()?.workspaceId !== workspace?.workspaceId)) {
+      if (peer && (workspaceChanged || !peerIds.has(peer.hostId))) {
         histories.delete(id);
         historyRequests.delete(id);
       }
@@ -390,11 +393,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       setDirectory(workspace);
       setRemoteIndexes(known);
       const current = new Map(agents().map((agent) => [agent.id, agent]));
-      const roster = new Map([...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))]
-        .map((agent) => [agent.id, agent]));
-      for (const { agent } of remoteCreations.values()) {
-        if (!roster.has(agent.id)) roster.set(agent.id, agent);
-      }
+      const roster = new Map([
+        ...Array.from(remoteCreations.values(), ({ agent }) => agent),
+        ...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents)),
+      ].map((agent) => [agent.id, agent]));
       setAgents(Array.from(roster.values(), (agent) => {
         const known = current.get(agent.id);
         return known && known.updatedAt > agent.updatedAt ? known : agent;
@@ -445,14 +447,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   function showIndexes(indexes: ChatIndex[], settled: boolean) {
     const conversations = indexes.flatMap(({ conversations }) => conversations);
     const nextThreads = Object.fromEntries(indexes.flatMap(({ threads }) => threads ?? []).map((thread) => [thread.id, thread]));
-    for (const { agent, conversation, thread } of remoteCreations.values()) {
-      if (conversation && !conversations.some(({ id }) => id === conversation.id)) {
+    for (const { hostId, agent, conversation, thread } of remoteCreations.values()) {
+      if (!conversations.some(({ id }) => id === conversation.id)) {
         conversations.unshift(conversation);
-        if (thread) nextThreads[thread.id] = thread;
-        continue;
+        nextThreads[thread.id] = thread;
+      } else if (hostFor(agent.id)?.agents.some(({ id }) => workspaceAddress(hostId, id) === agent.id)) {
+        remoteCreations.delete(agent.id);
       }
-      const address = parseWorkspaceItemId(agent.id)!;
-      if (hostFor(agent.id)?.agents.some(({ id }) => id === address.id)) remoteCreations.delete(agent.id);
     }
     setChats(conversations);
     setThreads(nextThreads);

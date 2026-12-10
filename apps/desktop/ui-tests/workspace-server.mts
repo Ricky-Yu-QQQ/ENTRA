@@ -30,6 +30,7 @@ globalThis.fetch = (input, init) => {
 const hosts = ["Mac fixture", "Linux fixture", "备用机 fixture"].map((name, index) => {
   const host: ReturnType<typeof createEntraServer> = createEntraServer({
     dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: !remoteCreate || index !== 1, webDir,
+    runnerFetch: async () => new Response(null, { status: 404 }),
     worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
     workspaceTailnet: index === 1 ? tailnet.create() : undefined,
     tailscale: new TailscaleService({ exec: async (_command, args) => {
@@ -73,3 +74,5 @@ try {
   await rm(root, { recursive: true, force: true });
   if (process.connected) process.disconnect();
 }
+// A finished fixture can still have an idle HTTP connection to one of its listeners.
+process.exit(0);
