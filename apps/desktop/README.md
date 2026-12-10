@@ -38,7 +38,7 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 
 发布前在仓库 Actions 变量中配置 `ENTRA_UPDATER_PUBLIC_KEY`，在 Secrets 中配置对应的 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。使用同一套密钥签发后续版本，供已安装的应用验证。macOS 包默认使用临时代码签名。使用 Developer ID 签名和公证时，配置 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD` 和 `APPLE_TEAM_ID`。[Tauri 更新签名](https://v2.tauri.app/plugin/updater/#signing-updates) · [macOS 签名与公证](https://v2.tauri.app/distribute/sign/macos/)
 
-更新 `src-tauri/tauri.conf.json` 中的版本并推送对应的 `vX.Y.Z` 标签。发布工作流构建 Apple Silicon（arm64）的 macOS DMG 和 Linux x86_64 的 AppImage，并将安装包、更新包、签名及 `latest.json` 放到同一份 GitHub Release 草稿。工作流将清单地址改为 GitHub Release 的公开下载地址。工作流成功后，将这份 Release 发布为最新稳定版，发布事件会触发匿名下载和签名比对。首次使用应用内更新前，安装一次带有更新公钥的官方包。
+同步更新桌面端和随包守护进程的版本，通过 PR 合入 `main` 后，将对应的 `vX.Y.Z` 标签指向合入后的提交。TypeScript 与 Chromium、Linux 原生和 macOS 原生三项检查在 PR 合入前运行。发布工作流构建 Apple Silicon（arm64）的 macOS DMG 和 Linux x86_64 的 AppImage，并将安装包、更新包、签名及 `latest.json` 放到同一份 GitHub Release 草稿。工作流将清单地址改为 GitHub Release 的公开下载地址。工作流成功后，将这份 Release 发布为最新稳定版，发布事件会触发匿名下载和签名比对。首次使用应用内更新前，安装一次带有更新公钥的官方包。
 
 发布前需要重建单个系统时，可在 GitHub Actions 手动运行 Desktop release，选择发行标签和 `macos` 或 `linux`。工作流会更新该系统的草稿附件与清单条目。
 
