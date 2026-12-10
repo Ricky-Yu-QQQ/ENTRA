@@ -145,6 +145,9 @@ export function Chat(p: {
   let follow = true,
     lastId = "",
     lastOffset = 0,
+    lastScrollEnd = 0,
+    tailSettlesAt = 0,
+    scrollInputUntil = 0,
     unreadOnOpen: string | undefined,
     composing = false;
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
@@ -182,8 +185,14 @@ export function Chat(p: {
     }
   }
   function scrollToEnd() {
-    scroll.scrollTop = scroll.scrollHeight;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    if (end !== lastScrollEnd) tailSettlesAt = performance.now() + 200;
+    lastScrollEnd = end;
+    scroll.scrollTop = end;
     lastOffset = scroll.scrollTop;
+  }
+  function allowReadingScroll() {
+    scrollInputUntil = performance.now() + 250;
   }
   function taskLink(task: Task) {
     return (
@@ -325,10 +334,22 @@ export function Chat(p: {
       <div
         ref={scroll}
         class="transcript"
+        onWheel={allowReadingScroll}
+        onTouchMove={allowReadingScroll}
+        onPointerDown={(event) => { if (event.target === scroll) allowReadingScroll(); }}
+        onKeyDown={(event) => {
+          if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) allowReadingScroll();
+        }}
         onScroll={() => {
-          if (!p.active || lastOffset === scroll.scrollTop) return;
+          if (!p.active) return;
+          const end = scroll.scrollHeight - scroll.clientHeight;
+          if (lastOffset === scroll.scrollTop && end === lastScrollEnd) return;
+          const now = performance.now();
+          // WebKit can restore the previous anchor again after the new reply has been laid out.
+          if (follow && now >= scrollInputUntil && (end !== lastScrollEnd || now < tailSettlesAt)) return scrollToEnd();
+          lastScrollEnd = end;
           lastOffset = scroll.scrollTop;
-          follow = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 70;
+          follow = end - lastOffset < 70;
         }}
       >
         <div ref={feed} class="feed">

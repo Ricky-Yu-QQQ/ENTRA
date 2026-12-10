@@ -1946,6 +1946,16 @@ test("keeps live approvals and stop controls available in the transcript", async
   await composer(page).getByRole("button", { name: "停止生成" }).click();
   await expect(approval).toHaveCount(0);
   await expect(composer(page).getByRole("button", { name: "发送", exact: true })).toBeVisible();
+  const transcript = page.locator(".transcript");
+  await transcript.hover();
+  await page.mouse.wheel(0, -380);
+  await expect.poll(remainingScroll).toBeGreaterThan(120);
+  const readingOffset = await transcript.evaluate((node) => node.scrollTop);
+  await expect(await request.post(`/api/conversations/${conversation.id}/prompt`, {
+    data: { content: "Fixture reply: 阅读历史期间到达的新回复" },
+  })).toBeOK();
+  await expect(saved.last()).toHaveText("阅读历史期间到达的新回复");
+  expect(await transcript.evaluate((node) => node.scrollTop)).toBe(readingOffset);
 });
 
 test("branches a conversation and manages a channel with directed messages from its title", async ({ page, request }, info) => {
