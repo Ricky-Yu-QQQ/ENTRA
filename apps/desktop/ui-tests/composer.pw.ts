@@ -68,13 +68,15 @@ test("pastes an image, opens it from the transcript and retains it after editing
   expect(await page.getByRole("img", { name: "clipboard.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
 });
 
-test("selects a Bot mention and keeps the caret visible when editing a long draft", async ({ page, request }) => {
-  for (const name of ["Release Tester", "Release Writer"]) {
+test("selects a Bot mention and keeps the caret visible when editing a long draft", async ({ page, request }, info) => {
+  const prefix = `发布提及 ${info.repeatEachIndex}`;
+  const tester = `${prefix} Tester`, writer = `${prefix} Writer`;
+  for (const name of [tester, writer]) {
     await expect(await request.post("/api/agents", { data: { name, providerId: "codex-app-server" } })).toBeOK();
   }
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
   await page.reload();
-  await editor.fill("@Release");
+  await editor.fill(`@${prefix}`);
   const menu = page.getByRole("listbox", { name: "提及 Bot" });
   await expect(menu.getByRole("option")).toHaveCount(2);
   await editor.press("ArrowDown");
@@ -82,14 +84,14 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await editor.press("ArrowUp");
   await editor.press("Escape");
   await expect(menu).toBeHidden();
-  await editor.fill("@Release Te");
+  await editor.fill(`@${prefix} Te`);
   await expect(menu.getByRole("option")).toHaveCount(1);
   await editor.press("Enter");
-  await expect(editor).toHaveValue("@Release Tester ");
-  await editor.fill("@Release W");
-  await menu.getByRole("option", { name: /Release Writer/u }).click();
-  await expect(editor).toHaveValue("@Release Writer ");
-  const draft = "@Release Writer 检查\n" + "这是仍然可以继续写的草稿。\n".repeat(38);
+  await expect(editor).toHaveValue(`@${tester} `);
+  await editor.fill(`@${prefix} W`);
+  await menu.getByRole("option", { name: new RegExp(writer, "u") }).click();
+  await expect(editor).toHaveValue(`@${writer} `);
+  const draft = `@${writer} 检查\n` + "这是仍然可以继续写的草稿。\n".repeat(38);
   await editor.fill(draft);
   await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0));
   await editor.press("Home");
@@ -99,7 +101,7 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await editor.press("Shift+Enter");
   await expect.poll(() => editor.evaluate((field) => field.scrollHeight - field.clientHeight - field.scrollTop)).toBeLessThan(32);
   await editor.press("Enter");
-  await expect(page.locator(".message-turn.user")).toContainText("@Release Writer 检查");
+  await expect(page.locator(".message-turn.user")).toContainText(`@${writer} 检查`);
 });
 
 test("renders local file references inside a Bot Markdown reply", async ({ page }) => {

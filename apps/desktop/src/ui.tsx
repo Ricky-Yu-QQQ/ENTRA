@@ -48,13 +48,17 @@ export async function copyText(value: string, restoreFocus = document.activeElem
 }
 
 export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) {
+  let caretFrame = 0;
   function fit() {
     if (!editor.offsetWidth) return;
     const offset = editor.scrollTop;
     editor.style.height = "auto";
     editor.style.height = `${editor.scrollHeight}px`;
     editor.scrollTop = offset;
-    if (document.activeElement === editor && editor.scrollHeight > editor.clientHeight) revealEditorCaret(editor);
+    cancelAnimationFrame(caretFrame);
+    caretFrame = requestAnimationFrame(() => {
+      if (document.activeElement === editor && editor.scrollHeight > editor.clientHeight) revealEditorCaret(editor);
+    });
   }
 
   createEffect(on(draft, fit));
@@ -67,10 +71,18 @@ export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) 
     fit();
   });
   observer.observe(editor);
-  onCleanup(() => observer.disconnect());
+  onCleanup(() => {
+    cancelAnimationFrame(caretFrame);
+    observer.disconnect();
+  });
 }
 
 function revealEditorCaret(editor: HTMLTextAreaElement) {
+  const offset = editor.selectionDirection === "backward" ? editor.selectionStart : editor.selectionEnd;
+  if (offset === editor.value.length) {
+    editor.scrollTop = editor.scrollHeight;
+    return;
+  }
   const style = getComputedStyle(editor);
   const mirror = document.createElement("div");
   Object.assign(mirror.style, {
@@ -81,7 +93,6 @@ function revealEditorCaret(editor: HTMLTextAreaElement) {
   const text = document.createTextNode(editor.value + "\u200b");
   mirror.append(text);
   document.body.append(mirror);
-  const offset = editor.selectionDirection === "backward" ? editor.selectionStart : editor.selectionEnd;
   const range = document.createRange();
   range.setStart(text, offset);
   range.collapse(true);
