@@ -104,6 +104,154 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await expect(page.locator(".message-turn.user")).toContainText(`@${writer} 检查`);
 });
 
+test("positions the scrollable Bot menu at the caret and ignores IME confirmation", async ({ page, request }, info) => {
+  for (let i = 0; i < 9; i++) {
+    await expect(await request.post("/api/agents", { data: { name: `光标示例 ${i}`, providerId: "codex-app-server" } })).toBeOK();
+  }
+  await page.reload();
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const menu = page.getByRole("listbox", { name: "提及 Bot" });
+  const draft = "保留上文\n".repeat(30) + "请看这里 ";
+  await editor.fill(draft);
+  await editor.press("End");
+  await editor.press("@");
+  const anchor = (await menu.boundingBox())!;
+  const field = (await editor.boundingBox())!;
+  expect(anchor.x).toBeGreaterThan(field.x + 30);
+  expect(Math.abs(anchor.y + anchor.height - (field.y + field.height))).toBeLessThan(35);
+  expect(await menu.evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
+  await editor.evaluate((field) => {
+    field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+  });
+  await expect(editor).toHaveValue(draft + "@");
+  await editor.evaluate((field) => field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  await editor.fill(draft + "@光标示例");
+  await expect(menu.getByRole("option")).toHaveCount(9);
+  await editor.press("ArrowUp");
+  await expect(menu.getByRole("option", { selected: true })).toHaveText(/光标示例/u);
+  await page.screenshot({ path: info.outputPath("caret-bot-menu.png") });
+  const choice = (await menu.getByRole("option", { selected: true }).locator("span").last().textContent())!;
+  await editor.press("Enter");
+  await expect(editor).toHaveValue(draft + "@" + choice + " ");
+});
+
+test("keeps the Bot menu in view below a caret near the top of the window", async ({ page, request }) => {
+  for (let i = 0; i < 2; i++) {
+    await expect(await request.post("/api/agents", { data: { name: "同名候选", providerId: "codex-app-server" } })).toBeOK();
+  }
+  await page.setViewportSize({ width: 395, height: 220 });
+  await page.reload();
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const draft = "@同" + "\n草稿".repeat(12);
+  await editor.fill(draft);
+  await editor.press("ControlOrMeta+Home");
+  await editor.evaluate((field: HTMLTextAreaElement) => { field.setSelectionRange(1, 1); field.scrollTop = 0; });
+  await editor.press("ArrowRight");
+  const menu = page.getByRole("listbox", { name: "提及 Bot" });
+  await expect(menu.getByRole("option")).toHaveCount(2);
+  await expect.poll(async () => (await menu.boundingBox())!.y - (await editor.boundingBox())!.y).toBeGreaterThan(0);
+  await editor.press("Tab");
+  await expect(menu).toBeHidden();
+  await expect(editor).toHaveValue(draft);
+  await editor.focus();
+  await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(1, 1));
+  await editor.press("ArrowRight");
+  await expect(menu.getByRole("option")).toHaveCount(2);
+  await editor.press("Enter");
+  await expect(editor).toHaveValue(/^@同名候选 \(Bot ID [^)]+\) \n草稿/u);
+});
+
+test("fits and switches draft and sent images in a narrow gallery", async ({ page }, info) => {
+  await page.setViewportSize({ width: 395, height: 620 });
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("Fixture reply: 图片已收到");
+  await editor.evaluate((input) => {
+    const data = new DataTransfer();
+    for (const [index, width, height] of [[1, 1200, 300], [2, 300, 1200], [3, 48, 48], [4, 48, 48], [5, 48, 48], [6, 48, 48]]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = ["#185bd1", "#a13018"][index % 2];
+      context.fillRect(0, 0, width, height);
+      context.fillStyle = "#ffffff";
+      context.fillRect(10, 10, width - 20, 4);
+      const content = canvas.toDataURL().split(",")[1];
+      data.items.add(new File([Uint8Array.from(atob(content), (byte) => byte.charCodeAt(0))], `image-${index}.png`, { type: "image/png" }));
+    }
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await page.getByRole("button", { name: "预览 image-1.png" }).click();
+  const viewer = page.getByRole("dialog", { name: /image-/u });
+  const image = viewer.getByRole("img");
+  await expect(image).toHaveJSProperty("naturalWidth", 1200);
+  const checkFit = async (ratio: number) => {
+    const bounds = (await image.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(395);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(620);
+    expect(bounds.width / bounds.height).toBeCloseTo(ratio, 1);
+  };
+  await checkFit(4);
+  await viewer.getByRole("button", { name: "放大", exact: true }).click();
+  expect((await image.boundingBox())!.width).toBeGreaterThan(395);
+  await viewer.getByRole("button", { name: "适应窗口" }).click();
+  await checkFit(4);
+  await page.screenshot({ path: info.outputPath("draft-landscape.png") });
+  await viewer.getByRole("button", { name: "下一张", exact: true }).click();
+  await expect(viewer).toHaveAccessibleName("image-2.png");
+  await expect(image).toHaveJSProperty("naturalHeight", 1200);
+  await checkFit(0.25);
+  await expect(viewer.getByRole("link", { name: "下载" })).toHaveAttribute("download", "image-2.png");
+  await page.screenshot({ path: info.outputPath("draft-portrait.png") });
+  await viewer.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "移除附件 image-6.png" }).click();
+
+  await page.route("**/api/conversations?attachmentLimits=1", (route) => route.fulfill({ json: { conversations: [] } }), { times: 1 });
+  await editor.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("此主机每条消息最多支持 4 张图片");
+  await expect(page.locator(".transcript .message-file-tile")).toHaveCount(0);
+  await expect(editor).toHaveValue("Fixture reply: 图片已收到");
+  await expect(page.getByRole("button", { name: /移除附件 image-/u })).toHaveCount(5);
+  const capability = "**/api/conversations?attachmentLimits=1";
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(capability, async (route) => {
+    checking.resolve();
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  await editor.press("Enter");
+  await checking.promise;
+  try {
+    await page.getByRole("button", { name: "停止生成" }).click();
+    await expect(page.getByRole("button", { name: "正在停止" })).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+  await expect(page.locator(".transcript .message-file-tile")).toHaveCount(0);
+  await expect(editor).toHaveValue("Fixture reply: 图片已收到");
+  await editor.press("Enter");
+  const sent = page.locator(".transcript .message-file-tile");
+  await expect(sent).toHaveCount(5);
+  await sent.last().click();
+  await expect(image).toHaveAccessibleName("image-5.png");
+  await viewer.getByRole("button", { name: "上一张", exact: true }).click();
+  await expect(image).toHaveAccessibleName("image-4.png");
+  const download = page.waitForEvent("download");
+  await viewer.getByRole("link", { name: "下载" }).click();
+  expect((await download).suggestedFilename()).toBe("image-4.png");
+  await viewer.getByRole("button", { name: "关闭" }).click();
+  await page.locator(".composer input[type=file]").setInputFiles({
+    name: "broken.png", mimeType: "image/png", buffer: Buffer.from("invalid image data"),
+  });
+  await page.getByRole("button", { name: "预览 broken.png" }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText("无法显示图片");
+});
+
 test("renders local file references inside a Bot Markdown reply", async ({ page }) => {
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
   await editor.fill("Fixture reply: **报告** [发布](https://example.test/releases) · [草稿](</workspace/notes/Draft file.md>)");
@@ -192,13 +340,13 @@ test("validates image limits, preserves an unconfirmed attachment and sends it o
   await chip("large.png").click();
   await expect(editor).toBeFocused();
   const image = Buffer.from(png, "base64");
-  for (let index = 0; index < 4; index++) {
+  for (let index = 0; index < 8; index++) {
     await pick(`${index}.png`, image);
     await expect(chip(`${index}.png`)).toBeVisible();
   }
   await pick("extra.png", image);
-  await expect(error).toContainText("每条消息最多添加 4 张图片");
-  for (let index = 1; index < 4; index++) await chip(`${index}.png`).click();
+  await expect(error).toContainText("每条消息最多添加 8 张图片");
+  for (let index = 1; index < 8; index++) await chip(`${index}.png`).click();
   await page.route("**/api/conversations/*/prompt", (route) => route.fulfill({
     status: 202, json: { runId: "fixture-older-daemon" },
   }), { times: 1 });
@@ -206,6 +354,10 @@ test("validates image limits, preserves an unconfirmed attachment and sends it o
   await expect(error).toContainText("主机未确认附件，草稿已保留");
   await expect(chip("0.png")).toBeVisible();
   await expect(editor).toBeEmpty();
+  await page.route("**/api/conversations/*/prompt", (route) => route.fulfill({ status: 413 }), { times: 1 });
+  await send.click();
+  await expect(error).toContainText("消息请求过大");
+  await expect(chip("0.png")).toBeVisible();
   await send.click();
   await expect(page.locator(".transcript article.user").getByRole("button", { name: "0.png" })).toBeVisible();
   await expect(chip("0.png")).toHaveCount(0);

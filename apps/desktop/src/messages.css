@@ -280,6 +280,8 @@
   background: linear-gradient(to top, var(--bg-canvas), transparent);
   pointer-events: none;
 }
+.chat-dock .history-sync { padding: 4px 20px 10px; }
+.history-sync small { display: block; margin-top: 2px; color: var(--text-secondary); }
 .composer,
 .channel-compose {
   flex: none;
@@ -300,17 +302,20 @@
   gap: 0 8px;
 }
 .bot-mentions {
-  position: absolute;
-  z-index: 4;
-  inset: auto 0 calc(100% + 8px);
-  max-height: min(224px, 36vh);
+  position: fixed;
+  z-index: 30;
+  visibility: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
   box-shadow: 0 3px 12px var(--context-shadow);
 }
+.bot-mentions .select-option { width: 100%; }
+.bot-mentions .select-option :is(span, small) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-mentions .avatar { flex: none; }
 .bot-mentions small { margin-inline-start: auto; color: var(--text-secondary); }
 .composer-toolbar { display: contents; }
 .composer .plus { grid-area: 2 / 1; }

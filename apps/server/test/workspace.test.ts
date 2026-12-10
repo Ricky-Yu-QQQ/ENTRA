@@ -586,11 +586,26 @@ it("writes chat attachments on the owning host and keeps them through a remote e
     const relay = `workspace/hosts/${hostId}/relay`;
     const chat = peer.conversation.id;
     const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=", "base64");
-    const incoming = await api(first, relay, "POST", { method: "POST", resource: `conversations/${chat}/prompt`,
-      body: { content: "Initial draft", attachments: [{ name: "pasted.png", mimeType: "image/png", bytes: bytes.toString("base64") }] } });
+    const attachment = (index: number, content = bytes) => ({
+      name: `pasted-${index}.png`, mimeType: "image/png", bytes: content.toString("base64"),
+    });
+    const send = (attachments: ReturnType<typeof attachment>[], status = 200) =>
+      api(first, relay, "POST", { method: "POST", resource: `conversations/${chat}/prompt`,
+        body: { content: "Initial draft", attachments } }, status);
+    expect(await api(first, relay, "POST", { method: "GET", resource: "conversations?attachmentLimits=1" }))
+      .toEqual({ maxChatAttachments: 8 });
+    expect((await send(Array.from({ length: 9 }, (_, index) => attachment(index)), 400)).message).toContain("up to 8 attachments");
+    const threeMiB = Buffer.alloc(3 * 1024 * 1024);
+    expect((await send([attachment(0, threeMiB), attachment(1, threeMiB), attachment(2)], 400)).message).toContain("exceed 6 MiB");
+    const incoming = await send(Array.from({ length: 5 }, (_, index) => attachment(index)));
     const transcript = () => api(first, relay, "POST", { method: "GET", resource: `conversations/${chat}/messages` });
     const originalMessage = (await transcript()).messages.find(({ content }: { content: string }) => content === "Initial draft");
-    expect(originalMessage.artifacts).toEqual([expect.objectContaining({ name: "pasted.png", sizeBytes: bytes.length })]);
+    expect(originalMessage.artifacts).toEqual(Array.from({ length: 5 }, (_, index) =>
+      expect.objectContaining({ name: `pasted-${index}.png`, sizeBytes: bytes.length })));
+    for (const { id } of originalMessage.artifacts) {
+      expect(await api(first, relay, "POST", { method: "GET", resource: `artifacts/${id}?encoding=base64` }))
+        .toEqual({ content: bytes.toString("base64") });
+    }
     const asset = originalMessage.artifacts[0].id;
     expect(await api(first, relay, "POST", { method: "GET", resource: `artifacts/${asset}?encoding=base64` }))
       .toEqual({ content: bytes.toString("base64") });

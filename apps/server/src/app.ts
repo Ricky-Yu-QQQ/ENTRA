@@ -7,7 +7,7 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
-import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments,
+import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
@@ -118,11 +118,11 @@ const promptBody = z.object({
   replyToMessageId: z.string().min(1).max(128).optional(),
   replyToPartIndex: z.number().int().nonnegative().optional(),
   runId: z.string().uuid().optional(),
-  attachments: z.array(attachmentBody).max(maxChatAttachments).default([]),
+  attachments: z.array(attachmentBody).max(maxChatAttachments, `A message can have up to ${maxChatAttachments} attachments`).default([]),
 }).refine(({ replyToMessageId, replyToPartIndex }) => replyToPartIndex === undefined || replyToMessageId !== undefined,
   "A reply part requires a message ID").refine(({ content, attachments }) => content.trim() || attachments.length, "Content is required")
   .refine(({ attachments }) => attachments.reduce((total, { bytes }) => total + bytes.length, 0) <= maxChatAttachmentTotalBytes,
-    "The combined attachments exceed 6 MB");
+    `The combined attachments exceed ${maxChatAttachmentTotalBytes / (1024 * 1024)} MiB`);
 const reprocessBody = z.object({
   content: promptContent.trim().min(1),
   expectedRunId: z.string().uuid(),
@@ -1072,13 +1072,18 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
       return { artifacts: database!.listAgentArtifacts(agentId) };
     });
-    routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string } }>("/api/conversations", (request) => ({
-      conversations: conversations.listConversations(),
-      ...(request.query.threads === "1" ? { threads: database!.listThreads() } : {}),
-      ...(request.query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
-      ...(request.query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
-      ...(request.query.cursor === "1" ? journal.snapshot() : {}),
-    }));
+    routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string; attachmentLimits?: string } }>(
+      "/api/conversations", ({ query }) => {
+        if (query.attachmentLimits === "1") return { maxChatAttachments };
+        return {
+          conversations: conversations.listConversations(),
+          ...(query.threads === "1" ? { threads: database!.listThreads() } : {}),
+          ...(query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
+          ...(query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
+          ...(query.cursor === "1" ? journal.snapshot() : {}),
+        };
+      },
+    );
     routes.post("/api/conversations", (request, reply) => {
       const { agentId, title } = parseBody(createConversationBody, request.body);
       const conversation = conversations.createConversation(agentId, title);
@@ -1122,7 +1127,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       return assistantMessaging.readChat(id, messageId);
     });
-    routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: 10 * 1024 * 1024 }, (request, reply) => {
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: maxChatRequestBytes }, (request, reply) => {
       const { content, replyToMessageId, replyToPartIndex, runId, attachments } = parseBody(promptBody, request.body);
       return reply.code(202).send(conversations.startPromptRun(request.params.id, content, replyToMessageId, replyToPartIndex, {
         runId, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })),

@@ -52,33 +52,116 @@ export function ArtifactTile(p: { item: ArtifactRef; open(): void }) {
   </button>;
 }
 
-export function DraftAttachment(p: { file: File; remove(): void }) {
-  const [preview, setPreview] = createSignal(false);
-  const [image] = createResource(() => imageType(mimeType(p.file.type)) && p.file, (file) => new Promise<string | undefined>((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : undefined);
-    reader.onerror = () => resolve(undefined);
-    reader.readAsDataURL(file);
-  }));
+const readDraftImage = (file: File) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error(t("无法读取图片", "Could not open image")));
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(file);
+});
+
+export function DraftAttachment(p: { file: File; open(): void; remove(): void }) {
+  const [image] = createResource(() => imageType(mimeType(p.file.type)) && p.file, (file) => readDraftImage(file).catch(() => undefined));
   return <div class="artifact draft-attachment" classList={{ "draft-image": !!image() }}>
     <Show when={image()} fallback={<>
       <FileText size={16} aria-hidden="true" />
       <span class="file-tile-label"><strong>{p.file.name}</strong><small>{attachmentSize(p.file.size)}</small></span>
     </>}>{(source) => <>
       <button type="button" class="draft-thumbnail" aria-label={t(`预览 ${p.file.name}`, `Preview ${p.file.name}`)}
-        onClick={() => setPreview(true)}><img src={source()} alt="" /></button>
-      <Show when={preview()}>
-        <Modal title={p.file.name} close={() => setPreview(false)} class="artifact-dialog">
-          <img class="artifact-image" src={source()} alt={p.file.name} />
-        </Modal>
-      </Show>
+        onClick={p.open}><img src={source()} alt="" /></button>
     </>}</Show>
     <button type="button" class="draft-remove" aria-label={t(`移除附件 ${p.file.name}`, `Remove attachment ${p.file.name}`)}
       onClick={p.remove}><X size={13} aria-hidden="true" /></button>
   </div>;
 }
 
-export function ArtifactPreview(p: { item: PreviewArtifact; close(): void }) {
+type GalleryImage = File | PreviewArtifact;
+
+export function DraftImagePreview(p: { file: File; files: File[]; close(): void }) {
+  const images = p.files.filter((file) => imageType(mimeType(file.type)));
+  return <ImageViewer images={images} initial={images.indexOf(p.file)} close={p.close} />;
+}
+
+export function ArtifactPreview(p: { item: PreviewArtifact; items?: PreviewArtifact[]; close(): void }) {
+  if (!imageType(mimeType(p.item.mimeType))) return <FilePreview item={p.item} close={p.close} />;
+  const images = (p.items ?? [p.item]).filter((item) => imageType(mimeType(item.mimeType)));
+  return <ImageViewer images={images} initial={images.findIndex(({ id }) => id === p.item.id)} close={p.close} />;
+}
+
+function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void }) {
+  const [index, setIndex] = createSignal(Math.max(0, p.initial));
+  const [zoom, setZoom] = createSignal(false);
+  const [frameSize, setFrameSize] = createSignal({ width: 0, height: 0 });
+  const [size, setSize] = createSignal<{ width: number; height: number }>();
+  const [broken, setBroken] = createSignal(false);
+  const item = () => p.images[index()];
+  const [source] = createResource(item, async (image) => {
+    try {
+      const url = image instanceof File ? await readDraftImage(image)
+        : asDataUrl(mimeType(image.mimeType), (await requestArtifact(image.id)).content);
+      return { url };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  const scale = () => {
+    const image = size(), frame = frameSize();
+    return image && Math.min(1, frame.width / image.width, frame.height / image.height) * (zoom() ? 2 : 1);
+  };
+  let viewport!: HTMLDivElement;
+  onMount(() => {
+    const observer = new ResizeObserver(([entry]) => setFrameSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
+    observer.observe(viewport);
+    onCleanup(() => observer.disconnect());
+  });
+  function move(direction: number) {
+    setZoom(false);
+    setSize(undefined);
+    setBroken(false);
+    setIndex((value) => value + direction);
+    viewport.scrollTo(0, 0);
+  }
+  function toggleZoom() {
+    setZoom((value) => !value);
+    viewport.scrollTo((viewport.scrollWidth - viewport.clientWidth) / 2, (viewport.scrollHeight - viewport.clientHeight) / 2);
+  }
+  return <Modal title={item().name} close={p.close} class="artifact-dialog image-viewer">
+    <div class="image-viewport" ref={viewport} tabindex={zoom() ? 0 : undefined}
+      aria-label={t("图片预览", "Image preview")}>
+      <Show when={!source.loading} fallback={<p role="status">{t("正在读取文件…", "Opening file…")}</p>}>
+        <Show when={source()} keyed>{(result) =>
+          <Show when={!broken() && result.url} fallback={<p class="error" role="alert">
+            {result.error ?? t("无法显示图片", "Could not display image")}
+          </p>}>{(url) =>
+            <img src={url()} alt={item().name} draggable={false}
+              onLoad={(event) => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+              onError={() => setBroken(true)}
+              style={{ width: `${(size()?.width ?? 0) * (scale() || 0)}px` }}
+            />
+          }</Show>
+        }</Show>
+      </Show>
+    </div>
+    <div class="image-viewer-controls">
+      <Show when={p.images.length > 1}>
+        <div class="image-viewer-navigation">
+          <button type="button" disabled={index() === 0} onClick={() => move(-1)}>{t("上一张", "Previous")}</button>
+          <span aria-live="polite">{index() + 1} / {p.images.length}</span>
+          <button type="button" disabled={index() + 1 === p.images.length} onClick={() => move(1)}>{t("下一张", "Next")}</button>
+        </div>
+      </Show>
+      <div class="image-viewer-actions">
+        <button type="button" disabled={!size() || broken()} onClick={toggleZoom}>
+          {zoom() ? t("适应窗口", "Fit to window") : t("放大", "Zoom in")}
+        </button>
+        <Show when={!source.loading && source()?.url}>{(url) =>
+          <Show when={item()} keyed>{(image) => <ArtifactDownload item={image} url={url()} />}</Show>
+        }</Show>
+      </div>
+    </div>
+  </Modal>;
+}
+
+function FilePreview(p: { item: PreviewArtifact; close(): void }) {
   const [data] = createResource(() => p.item.id, async (id) => {
     try {
       return await requestArtifact(id);
@@ -86,19 +169,7 @@ export function ArtifactPreview(p: { item: PreviewArtifact; close(): void }) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
   });
-  const [saving, setSaving] = createSignal(false);
-  const [status, setStatus] = createSignal<{ saved: boolean; error?: string }>();
-  async function save() {
-    setStatus(undefined);
-    setSaving(true);
-    try {
-      setStatus({ saved: await saveArtifact(p.item.id, p.item.name) });
-    } catch (error) {
-      setStatus({ saved: false, error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setSaving(false);
-    }
-  }
+  const [error, setError] = createSignal<string>();
   const mime = () => mimeType(p.item.mimeType);
   const text = createMemo(() => {
     const result = data();
@@ -123,13 +194,10 @@ export function ArtifactPreview(p: { item: PreviewArtifact; close(): void }) {
               <Switch fallback={
                 <Show when={text() !== undefined} fallback={<p class="muted">{t("保存后可打开此文件。", "Save this file to open it.")}</p>}>
                   <Show when={mime() === "text/markdown" || /\.md$/iu.test(p.item.name)} fallback={<pre class="preview">{text()}</pre>}>
-                    <Markdown text={text()!} report={(error) => setStatus({ saved: false, error: String(error) })} />
+                    <Markdown text={text()!} report={(error) => setError(String(error))} />
                   </Show>
                 </Show>
               }>
-                <Match when={imageType(mime())}>
-                  <img class="artifact-image" src={asDataUrl(mime(), loaded.content)} alt={p.item.name} />
-                </Match>
                 <Match when={videoType(mime())}>
                   <video class="artifact-video" src={asDataUrl(mime(), loaded.content)} controls preload="metadata" aria-label={p.item.name} />
                 </Match>
@@ -137,23 +205,42 @@ export function ArtifactPreview(p: { item: PreviewArtifact; close(): void }) {
                   <audio class="artifact-audio" src={asDataUrl(mime(), loaded.content)} controls preload="metadata" aria-label={p.item.name} />
                 </Match>
               </Switch>
-              <Show when={native} fallback={
-                <a class="artifact-save" href={`data:application/octet-stream;base64,${loaded.content}`} download={p.item.name}>
-                  <Download size={15} aria-hidden="true" />
-                  {t("下载", "Download")}
-                </a>
-              }>
-                <button type="button" class="artifact-save" disabled={saving()} onClick={() => void save()}>
-                  <Download size={15} aria-hidden="true" />
-                  {t("保存文件", "Save file")}
-                </button>
-                <Show when={status()?.saved}><span class="artifact-saved muted" role="status">{t("已保存", "Saved")}</span></Show>
-                <Show when={status()?.error}><p class="error" role="alert">{status()?.error}</p></Show>
-              </Show>
+              <ArtifactDownload item={p.item} url={asDataUrl("application/octet-stream", loaded.content)} />
+              <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
             </>
           );
         }}</Show>
       </Show>
     </Modal>
   );
+}
+
+
+function ArtifactDownload(p: { item: GalleryImage; url: string }) {
+  const [saving, setSaving] = createSignal(false);
+  const [status, setStatus] = createSignal<{ saved: boolean; error?: string }>();
+  async function save(item: PreviewArtifact) {
+    setStatus(undefined);
+    setSaving(true);
+    try {
+      setStatus({ saved: await saveArtifact(item.id, item.name) });
+    } catch (error) {
+      setStatus({ saved: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <Show when={native && !(p.item instanceof File) && p.item} fallback={
+    <a class="artifact-save" href={p.url} download={p.item.name}>
+      <Download size={15} aria-hidden="true" />
+      {t("下载", "Download")}
+    </a>
+  }>{(item) => <>
+    <button type="button" class="artifact-save" disabled={saving()} onClick={() => void save(item())}>
+      <Download size={15} aria-hidden="true" />
+      {t("保存文件", "Save file")}
+    </button>
+    <Show when={status()?.saved}><span class="artifact-saved muted" role="status">{t("已保存", "Saved")}</span></Show>
+    <Show when={status()?.error}><p class="error" role="alert">{status()?.error}</p></Show>
+  </>}</Show>;
 }

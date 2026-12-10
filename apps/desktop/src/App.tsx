@@ -472,9 +472,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />
         <span>{agent().name}</span>
         <Show when={w.hostFor(agent().id)} fallback={w.online() && <i class="status-dot online" aria-label={t("在线", "Online")} />}>
-          {(host) => host().online
-            ? <i class="status-dot online" aria-label={currentAgentRunning() ? t("运行中", "Running") : t("在线", "Online")} />
-            : <small class="chat-host-status">{hostConnectionLabel(host())}</small>}
+          {(host) => <Show when={host().online} fallback={<small class="chat-host-status">{hostConnectionLabel(host())}</small>}>
+            <i class="status-dot online" aria-label={currentAgentRunning() ? t("运行中", "Running") : t("在线", "Online")} />
+          </Show>}
         </Show>
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>

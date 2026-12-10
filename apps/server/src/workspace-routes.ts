@@ -1,5 +1,5 @@
 import {
-  maxChatAttachmentBytes, WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
+  maxChatAttachmentBytes, maxChatRequestBytes, WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
 } from "@entra/contracts";
 import { ServiceError, type EventJournal } from "@entra/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -200,7 +200,7 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
     await hosts().select(parse(WorkspaceSelectionSchema, request.body));
     return reply.code(204).send();
   });
-  routes.post("/api/workspace/hosts/:id/relay", { bodyLimit: 10 * 1024 * 1024 }, (request) => hosts().call(parse(hostParams, request.params).id, "api", {
+  routes.post("/api/workspace/hosts/:id/relay", { bodyLimit: maxChatRequestBytes }, (request) => hosts().call(parse(hostParams, request.params).id, "api", {
     ...parse(relay, request.body), admin: request.authPrincipal?.kind === "admin",
   }));
   routes.get("/api/workspace/hosts/:id/events", (request) => hosts().call(parse(hostParams, request.params).id, "events", parse(cursor, request.query)));

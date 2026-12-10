@@ -12,7 +12,7 @@ import {
   X,
 } from "./icons";
 import { Markdown } from "./markdown";
-import { ArtifactPreview, ArtifactTile, DraftAttachment } from "./artifact-preview";
+import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } from "./artifact-preview";
 import { AssistantChatPane } from "./assistant-chat";
 import { botColor, resolveAvatarColor } from "./avatar";
 import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
@@ -150,7 +150,8 @@ export function Chat(p: {
     scrollInputUntil = 0,
     unreadOnOpen: string | undefined,
     composing = false;
-  const [artifact, setArtifact] = createSignal<ArtifactRef>();
+  const [artifact, setArtifact] = createSignal<{ item: ArtifactRef; items: ArtifactRef[] }>();
+  const [draftImage, setDraftImage] = createSignal<File>();
   const [trace, setTrace] = createSignal<string>();
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement; delegationId?: string;
@@ -206,17 +207,21 @@ export function Chat(p: {
   }
   createEffect(on(() => [w.id(), p.active], () => {
     setArtifact(undefined);
+    setDraftImage(undefined);
     setTrace(undefined);
     setAssistantChat(undefined);
     setEditing(undefined);
     mentions.dismiss();
   }, { defer: true }));
-  async function attach(file?: File) {
-    if (!file) return;
+  async function attach(files: File[]) {
     const key = w.draftKey();
     try {
-      if (file.type.startsWith("image/")) w.addAttachment(file, key);
-      else {
+      for (const file of files) {
+        if (key !== w.draftKey()) return;
+        if (file.type.startsWith("image/")) {
+          w.addAttachment(file, key);
+          continue;
+        }
         if (file.size > 256 * 1024)
           throw Error(t("请选择 256 KB 以内的文本文件", "Choose a text file up to 256 KB"));
         const text = await file.text();
@@ -225,8 +230,8 @@ export function Chat(p: {
         w.writeDraft([w.draft(), `${file.name}\n\n${text}`].filter(Boolean).join("\n\n"));
       }
       editor.focus();
-    } catch (e) {
-      w.report(e);
+    } catch (error) {
+      w.report(error);
     } finally {
       picker.value = "";
     }
@@ -445,7 +450,7 @@ export function Chat(p: {
                           <Show when={lastPart(partIndex)}>
                             <Show when={m.artifacts?.length}>
                               <div class="message-artifacts">
-                                <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => setArtifact(a)} />}</For>
+                                <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => setArtifact({ item: a, items: m.artifacts })} />}</For>
                               </div>
                             </Show>
                             <For each={m.a2uiSurfaces}>
@@ -609,6 +614,22 @@ export function Chat(p: {
           </Show>
         </p>
       </Show>
+      <Show when={w.remoteHistoryStatus()}>
+        <p class="thread-readonly history-sync" role="status">
+          <Switch>
+            <Match when={w.remoteHistoryStatus() === "current"}>{t("已是最新", "Up to date")}</Match>
+            <Match when={w.remoteHistoryStatus()}>
+              <span>{t("正在显示已保存的消息", "Showing saved messages")}</span>
+              <small><Switch>
+                <Match when={w.remoteHistoryStatus() === "saved"}>{t("恢复连接后会自动刷新", "Messages will refresh when the connection returns")}</Match>
+                <Match when={w.remoteHistoryStatus() === "retrying"}>{t("暂时无法刷新，正在自动重试", "Could not refresh. Retrying automatically")}</Match>
+                <Match when={w.remoteHistoryStatus() === "failed"}>{t("刷新消息失败", "Could not refresh messages")}</Match>
+                <Match when={w.remoteHistoryStatus() === "refreshing"}>{t("正在刷新消息…", "Refreshing messages…")}</Match>
+              </Switch></small>
+            </Match>
+          </Switch>
+        </p>
+      </Show>
       <Show when={writable()} fallback={
         <Show when={w.threadFor(w.id())?.archivedAt} fallback={<p class="thread-readonly muted">{t("在群聊页面发送消息。", "Send messages from the channel.")}</p>}>
           <div class="thread-readonly composer-archived">
@@ -641,8 +662,9 @@ export function Chat(p: {
           class="file-input"
           ref={picker}
           type="file"
+          multiple
           accept="image/*,text/*,.md,.csv,.json,.yaml,.yml,.log"
-          onChange={(e) => void attach(e.currentTarget.files?.[0])}
+          onChange={(e) => void attach(Array.from(e.currentTarget.files ?? []))}
         />
         <mentions.Menu />
         <textarea
@@ -663,11 +685,18 @@ export function Chat(p: {
             w.writeDraft(e.currentTarget.value);
             if (!composing) mentions.update(e.currentTarget);
           }}
-          onClick={(e) => mentions.update(e.currentTarget)}
+          onClick={(e) => { if (!composing) mentions.update(e.currentTarget); }}
+          onScroll={mentions.reposition}
+          onKeyUp={(e) => {
+            if (!composing && /^(?:Arrow(?:Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/u.test(e.key)) {
+              mentions.update(e.currentTarget);
+            }
+          }}
           onBlur={mentions.dismiss}
           onPaste={paste}
           onCompositionStart={() => {
             composing = true;
+            mentions.dismiss();
           }}
           onCompositionEnd={(e) => {
             composing = false;
@@ -696,7 +725,7 @@ export function Chat(p: {
         />
         <Show when={w.attachments().length}>
           <div class="composer-files">
-            <For each={w.attachments()}>{(file) => <DraftAttachment file={file}
+            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => setDraftImage(file)}
               remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
           </div>
         </Show>
@@ -721,7 +750,10 @@ export function Chat(p: {
       </Show>
       </div>
       <Show when={artifact()} keyed>
-        {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
+        {({ item, items }) => <ArtifactPreview item={item} items={items} close={() => setArtifact(undefined)} />}
+      </Show>
+      <Show when={draftImage()} keyed>
+        {(file) => <DraftImagePreview file={file} files={w.attachments()} close={() => setDraftImage(undefined)} />}
       </Show>
       <Show when={trace()} keyed>
         {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}

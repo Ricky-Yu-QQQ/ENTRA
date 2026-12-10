@@ -461,6 +461,136 @@ test("imports an invitation and keeps peer chats working after the first host st
   }
 });
 
+test("keeps saved remote history until that conversation has refreshed", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const { tab } = owner;
+    let offline = false, historyError = 403, afterOutage = false, holdHistory = false;
+    const staleRead = Promise.withResolvers<void>();
+    const releaseStaleRead = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    await tab.route((url) => url.pathname === "/api/workspace", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (offline) data.hosts.find(({ id }: { id: string }) => id === hostId).online = false;
+      await route.fulfill({ response, json: data });
+    });
+    await tab.route(`**/api/workspace/hosts/${hostId}/relay`, async (route) => {
+      const { resource } = route.request().postDataJSON();
+      if (!resource.startsWith(`conversations/${linux.conversationId}/messages`)) return route.continue();
+      if (holdHistory) {
+        holdHistory = false;
+        staleRead.resolve();
+        await releaseStaleRead.promise;
+        return route.fulfill({ json: { messages: [] } });
+      }
+      if (afterOutage) {
+        if (historyError) return route.fulfill({ status: historyError, json: { message: "History unavailable" } });
+        entered.resolve();
+        await release.promise;
+      }
+      return route.continue();
+    });
+    try {
+      await tab.reload();
+      const remote = tab.getByRole("button", { name: "Linux 测试 Bot", exact: true });
+      const local = tab.getByRole("button", { name: "Mac 开发 Bot", exact: true });
+      const editor = tab.getByRole("textbox", { name: "消息", exact: true });
+      await remote.click();
+      await editor.fill("Saved history fixture");
+      const buffer = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=", "base64");
+      const choosing = tab.waitForEvent("filechooser");
+      await tab.getByRole("button", { name: "附加文件", exact: true }).click();
+      await (await choosing).setFiles(Array.from({ length: 5 }, (_, index) => ({
+        name: `remote-${index + 1}.png`, mimeType: "image/png", buffer,
+      })));
+      await expect(tab.getByRole("button", { name: /移除附件 remote-/u })).toHaveCount(5);
+      const accepted = tab.waitForResponse((response) => response.request().method() === "POST"
+        && response.url().endsWith("/relay") && response.request().postDataJSON().resource?.endsWith("/prompt"));
+      await editor.press("Enter");
+      const { runId } = await (await accepted).json();
+      await expect.poll(async () => {
+        const trace = await peer.context.request.get(linux.url + `/api/runs/${runId}/trace`);
+        return (await trace.json()).run?.status;
+      }).toBe("COMPLETED");
+      const transcript = tab.locator(".transcript");
+      await expect(transcript).toContainText("Saved history fixture");
+      await expect(transcript.locator(".message-file-tile")).toHaveCount(5);
+      await transcript.getByRole("button", { name: "remote-5.png" }).click();
+      const viewer = tab.getByRole("dialog", { name: /remote-/u });
+      await expect(viewer.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
+      await viewer.getByRole("button", { name: "上一张", exact: true }).click();
+      await expect(viewer.getByRole("img")).toHaveAccessibleName("remote-4.png");
+      await viewer.getByRole("button", { name: "关闭", exact: true }).click();
+
+      async function signalWorkspaceChange(name: string) {
+        await expect(await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
+      }
+      holdHistory = true;
+      await local.click();
+      await remote.click();
+      await staleRead.promise;
+      offline = true;
+      await signalWorkspaceChange("Offline test marker");
+      const dock = tab.locator(".chat-dock");
+      const saved = dock.getByText("正在显示已保存的消息", { exact: true });
+      const current = dock.getByText("已是最新", { exact: true });
+      await expect(saved).toBeVisible();
+      const obsolete = tab.waitForResponse((response) =>
+        response.url().endsWith("/relay") && response.request().postDataJSON().resource === `conversations/${linux.conversationId}/messages?replyParts=1`);
+      releaseStaleRead.resolve();
+      await (await obsolete).finished();
+      await expect(transcript).toContainText("Saved history fixture");
+      await tab.screenshot({ path: info.outputPath("saved-remote-messages.png") });
+
+      afterOutage = true;
+      const missed = "Message written on the peer during the outage";
+      const prompt = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/prompt`, {
+        data: { content: missed },
+      });
+      expect(prompt.status()).toBe(202);
+      await expect(transcript).not.toContainText(missed);
+
+      offline = false;
+      await signalWorkspaceChange("Online test marker");
+      await expect(dock.getByText("刷新消息失败")).toBeVisible();
+      await expect(saved).toBeVisible();
+      await expect(current).toBeHidden();
+
+      historyError = 503;
+      await signalWorkspaceChange("Retry test marker");
+      await expect(dock.getByText("暂时无法刷新，正在自动重试")).toBeVisible();
+      await expect(saved).toBeVisible();
+      await expect(current).toBeHidden();
+
+      historyError = 0;
+      await entered.promise;
+      await local.click();
+      await expect(saved).toBeHidden();
+      release.resolve();
+      await expect(current).toBeHidden();
+      await remote.click();
+      await expect(current).toBeVisible();
+      await expect(transcript).toContainText("Saved history fixture");
+      await expect(transcript).toContainText(missed);
+      await tab.screenshot({ path: info.outputPath("refreshed-remote-messages.png") });
+    } finally {
+      releaseStaleRead.resolve();
+      release.resolve();
+    }
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
 test("drops a settled remote approval after reconnect and restores an approval still pending", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
   const owner = await openHost(browser, mac);
