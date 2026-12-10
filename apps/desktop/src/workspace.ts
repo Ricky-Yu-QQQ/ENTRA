@@ -389,20 +389,22 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }
     }
     const indexes = () => [c, ...others.flatMap(({ id }) => remoteIndexes().get(id) ?? [])];
+    const publishedAgents = [...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))];
+    const publishedIds = new Set(publishedAgents.map(({ id }) => id));
     batch(() => {
       setDirectory(workspace);
       setRemoteIndexes(known);
       const current = new Map(agents().map((agent) => [agent.id, agent]));
       const roster = new Map([
         ...Array.from(remoteCreations.values(), ({ agent }) => agent),
-        ...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents)),
+        ...publishedAgents,
       ].map((agent) => [agent.id, agent]));
       setAgents(Array.from(roster.values(), (agent) => {
         const known = current.get(agent.id);
         return known && known.updatedAt > agent.updatedAt ? known : agent;
       }));
       setProviders(p.providers);
-      showIndexes(indexes(), false);
+      showIndexes(indexes(), false, publishedIds);
     });
     const refreshPeers = async () => {
       await Promise.all(others.map(async (host) => {
@@ -416,7 +418,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           if (disposed || request !== indexRequest) return;
           batch(() => {
             setRemoteIndexes((previous) => new Map(previous).set(host.id, index));
-            showIndexes(indexes(), false);
+            showIndexes(indexes(), false, publishedIds);
           });
           if (initialize && index.maxSeq !== undefined && index.journalGeneration) {
             const through = index.maxSeq;
@@ -430,7 +432,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           }
         } catch { /* Keep the previous index while this host reconnects. */ }
       }));
-      if (!disposed && request === indexRequest) batch(() => showIndexes(indexes(), true));
+      if (!disposed && request === indexRequest) batch(() => showIndexes(indexes(), true, publishedIds));
     };
     if (withCursor) void refreshPeers().catch(report);
     else await refreshPeers();
@@ -444,14 +446,14 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     remoteReads.set(hostId, pending);
     return pending;
   }
-  function showIndexes(indexes: ChatIndex[], settled: boolean) {
+  function showIndexes(indexes: ChatIndex[], settled: boolean, publishedIds: ReadonlySet<string>) {
     const conversations = indexes.flatMap(({ conversations }) => conversations);
     const nextThreads = Object.fromEntries(indexes.flatMap(({ threads }) => threads ?? []).map((thread) => [thread.id, thread]));
-    for (const { hostId, agent, conversation, thread } of remoteCreations.values()) {
+    for (const { agent, conversation, thread } of remoteCreations.values()) {
       if (!conversations.some(({ id }) => id === conversation.id)) {
         conversations.unshift(conversation);
         nextThreads[thread.id] = thread;
-      } else if (hostFor(agent.id)?.agents.some(({ id }) => workspaceAddress(hostId, id) === agent.id)) {
+      } else if (publishedIds.has(agent.id)) {
         remoteCreations.delete(agent.id);
       }
     }
