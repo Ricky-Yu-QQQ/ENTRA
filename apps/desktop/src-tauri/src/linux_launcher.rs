@@ -1,4 +1,5 @@
 use gtk::glib::{compute_checksum_for_data, shell_parse_argv, ChecksumType, KeyFile, KeyFileFlags};
+use semver::Version;
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -76,24 +77,26 @@ fn migrate(
         {
             continue;
         }
-        let executable = key
-            .string(ENTRY, "Exec")
-            .ok()
-            .and_then(|value| shell_parse_argv(value.as_str()).ok())
-            .and_then(|args| {
-                args.first()
-                    .filter(|path| Path::new(path).is_absolute())
-                    .and_then(|path| fs::canonicalize(path).ok())
-            });
-        if executable.as_ref() != Some(&appimage) {
-            continue;
-        }
         let Ok(old) = key.string(ENTRY, "Icon") else {
             continue;
         };
         let old = Path::new(old.as_str());
         if !old.is_absolute()
             || !read_file(old, 1024 * 1024).is_some_and(|data| checksum(&data) == legacy_hash)
+        {
+            continue;
+        }
+        let Ok(exec) = key.string(ENTRY, "Exec") else {
+            continue;
+        };
+        let Ok(arguments) = shell_parse_argv(exec.as_str()) else {
+            continue;
+        };
+        let Some(executable) = arguments.first().map(Path::new).filter(|p| p.is_absolute()) else {
+            continue;
+        };
+        if !executable.canonicalize().is_ok_and(|path| path == appimage)
+            && retarget_obsolete_release(&key, exec.as_str(), executable, &appimage).is_none()
         {
             continue;
         }
@@ -112,6 +115,68 @@ fn migrate(
         }
     }
     Ok(())
+}
+
+fn release_version(path: &Path) -> Option<Version> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix("ENTRA_")?
+        .strip_suffix("_amd64.AppImage")?
+        .parse()
+        .ok()
+}
+
+fn retarget_obsolete_release(key: &KeyFile, exec: &str, old: &Path, current: &Path) -> Option<()> {
+    // An existing target may be a deliberately retained older installation.
+    if !matches!(old.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        || release_version(old)? >= release_version(current)?
+    {
+        return None;
+    }
+    let replacement = old.with_file_name(current.file_name()?);
+    if replacement.canonicalize().ok()? != current {
+        return None;
+    }
+    key.set_string(ENTRY, "Exec", &retarget_command(exec, old, &replacement)?);
+    if key
+        .string(ENTRY, "TryExec")
+        .is_ok_and(|path| Path::new(path.as_str()) == old)
+    {
+        key.set_string(ENTRY, "TryExec", replacement.to_str()?);
+    }
+    for group in key
+        .groups()
+        .iter()
+        .filter(|group| group.starts_with("Desktop Action "))
+    {
+        if let Ok(action) = key.string(group.as_str(), "Exec") {
+            if let Some(updated) = retarget_command(action.as_str(), old, &replacement) {
+                key.set_string(group.as_str(), "Exec", &updated);
+            }
+        }
+    }
+    Some(())
+}
+
+fn retarget_command(command: &str, old: &Path, replacement: &Path) -> Option<String> {
+    let arguments = shell_parse_argv(command).ok()?;
+    let (program, options) = arguments.split_first()?;
+    if Path::new(program) != old {
+        return None;
+    }
+    let old_name = old.file_name()?.to_str()?;
+    let replacement_name = replacement.file_name()?.to_str()?;
+    // Replace only the filename and preserve the original quoting and field codes.
+    command.match_indices(old_name).find_map(|(start, _)| {
+        let updated = format!(
+            "{}{replacement_name}{}",
+            &command[..start],
+            &command[start + old_name.len()..]
+        );
+        let arguments = shell_parse_argv(&updated).ok()?;
+        let (program, updated_options) = arguments.split_first()?;
+        (Path::new(program) == replacement && updated_options == options).then_some(updated)
+    })
 }
 
 fn read_file(path: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -185,6 +250,72 @@ mod tests {
             unrelated
         );
         migrate(&appimage, &applications, &data, &hash).unwrap();
+        assert_eq!(fs::read_to_string(launcher).unwrap(), updated);
+    }
+
+    #[test]
+    fn upgrades_a_stale_versioned_launcher_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let applications = temp.path().join("applications");
+        let installation = temp.path().join("My AppImages");
+        let data = temp.path().join("entra");
+        fs::create_dir(&applications).unwrap();
+        fs::create_dir(&installation).unwrap();
+        let old = installation.join("ENTRA_1.2.1_amd64.AppImage");
+        let current = installation.join("ENTRA_1.3.3_amd64.AppImage");
+        let icon = temp.path().join("old.png");
+        fs::write(&current, b"new AppImage").unwrap();
+        fs::write(&icon, b"legacy icon").unwrap();
+        let launcher = applications.join("entra.desktop");
+        let entry = format!(
+            "[Desktop Entry]\nName=ENTRA\nType=Application\nStartupWMClass=ENTRA\nExec=\"{old}\" --tag \"keep spaces\" %U\nTryExec={old}\nIcon={icon}\nActions=New;Custom;\n[Desktop Action New]\nName=New\nExec=\"{old}\" --new %U\n[Desktop Action Custom]\nName=Custom\nExec=notify-send \"{old}\"\n",
+            old = old.display(),
+            icon = icon.display()
+        );
+        fs::write(&launcher, &entry).unwrap();
+        let retained = installation.join("ENTRA_1.2.0_amd64.AppImage");
+        fs::write(&retained, b"intentionally retained AppImage").unwrap();
+        let other_install = temp.path().join("Elsewhere/ENTRA_1.2.1_amd64.AppImage");
+        for (name, target) in [
+            ("retained.desktop", retained),
+            ("other.desktop", other_install),
+        ] {
+            fs::write(
+                applications.join(name),
+                entry.replace(old.to_str().unwrap(), target.to_str().unwrap()),
+            )
+            .unwrap();
+        }
+
+        let hash = checksum(b"legacy icon");
+        migrate(&current, &applications, &data, &hash).unwrap();
+        let updated = fs::read_to_string(&launcher).unwrap();
+        let key = KeyFile::new();
+        key.load_from_data(&updated, KeyFileFlags::NONE).unwrap();
+        assert_eq!(
+            fs::read(key.string(ENTRY, "Icon").unwrap().as_str()).unwrap(),
+            ICON
+        );
+        assert_eq!(
+            key.string(ENTRY, "TryExec").unwrap(),
+            current.to_str().unwrap()
+        );
+        assert!(updated.contains(&format!(
+            "Exec=\"{}\" --tag \"keep spaces\" %U",
+            current.display()
+        )));
+        assert!(updated.contains(&format!("Exec=\"{}\" --new %U", current.display())));
+        assert!(updated.contains(&format!("Exec=notify-send \"{}\"", old.display())));
+        assert!(updated.contains("StartupWMClass=ENTRA"));
+        for (name, target) in [
+            ("retained.desktop", "My AppImages/ENTRA_1.2.0"),
+            ("other.desktop", "Elsewhere/ENTRA_1.2.1"),
+        ] {
+            let file = fs::read_to_string(applications.join(name)).unwrap();
+            assert!(file.contains(target));
+            assert!(file.contains(&format!("Icon={}", icon.display())));
+        }
+        migrate(&current, &applications, &data, &hash).unwrap();
         assert_eq!(fs::read_to_string(launcher).unwrap(), updated);
     }
 }

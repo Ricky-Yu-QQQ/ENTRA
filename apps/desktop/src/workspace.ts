@@ -25,6 +25,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { ApiError, RemoteHostConnectionError, api, apiAt, followJournal, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
+import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
 import { createRunnerUpdates } from "./runner-updates";
 import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type WorkspaceDirectory } from "./workspace-address";
 
@@ -58,7 +59,6 @@ type ChatIndex = {
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
 type HistorySync = "saved" | "refreshing" | "retrying" | "failed" | "current";
-type ChatHistory = { messages: Message[]; editableMessageId?: string; replyParts?: Record<string, string[]>; canReplyToParts?: boolean };
 type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
 type AgentProfileChanges = Partial<Pick<Agent, "name" | "avatarId" | "avatarDesign">>;
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
@@ -93,6 +93,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const remoteReads = new Map<string, Promise<ChatIndex>>();
   const remoteCursors = new Map<string, Cursor>();
   const histories = new Map<string, ChatHistory>();
+  const remoteCache = createRemoteChatCache(scope);
   const historyRequests = new Map<string, number>();
   const [historySync, setHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
   const hostFor = (id: string) => {
@@ -300,9 +301,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           clearLiveRun(current, streamed.id);
         }
       });
+      const conversation = peer && chats().find(({ id }) => id === current);
+      if (conversation) remoteCache.remember(conversation, threadFor(current), result);
     } catch (error) {
       if (disposed || historyRequests.get(current) !== request) return;
-      if (peer && histories.get(current)?.messages.length) {
+      if (peer && (histories.get(current) ?? remoteCache.read(current))?.messages.length) {
         setHistorySync(current, error instanceof ApiError && error.status < 500 ? "failed" : "retrying");
         return;
       }
@@ -321,7 +324,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         save(`${scope}.draftAgent`, owner);
         save(lastChatKey(owner), value);
       }
-      const cached = histories.get(value);
+      const cached = histories.get(value) ?? remoteCache.read(value);
+      if (cached?.messages.length && !histories.has(value) && !historySync[value]) setHistorySync(value, "saved");
       setHistory(cached ?? emptyHistory);
       setHistoryLoaded(!value || !!cached);
       setDraft(read(draftKey()) || "");
@@ -403,6 +407,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }
     }
     if (workspaceChanged) remoteCreations.clear();
+    if (workspace) remoteCache.sync(workspace);
     for (const { hostId, agent } of remoteCreations.values()) {
       if (!peerIds.has(hostId)) remoteCreations.delete(agent.id);
     }
@@ -419,12 +424,18 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (histories.get(id)?.messages.length) setHistorySync(id, "saved");
       }
     }
-    const indexes = () => [c, ...others.flatMap(({ id }) => remoteIndexes().get(id) ?? [])];
+    const selectedPeer = parseWorkspaceItemId(id());
+    const clearHistory = selectedPeer && (!peerIds.has(selectedPeer.hostId) || workspaceChanged && !!directory());
+    const indexes = () => [c, ...others.map(({ id }) => remoteIndexes().get(id) ?? remoteCache.index(id))];
     const publishedAgents = [...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))];
     const publishedIds = new Set(publishedAgents.map(({ id }) => id));
     batch(() => {
       setDirectory(workspace);
       setRemoteIndexes(known);
+      if (clearHistory) {
+        setHistory(emptyHistory);
+        setHistoryLoaded(false);
+      }
       const current = new Map(agents().map((agent) => [agent.id, agent]));
       const roster = new Map([
         ...Array.from(remoteCreations.values(), ({ agent }) => agent),
@@ -447,6 +458,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         try {
           const index = await readRemoteIndex(host.id, initialize);
           if (disposed || request !== indexRequest) return;
+          remoteCache.reconcile(host.id, index.conversations, index.threads ?? []);
+          for (const conversation of index.conversations) {
+            const history = histories.get(conversation.id);
+            if (history) remoteCache.remember(conversation, index.threads?.find(({ id }) => id === conversation.id), history);
+          }
           batch(() => {
             setRemoteIndexes((previous) => new Map(previous).set(host.id, index));
             showIndexes(indexes(), false, publishedIds);

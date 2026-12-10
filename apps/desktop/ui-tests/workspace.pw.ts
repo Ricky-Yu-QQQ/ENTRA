@@ -591,6 +591,99 @@ test("keeps saved remote history until that conversation has refreshed", async (
   }
 });
 
+test("restores read peer history after reopening while the host is offline", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  const remote = await openHost(browser, mac);
+  const local = await openHost(browser, linux);
+  try {
+    const invite = await remote.context.request.post(mac.url + "/api/workspace/invites", { data: { endpoint: mac.url } });
+    await expect(invite).toBeOK();
+    const joined = await local.context.request.post(linux.url + "/api/workspace/join", { data: (await invite.json()).invite });
+    expect(joined.status()).toBe(204);
+    const { hostId } = await (await remote.context.request.get(mac.url + "/api/workspace")).json();
+    const savedChat = workspaceItemId(hostId, mac.conversationId);
+    let offline = false;
+    await local.context.route("**/api/workspace?cached=1", async (route) => {
+      const response = await route.fetch();
+      const directory = await response.json();
+      if (offline) directory.hosts = directory.hosts.map((host: { id: string }) => host.id === hostId
+        ? { ...host, online: false, reconnecting: false } : host);
+      await route.fulfill({ response, json: directory });
+    });
+    await local.context.route((url) => url.pathname === `/api/workspace/hosts/${hostId}/relay` ||
+      url.pathname === `/api/workspace/hosts/${hostId}/events`, (route) =>
+      offline ? route.fulfill({ status: 503, json: { error: "Fixture host offline" } }) : route.continue());
+    const prompt = async (content: string) => {
+      const response = await remote.context.request.post(mac.url + `/api/conversations/${mac.conversationId}/prompt`, { data: { content } });
+      expect(response.status()).toBe(202);
+      const { runId } = await response.json();
+      await expect.poll(async () => (await (await remote.context.request.get(mac.url + `/api/runs/${runId}/trace`)).json()).run.status)
+        .toBe("COMPLETED");
+    };
+    const announce = async (name: string) => {
+      await expect(await local.context.request.post(linux.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
+    };
+    const openBot = async (tab: Page, name: string) => {
+      const bot = tab.getByRole("button", { name, exact: true });
+      await bot.focus();
+      await bot.press("Enter");
+    };
+    await prompt("Earlier remote history stays readable");
+    await local.tab.reload();
+    const first = local.tab;
+    await openBot(first, "Mac 开发 Bot");
+    const transcript = (tab: Page) => tab.locator(".transcript");
+    const header = (tab: Page) => tab.getByRole("button", { name: "查看助手资料：Mac 开发 Bot", exact: true });
+    const latest = "The simulated review is complete. I found one follow-up item and added it to the summary.";
+    await expect(transcript(first)).toContainText(latest);
+    await expect(header(first).locator(".status-dot.online")).toBeVisible();
+    offline = true;
+    await announce("Offline history transition");
+    await expect(first.locator(".sidebar-agent-host").filter({ hasText: "Mac fixture · 离线" })).toBeVisible();
+    await expect(transcript(first)).toContainText("Earlier remote history stays readable");
+    await first.close();
+
+    const reopened = await local.context.newPage();
+    await reopened.goto(linux.url + "/#chat");
+    await expect(reopened).toHaveURL(new RegExp(`${mac.conversationId}$`, "u"));
+    await expect(transcript(reopened)).toContainText("Earlier remote history stays readable");
+    await expect(transcript(reopened)).toContainText(latest);
+    await expect(header(reopened)).toContainText("离线");
+    await expect(header(reopened).locator(".status-dot.online")).toHaveCount(0);
+    await expect(reopened.getByRole("status").filter({ hasText: "正在显示已保存的消息" })).toBeVisible();
+    await reopened.getByRole("textbox", { name: "消息", exact: true }).fill("Keep this remote draft");
+    const send = reopened.getByRole("button", { name: "发送", exact: true });
+
+    await openBot(reopened, "Linux 测试 Bot");
+    await expect(transcript(reopened)).not.toContainText("Earlier remote history stays readable");
+    await openBot(reopened, "Mac 开发 Bot");
+    await expect(transcript(reopened)).toContainText("Earlier remote history stays readable");
+    await reopened.screenshot({ path: info.outputPath("offline-history-after-reopen.png") });
+
+    await prompt("New remote history after reconnect");
+    offline = false;
+    await announce("Online history transition");
+    await expect(transcript(reopened)).toContainText("New remote history after reconnect");
+    await expect(header(reopened).locator(".status-dot.online")).toBeVisible();
+    await expect(reopened.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("Keep this remote draft");
+    await expect(send).toBeEnabled();
+
+    offline = true;
+    await announce("Second offline history transition");
+    await expect(header(reopened)).toContainText("离线");
+    expect((await local.context.request.delete(linux.url + `/api/workspace/hosts/${hostId}`)).status()).toBe(204);
+    await announce("Revoked offline history transition");
+    await expect(reopened.getByRole("button", { name: "Mac 开发 Bot", exact: true })).toHaveCount(0);
+    await reopened.goto(`${linux.url}/#chat/${encodeURIComponent(savedChat)}`);
+    await reopened.reload();
+    await expect(reopened.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
+    await expect(reopened.getByText("Earlier remote history stays readable", { exact: true })).toHaveCount(0);
+  } finally {
+    await Promise.all([remote.context.close(), local.context.close()]);
+    await close();
+  }
+});
+
 test("drops a settled remote approval after reconnect and restores an approval still pending", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
   const owner = await openHost(browser, mac);
