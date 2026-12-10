@@ -28,7 +28,7 @@ export function RuntimeModelPicker(p: {
   catalog: RuntimeCatalog;
   value: RuntimeSelection;
   change(value: RuntimeSelection): void;
-  manage(id?: string): void;
+  manage?(id?: string): void;
   disabled?: boolean;
   expanded?: boolean;
   compact?: boolean;
@@ -94,12 +94,16 @@ export function RuntimeModelPicker(p: {
                 </button>
               )}
             </For>
-            <button type="button" class="runtime-picker-tab add-runtime" aria-label={t("添加运行时", "Add runtime")}
-              disabled={p.disabled} onClick={() => p.manage()}>
-              <Plus size={17} /><span>{t("添加", "Add")}</span>
-            </button>
+            <Show when={p.manage}>
+              <button type="button" class="runtime-picker-tab add-runtime" aria-label={t("添加运行时", "Add runtime")}
+                disabled={p.disabled} onClick={() => p.manage!()}>
+                <Plus size={17} /><span>{t("添加", "Add")}</span>
+              </button>
+            </Show>
           </div>
-          <Show when={runtime()} fallback={<p class="runtime-picker-empty">{t("添加运行时后选择模型。", "Add a runtime to choose a model.")}</p>}>
+          <Show when={runtime()} fallback={<p class="runtime-picker-empty">
+            {t("请在所选主机上添加运行时。", "Add a runtime on the selected host.")}
+          </p>}>
             {(current) => (
               <div class="runtime-picker-main">
                 <div class="runtime-picker-info">
@@ -110,9 +114,13 @@ export function RuntimeModelPicker(p: {
                   <span class="runtime-picker-status">{runnerStatus(current().status)}</span>
                 </div>
                 <Show when={current().status === "ready"} fallback={
-                  <button type="button" class="runtime-configure" onClick={() => p.manage(current().id)}>
-                    {t("前往运行时配置", "Set up runtime")}
-                  </button>
+                  <Show when={p.manage} fallback={<p class="runtime-picker-empty">
+                    {t("请在所选主机上配置此运行时。", "Set up this runtime on the selected host.")}
+                  </p>}>
+                    <button type="button" class="runtime-configure" onClick={() => p.manage!(current().id)}>
+                      {t("前往运行时配置", "Set up runtime")}
+                    </button>
+                  </Show>
                 }>
                   <label class="search-box runtime-model-search"><Search size={15} />
                     <input type="search" aria-label={t("搜索模型", "Search models")} placeholder={t("搜索模型", "Search models")}

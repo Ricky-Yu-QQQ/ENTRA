@@ -87,6 +87,8 @@ function readReplyMarks(key: string): Record<string, number> | undefined {
 export function createWorkspace(scope: string, restartingDaemon: () => boolean) {
   const [directory, setDirectory] = createSignal<WorkspaceDirectory>();
   const [remoteIndexes, setRemoteIndexes] = createSignal(new Map<string, ChatIndex>());
+  // Keep acknowledged creations visible while the peer's cached roster and chat index catch up.
+  const remoteCreations = new Map<string, Required<AgentCreation> & { hostId: string }>();
   const remoteReads = new Map<string, Promise<ChatIndex>>();
   const remoteCursors = new Map<string, Cursor>();
   const histories = new Map<string, ChatHistory>();
@@ -316,7 +318,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (thread) setThreads((rows) => ({ ...rows, [thread.id]: thread }));
     });
   }
-  function selectNewAgent({ agent, conversation, thread }: AgentCreation) {
+  function selectNewAgent(result: AgentCreation) {
+    const { agent, conversation, thread } = result;
+    const remote = parseWorkspaceItemId(agent.id);
+    // The workspace creation route always returns a Bot, its main conversation and the thread.
+    if (remote) remoteCreations.set(agent.id, { hostId: remote.hostId, agent, conversation: conversation!, thread: thread! });
     batch(() => {
       setAgents((rows) => [agent, ...rows.filter(({ id }) => id !== agent.id)]);
       if (conversation) addConversation(conversation, thread);
@@ -362,32 +368,43 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     if (workspace) setLocalWorkspaceHost(workspace.hostId);
     const others = workspace?.hosts.filter((host) => host.id !== workspace.hostId) ?? [];
     const peerIds = new Set(others.map(({ id }) => id));
+    const workspaceChanged = directory()?.workspaceId !== workspace?.workspaceId;
     const known = new Map(remoteIndexes());
     for (const hostId of new Set([...known.keys(), ...remoteReads.keys(), ...remoteCursors.keys()])) {
-      if (!peerIds.has(hostId) || directory()?.workspaceId !== workspace?.workspaceId) {
+      if (workspaceChanged || !peerIds.has(hostId)) {
         known.delete(hostId);
         remoteReads.delete(hostId);
         remoteCursors.delete(hostId);
       }
     }
+    if (workspaceChanged) remoteCreations.clear();
+    for (const { hostId, agent } of remoteCreations.values()) {
+      if (!peerIds.has(hostId)) remoteCreations.delete(agent.id);
+    }
     for (const id of new Set([...histories.keys(), ...historyRequests.keys()])) {
       const peer = parseWorkspaceItemId(id);
-      if (peer && (!peerIds.has(peer.hostId) || directory()?.workspaceId !== workspace?.workspaceId)) {
+      if (peer && (workspaceChanged || !peerIds.has(peer.hostId))) {
         histories.delete(id);
         historyRequests.delete(id);
       }
     }
     const indexes = () => [c, ...others.flatMap(({ id }) => remoteIndexes().get(id) ?? [])];
+    const publishedAgents = [...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))];
+    const publishedIds = new Set(publishedAgents.map(({ id }) => id));
     batch(() => {
       setDirectory(workspace);
       setRemoteIndexes(known);
       const current = new Map(agents().map((agent) => [agent.id, agent]));
-      setAgents([...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))].map((agent) => {
+      const roster = new Map([
+        ...Array.from(remoteCreations.values(), ({ agent }) => agent),
+        ...publishedAgents,
+      ].map((agent) => [agent.id, agent]));
+      setAgents(Array.from(roster.values(), (agent) => {
         const known = current.get(agent.id);
         return known && known.updatedAt > agent.updatedAt ? known : agent;
       }));
       setProviders(p.providers);
-      showIndexes(indexes(), false);
+      showIndexes(indexes(), false, publishedIds);
     });
     const refreshPeers = async () => {
       await Promise.all(others.map(async (host) => {
@@ -401,7 +418,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           if (disposed || request !== indexRequest) return;
           batch(() => {
             setRemoteIndexes((previous) => new Map(previous).set(host.id, index));
-            showIndexes(indexes(), false);
+            showIndexes(indexes(), false, publishedIds);
           });
           if (initialize && index.maxSeq !== undefined && index.journalGeneration) {
             const through = index.maxSeq;
@@ -415,7 +432,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           }
         } catch { /* Keep the previous index while this host reconnects. */ }
       }));
-      if (!disposed && request === indexRequest) batch(() => showIndexes(indexes(), true));
+      if (!disposed && request === indexRequest) batch(() => showIndexes(indexes(), true, publishedIds));
     };
     if (withCursor) void refreshPeers().catch(report);
     else await refreshPeers();
@@ -429,9 +446,19 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     remoteReads.set(hostId, pending);
     return pending;
   }
-  function showIndexes(indexes: ChatIndex[], settled: boolean) {
-    setChats(indexes.flatMap(({ conversations }) => conversations));
-    setThreads(Object.fromEntries(indexes.flatMap(({ threads }) => threads ?? []).map((thread) => [thread.id, thread])));
+  function showIndexes(indexes: ChatIndex[], settled: boolean, publishedIds: ReadonlySet<string>) {
+    const conversations = indexes.flatMap(({ conversations }) => conversations);
+    const nextThreads = Object.fromEntries(indexes.flatMap(({ threads }) => threads ?? []).map((thread) => [thread.id, thread]));
+    for (const { agent, conversation, thread } of remoteCreations.values()) {
+      if (!conversations.some(({ id }) => id === conversation.id)) {
+        conversations.unshift(conversation);
+        nextThreads[thread.id] = thread;
+      } else if (publishedIds.has(agent.id)) {
+        remoteCreations.delete(agent.id);
+      }
+    }
+    setChats(conversations);
+    setThreads(nextThreads);
     setPreviews(Object.assign({}, ...indexes.map(({ previews }) => previews ?? {})));
     if (!indexes[0]?.replySeqs || (!settled && !readReplies())) return;
     const replies = Object.assign({}, ...indexes.map(({ replySeqs }) => replySeqs ?? {})) as Record<string, number>;

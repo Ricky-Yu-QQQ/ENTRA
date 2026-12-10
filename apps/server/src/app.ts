@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -12,7 +12,7 @@ import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import {
-  type AgentService, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
+  type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
   RunArtifacts, saveAgentInstructions, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
@@ -84,6 +84,13 @@ const createAgentBody = z.object({
   memoryScopes: AgentSchema.shape.memoryScopes.optional(),
   greetingLanguage: z.enum(["zh-CN", "en"]).optional(),
 });
+const workspaceAgentCreationBody = createAgentBody.pick({
+  providerId: true, avatarId: true, avatarDesign: true, reasoningEffort: true,
+}).extend({
+  name: createAgentBody.shape.name.max(100),
+  requestId: z.string().uuid().transform((id) => id.toLowerCase()),
+  modelName: ModelNameSchema, greetingLanguage: z.enum(["zh-CN", "en"]),
+}).strict();
 const updateAgentProfileBody = createAgentBody.pick({ name: true, avatarId: true, avatarDesign: true })
   .partial().strict()
   .refine((changes) => Object.values(changes).some((value) => value !== undefined), "An agent profile change is required");
@@ -773,26 +780,53 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!owner) throw new ServiceError(404, "Record was not found");
       return { agentId: owner };
     });
+    function createAgentWithGreeting({ greetingLanguage, ...input }: z.output<typeof createAgentBody>, append: AppendEvent) {
+      const agent = agents.createAgent(input);
+      if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
+      if (!greetingLanguage) return { agent };
+      const conversation = conversations.createConversation(agent.id, agent.name);
+      const message = database!.upsertMessage({
+        id: randomUUID(), conversationId: conversation.id, role: "assistant", createdAt: conversation.createdAt,
+        content: greetingLanguage === "en" ? "Hi! What can I help you with?" : "你好！有什么我可以帮你的吗？",
+      });
+      append({ id: randomUUID(), conversationId: conversation.id, type: "message_added", payload: { message },
+        createdAt: message.createdAt });
+      return { agent, conversation, thread: database!.getThread(conversation.id) };
+    }
+
     routes.post("/api/agents", async (request, reply) => {
-      const { greetingLanguage, ...input } = parseBody(createAgentBody, request.body);
+      const input = parseBody(createAgentBody, request.body);
       if (input.avatarDesign && !input.modelName) {
         throw new ServiceError(400, "An explicit model is required");
       }
       await validateRuntimeModel(agents, input);
-      const created = journal.commit((append) => {
-        const agent = agents.createAgent(input);
-        if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
-        if (!greetingLanguage) return { agent };
-        const conversation = conversations.createConversation(agent.id, agent.name);
-        const message = database!.upsertMessage({
-          id: randomUUID(), conversationId: conversation.id, role: "assistant", createdAt: conversation.createdAt,
-          content: greetingLanguage === "en" ? "Hi! What can I help you with?" : "你好！有什么我可以帮你的吗？",
-        });
-        append({ id: randomUUID(), conversationId: conversation.id, type: "message_added", payload: { message },
-          createdAt: message.createdAt });
-        return { agent, conversation, thread: database!.getThread(conversation.id) };
+      return reply.code(201).send(journal.commit((append) => createAgentWithGreeting(input, append)));
+    });
+
+    routes.post("/api/agents/workspace-create", async (request, reply) => {
+      requireAdmin(request);
+      const { requestId, ...input } = parseBody(workspaceAgentCreationBody, request.body);
+      const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+      function replay() {
+        const receipt = database!.getWorkspaceAgentCreation(requestId);
+        if (!receipt) return;
+        if (receipt.fingerprint !== fingerprint) throw new ServiceError(409, "This creation request belongs to a different draft");
+        const conversation = receipt.conversation_id && database!.getConversation(receipt.conversation_id);
+        if (!conversation) throw new ServiceError(410, "The Bot's main chat was removed");
+        return { agent: agents.getAgent(conversation.agentId), conversation, thread: database!.getThread(conversation.id) };
+      }
+      const existing = replay();
+      if (existing) return existing;
+      await validateRuntimeModel(agents, input);
+      const result = journal.commit((append) => {
+        // Another attempt may have committed while the target runtime was listing its models.
+        const existing = replay();
+        if (existing) return { created: existing, status: 200 };
+        const created = createAgentWithGreeting(input, append);
+        database!.recordWorkspaceAgentCreation(requestId, fingerprint, created.conversation!.id);
+        return { created, status: 201 };
       });
-      return reply.code(201).send(created);
+      return reply.code(result.status).send(result.created);
     });
 
     routes.patch("/api/agents/:id", (request) => {

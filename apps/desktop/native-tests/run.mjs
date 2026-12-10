@@ -123,6 +123,49 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await host.stopped();
 });
 
+test("macOS creates a Bot on a peer and sends from the resulting main chat", async (t) => {
+  const local = await workspace(fixture, `${root}/create-local`, "Create origin");
+  const peer = await workspace(fixture, `${root}/create-peer`, "Create target", { codex: true });
+  t.after(() => Promise.all([local.dispose(), peer.dispose()]));
+  await peer.startPeer();
+  const win = nativeWindow(await local.open());
+  await waitFor("the native create origin", () => local.api("health"));
+  const { invite } = await peer.api("workspace/invites", { body: { endpoint: peer.url } });
+  await local.api("workspace/join", { body: invite });
+  const { hostId } = await peer.api("workspace");
+  await waitFor("the native create target to connect", async () => (await local.api("workspace"))
+    .hosts.some(({ id, online }) => id === hostId && online));
+
+  await win.click("新建");
+  await win.click("新建助手", { root: ".workspace-popover-panel" });
+  const form = ".agent-create-form";
+  const name = `${form} .agent-create-name`;
+  const botName = "Native remote Bot";
+  await win.click(null, { selector: name });
+  await win.replaceText(name, botName);
+  await win.click("所在主机", { root: form, selector: '[role="combobox"]' });
+  await win.click("Create target", { selector: '[role="option"]' });
+  await win.click("运行时和模型", { root: form });
+  await win.click("Codex Deep", { root: form });
+  await win.click("推理强度", { root: form, selector: '[role="combobox"]' });
+  await win.click("高", { selector: '[role="option"]' });
+  await win.screenshot("native-remote-create-picker");
+  await win.click("创建助手", { root: form });
+  await win.text(".transcript", "你好！有什么我可以帮你的吗？");
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Check the remote runner");
+  await win.key("\r", 36);
+  await win.text(".transcript", "codex-deep:high");
+  await win.screenshot("native-remote-create-main-chat");
+
+  const [created] = (await peer.api("agents")).agents.filter(({ name }) => name === botName);
+  assert.equal(created?.providerId, "codex-app-server");
+  assert.ok(!(await local.api("agents")).agents.some(({ name }) => name === botName));
+  const [main] = (await peer.api("conversations")).conversations.filter(({ agentId }) => agentId === created.id);
+  assert.ok((await peer.api(`conversations/${main.id}/messages`)).messages.some(({ content }) => content === "codex-deep:high"));
+  await exitDesktop(win, local, "close");
+});
+
 test("macOS clicks create and fork a Bot workspace with its own conversation", async (t) => {
   const host = await workspace(fixture, `${root}/workspace`, "Mac workspace fixture");
   t.after(host.dispose);

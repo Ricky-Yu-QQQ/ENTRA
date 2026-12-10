@@ -69,7 +69,11 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   const codexCatalog = page.waitForResponse("**/api/providers/codex-app-server/models");
   const grokCatalog = page.waitForResponse("**/api/providers/grok-acp/models");
   const openCodeCatalog = page.waitForResponse("**/api/providers/opencode-acp/models");
-  await page.addInitScript(() => localStorage.setItem("entra.sidebar", "closed"));
+  const { serverPubKey } = await (await request.get(`/api/pairing/identity?nonce=${crypto.randomUUID()}`)).json();
+  await page.addInitScript((key) => {
+    localStorage.setItem("entra.sidebar", "closed");
+    localStorage.setItem(key, "{");
+  }, `entra.${serverPubKey}.newAgentDraft`);
   await page.goto("/#chat");
   expect((await codexCatalog).ok()).toBe(true);
   expect((await grokCatalog).ok()).toBe(true);
@@ -87,6 +91,10 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await chooseCreate(page, "新建助手");
   await expect(page.getByRole("dialog", { name: "创建新 Bot" })).toBeVisible();
   const name = form(page).getByRole("textbox", { name: "助手名称" });
+  await name.fill("已取消草稿");
+  await form(page).getByRole("button", { name: "取消", exact: true }).click();
+  await chooseCreate(page, "新建助手");
+  await expect(name).toHaveValue("");
   await expect(name).toHaveAttribute("required", "");
   await expect(form(page).getByRole("textbox", { name: "助手职责" })).toHaveCount(0);
   await name.fill("值班助手");
@@ -134,6 +142,19 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(picker.getByRole("button", { name: "Codex Fast", exact: true })).toHaveAttribute("aria-pressed", "false");
   await expect(picker.getByText("默认模型", { exact: true })).toBeVisible();
   await expect(picker.getByText(/模拟运行时/)).toHaveCount(0);
+  await picker.getByRole("button", { name: "Codex Fast", exact: true }).click();
+  let rejected = false;
+  await page.route("**/api/agents", (route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || rejected) return route.continue();
+    rejected = true;
+    expect(request.postDataJSON()).toMatchObject({ name: "值班助手", modelName: "codex-fast" });
+    expect(request.postDataJSON()).not.toHaveProperty("reasoningEffort");
+    return route.fulfill({ status: 400, json: { message: "The selected model is unavailable in this runtime" } });
+  });
+  await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
+  await expect(form(page).getByRole("alert")).toContainText("The selected model is unavailable");
+  await expect(name).toHaveValue("值班助手");
   await picker.getByRole("button", { name: "Grok", exact: true }).click();
   await expect(picker.getByRole("button", { name: "Grok Deep", exact: true })).toBeVisible();
   await picker.getByRole("button", { name: "添加运行时" }).click();
@@ -740,8 +761,9 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const dialog = switcher.getByRole("dialog");
   await expect.poll(async () => Math.abs((await dialog.boundingBox())!.x - pickerBox.x)).toBeLessThan(1);
   const menu = (await dialog.boundingBox())!;
-  expect(menu.width).toBeLessThanOrEqual(576);
-  expect(menu.y).toBeGreaterThanOrEqual(pickerBox.y + pickerBox.height);
+  // Chromium's bounding boxes can differ from whole CSS pixels by a fraction.
+  expect(Math.round(menu.width)).toBeLessThanOrEqual(576);
+  expect(Math.round(menu.y - pickerBox.y - pickerBox.height)).toBeGreaterThanOrEqual(0);
   await page.mouse.move(pickerBox.x + 10, menu.y + 10, { steps: 8 });
   await expect(dialog).toBeVisible();
   await tabs.getByRole("tab", { name: "本周安排" }).hover();
@@ -1713,18 +1735,23 @@ test("submits an ENTRA chat form from a Grok structured message", async ({ page,
   const editor = composer(page).getByRole("textbox");
   await editor.fill("打开发布确认表单。");
   await editor.press("Enter");
-  const card = page.getByRole("region", { name: "确认发布信息" });
-  await expect(card.getByRole("textbox", { name: "版本" })).toHaveValue("1.2.3");
+  const card = page.locator("article[data-message-id]").getByRole("region", { name: "确认发布信息" });
+  const version = card.getByRole("textbox", { name: "版本" });
+  await expect(version).toHaveValue("1.2.3");
   await expect(composer(page).getByRole("button", { name: "发送", exact: true })).toBeVisible();
-  await card.getByRole("textbox", { name: "版本" }).fill("1.2.4");
+  await version.fill("1.2.4");
   await select(page, card.getByRole("combobox", { name: "发布范围" }), "正式");
   await screenshot(page, info, "structured-chat-card");
+  const submission = page.waitForRequest(`**/api/conversations/${conversation.id}/a2ui-action`);
   await card.getByRole("button", { name: "确认发布", exact: true }).click();
+  expect((await submission).postDataJSON()).toMatchObject({ payload: { releaseVersion: "1.2.4", scope: "stable" } });
   await expect(card.getByRole("status")).toHaveText("已提交");
   await expect(page.locator(".transcript")).toContainText("已收到发布信息。");
-  const { messages } = await (await request.get(`/api/conversations/${conversation.id}/messages`)).json();
-  expect(messages.some(({ content }: { content: string }) =>
-    content.includes('"releaseVersion":"1.2.4"') && content.includes('"scope":"stable"'))).toBe(true);
+  await expect.poll(async () => {
+    const { messages } = await (await request.get(`/api/conversations/${conversation.id}/messages`)).json();
+    return messages.some(({ content }: { content: string }) =>
+      content.includes('"releaseVersion":"1.2.4"') && content.includes('"scope":"stable"'));
+  }).toBe(true);
   await page.reload();
   await expect(card.getByRole("button", { name: "确认发布", exact: true })).toBeDisabled();
 });

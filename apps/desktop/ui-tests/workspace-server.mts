@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,16 @@ import { createTailnetFixture } from "../../server/test/fixtures/workspace-tailn
 const root = await mkdtemp(join(tmpdir(), "entra-paired-workspaces-ui-"));
 const tailnet = await createTailnetFixture(join(root, "tailnet"));
 const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
+const remoteCreate = process.argv.includes("--remote-create");
+if (remoteCreate) {
+  const bin = join(root, "bin"), home = join(root, "codex-home");
+  await Promise.all([mkdir(bin), mkdir(home)]);
+  const fixture = await readFile(new URL("../../server/test/fixtures/runner-device-login.cjs", import.meta.url), "utf8");
+  await writeFile(join(bin, "codex"), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+  await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+  process.env.PATH = bin;
+  process.env.CODEX_HOME = home;
+}
 const macDns = "workspace-fixture-0.example.ts.net";
 const send = globalThis.fetch;
 globalThis.fetch = (input, init) => {
@@ -19,7 +29,8 @@ globalThis.fetch = (input, init) => {
 };
 const hosts = ["Mac fixture", "Linux fixture", "备用机 fixture"].map((name, index) => {
   const host: ReturnType<typeof createEntraServer> = createEntraServer({
-    dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: true, webDir,
+    dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: !remoteCreate || index !== 1, webDir,
+    runnerFetch: async () => new Response(null, { status: 404 }),
     worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
     workspaceTailnet: index === 1 ? tailnet.create() : undefined,
     tailscale: new TailscaleService({ exec: async (_command, args) => {
@@ -39,7 +50,7 @@ try {
     const url = await host.listen({ host: "127.0.0.1", port: 0 });
     const response = await host.inject({
       method: "POST", url: "/api/agents", headers: { authorization: `Bearer ${host.authToken}` },
-      payload: { name: ["Mac 开发 Bot", "Linux 测试 Bot", "备用机 Bot"][index], providerId: "simulated", greetingLanguage: "zh-CN" },
+      payload: { name: ["Mac 开发 Bot", "Linux 测试 Bot", "备用机 Bot"][index], providerId: remoteCreate && index === 1 ? "codex-app-server" : "simulated", greetingLanguage: "zh-CN" },
     });
     if (response.statusCode !== 201) throw new Error("Could not prepare the workspace Bot");
     return { url, token: host.authToken, conversationId: response.json().conversation.id };
@@ -63,3 +74,5 @@ try {
   await rm(root, { recursive: true, force: true });
   if (process.connected) process.disconnect();
 }
+// A finished fixture can still have an idle HTTP connection to one of its listeners.
+process.exit(0);

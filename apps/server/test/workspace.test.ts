@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { WorkspaceInviteSchema, WorkspaceJoinAttemptSchema, workspaceItemId, type WorkspaceInvite } from "@entra/contracts";
-import { TailscaleService } from "@entra/core";
+import { AgentService, ServiceError, TailscaleService } from "@entra/core";
 import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
@@ -457,7 +457,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
     for (const host of network) {
       const db = new DatabaseSync(join(root, host.name, "entra.sqlite"));
       try {
-        db.exec("DROP TABLE workspace_mesh_records; DROP TABLE workspace_mesh; ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 16;");
+        db.exec("DROP TABLE workspace_mesh_records; DROP TABLE workspace_mesh; DROP TABLE workspace_agent_creations; ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 16;");
         if (host === original) {
           const insert = db.prepare("INSERT INTO workspace_hosts (id, public_key, name, platform) VALUES (?, ?, ?, 'linux')");
           for (const member of members) insert.run(member.id, member.publicKey, member.name);
@@ -486,6 +486,84 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
     await rm(root, { recursive: true, force: true });
   }
 }, 24_000);
+
+it("creates a Bot and its main chat on a peer exactly once across a lost response and restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-remote-create-"));
+  const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
+  const first = createEntraServer({ ...options, dataDir: join(root, "sender") });
+  const peerOptions = { ...options, dataDir: join(root, "owner") };
+  let peer = createEntraServer(peerOptions);
+  const models = vi.spyOn(AgentService.prototype, "listProviderModels").mockResolvedValue([
+    { id: "fixture-model", name: "Fixture model", reasoningEfforts: ["high"] },
+  ]);
+  async function api(app: FastifyInstance, path: string, status = 200, payload?: object) {
+    const response = await app.inject({ method: payload ? "POST" : "GET", url: "/api/" + path, payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  }
+  try {
+    const [, endpoint] = await Promise.all([first.listen({ host: "127.0.0.1", port: 0 }), peer.listen({ host: "127.0.0.1", port: 0 })]);
+    const local = await api(first, "agents", 201, { name: "Local entry", providerId: "simulated", greetingLanguage: "en" });
+    expect(local.conversation.agentId).toBe(local.agent.id);
+    const { invite } = await api(peer, "workspace/invites", 201, { endpoint });
+    await api(first, "workspace/join", 204, invite);
+    const { hostId } = await api(peer, "workspace");
+    const online = (wanted: boolean) => vi.waitFor(async () => expect((await api(first, "workspace")).hosts)
+      .toContainEqual(expect.objectContaining({ id: hostId, online: wanted })), { timeout: 7_000 });
+    await online(true);
+    const relay = `workspace/hosts/${hostId}/relay`;
+    const body = { requestId: randomUUID(), name: "Created on B", providerId: "simulated", modelName: "fixture-model",
+      reasoningEffort: "high", greetingLanguage: "en" };
+    const relayCreation = { method: "POST", resource: "agents/workspace-create", body };
+    const create = (status: number, input: object = body) => api(first, relay, status, { ...relayCreation, body: input });
+    expect((await first.inject({ url: "/api/" + relay, method: "POST", payload: relayCreation })).statusCode).toBe(401);
+    await create(400, { ...body, modelName: "unknown" });
+    await create(400, { ...body, reasoningEffort: "low" });
+    await create(400, { ...body, workspacePath: root });
+    const call = WorkspaceWire.prototype.call;
+    const lost = vi.spyOn(WorkspaceWire.prototype, "call").mockImplementation(async function (this: WorkspaceWire, request) {
+      const result = await call.call(this, request);
+      if (request.action === "api" && (request.data as { resource?: string }).resource === "agents/workspace-create") {
+        throw new ServiceError(503, "The host connection closed");
+      }
+      return result;
+    });
+    try {
+      expect(await Promise.all([create(503), create(503)])).toMatchObject([
+        { message: "The host connection closed" }, { message: "The host connection closed" },
+      ]);
+    } finally { lost.mockRestore(); }
+    const savedBots = (await api(peer, "agents")).agents.filter(({ name }: { name: string }) => name === body.name);
+    expect(savedBots).toMatchObject([{ modelName: body.modelName, reasoningEffort: body.reasoningEffort }]);
+    const [saved] = savedBots;
+    await peer.close();
+    await online(false);
+    expect(await create(503)).toMatchObject({ message: "The target host is offline" });
+    peer = createEntraServer(peerOptions);
+    await peer.listen({ host: "127.0.0.1", port: Number(new URL(endpoint).port) });
+    await online(true);
+    const [created, replay] = await Promise.all([create(200), create(200)]);
+    expect(replay).toEqual(created);
+    expect(created).toMatchObject({ agent: { id: saved.id }, conversation: { agentId: saved.id }, thread: { kind: "main" } });
+    await create(409, { ...body, name: "Different draft" });
+    const chat = created.conversation.id;
+    const messages = async () => (await api(peer, `conversations/${chat}/messages`)).messages;
+    expect(await messages()).toMatchObject([{ content: "Hi! What can I help you with?" }]);
+    await api(first, relay, 200, { method: "POST", resource: `conversations/${chat}/prompt`, body: { content: "Check the new Bot" } });
+    await vi.waitFor(async () => expect(await messages()).toHaveLength(3), { timeout: 6_000 });
+    expect((await messages()).at(-1)).toMatchObject({ role: "assistant" });
+    expect((await api(first, "agents")).agents).not.toContainEqual(expect.objectContaining({ id: saved.id }));
+    expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: hostId,
+      agents: expect.arrayContaining([expect.objectContaining({ id: saved.id })]) }));
+    expect((await api(peer, "agents")).agents.filter(({ name }: { name: string }) => name === body.name)).toHaveLength(1);
+    expect((await api(peer, "conversations")).conversations.filter(({ agentId }: { agentId: string }) => agentId === saved.id)).toHaveLength(1);
+  } finally {
+    models.mockRestore();
+    await Promise.allSettled([first.close(), peer.close()]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("writes chat attachments on the owning host and keeps them through a remote edit", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-chat-assets-"));

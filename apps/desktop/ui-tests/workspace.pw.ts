@@ -37,8 +37,8 @@ async function openHost(browser: Browser, host: Host, page = "chat") {
   }
 }
 
-async function startPairedWorkspaceFixture() {
-  const service = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./workspace-server.mts", import.meta.url))],
+async function startPairedWorkspaceFixture(...args: string[]) {
+  const service = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./workspace-server.mts", import.meta.url)), ...args],
     { stdio: ["ignore", "pipe", "inherit", "ipc"] });
   const exited = once(service, "exit");
   const output = createInterface({ input: service.stdout! });
@@ -58,6 +58,162 @@ async function startPairedWorkspaceFixture() {
     throw error;
   }
 }
+
+test("creates on the selected host and retries a lost confirmation without duplicating the Bot", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const tab = owner.tab;
+    let offline = true, hiddenAgent = "", hiddenChat = "";
+    await tab.route("**/api/workspace?cached=1", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const target = data.hosts.find(({ id }: { id: string }) => id === hostId);
+      if (target) {
+        if (offline) target.online = false;
+        target.agents = target.agents.filter(({ id }: { id: string }) => id !== hiddenAgent);
+      }
+      await route.fulfill({ response, json: data });
+    });
+    await tab.reload();
+    await expect(tab.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
+    const openForm = async () => {
+      await tab.getByRole("button", { name: "新建", exact: true }).click();
+      await tab.getByRole("button", { name: "新建助手", exact: true }).click();
+    };
+    await openForm();
+    const form = tab.getByRole("dialog", { name: "创建新 Bot" });
+    const name = form.getByRole("textbox", { name: "助手名称" });
+    await name.fill("远端创建验收");
+    const host = form.getByRole("combobox", { name: "所在主机" });
+    await expect(host).toContainText("Mac fixture");
+    const selectHost = async (label: string) => {
+      await host.click();
+      await tab.getByRole("option", { name: label, exact: true }).click();
+    };
+    await selectHost("Linux fixture · 离线");
+    await expect(form.getByRole("alert")).toContainText("目标主机离线");
+    await expect(form.getByRole("button", { name: "创建助手" })).toBeDisabled();
+    await expect(name).toHaveValue("远端创建验收");
+    offline = false;
+    const relay = `**/api/workspace/hosts/${hostId}/relay`;
+    let failedProviders = false;
+    await tab.route(relay, (route) => {
+      if (failedProviders || route.request().postDataJSON().resource !== "providers") return route.fallback();
+      failedProviders = true;
+      return route.fulfill({ status: 503, json: { message: "The host connection closed" } });
+    });
+    await tab.reload();
+    await expect(host).toContainText("Linux fixture");
+    await expect(form.getByRole("status")).toHaveText(/读取主机运行时失败/u);
+    await form.getByRole("button", { name: "重试", exact: true }).click();
+    const runtime = form.getByRole("button", { name: "运行时和模型" });
+    const deep = form.getByRole("button", { name: "Codex Deep", exact: true });
+    await runtime.click();
+    await form.getByRole("button", { name: "Grok", exact: true }).click();
+    await expect(form.getByText("请在所选主机上配置此运行时。")).toBeVisible();
+    await form.getByRole("button", { name: "Codex", exact: true }).click();
+    await deep.click();
+    await selectHost("Linux fixture");
+    await expect(runtime).toContainText("Codex Deep");
+    await selectHost("Mac fixture");
+    await expect(runtime).toContainText("选择模型");
+    await selectHost("Linux fixture");
+    await runtime.click();
+    await deep.click();
+    const effort = form.getByRole("combobox", { name: "推理强度" });
+    await effort.click();
+    await tab.getByRole("option", { name: "高", exact: true }).click();
+    await tab.screenshot({ path: info.outputPath("remote-create-host-and-model.png") });
+
+    let sent = "", rejected = false, replayed = false;
+    const loseConfirmation = Promise.withResolvers<void>();
+    await tab.route(relay, async (route) => {
+      const request = route.request().postDataJSON();
+      if (hiddenChat && request.resource.startsWith("conversations?")) {
+        const response = await route.fetch();
+        const data = await response.json();
+        data.conversations = data.conversations.filter(({ id }: { id: string }) => id !== hiddenChat);
+        data.threads = data.threads.filter(({ id }: { id: string }) => id !== hiddenChat);
+        return route.fulfill({ response, json: data });
+      }
+      if (request.resource !== "agents/workspace-create") return route.fallback();
+      if (!rejected) {
+        rejected = true;
+        return route.fulfill({ status: 403, json: { message: "This operation is outside the workspace connection" } });
+      }
+      if (sent) {
+        expect(request.body.requestId).toBe(sent);
+        replayed = true;
+        return route.continue();
+      }
+      sent = request.body.requestId;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      const { agent, conversation } = await response.json();
+      hiddenAgent = agent.id;
+      hiddenChat = conversation.id;
+      await loseConfirmation.promise;
+      await route.abort("connectionclosed");
+    });
+    const create = form.getByRole("button", { name: "创建助手" });
+    await create.click();
+    await expect(form.getByRole("alert")).toContainText("请更新两台主机的守护进程");
+    await expect(name).toBeEnabled();
+    try {
+      await create.click();
+      await expect(create).toHaveText("正在创建…");
+      await expect(name).toBeDisabled();
+      await tab.keyboard.press("Escape");
+      await expect(form).toBeVisible();
+    } finally { loseConfirmation.resolve(); }
+    await expect(form.getByRole("alert")).toContainText("未确认");
+    await expect(name).toHaveValue("远端创建验收");
+    await tab.screenshot({ path: info.outputPath("remote-create-unconfirmed.png") });
+    await tab.reload();
+    await expect(form.getByRole("alert")).toContainText("未确认");
+    await expect(name).toHaveValue("远端创建验收");
+    await form.locator(".agent-create-actions").getByRole("button", { name: "关闭" }).click();
+    await openForm();
+    await expect(form.getByRole("alert")).toContainText("未确认");
+    const staleIndex = tab.waitForResponse((response) => replayed && response.url().endsWith("/relay") &&
+      response.request().postDataJSON().resource.startsWith("conversations?"));
+    await form.getByRole("button", { name: "重试创建" }).click();
+    await staleIndex;
+    await expect(form).toBeHidden();
+    await expect(tab.getByRole("button", { name: "远端创建验收", exact: true })).toBeVisible();
+    await expect(tab.locator(".transcript")).toContainText("你好！有什么我可以帮你的吗？");
+    const readBots = async (ctx: APIRequestContext, url: string) =>
+      (await (await ctx.get(url + "/api/agents")).json()).agents.filter(({ name }: { name: string }) => name === "远端创建验收");
+    const bots = await readBots(peer.context.request, linux.url);
+    expect(bots).toEqual([expect.objectContaining({ providerId: "codex-app-server", modelName: "codex-deep", reasoningEffort: "high" })]);
+    expect(await readBots(owner.context.request, mac.url)).toHaveLength(0);
+    const { conversations } = await (await peer.context.request.get(linux.url + "/api/conversations")).json();
+    const [main] = conversations.filter(({ agentId }: { agentId: string }) => agentId === bots[0].id);
+    expect(decodeURIComponent(tab.url())).toContain(workspaceItemId(hostId, main.id));
+    const editor = tab.locator(".composer").getByRole("textbox");
+    await editor.fill("请检查远端运行时");
+    await editor.press("Enter");
+    await expect(tab.locator(".transcript")).toContainText("codex-deep:high");
+    await expect(peer.tab.getByRole("button", { name: "远端创建验收", exact: true })).toBeVisible();
+    await tab.screenshot({ path: info.outputPath("remote-create-main-chat.png") });
+    hiddenAgent = hiddenChat = "";
+    const rename = await peer.context.request.patch(linux.url + `/api/workspace/hosts/${hostId}`, {
+      data: { name: "Linux 已同步" },
+    });
+    await expect(rename).toBeOK();
+    await expect(tab.getByRole("button", { name: "远端创建验收", exact: true }).locator(".sidebar-agent-host"))
+      .toHaveText("Linux 已同步");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
 
 test("imports an invitation and keeps peer chats working after the first host stops", async ({ browser }, info) => {
   test.setTimeout(60_000);

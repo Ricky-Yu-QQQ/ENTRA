@@ -1315,6 +1315,7 @@ describe("Entra server", () => {
           DROP TABLE workspace_invites;
           DROP TABLE workspace_hosts;
           ALTER TABLE messages DROP COLUMN reply_to_part;
+          DROP TABLE workspace_agent_creations;
           ALTER TABLE approvals DROP COLUMN interaction;
           PRAGMA user_version = 12;
         `);

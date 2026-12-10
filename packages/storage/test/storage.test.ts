@@ -137,7 +137,7 @@ describe("EntraDatabase", () => {
     expect(tables.map(({ name }) => name)).toEqual(expect.arrayContaining([
       "devices", "providers", "agents", "conversations", "messages", "tasks", "task_runs", "agent_sessions",
       "task_events", "memories", "memory_sources", "memories_fts", "outcomes", "routines", "skills",
-      "skill_versions", "skill_usage_events", "approvals", "pairing_sessions", "external_actions", "agent_provider_selections",
+      "skill_versions", "skill_usage_events", "approvals", "pairing_sessions", "external_actions", "agent_provider_selections", "workspace_agent_creations",
     ]));
     expect(db.sqlite.prepare("PRAGMA user_version").get()).toEqual({ user_version: migrations.at(-1)?.version });
     expect(db.sqlite.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
@@ -236,7 +236,7 @@ describe("EntraDatabase", () => {
     }
     legacy.sqlite.prepare(`INSERT INTO memory_forget_markers (scope, owner_id, kind, value)
       VALUES ('agent.private', ?, 'content', 'fixture-fingerprint')`).run(agent.id);
-    legacy.sqlite.exec("ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 18");
+    legacy.sqlite.exec("DROP TABLE workspace_agent_creations; ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 18");
     legacy.close();
 
     const upgraded = new EntraDatabase(legacyPath);
