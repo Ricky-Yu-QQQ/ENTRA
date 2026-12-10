@@ -5,6 +5,8 @@ description: "A crisp daylight counterpart to ENTRA's obsidian workspace, pairin
 
 ## Overview
 
+For the single-column Android workbench, see the [mobile design system](DESIGN.android.md).
+
 ENTRA Light Mode brings the calm, single-header multi-agent workspace into bright daylight. Drawing directly from the light-mode reference, it replaces dark `#0B0B0C` / `#111112` surfaces with `#F7F7F8` sidebar chrome and a pure `#FFFFFF` chat canvas, while keeping the floating pill header, generous vertical rhythm, and suspended capsule input bar.
 
 ## Colors

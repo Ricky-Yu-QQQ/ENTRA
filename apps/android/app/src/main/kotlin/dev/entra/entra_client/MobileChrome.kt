@@ -1,5 +1,9 @@
 package dev.entra.entra_client
 
+import android.graphics.BitmapFactory
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.BorderStroke
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,22 +24,49 @@ import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+
+internal val LocalEntraMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
+
+@Composable
+internal fun MonoLabel(text: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Text(text, modifier, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalEntraMono.current,
+            fontFeatureSettings = "tnum", fontWeight = FontWeight.Normal, lineHeight = 18.sp))
+}
+
+@Composable
+internal fun MobileIcon(@DrawableRes icon: Int, size: Dp = 20.dp, tint: Color = LocalContentColor.current) {
+    Icon(painterResource(icon), null, Modifier.size(size), tint = tint)
+}
 
 @Composable
 internal fun HeaderButton(
@@ -43,31 +74,57 @@ internal fun HeaderButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     filled: Boolean = true,
+    accent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    Box(modifier.size(42.dp).clip(CircleShape)
-        .background(if (filled) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
-        .clickable(role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        content()
+    val colors = MaterialTheme.colorScheme
+    val background = when {
+        accent -> colors.inverseSurface
+        filled -> colors.surfaceContainer
+        else -> Color.Transparent
+    }
+    Surface(onClick = onClick, modifier = modifier.size(40.dp).semantics { contentDescription = label },
+        shape = CircleShape, color = background, contentColor = if (accent) colors.inverseOnSurface else colors.onSurface,
+        border = if (filled && !accent) BorderStroke(1.dp, colors.outlineVariant) else null) {
+        Box(contentAlignment = Alignment.Center) { content() }
     }
 }
 
 @Composable
-internal fun HeaderButton(label: String, icon: ImageVector, onClick: () -> Unit, filled: Boolean = true) =
-    HeaderButton(label, onClick, filled = filled) {
+internal fun HeaderButton(label: String, icon: ImageVector, onClick: () -> Unit, filled: Boolean = true, accent: Boolean = false) =
+    HeaderButton(label, onClick, filled = filled, accent = accent) {
         Icon(icon, null, Modifier.size(20.dp))
     }
 
+private val wordmarkContrast = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+    1.14f, 0f, 0f, 0f, -35f,
+    0f, 1.14f, 0f, 0f, -35f,
+    0f, 0f, 1.14f, 0f, -35f,
+    0f, 0f, 0f, 1f, 0f,
+)))
+
 @Composable
-internal fun SidebarIcon() {
-    val color = LocalContentColor.current
-    Canvas(Modifier.size(20.dp)) {
-        val unit = size.width / 20
-        drawRect(color, Offset(2.5f * unit, 4f * unit), Size(15f * unit, 12f * unit), style = Stroke(2f * unit))
-        drawLine(color, Offset(13f * unit, 4f * unit), Offset(13f * unit, 16f * unit), 2f * unit)
-        drawLine(color, Offset(15f * unit, 8f * unit), Offset(17f * unit, 8f * unit), unit)
-        drawLine(color, Offset(15f * unit, 12f * unit), Offset(17f * unit, 12f * unit), unit)
+internal fun EntraWordmark() {
+    val dark = LocalDarkAppearance.current
+    val assets = LocalContext.current.assets
+    val mark = remember(assets, dark) {
+        val file = if (dark) "entra-wordmark-dark.jpeg" else "entra-wordmark-light.jpeg"
+        assets.open(file).use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
+        }
+    }
+    if (mark == null) {
+        Text("ENTRA", style = MaterialTheme.typography.titleMedium)
+        return
+    }
+    Canvas(Modifier.size(width = 112.dp, height = 18.dp)) {
+        // Both desktop assets share the same padded canvas. Blend its background into the dock.
+        clipRect {
+            drawImage(mark, srcOffset = IntOffset(116, 145), srcSize = IntSize(550, 82),
+                dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                colorFilter = if (dark) wordmarkContrast else null,
+                blendMode = if (dark) BlendMode.Screen else BlendMode.Multiply)
+        }
     }
 }
 
@@ -133,6 +190,8 @@ internal fun WorkspaceDrawer(
                     goTo(item.id)
                 }
             }
+            PanelDivider()
+            DetailRow(navigation.settings.first { it.id == "a2ui" }.label) { goTo("a2ui") }
         }
     }
 }
@@ -142,12 +201,14 @@ internal fun CompactTabs(
     tabs: List<WorkbenchEntry>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(modifier.clip(CircleShape).background(colors.surfaceContainer)
+        .border(1.dp, colors.outlineVariant, CircleShape).padding(4.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (tab in tabs) {
             val active = tab.id == selected
-            Box(Modifier.heightIn(min = 39.dp).clip(CircleShape)
+            Box(Modifier.heightIn(min = 30.dp).clip(CircleShape)
                 .background(if (active) colors.surfaceContainerHigh else Color.Transparent)
-                .selectable(active, role = Role.Tab, onClick = { onSelect(tab.id) }).padding(horizontal = 13.dp),
+                .selectable(active, role = Role.Tab, onClick = { onSelect(tab.id) }).padding(horizontal = 16.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center) {
                 Text(tab.label, style = MaterialTheme.typography.labelLarge,
                     color = if (active) colors.onSurface else colors.onSurfaceVariant)
@@ -158,8 +219,8 @@ internal fun CompactTabs(
 
 @Composable
 internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.fillMaxWidth(), content = content)
     }
 }

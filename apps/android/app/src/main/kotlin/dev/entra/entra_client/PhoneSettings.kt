@@ -1,6 +1,17 @@
 package dev.entra.entra_client
 
 import android.content.SharedPreferences
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -10,11 +21,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Phone
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -51,79 +58,100 @@ internal enum class ThemeChoice(val label: String) {
 internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initial: String, close: () -> Unit) {
     val navigation = LocalWorkbenchNavigation.current
     var route by rememberSaveable(initial) { mutableStateOf(initial) }
-    val provider = route.takeIf { it.startsWith("runtime/") }?.substringAfter('/')
-    val title = when {
-        provider != null -> providerLabel(provider)
-        route == "updates" -> stringResource(R.string.app_updates)
-        route.isBlank() -> "设置"
-        else -> navigation.settings.find { it.id == route }?.label.orEmpty()
+    val updates = stringResource(R.string.app_updates)
+    val title = when (route) {
+        "" -> "设置"
+        "updates" -> updates
+        else -> navigation.settings.first { it.id == route }.label
     }
-    val levelBack: (() -> Unit)? = if (route.isBlank()) null else {
-        { route = if (provider == null) "" else "providers" }
-    }
-    PhoneOverlay(title, close, levelBack) {
-        key(route) {
-            when {
-                provider != null -> RuntimeInfoPage(model, provider)
-                route == "settings" -> AppearancePreferences(model)
-                route == "devices" -> DeviceSettings(model, login)
-                route == "providers" -> RuntimePreferences(model) { route = "runtime/$it" }
-                route == "usage" -> MobileUsage(model)
-                route == "updates" -> UpdateSettings(model.updates)
-                route == "a2ui" -> MobileInterfaceCatalog()
-                else -> RecordList {
-                    PhoneCard {
-                        PhoneRow("工作区", detail = model.workspaceName ?: model.credentials?.host?.host, leading = { BrandWell(38.dp, 21.dp) },
-                            value = stringResource(model.workspaceConnection.label))
-                    }
-                    PhoneSection("工作区") {
-                        PhoneRow(navigation.settings.first { it.id == "providers" }.label,
-                            icon = Icons.Outlined.Build, click = { route = "providers" })
-                        PanelDivider()
-                        PhoneRow(navigation.settings.first { it.id == "devices" }.label,
-                            icon = Icons.Outlined.Phone, click = { route = "devices" })
-                        PanelDivider()
-                        PhoneRow(navigation.settings.first { it.id == "usage" }.label,
-                            icon = Icons.Outlined.Info, click = { route = "usage" })
-                    }
-                    PhoneSection("偏好设置") {
-                        PhoneRow(navigation.settings.first { it.id == "settings" }.label, value = model.appearance.label,
-                            icon = Icons.Outlined.Settings, click = { route = "settings" })
-                        PanelDivider()
-                        PhoneRow(stringResource(R.string.app_updates), icon = Icons.Outlined.Info,
-                            value = model.updates.release?.let { stringResource(R.string.update_available_version, it.name) },
-                            click = { route = "updates" })
-                    }
-                    PhoneSection("工具") {
-                        PhoneRow(navigation.settings.first { it.id == "a2ui" }.label,
-                            icon = Icons.Outlined.Star, click = { route = "a2ui" })
-                    }
+    val back: () -> Unit = { if (route.isEmpty()) close() else route = "" }
+    BackHandler(onBack = back)
+    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, close = route.isEmpty()) } }) { padding ->
+        AnimatedContent(targetState = route, modifier = Modifier.fillMaxSize().padding(padding), label = "设置页面",
+            transitionSpec = {
+                if (model.reduceMotion) EnterTransition.None togetherWith ExitTransition.None
+                else {
+                    val direction = if (targetState.isEmpty()) -1 else 1
+                    val easing = CubicBezierEasing(.2f, 0f, 0f, 1f)
+                    (slideInHorizontally(tween(180, easing = easing)) { it * direction / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(180, easing = easing)) { -it * direction / 5 } + fadeOut(tween(180)))
                 }
+            }) { page ->
+            when (page) {
+                "settings" -> AppearancePreferences(model)
+                "devices" -> DeviceSettings(model, login)
+                "usage" -> MobileUsage(model)
+                "updates" -> UpdateSettings(model)
+                else -> SettingsIndex(model, updates) { route = it }
             }
         }
     }
 }
 
 @Composable
+private fun SettingsIndex(model: Workbench, updateTitle: String, goTo: (String) -> Unit) {
+    val navigation = LocalWorkbenchNavigation.current
+    val colors = MaterialTheme.colorScheme
+    val usage = rememberResource(model, "api/usage".takeIf { model.connected }, query = mapOf("days" to "30"))
+    val total = usage.data?.objects("usage")?.let(::mobileTokenTotals)?.total
+    fun label(id: String) = navigation.settings.first { it.id == id }.label
+    RecordList {
+        PhoneCard {
+            PhoneRow(label("settings"), detail = "主题、动效偏好与界面显示语言", value = model.appearance.label,
+                leading = { MobileIcon(R.drawable.ic_mobile_palette, tint = colors.onSurfaceVariant) }) { goTo("settings") }
+            PanelDivider()
+            PhoneRow(label("devices"),
+                detail = listOfNotNull(model.displayHost, stringResource(model.workspaceConnection.label)).joinToString(" · "),
+                leading = { MobileIcon(R.drawable.ic_mobile_devices, tint = colors.onSurfaceVariant) }) { goTo("devices") }
+        }
+        PhoneCard {
+            PhoneRow(label("usage"), detail = "按助手与会话统计", value = total?.let(::compactTokenCount),
+                leading = { MobileIcon(R.drawable.ic_mobile_usage, tint = colors.onSurfaceVariant) }) { goTo("usage") }
+            PanelDivider()
+            PhoneRow(updateTitle, detail = "entra-daemon · ${stringResource(model.workspaceConnection.label)}",
+                value = "v${model.updates.versionName}",
+                leading = { MobileIcon(R.drawable.ic_mobile_update, tint = colors.onSurfaceVariant) }) { goTo("updates") }
+        }
+    }
+}
+
+@Composable
 private fun AppearancePreferences(model: Workbench) {
+    val colors = MaterialTheme.colorScheme
     val systemDark = isSystemInDarkTheme()
     val largeText = LocalDensity.current.fontScale > 1.3f
     RecordList {
-        Text("主题", color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp))
+        Text("主题", style = MaterialTheme.typography.titleMedium)
+        val choices = listOf(ThemeChoice.Dark, ThemeChoice.Light, ThemeChoice.System)
         if (largeText) {
             PhoneCard {
-                for ((index, choice) in ThemeChoice.entries.withIndex()) {
+                for ((index, choice) in choices.withIndex()) {
                     if (index > 0) PanelDivider()
-                    PhoneRow(choice.label, leading = { ThemePreview(choice.dark(systemDark), Modifier.size(width = 48.dp, height = 37.dp)) },
+                    PhoneRow(choice.label,
+                        leading = { ThemePreview(choice.dark(systemDark), Modifier.size(width = 48.dp, height = 37.dp)) },
                         selected = choice == model.appearance, click = { model.chooseAppearance(choice) })
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                for (choice in ThemeChoice.entries) ThemeTile(choice, choice == model.appearance, choice.dark(systemDark),
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (choice in choices) ThemeTile(choice, choice == model.appearance, choice.dark(systemDark),
                     Modifier.weight(1f)) { model.chooseAppearance(choice) }
             }
+        }
+        PhoneSection("显示与语言") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("减少动态效果", style = MaterialTheme.typography.titleMedium)
+                    Text("减少设置页面的切换动画", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                Switch(checked = model.reduceMotion, onCheckedChange = model::chooseReducedMotion)
+            }
+            PanelDivider()
+            PhoneRow("界面语言", value = "简体中文")
+            PanelDivider()
+            PhoneRow("代码与终端字体", value = "JetBrains Mono")
         }
     }
 }
@@ -131,23 +159,29 @@ private fun AppearancePreferences(model: Workbench) {
 @Composable
 private fun ThemeTile(choice: ThemeChoice, selected: Boolean, dark: Boolean, modifier: Modifier, choose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(15.dp)
-    Column(modifier.heightIn(min = 116.dp).clip(shape).background(colors.surfaceContainer)
+    val shape = RoundedCornerShape(12.dp)
+    Column(modifier.heightIn(min = 104.dp).clip(shape).background(colors.surfaceContainer)
         .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
-        .selectable(selected, role = Role.RadioButton, onClick = choose).padding(9.dp),
+        .selectable(selected, role = Role.RadioButton, onClick = choose).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ThemePreview(dark, Modifier.fillMaxWidth().height(72.dp))
-        Text(choice.label, style = MaterialTheme.typography.labelLarge, color = if (selected) colors.primary else colors.onSurface)
+        if (choice == ThemeChoice.System) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))) {
+            ThemePreview(true, Modifier.weight(1f).height(64.dp), rounded = false)
+            ThemePreview(false, Modifier.weight(1f).height(64.dp), rounded = false)
+        } else ThemePreview(dark, Modifier.fillMaxWidth().height(64.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(choice.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            if (selected) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(14.dp), tint = colors.primary)
+        }
     }
 }
 
 @Composable
-private fun ThemePreview(dark: Boolean, modifier: Modifier) {
-    val base = if (dark) Color(0xFF141414) else Color(0xFFFAFAF9)
-    val panel = if (dark) Color(0xFF292929) else Color(0xFFE7E7E5)
+private fun ThemePreview(dark: Boolean, modifier: Modifier, rounded: Boolean = true) {
+    val base = if (dark) Color(0xFF111112) else Color(0xFFF7F7F8)
+    val panel = if (dark) Color(0xFF27272B) else Color(0xFFF2F2F4)
     val ink = if (dark) Color(0xFF6B6B6B) else Color(0xFFC4C4C0)
-    val accent = if (dark) Color(0xFF4B8DFF) else Color(0xFF215BA9)
-    Column(modifier.clip(RoundedCornerShape(9.dp)).background(base).padding(7.dp),
+    val accent = if (dark) Color(0xFF303035) else Color(0xFF1C1C1E)
+    Column(modifier.clip(RoundedCornerShape(if (rounded) 6.dp else 0.dp)).background(base).padding(7.dp),
         verticalArrangement = Arrangement.SpaceBetween) {
         Box(Modifier.fillMaxWidth(.45f).height(4.dp).background(ink, CircleShape))
         Box(Modifier.fillMaxWidth(.7f).height(6.dp).background(panel, CircleShape))

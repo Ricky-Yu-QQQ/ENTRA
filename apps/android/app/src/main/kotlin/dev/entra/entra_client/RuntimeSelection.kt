@@ -65,49 +65,12 @@ private fun RuntimeRows(data: Resource, current: String = "", choose: (String) -
 }
 
 @Composable
-internal fun RuntimePreferences(model: Workbench, details: (String) -> Unit) {
-    val data = rememberResource(model, "api/providers")
-    RecordList { RuntimeRows(data, choose = details) }
-}
-
-@Composable
-internal fun RuntimeInfoPage(model: Workbench, id: String) {
-    val data = rememberResource(model, "api/providers")
-    val runner = data.data?.objects("providers")?.find { it.text("id") == id }
-    val available = runner?.text("status") == "ready"
-    val models = rememberResource(model, "api/providers/$id/models".takeIf { available })
-    RecordList {
-        ResourceFeedback(data)
-        if (runner != null) {
-            val name = providerLabel(id, runner.string("name"))
-            PhoneCard {
-                PhoneRow(name, detail = runner.string("version"), value = providerStatus(runner), leading = { RuntimeBadge(id, name) })
-            }
-        }
-        if (available) ModelOverview(models)
-        else if (runner != null) Text("请在 Mac 的「运行时」中连接或检查这个运行时。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun ModelOverview(data: Resource) {
-    val models = data.data?.objects("models").orEmpty()
-    ResourceFeedback(data)
-    if (data.data != null && models.isEmpty()) EmptyState("暂无模型", "")
-    if (models.isNotEmpty()) PhoneSection("模型") {
-        for ((index, model) in models.withIndex()) {
-            if (index > 0) PanelDivider()
-            PhoneRow(model.string("name") ?: model.text("id"),
-                detail = model.text("id").takeIf { it != model.text("name") })
-        }
-    }
-}
-
-@Composable
-internal fun RuntimePicker(workbench: Workbench, current: RuntimeChoice, close: () -> Unit, selected: (RuntimeChoice) -> Unit) {
-    var provider by rememberSaveable { mutableStateOf<String?>(null) }
-    var pickedModel by rememberSaveable { mutableStateOf<String?>(null) }
+internal fun RuntimePicker(
+    workbench: Workbench, current: RuntimeChoice, close: () -> Unit,
+    chooseEffortFirst: Boolean = false, selected: (RuntimeChoice) -> Unit,
+) {
+    var provider by rememberSaveable { mutableStateOf(current.provider.takeIf { chooseEffortFirst && it.isNotBlank() }) }
+    var pickedModel by rememberSaveable { mutableStateOf(current.model.takeIf { chooseEffortFirst && it.isNotBlank() }) }
     val data = rememberResource(workbench, "api/providers")
     val runner = data.data?.objects("providers")?.find { it.text("id") == provider }
     val available = runner?.text("status") == "ready"

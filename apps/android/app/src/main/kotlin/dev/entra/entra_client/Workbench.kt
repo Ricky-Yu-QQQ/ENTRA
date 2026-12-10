@@ -88,6 +88,7 @@ internal class Workbench(
     val workspaceName: String? get() = topology?.hosts?.find { it.id == topology?.gateway }?.name
     val canInviteWorkspace: Boolean get() = topology != null && connected
     val hostLabel: String? get() = parent?.topology?.hosts?.find { it.id == peerId }?.name
+    val displayHost: String? get() = hostLabel ?: workspaceName ?: credentials?.host?.host
     val hostKey: String get() = peerId ?: credentials?.host.toString()
 
     var appearance by mutableStateOf(ThemeChoice.load(local))
@@ -97,6 +98,14 @@ internal class Workbench(
         appearance = theme
         local.edit { putString("appearance.theme", theme.name) }
     }
+    var reduceMotion by mutableStateOf(local.getBoolean("appearance.reduceMotion", false))
+        private set
+
+    fun chooseReducedMotion(reduce: Boolean) {
+        reduceMotion = reduce
+        local.edit { putBoolean("appearance.reduceMotion", reduce) }
+    }
+
     private var connection: Connection? = null
     private var socket: WebSocket? = null
     private var cursor = JournalCursor()
@@ -157,8 +166,6 @@ internal class Workbench(
     private var taskSnapshot by mutableStateOf<List<JSONObject>>(emptyList())
     private val promptTasks = mutableStateMapOf<String, Boolean>()
     val tasks: List<JSONObject> get() = taskSnapshot.filter { promptTasks[it.text("id")] != true }
-    var providers by mutableStateOf<List<JSONObject>>(emptyList())
-        private set
     val pending = mutableStateMapOf<String, Pending>()
     private var previews by mutableStateOf(JSONObject())
     private var groupPreviews by mutableStateOf(JSONObject())
@@ -550,7 +557,6 @@ internal class Workbench(
         groups = emptyList()
         taskSnapshot = emptyList()
         promptTasks.clear()
-        providers = emptyList()
         resourceRevision++
         previews = JSONObject()
         groupPreviews = JSONObject()
@@ -770,10 +776,6 @@ internal class Workbench(
 
     fun assistantRunning(botId: String): Boolean =
         threads.any { it.botId == botId && isRunning(ChatKey(it.id)) }
-
-    fun runtimeTitle(bot: Bot): String =
-        listOf(providerLabel(bot.provider, providers.find { it.text("id") == bot.provider }?.string("name")),
-            bot.model, bot.reasoning?.let(::reasoningLabel).orEmpty()).filter(String::isNotBlank).joinToString(" · ")
 
     fun bot(chat: ChatKey): Bot? =
         threads.find { it.id == chat.id }?.let { thread -> bots.find { it.id == thread.botId } }
@@ -1073,14 +1075,18 @@ internal class Workbench(
         }
     }
 
-    fun createWorkspace(chat: ChatKey, title: String, branchMessageId: String? = null) = mutate(
+    fun createWorkspace(
+        chat: ChatKey, title: String, branchMessageId: String? = null,
+        done: () -> Unit = {}, error: ((String) -> Unit)? = null, opened: () -> Unit = {},
+    ) = mutate(
         "api/conversations/${chat.id}/side-threads", json("title" to title).apply {
             branchMessageId?.let { put("branchMessageId", it) }
-        },
+        }, done = done, onError = error,
     ) {
         val thread = Thread(it.getJSONObject("conversation"), it.getJSONObject("thread"))
         threads = threads.filterNot { row -> row.id == thread.id } + thread
         open(ChatKey(thread.id))
+        opened()
     }
 
     fun setWorkspaceArchived(chat: ChatKey, archived: Boolean, applied: () -> Unit = {}) = mutate(
@@ -1101,16 +1107,6 @@ internal class Workbench(
         } catch (error: ApiError) {
             if (route === connection && error.status == 401) connectionRejected()
             throw error
-        }
-    }
-
-    fun requestProviders() {
-        scope.launch {
-            try { providers = resource("api/providers").objects("providers") }
-            catch (error: Exception) {
-                if (error is CancellationException) throw error
-                fail(error)
-            }
         }
     }
 

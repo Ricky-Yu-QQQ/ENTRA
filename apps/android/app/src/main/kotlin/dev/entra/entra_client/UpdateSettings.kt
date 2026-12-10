@@ -17,7 +17,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun UpdateSettings(updates: AndroidUpdates) {
+internal fun UpdateSettings(model: Workbench) {
+    val updates = model.updates
+    val health = rememberResource(model, "health".takeIf { model.connected })
     val release = updates.release
     val progress = updates.progress
     val context = LocalContext.current
@@ -25,7 +27,7 @@ internal fun UpdateSettings(updates: AndroidUpdates) {
     LaunchedEffect(release?.code) { release?.let { updates.announce(it.code) } }
     RecordList {
         PhoneCard {
-            PhoneRow(stringResource(R.string.update_installed),
+            PhoneRow("ENTRA 客户端", detail = stringResource(R.string.update_installed),
                 value = stringResource(R.string.update_version, updates.versionName, updates.versionCode))
             if (release != null) {
                 val download = release.patch ?: release.apk
@@ -34,6 +36,11 @@ internal fun UpdateSettings(updates: AndroidUpdates) {
                 PhoneRow(stringResource(R.string.update_available_version, release.name),
                     detail = stringResource(if (release.patch == null) R.string.update_full_size else R.string.update_delta_size, size))
             }
+        }
+        PhoneCard {
+            PhoneRow("entra-daemon", detail = model.displayHost,
+                value = health.data?.string("version")?.let { "v$it" } ?: stringResource(model.workspaceConnection.label),
+                leading = { ConnectionDot(model.connected) })
         }
         val status = when {
             updates.rebuilding -> stringResource(R.string.update_rebuilding)

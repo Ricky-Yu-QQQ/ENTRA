@@ -45,41 +45,6 @@ private fun SheetLink(label: String, detail: String? = null, select: () -> Unit)
 }
 
 @Composable
-internal fun ThreadSheet(model: Workbench, chat: ChatKey, close: () -> Unit) {
-    val current = model.threads.find { it.id == chat.id }
-    val main = current?.let { model.main(it.botId) }
-    var title by rememberSaveable { mutableStateOf("") }
-    var showArchived by rememberSaveable { mutableStateOf(false) }
-    Sheet("Bot 工作区", close) {
-        if (main != null) {
-            SheetLink("主聊天", main.title) { model.open(ChatKey(main.id)); close() }
-            val sides = model.workspaces(main.botId)
-            for (thread in sides.filter { !it.archived || showArchived }) {
-                val detail = when {
-                    thread.archived -> "已归档"
-                    model.isRunning(ChatKey(thread.id)) -> "运行中"
-                    else -> shortTime(thread.updated)
-                }
-                SheetLink(thread.title, detail) {
-                    model.open(ChatKey(thread.id))
-                    close()
-                }
-            }
-            if (sides.any(Thread::archived)) TextButton({ showArchived = !showArchived }) {
-                Text(if (showArchived) "隐藏归档" else "已归档工作区")
-            }
-            OutlinedTextField(title, { title = it.take(160) }, Modifier.fillMaxWidth(),
-                label = { Text("工作区名称") }, singleLine = true)
-            Button({ model.createWorkspace(ChatKey(main.id), title.trim()); close() },
-                enabled = model.connected && title.isNotBlank()) { Text("新建工作区") }
-            if (current?.kind == "side") TextButton({
-                model.setWorkspaceArchived(chat, !current.archived, close)
-            }, enabled = model.connected && !model.isRunning(chat)) { Text(if (current.archived) "恢复工作区" else "归档工作区") }
-        }
-    }
-}
-
-@Composable
 internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, open: (String) -> Unit) {
     val id = task.getString("id")
     val status = task.text("status")

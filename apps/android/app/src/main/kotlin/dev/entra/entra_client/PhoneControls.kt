@@ -2,6 +2,7 @@ package dev.entra.entra_client
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,8 +38,8 @@ internal fun PhoneToolbar(
     close: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
 ) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         HeaderButton(if (close) "关闭" else "返回", if (close) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack, back)
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -85,13 +86,13 @@ internal fun OverlaySystemBars() {
 
 @Composable
 internal fun PhoneForm(
-    title: String, back: () -> Unit, action: @Composable (() -> Unit)? = null,
+    title: String, back: () -> Unit, action: @Composable (() -> Unit)? = null, close: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, trailing = action) } }) { padding ->
+        topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, close = close, trailing = action) } }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()
-            .verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
+            .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
     }
 }
@@ -108,7 +109,9 @@ internal fun PhoneAction(text: String, click: () -> Unit, modifier: Modifier = M
 
 @Composable
 internal fun PhoneCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant)) {
         Column(Modifier.fillMaxWidth(), content = content)
     }
 }
@@ -132,17 +135,21 @@ internal fun PhoneRow(
     selected: Boolean = false,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    compact: Boolean = false,
+    titleLines: Int = Int.MAX_VALUE,
+    trailing: @Composable (() -> Unit)? = null,
     click: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = if (click == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = click)
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).then(interaction).padding(horizontal = 14.dp, vertical = 10.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 43.dp else 52.dp).then(interaction)
+        .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         if (leading != null) leading()
         else if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium,
-                color = when {
+            Text(title, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
+                maxLines = titleLines, overflow = TextOverflow.Ellipsis, color = when {
                     destructive -> colors.error
                     !enabled -> colors.onSurfaceVariant
                     else -> colors.onSurface
@@ -152,11 +159,12 @@ internal fun PhoneRow(
             }
         }
         value?.takeIf(String::isNotBlank)?.let {
-            Text(it, Modifier.widthIn(max = 128.dp), style = MaterialTheme.typography.bodyMedium,
+            Text(it, Modifier.widthIn(max = 128.dp), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        trailing?.invoke()
         if (selected) Icon(Icons.Outlined.Check, "已选择", Modifier.size(18.dp), tint = colors.primary)
-        else if (click != null && !destructive) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+        else if (click != null && !destructive && trailing == null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
             Modifier.size(18.dp), tint = colors.onSurfaceVariant)
     }
 }
@@ -164,7 +172,7 @@ internal fun PhoneRow(
 @Composable
 internal fun ConnectionDot(connected: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val color = if (connected) Color(0xFF62C6A3) else colors.onSurfaceVariant
+    val color = if (connected) Color(0xFF18C964) else colors.onSurfaceVariant
     Box(Modifier.size(7.dp).clip(CircleShape).background(color))
 }
 

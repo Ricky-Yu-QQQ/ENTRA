@@ -1,6 +1,6 @@
 # ENTRA Android
 
-原生 Android 工作台使用 Kotlin、Jetpack Compose 和 Material 3。首页显示助手与群聊，底部是会话搜索。点聊天标题进入资料，助手各自的任务、自动化任务、记忆、记忆整理、技能和指令集中在助手资料。目标、例程和设置从工作区抽屉打开。栏目顺序与 Mac 共用 [工作台清单](../../packages/contracts/workbench.json)。
+原生 Android 工作台使用 Kotlin、Jetpack Compose 和 Material 3。首页集中显示助手、群聊、会话搜索和筛选，底部进入设置。点聊天标题可查看所在主机、附件、单助手工作台和助手能力。目标和例程从工作区抽屉打开。深浅主题与布局见 [Stitch 手机端设计](../../DESIGN.android.md)，栏目与桌面共用 [工作台清单](../../packages/contracts/workbench.json)。
 
 ## 构建与安装
 
@@ -15,7 +15,7 @@ APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev
 
 ## 差分 OTA
 
-手机先覆盖安装一次支持 OTA 的 APK，再从「设置 → 应用更新」安装后续版本。在线时通过工作区连接收到更新提示，打开应用时也会检查。允许安装应用的权限和最终安装确认使用 Android 系统界面。
+手机先覆盖安装一次支持 OTA 的 APK，再从「设置 → 更新与守护进程」安装后续版本。在线时通过工作区连接收到更新提示，打开应用时也会检查。允许安装应用的权限和最终安装确认使用 Android 系统界面。
 
 在 Mac 的仓库根目录运行 `npm run android:publish`，使用当前工作区的守护进程和相同的 Android 签名。命令会递增版本号、构建、签名校验并发布。可以用 `-- --version-name 1.2.1` 指定显示版本，或用 `-- --apk /path/to/ENTRA.apk` 发布已签名的包。`--port` 和 `--data-dir` 分别指定工作区端口和数据目录，默认 `3192` 和 `.entra-data`。请保留生成现有预览包的调试签名密钥。
 
