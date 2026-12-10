@@ -1734,13 +1734,16 @@ test("submits an ENTRA chat form from a Grok structured message", async ({ page,
   const editor = composer(page).getByRole("textbox");
   await editor.fill("打开发布确认表单。");
   await editor.press("Enter");
-  const card = page.getByRole("region", { name: "确认发布信息" });
-  await expect(card.getByRole("textbox", { name: "版本" })).toHaveValue("1.2.3");
+  const card = page.locator("article[data-message-id]").getByRole("region", { name: "确认发布信息" });
+  const version = card.getByRole("textbox", { name: "版本" });
+  await expect(version).toHaveValue("1.2.3");
   await expect(composer(page).getByRole("button", { name: "发送", exact: true })).toBeVisible();
-  await card.getByRole("textbox", { name: "版本" }).fill("1.2.4");
+  await version.fill("1.2.4");
   await select(page, card.getByRole("combobox", { name: "发布范围" }), "正式");
   await screenshot(page, info, "structured-chat-card");
+  const submission = page.waitForRequest(`**/api/conversations/${conversation.id}/a2ui-action`);
   await card.getByRole("button", { name: "确认发布", exact: true }).click();
+  expect((await submission).postDataJSON()).toMatchObject({ payload: { releaseVersion: "1.2.4", scope: "stable" } });
   await expect(card.getByRole("status")).toHaveText("已提交");
   await expect(page.locator(".transcript")).toContainText("已收到发布信息。");
   await expect.poll(async () => {

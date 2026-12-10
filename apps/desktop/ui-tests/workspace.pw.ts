@@ -132,6 +132,7 @@ test("creates on the selected host and retries a lost confirmation without dupli
     await tab.screenshot({ path: info.outputPath("remote-create-host-and-model.png") });
 
     let sent = "", rejected = false, replayed = false;
+    const loseConfirmation = Promise.withResolvers<void>();
     await tab.route(relay, async (route) => {
       const request = route.request().postDataJSON();
       if (hiddenChat && request.resource.startsWith("conversations?")) {
@@ -157,13 +158,20 @@ test("creates on the selected host and retries a lost confirmation without dupli
       const { agent, conversation } = await response.json();
       hiddenAgent = agent.id;
       hiddenChat = conversation.id;
+      await loseConfirmation.promise;
       await route.abort("connectionclosed");
     });
     const create = form.getByRole("button", { name: "创建助手" });
     await create.click();
     await expect(form.getByRole("alert")).toContainText("请更新两台主机的守护进程");
     await expect(name).toBeEnabled();
-    await create.click();
+    try {
+      await create.click();
+      await expect(create).toHaveText("正在创建…");
+      await expect(name).toBeDisabled();
+      await tab.keyboard.press("Escape");
+      await expect(form).toBeVisible();
+    } finally { loseConfirmation.resolve(); }
     await expect(form.getByRole("alert")).toContainText("未确认");
     await expect(name).toHaveValue("远端创建验收");
     await tab.screenshot({ path: info.outputPath("remote-create-unconfirmed.png") });
