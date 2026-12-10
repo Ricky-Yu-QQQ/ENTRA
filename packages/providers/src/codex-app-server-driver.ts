@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { RuntimeModelSchema, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
+import { RuntimeModelSchema, type ApprovalAnswer, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
 import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device-login.js";
+import { codexQuestions, elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TerminalEvent, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
 import { RpcError, asArray, asString, errorMessage, record, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
@@ -334,57 +335,78 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const command = method === "item/commandExecution/requestApproval";
     const file = method === "item/fileChange/requestApproval";
     const permissions = method === "item/permissions/requestApproval";
+    const question = method === "item/tool/requestUserInput";
+    const elicitation = method === "mcpServer/elicitation/request";
     const meta = record(params._meta);
-    const mcpServer = method === "mcpServer/elicitation/request" && params.mode === "form" &&
-      meta.codex_approval_kind === "mcp_tool_call"
-      ? session.config.mcpServers?.find(({ name }) => name === params.serverName)
-      : undefined;
-    const mcpTool = mcpServer && asString(meta.tool_name);
-    if (!command && !file && !permissions && !mcpTool) {
+    // Codex can also load MCP servers from the host configuration.
+    const mcpServerName = elicitation ? asString(params.serverName) : undefined;
+    const mcpTool = mcpServerName && params.mode === "form" && meta.codex_approval_kind === "mcp_tool_call"
+      ? asString(meta.tool_name) : undefined;
+    if (!command && !file && !permissions && !question && !elicitation) {
       session.rpc.reject(id, -32601, `Unsupported Codex request: ${method}`);
       return;
     }
     const run = session.run;
-    const reply = (decision: "approved" | "rejected" | "cancelled") => {
+    const decisions = command && Array.isArray(params.availableDecisions) ? params.availableDecisions : undefined;
+    const response = (decision: ApprovalDecision | "cancelled", answers?: Record<string, ApprovalAnswer>) => {
       if (permissions) {
-        session.rpc.reply(id, { permissions: decision === "approved" ? record(params.permissions) : {}, scope: "turn" });
-        return;
+        return { permissions: decision === "approved" ? record(params.permissions) : {}, scope: "turn" };
       }
-      if (mcpTool) {
-        session.rpc.reply(id, {
+      if (question) {
+        return { answers: Object.fromEntries(decision === "approved" ? Object.entries(answers ?? {}).map(([key, value]) =>
+          [key, { answers: [value] }]) : []) };
+      }
+      if (elicitation) {
+        return {
           action: decision === "approved" ? "accept" : decision === "rejected" ? "decline" : "cancel",
-          content: decision === "approved" ? {} : null,
-        });
-        return;
+          content: decision === "approved" && params.mode !== "url" ? answers ?? {} : null,
+        };
       }
-      session.rpc.reply(id, { decision: decision === "approved" ? "accept" : decision === "rejected" ? "decline" : "cancel" });
+      return { decision: decision === "approved" ? "accept"
+        : decision === "rejected" && (!decisions || decisions.includes("decline")) ? "decline" : "cancel" };
     };
-    if (!run || run.interrupting || params.threadId !== session.handle.externalSessionId ||
-      (run.turnId && params.turnId !== run.turnId)) {
-      reply("cancelled");
+    if (run && !run.turnId && run.started) {
+      void run.started.then(() => {
+        if (session.run === run) this.onRequest(session, id, method, params);
+        else if (session.rpc.connected) session.rpc.reply(id, response("cancelled"));
+      }, () => {
+        if (session.rpc.connected) session.rpc.reply(id, response("cancelled"));
+      }).catch((error: unknown) => session.rpc.close(new Error(errorMessage(error))));
       return;
     }
+    // Codex may associate an elicitation only with the active thread.
+    const threadScoped = elicitation && params.turnId == null;
+    if (!run || run.interrupting || params.threadId !== session.handle.externalSessionId ||
+      (run.turnId && params.turnId !== run.turnId && !threadScoped)) {
+      session.rpc.reply(id, response("cancelled"));
+      return;
+    }
+    const mcpServer = session.config.mcpServers?.find(({ name }) => name === mcpServerName);
     if (mcpTool && mcpServer?.approvalHandledTools?.includes(mcpTool)) {
       // This server waits for ENTRA's approval before performing the operation.
-      reply("approved");
+      session.rpc.reply(id, response("approved"));
       return;
     }
     if (run.approvalRequests.has(id)) return;
     const network = record(params.networkApprovalContext);
-    const toolName = mcpTool || (permissions ? "permissions" : file ? "fileChange" : "commandExecution");
+    const toolName = mcpTool || mcpServerName || (question ? "Codex" : permissions ? "permissions" : file ? "fileChange" : "commandExecution");
+    const interaction: ApprovalInteraction | undefined = question ? codexQuestions(params.questions)
+      : elicitation && !mcpTool ? elicitationInteraction(params)
+      : decisions && !decisions.includes("accept") ? { type: "blocked", reason: "The runner did not offer a one-time approval option." }
+      : undefined;
     const approval: CodexApproval = { approvalId: randomUUID() };
     run.approvalRequests.set(id, approval);
     this.requestApproval(session, run, {
       toolName,
       toolCallId: asString(params.itemId),
-      summary: asString(params.reason ?? params.message) ?? `Approve Codex ${toolName}?`,
+      summary: asString(params.reason ?? params.message) ?? (question ? "Codex needs an answer" : `Approve Codex ${toolName}?`),
       commandOrArgs: asString(params.command) ?? asString(network.host) ?? asString(params.grantRoot) ??
-        JSON.stringify(params.permissions ?? meta.tool_params ?? {}),
-      riskLevel: file ? "medium" : "high",
-      ...(Array.isArray(params.availableDecisions) ? { availableDecisions: params.availableDecisions } : {}),
-    }, (decision) => {
+        (file || interaction ? "" : JSON.stringify(params.permissions ?? meta.tool_params ?? {})),
+      riskLevel: file ? "medium" : "high", interaction,
+      ...(decisions && { availableDecisions: decisions }),
+    }, async (decision, answers) => {
       if (run.interrupting) throw new Error(`Codex turn is being interrupted: ${run.id}`);
-      reply(decision);
+      await session.rpc.replyDelivered(id, response(decision, answers));
       approval.decision = decision;
     }, approval.approvalId);
   }
@@ -392,8 +414,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   protected override finish(session: CodexSession, run: CodexRun, event: TerminalEvent): void {
     if (session.run !== run) return;
     run.clearApprovals(false);
-    for (const { approvalId } of run.approvalRequests.values()) {
-      this.emit(session, run, { type: "approval_resolved", approvalId, decision: "cancelled" });
+    for (const { approvalId, decision } of run.approvalRequests.values()) {
+      this.emit(session, run, { type: "approval_resolved", approvalId, decision: decision ?? "cancelled" });
     }
     run.approvalRequests.clear();
     super.finish(session, run, event);
@@ -416,8 +438,12 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         this.emit(session, run, { type: "tool_update", toolCallId: itemId, status: toolStatus(item.status) ?? "completed",
           output: item.aggregatedOutput ?? item.result ?? item.error ?? item.changes ?? item.contentItems });
       } else {
+        const args = type === "fileChange" ? asArray(item.changes).map((entry) => {
+          const change = record(entry);
+          return [asString(change.path), asString(change.diff)].filter(Boolean).join("\n");
+        }).filter(Boolean).join("\n\n") : item.command ?? item.arguments ?? item.query;
         this.emit(session, run, { type: "tool_call", toolCallId: itemId, toolName: asString(item.tool) ?? type,
-          status: toolStatus(item.status) ?? "running", args: item.command ?? item.arguments ?? item.changes ?? item.query });
+          status: toolStatus(item.status) ?? "running", args });
       }
     }
   }

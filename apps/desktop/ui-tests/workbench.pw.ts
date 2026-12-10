@@ -1,4 +1,4 @@
-import type { Locator, Page, TestInfo } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, TestInfo } from "@playwright/test";
 import { chatPicker, expect, openChatPicker, test } from "./fixtures.js";
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "主导航" });
@@ -1754,6 +1754,130 @@ test("shows the memory title and content before approving a forget request", asy
     await expect(page.locator(".transcript")).toContainText(result);
     await expect(card).toHaveCount(0);
   }
+});
+
+test("asks for approval before a host GitHub connector creates an issue", async ({ page, request }, info) => {
+  const added = await request.post("/api/agents", { data: { name: "GitHub 审批验收", providerId: "codex-app-server" } });
+  await expect(added).toBeOK();
+  const { agent } = await added.json();
+  const created = await request.post("/api/conversations", { data: { agentId: agent.id, title: "GitHub 审批验收" } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  await page.goto(`/#chat/${conversation.id}`);
+
+  const editor = composer(page).getByRole("textbox");
+  const approval = page.locator(".chat-approval");
+  const transcript = page.locator(".transcript");
+  for (const [decision, result] of [["拒绝", "测试 Issue 未创建。"], ["批准", "测试 Issue 已创建。"]]) {
+    await editor.fill(`Fixture create GitHub issue${decision === "批准" ? "\nFixture thread scope" : ""}`);
+    await composer(page).getByRole("button", { name: "发送", exact: true }).click();
+    await expect(approval).toContainText("github.create_issue");
+    await expect(approval).toContainText("fixture-repo");
+    await expect(transcript.getByText("测试 Issue 已创建。", { exact: true })).toHaveCount(0);
+    if (decision === "拒绝") {
+      await page.reload();
+      await expect(approval).toContainText("允许创建 GitHub Issue？");
+      await screenshot(page, info, "github-issue-approval");
+    }
+    await approval.getByRole("button", { name: decision, exact: true }).click();
+    await expect(transcript.getByText(result, { exact: true })).toBeVisible();
+    await expect(approval).toHaveCount(0);
+  }
+});
+
+async function openInteractionChat(page: Page, request: APIRequestContext, providerId: string, name: string) {
+  const added = await request.post("/api/agents", { data: { name, providerId } });
+  await expect(added).toBeOK();
+  const { agent } = await added.json();
+  const created = await request.post("/api/conversations", { data: { agentId: agent.id, title: name } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  await page.goto(`/#chat/${conversation.id}`);
+  return {
+    card: page.locator(".chat-approval"),
+    async send(content: string) {
+      const response = page.waitForResponse(`**/api/conversations/${conversation.id}/prompt`);
+      await composer(page).getByRole("textbox").fill(content);
+      await composer(page).getByRole("button", { name: "发送", exact: true }).click();
+      return (await response).json();
+    },
+  };
+}
+
+test("recovers a Codex question and retains the reply when approval delivery fails", async ({ page, request }, info) => {
+  const { card, send } = await openInteractionChat(page, request, "codex-app-server", "Codex 提问验收");
+  const { taskId } = await send("Fixture Codex question");
+  await expect(card.getByText("回答助手", { exact: true })).toBeVisible();
+  const journal = await request.get(`/api/tasks/${taskId}/events`);
+  const approvalId = (await journal.json()).events.find(({ type }: { type: string }) => type === "approval_requested").payload.approvalId;
+  const invalid = await request.post(`/api/approvals/${approvalId}/resolve`, { data: {
+    approved: true, parameters: { scope: "unknown", review: "fixture-private" },
+  } });
+  expect(invalid.status()).toBe(422);
+  await page.reload();
+  await expect(card.getByLabel("发布范围")).toBeVisible();
+  await card.getByLabel("发布范围").selectOption("预览");
+  const secret = card.getByLabel("验收短码");
+  await expect(secret).toHaveAttribute("type", "password");
+  await secret.fill("fixture-private");
+  await screenshot(page, info, "codex-question");
+  await page.route("**/api/approvals/*/resolve", (route) => route.fulfill({ status: 502, json: {
+    message: "The provider could not receive the approval decision",
+  } }), { times: 1 });
+  await card.getByRole("button", { name: "提交回答" }).click();
+  await expect(card.getByRole("alert")).toContainText("could not receive");
+  await expect(card.getByLabel("发布范围")).toHaveValue("预览");
+  await expect(secret).toHaveValue("fixture-private");
+  await card.getByRole("button", { name: "提交回答" }).click();
+  await expect(page.locator(".transcript").getByText("Codex 收到回答。", { exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  const events = await request.get(`/api/tasks/${taskId}/events`);
+  expect(await events.text()).not.toContain("fixture-private");
+});
+
+for (const [name, provider] of [["Codex", "codex-app-server"], ["Grok", "grok-acp"]] as const) {
+  test(`submits ${name} runtime forms and handles connector sign-in`, async ({ page, request, context }, info) => {
+    const { card, send } = await openInteractionChat(page, request, provider, `${name} 运行器交互验收`);
+    await send("Fixture runtime form");
+    await expect(card.getByText("填写回归表单", { exact: true })).toBeVisible();
+    await card.getByLabel("范围", { exact: true }).selectOption("preview");
+    await expect(card.getByLabel("次数", { exact: true })).toHaveValue("3");
+    await expect(card.getByLabel("发送通知", { exact: true })).toHaveValue("false");
+    await card.getByRole("button", { name: "提交回答" }).click();
+    const transcript = page.locator(".transcript");
+    await expect(transcript.getByText("运行器收到表单。", { exact: true })).toBeVisible();
+    await send("Fixture connector login");
+    await expect(card.getByText("login.example.invalid", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "继续", exact: true })).toBeDisabled();
+    await card.getByRole("button", { name: "取消请求" }).click();
+    await expect(transcript.getByText("登录请求已取消。", { exact: true })).toBeVisible();
+    await send("Fixture connector login");
+    await context.route("https://login.example.invalid/**", (route) => route.fulfill({ body: "Fixture sign-in" }));
+    const popup = context.waitForEvent("page");
+    await card.getByRole("link", { name: "打开登录" }).click();
+    await (await popup).close();
+    await screenshot(page, info, `${name.toLowerCase()}-connector-login`);
+    await card.getByRole("button", { name: "继续", exact: true }).click();
+    await expect(transcript.getByText("连接器收到登录确认。", { exact: true })).toBeVisible();
+  });
+}
+
+test("shows changed files before approving a Codex patch", async ({ page, request }) => {
+  const { card, send } = await openInteractionChat(page, request, "codex-app-server", "文件审批验收");
+  await send("Fixture file change approval");
+  await expect(card).toContainText("fixture/notes.txt");
+  await expect(card).toContainText("+new line");
+  await card.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(page.locator(".transcript").getByText("已取消测试修改。", { exact: true })).toBeVisible();
+});
+
+test("does not present a Grok permanent permission as a one-time approval", async ({ page, request }) => {
+  const { card, send } = await openInteractionChat(page, request, "grok-acp", "Grok 权限验收");
+  await send("Fixture permanent permission");
+  await expect(card.getByRole("status")).toContainText("did not offer a one-time approval option");
+  await expect(card.getByRole("button", { name: "批准", exact: true })).toHaveCount(0);
+  await card.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(page.locator(".transcript").getByText("本次权限已拒绝。", { exact: true })).toBeVisible();
 });
 
 test("keeps live approvals and stop controls available in the transcript", async ({ page, request }, info) => {

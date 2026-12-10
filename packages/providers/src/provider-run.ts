@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { ArtifactRef } from "@entra/contracts";
+import type { ApprovalAnswer, ArtifactRef } from "@entra/contracts";
 import type { ApprovalDecision, PlanEntry, ProviderEvent, ProviderEventHandler, ProviderTraceMetrics, ToolStatus } from "./types.js";
 
 type WithoutContext<Event> = Event extends ProviderEvent ? Omit<Event, "sessionId" | "runId"> : never;
 export type RunEvent = WithoutContext<ProviderEvent>;
 export type TerminalEvent = Extract<RunEvent, { type: "run_finished" | "run_failed" | "run_cancelled" }>;
+export type ApprovalResponder = (decision: ApprovalDecision | "cancelled", answers?: Record<string, ApprovalAnswer>) => void | Promise<void>;
 
 export interface TokenUsage {
   inputTokens: number;
@@ -15,7 +16,7 @@ export interface TokenUsage {
 export class ProviderRun {
   readonly id: string;
   readonly startedAt = performance.now();
-  readonly approvals = new Map<string, (decision: ApprovalDecision | "cancelled") => void>();
+  readonly approvals = new Map<string, ApprovalResponder>();
   readonly artifacts: ArtifactRef[] = [];
   private firstTokenAt?: number;
   private usage: Partial<TokenUsage> = {};
@@ -55,16 +56,17 @@ export class ProviderRun {
     };
   }
 
-  resolveApproval(id: string, decision: ApprovalDecision): void {
+  async resolveApproval(id: string, decision: ApprovalDecision, answers?: Record<string, ApprovalAnswer>): Promise<void> {
     const respond = this.approvals.get(id);
     if (!respond) throw new Error(`Unknown or resolved approval: ${id}`);
-    respond(decision);
+    await respond(decision, answers);
     this.approvals.delete(id);
   }
 
   clearApprovals(cancel: boolean): void {
-    for (const respond of this.approvals.values()) {
-      if (cancel) respond("cancelled");
+    if (cancel) for (const respond of this.approvals.values()) {
+      // Cancellation may race with the runner closing its input stream.
+      void Promise.resolve().then(() => respond("cancelled")).catch(() => undefined);
     }
     this.approvals.clear();
   }

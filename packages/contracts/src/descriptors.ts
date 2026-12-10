@@ -350,6 +350,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "toolName", type: "String" },
       { name: "summary", type: "String" },
       { name: "commandOrArgs", type: "String" },
+      { name: "interaction", type: "Map<String, dynamic>", nullable: true },
       { name: "riskLevel", type: "String" },
       { name: "status", type: "String" },
       { name: "idempotencyKey", type: "String" },

@@ -882,6 +882,23 @@ describe("ConversationService", () => {
     expect(journal.listEventsSince(resolved.seq, { runId }).some((item) => item.type === "approval_resolved")).toBe(false);
   });
 
+  it("keeps approval pending when delivery fails and records only the successful retry", async () => {
+    const { db, agents, driver, journal, conversations } = await setupWithAgents();
+    const forward = vi.spyOn(driver, "resolveApproval").mockRejectedValueOnce(new Error("Fixture runner input closed"));
+    const conversation = conversations.createConversation(agents.listAgents()[0].id, "Approval delivery retry");
+    const { runId } = conversations.startPromptRun(conversation.id, "Ask for approval before the review");
+    const requested = await waitForEvent(journal, runId, "approval_requested");
+    const approvalId = requested.payload.approvalId as string;
+    await expect(conversations.resolveApproval(approvalId, { approved: true })).rejects.toMatchObject({ statusCode: 502 });
+    expect(db.getApproval(approvalId)?.status).toBe("pending");
+    expect(conversations.getRunTrace(runId).run.status).toBe("WAITING_APPROVAL");
+    expect(journal.listEventsSince(requested.seq, { runId }).some(({ type }) => type === "approval_resolved")).toBe(false);
+    await expect(conversations.resolveApproval(approvalId, { approved: false })).resolves.toMatchObject({ status: "rejected" });
+    await waitForEvent(journal, runId, "run_finished");
+    expect(forward.mock.calls.map(([, , decision]) => decision)).toEqual(["approved", "rejected"]);
+    expect(journal.listEventsSince(requested.seq, { runId }).filter(({ type }) => type === "approval_resolved")).toHaveLength(1);
+  });
+
   it("cancels a provider turn, resolves outstanding approvals, and permits the next run", async () => {
     const { db, agents, driver, journal, conversations } = await setupWithAgents();
     const cancel = vi.spyOn(driver, "cancel");

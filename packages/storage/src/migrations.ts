@@ -605,6 +605,7 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  { version: 20, sql: `ALTER TABLE approvals ADD COLUMN interaction TEXT;` },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

@@ -1,5 +1,6 @@
-import { RuntimeModelSchema, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
+import { RuntimeModelSchema, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
 import { A2uiTransport } from "./a2ui-transport.js";
+import { elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
 import { StdioProvider, type LiveSession } from "./stdio-provider.js";
 import { asArray, asString, errorMessage, record, RpcError, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
@@ -53,7 +54,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
   protected override async handshake(rpc: StdioRpc): Promise<ProviderCapabilities> {
     const response = record(await rpc.request("initialize", {
       protocolVersion: 1,
-      clientCapabilities: {},
+      clientCapabilities: { elicitation: { form: {}, url: {} } },
       clientInfo: { name: "entra", title: "ENTRA", version: "1.0.0" },
     }));
     if (response.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version: ${response.protocolVersion}`);
@@ -331,32 +332,49 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
   }
 
   protected override onRequest(session: AcpSession, id: RequestId, method: string, params: RpcRecord): void {
-    if (method !== "session/request_permission") {
+    const permission = method === "session/request_permission";
+    const elicitation = method === "elicitation/create";
+    if (!permission && !elicitation) {
       session.rpc.reject(id, -32601, `Unsupported ACP request: ${method}`);
       return;
     }
     const run = session.run;
-    const cancel = () => session.rpc.reply(id, { outcome: { outcome: "cancelled" } });
+    const cancelled = permission ? { outcome: { outcome: "cancelled" } } : { action: "cancel" };
     if (!run || run.cancelling || params.sessionId !== session.handle.externalSessionId) {
-      cancel();
+      session.rpc.reply(id, cancelled);
       return;
     }
     const approvalId = `acp:${run.id}:${JSON.stringify(id)}`;
     if (run.approvals.has(approvalId)) return;
+    if (elicitation) {
+      const interaction = elicitationInteraction(params);
+      this.requestApproval(session, run, {
+        toolName: this.agentName, toolCallId: asString(params.toolCallId), summary: asString(params.message) ?? "Input requested",
+        commandOrArgs: "", riskLevel: "medium", interaction,
+      }, (decision, answers) => session.rpc.replyDelivered(id, {
+        action: decision === "approved" ? "accept" : decision === "rejected" ? "decline" : "cancel",
+        ...(decision === "approved" && interaction.type === "form" && { content: answers ?? {} }),
+      }), approvalId);
+      return;
+    }
     const tool = record(params.toolCall);
     const options = asArray(params.options).map(record);
     const option = (kind: string) => asString(options.find((entry) => entry.kind === kind)?.optionId);
+    const allow = option("allow_once");
+    const interaction: ApprovalInteraction | undefined = allow ? undefined : {
+      type: "blocked", reason: "The runner did not offer a one-time approval option.",
+    };
     const toolName = asString(tool.title) ?? asString(tool.kind) ?? `${this.agentName} tool`;
     this.requestApproval(session, run, {
       toolName, toolCallId: asString(tool.toolCallId), summary: `Approve ${toolName}?`,
       commandOrArgs: typeof tool.rawInput === "string" ? tool.rawInput : JSON.stringify(tool.rawInput ?? tool.locations ?? {}),
-      riskLevel: tool.kind === "execute" || tool.kind === "delete" ? "high" : "medium",
+      riskLevel: tool.kind === "execute" || tool.kind === "delete" ? "high" : "medium", interaction,
     }, (decision) => {
-      const optionId = decision === "approved" ? option("allow_once")
+      const optionId = decision === "approved" ? allow
         : decision === "rejected" ? option("reject_once") : undefined;
-      if (optionId) session.rpc.reply(id, { outcome: { outcome: "selected", optionId } });
-      else if (decision === "approved") throw new Error(`${this.agentName} did not offer a one-time approval option`);
-      else cancel();
+      if (optionId) return session.rpc.replyDelivered(id, { outcome: { outcome: "selected", optionId } });
+      if (decision === "approved") throw new Error(`${this.agentName} did not offer a one-time approval option`);
+      return session.rpc.replyDelivered(id, cancelled);
     }, approvalId);
   }
 }

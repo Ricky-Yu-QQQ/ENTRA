@@ -46,7 +46,7 @@ export const WorkspaceSelectionSchema = z.object({
   conversationId: WorkspaceItemIdSchema,
 }).strict();
 export type WorkspaceSelection = z.infer<typeof WorkspaceSelectionSchema>;
-export const WorkspaceApprovalSchema = ApprovalSchema.pick({ id: true, toolName: true, summary: true, commandOrArgs: true });
+export const WorkspaceApprovalSchema = ApprovalSchema.pick({ id: true, toolName: true, summary: true, commandOrArgs: true, interaction: true });
 
 export const WorkspaceDelegationSchema = z.object({
   id: z.string().uuid(),

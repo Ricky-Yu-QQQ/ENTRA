@@ -2,6 +2,8 @@ package dev.entra.entra_client
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -10,6 +12,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -109,32 +115,139 @@ internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, op
 
 @Composable
 internal fun ApprovalSheet(model: Workbench, item: Pending, close: () -> Unit, source: (() -> Unit)? = null) {
-    val values = remember(item.id) { mutableStateMapOf<String, String>().apply { putAll(item.fields) } }
+    val form = item.interaction as? ApprovalInteraction.Form
+    val login = item.interaction as? ApprovalInteraction.Login
+    val blocked = item.interaction as? ApprovalInteraction.Blocked
+    val values = remember(item.id) {
+        mutableStateMapOf<String, Any>().apply {
+            putAll(item.fields)
+            form?.fields?.forEach { field -> field.defaultValue?.let { put(field.id, it) } }
+        }
+    }
     var sending by remember(item.id) { mutableStateOf(false) }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
     var previousDecision by remember(item.id) { mutableStateOf<Boolean?>(null) }
+    var preview by remember(item.id) { mutableStateOf<JSONObject?>(null) }
+    var previewError by remember(item.id) { mutableStateOf(false) }
+    var previewAttempt by remember(item.id) { mutableIntStateOf(0) }
+    var loginOpened by rememberSaveable(item.id) { mutableStateOf(false) }
+    val browser = LocalUriHandler.current
+    LaunchedEffect(model, item.id, previewAttempt, model.connected) {
+        if (!item.forgetMemory) return@LaunchedEffect
+        preview = null
+        previewError = !model.connected
+        if (!model.connected) return@LaunchedEffect
+        try {
+            preview = model.resource("api/approvals/${item.id}/memory").takeIf { memory ->
+                memory.string("title") != null && memory.string("content") != null
+            }
+            previewError = preview == null
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            previewError = true
+        }
+    }
+    val question = item.question || form != null
+    val canSend = model.connected && !sending
+    val canApprove = canSend && item.canApprove(preview != null, loginOpened)
     val submit: (Boolean) -> Unit = { decision ->
-        previousDecision = decision
-        sending = true
-        error = null
-        model.resolve(item, decision, values.toMap()) {
-            sending = false
-            error = it
-            if (it == null) close()
+        if (canSend && (!decision || canApprove)) {
+            previousDecision = decision
+            sending = true
+            error = null
+            model.resolve(item, decision, if (decision) values.toMap() else emptyMap()) {
+                sending = false
+                error = it
+                if (it == null) close()
+            }
         }
     }
-    Sheet(if (item.question) "回复助手" else "审批请求", { if (!sending) close() }) {
+    val title = when {
+        item.forgetMemory -> "遗忘记忆"
+        question -> "回复助手"
+        login != null -> "登录请求"
+        else -> "审批请求"
+    }
+    Sheet(title, { if (!sending) close() }) {
         Text(item.summary, style = MaterialTheme.typography.titleMedium)
-        if (item.detail.isNotBlank()) androidx.compose.foundation.text.selection.SelectionContainer { Text(item.detail) }
+        if (item.detail.isNotBlank()) SelectionContainer { Text(item.detail) }
+        if (item.forgetMemory) {
+            val memory = preview
+            when {
+                memory != null -> {
+                    Text(memory.text("title"), style = MaterialTheme.typography.titleMedium)
+                    SelectionContainer { Text(memory.text("content")) }
+                }
+                previewError -> RetryRow("无法读取待遗忘的记忆。", "重试") { previewAttempt++ }
+                else -> Text("正在加载记忆…")
+            }
+        }
+        blocked?.let { Text(it.reason) }
+        login?.let {
+            Text(it.url.host.orEmpty())
+            OutlinedButton({
+                try {
+                    browser.openUri(it.url.toASCIIString())
+                    loginOpened = true
+                } catch (_: IllegalArgumentException) {
+                    error = "无法打开登录地址"
+                }
+            }, enabled = canSend) { Text("打开登录") }
+        }
         if (source != null) SheetLink("回到原会话") { source() }
-        for (field in item.fields.keys) OutlinedTextField(values[field].orEmpty(), { values[field] = it },
-            Modifier.fillMaxWidth(), label = { Text(field) }, enabled = !sending)
-        error?.let { detail -> RetryRow(detail, "重试") { previousDecision?.let(submit) } }
+        for (field in form?.fields.orEmpty()) ApprovalFieldInput(field, values[field.id], canSend) { values[field.id] = it }
+        for (field in item.fields.keys) OutlinedTextField(values[field] as? String ?: "", { values[field] = it },
+            Modifier.fillMaxWidth(), label = { Text(field) }, enabled = canSend)
+        error?.let { detail ->
+            if (previousDecision == null) Text(detail, color = MaterialTheme.colorScheme.error)
+            else RetryRow(detail, "重试") { previousDecision?.let(submit) }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton({ submit(false) }, enabled = !sending) { Text(if (item.question) "取消请求" else "拒绝") }
-            Button({ submit(true) }, enabled = !sending) { Text(if (sending) "提交中…" else if (item.question) "回复" else "批准") }
+            FilledTonalButton({ submit(false) }, enabled = canSend) { Text(if (question || login != null) "取消请求" else "拒绝") }
+            if (blocked == null) Button({ submit(true) }, enabled = canApprove) {
+                Text(if (sending) "提交中…" else if (question) "提交回答" else if (login != null) "继续" else "批准")
+            }
         }
     }
+}
+
+@Composable
+private fun ApprovalFieldInput(field: ApprovalField, value: Any?, enabled: Boolean, change: (Any) -> Unit) {
+    if (field.description != null && field.description != field.label) Text(field.description, style = MaterialTheme.typography.bodySmall)
+    when (field.kind) {
+        "boolean" -> {
+            Text(field.label)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(value == true, { change(true) }, { Text("是") }, enabled = enabled)
+                FilterChip(value == false, { change(false) }, { Text("否") }, enabled = enabled)
+            }
+        }
+        "choice", "choices" -> {
+            Text(field.label)
+            val selected = (value as? List<*>)?.filterIsInstance<String>().orEmpty()
+            for (option in field.choices) {
+                val hit = if (field.kind == "choices") option.value in selected else value == option.value
+                FilterChip(hit, {
+                    change(if (field.kind == "choice") option.value else if (hit) selected - option.value else selected + option.value)
+                }, { Text(listOfNotNull(option.label, option.description).joinToString(" · ")) }, enabled = enabled)
+            }
+            if (field.allowOther) ApprovalTextInput(field, value, enabled, change)
+        }
+        else -> ApprovalTextInput(field, value, enabled, change)
+    }
+}
+
+@Composable
+private fun ApprovalTextInput(field: ApprovalField, value: Any?, enabled: Boolean, change: (Any) -> Unit) {
+    val keyboard = when {
+        field.secret -> KeyboardType.Password
+        field.kind == "integer" -> KeyboardType.Number
+        field.kind == "number" -> KeyboardType.Decimal
+        else -> KeyboardType.Text
+    }
+    OutlinedTextField(value?.toString().orEmpty(), { change(it) }, Modifier.fillMaxWidth(),
+        label = { Text(field.label) }, enabled = enabled, keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None)
 }
 
 @Composable

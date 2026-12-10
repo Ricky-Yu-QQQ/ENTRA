@@ -1,6 +1,8 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { parseWorkspaceItemId, type WorkspaceDelegation } from "@entra/contracts";
 import { api, apiAt, requestId } from "./api";
+import { ApprovalCard } from "./approval-card";
 import { ChevronRight, ListChecks } from "./icons";
 import { stateText } from "./planning";
 import { t } from "./preferences";
@@ -12,24 +14,14 @@ export function DelegationCard(p: { entry: WorkspaceDelegation; w: Workspace; up
   const [brief, setBrief] = createSignal("");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const [approvals, setApprovals] = createStore<NonNullable<WorkspaceDelegation["approvals"]>>([]);
+  createEffect(() => setApprovals(reconcile(p.entry.approvals ?? [], { key: "id" })));
   const targetHost = () => p.w.directory()?.hosts.find(({ id }) => id === p.entry.targetHostId);
   const destination = () => p.entry.targetConversationId && workspaceAddress(p.entry.targetHostId, p.entry.targetConversationId);
   const closed = () => ["COMPLETED", "FAILED", "CANCELLED"].includes(p.entry.status);
   const status = () => p.entry.cancellationPending ? t("等待确认取消", "Cancellation pending")
     : p.entry.status === "PENDING_DELIVERY" ? t("等待送达", "Waiting to deliver") : stateText(p.entry.status);
   let followUpId = requestId();
-  async function decide(approvalId: string, approved: boolean) {
-    setBusy(true);
-    setError("");
-    try {
-      await apiAt(p.entry.targetHostId, `approvals/${approvalId}/resolve`, "POST", { approved });
-      p.updated();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
   async function change(action: "cancel" | "retry" | "follow-up") {
     if (busy()) return;
     const resource = `workspace/delegations/${p.entry.id}/${action}`;
@@ -62,18 +54,8 @@ export function DelegationCard(p: { entry: WorkspaceDelegation; w: Workspace; up
       {status()}<Show when={targetHost() && !targetHost()?.online}> · {t("主机离线", "Host offline")}</Show>
     </div>
     <Show when={p.entry.errorMessage || error()}><p class="error" role="alert">{error() || p.entry.errorMessage}</p></Show>
-    <For each={p.entry.approvals}>{(approval) => (
-      <section class="structured-message chat-approval">
-        <header class="structured-choice-header">
-          <strong>{t("需要批准", "Approval required")}</strong><span class="muted">{approval.toolName}</span>
-        </header>
-        <p>{approval.summary}</p>
-        <code>{approval.commandOrArgs}</code>
-        <div class="structured-actions">
-          <button type="button" disabled={busy() || !targetHost()?.online} onClick={() => void decide(approval.id, false)}>{t("拒绝", "Reject")}</button>
-          <button type="button" class="primary" disabled={busy() || !targetHost()?.online} onClick={() => void decide(approval.id, true)}>{t("批准", "Approve")}</button>
-        </div>
-      </section>
+    <For each={approvals}>{(approval) => (
+      <ApprovalCard approval={approval} hostId={p.entry.targetHostId} disabled={busy() || !targetHost()?.online} resolved={p.updated} />
     )}</For>
     <div class="detail-actions">
       <Show when={destination() && targetHost()?.online}>

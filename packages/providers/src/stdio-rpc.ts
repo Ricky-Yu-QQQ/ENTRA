@@ -111,6 +111,24 @@ export class StdioRpc {
     this.write({ id, result });
   }
 
+  replyDelivered(id: RequestId, result: unknown): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = this.requestTimeoutMs > 0 ? setTimeout(() => {
+        const error = new Error("Provider did not receive the approval response in time");
+        reject(error);
+        // A partially written reply cannot safely be retried on this connection.
+        void this.close(error).catch(() => undefined);
+      }, this.requestTimeoutMs) : undefined;
+      const done = (error?: unknown) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+      try { this.write({ id, result }, done); }
+      catch (error) { done(error); }
+    });
+  }
+
   reject(id: RequestId, code: number, message: string): void {
     this.write({ id, error: { code, message } });
   }
@@ -133,9 +151,9 @@ export class StdioRpc {
     }
   }
 
-  private write(message: RpcRecord): void {
+  private write(message: RpcRecord, onWritten?: (error?: Error | null) => void): void {
     if (this.failure) throw this.failure;
-    this.child.stdin.write(JSON.stringify(this.versioned ? { jsonrpc: "2.0", ...message } : message) + "\n");
+    this.child.stdin.write(JSON.stringify(this.versioned ? { jsonrpc: "2.0", ...message } : message) + "\n", onWritten);
   }
 
   private receive(line: string): void {

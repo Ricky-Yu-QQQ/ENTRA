@@ -1,4 +1,4 @@
-import type { A2uiSurface, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RuntimeModel, TraceMetrics } from "@entra/contracts";
+import type { A2uiSurface, ApprovalAnswer, ApprovalInteraction, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RuntimeModel, TraceMetrics } from "@entra/contracts";
 import type { DockerRunOptions, DockerSandboxOptions } from "./docker-sandbox.js";
 
 export interface SessionConfig {
@@ -107,7 +107,7 @@ export type ProviderEvent = { sessionId: string; runId: string } & (
   | { type: "mode_changed"; mode: string }
   | { type: "trace_metrics"; metrics: ProviderTraceMetrics; contextUsage?: ContextUsage }
   | { type: "approval_requested"; approvalId: string; toolName: string; summary: string; commandOrArgs: string;
-      riskLevel: "low" | "medium" | "high"; toolCallId?: string; availableDecisions?: readonly unknown[] }
+      riskLevel: "low" | "medium" | "high"; toolCallId?: string; interaction?: ApprovalInteraction; availableDecisions?: readonly unknown[] }
   | { type: "approval_resolved"; approvalId: string; decision: ApprovalDecision | "cancelled" }
   | { type: "run_finished"; artifacts: ArtifactRef[]; stopReason?: string; nativeTurn?: NativeTurnPosition }
   | { type: "run_failed"; error: string }
@@ -130,7 +130,7 @@ export interface AgentProvider {
   prompt(sessionId: string, input: AgentInput): Promise<void>;
   steer?(sessionId: string, input: AgentInput): Promise<void>;
   subscribe(sessionId: string, handler: ProviderEventHandler): Promise<Unsubscribe>;
-  resolveApproval?(sessionId: string, approvalId: string, decision: ApprovalDecision): Promise<void>;
+  resolveApproval?(sessionId: string, approvalId: string, decision: ApprovalDecision, answers?: Record<string, ApprovalAnswer>): Promise<void>;
   cancel(sessionId: string): Promise<void>;
   /** Supply the saved configuration when restoring a native session in a new driver instance. */
   resume(sessionId: string, config?: SessionConfig): Promise<AgentSessionHandle>;

@@ -1210,6 +1210,7 @@ class ApprovalModel {
   final String toolName;
   final String summary;
   final String commandOrArgs;
+  final Map<String, dynamic>? interaction;
   final String riskLevel;
   final String status;
   final String idempotencyKey;
@@ -1225,6 +1226,7 @@ class ApprovalModel {
     required this.toolName,
     required this.summary,
     required this.commandOrArgs,
+    this.interaction,
     required this.riskLevel,
     required this.status,
     required this.idempotencyKey,
@@ -1242,6 +1244,7 @@ class ApprovalModel {
       toolName: (json['toolName'] as String?) ?? '',
       summary: (json['summary'] as String?) ?? '',
       commandOrArgs: (json['commandOrArgs'] as String?) ?? '',
+      interaction: json['interaction'] is Map<String, dynamic> ? Map<String, dynamic>.from(json['interaction'] as Map) : null,
       riskLevel: (json['riskLevel'] as String?) ?? '',
       status: (json['status'] as String?) ?? '',
       idempotencyKey: (json['idempotencyKey'] as String?) ?? '',
@@ -1260,6 +1263,7 @@ class ApprovalModel {
       'toolName': toolName,
       'summary': summary,
       'commandOrArgs': commandOrArgs,
+      'interaction': interaction,
       'riskLevel': riskLevel,
       'status': status,
       'idempotencyKey': idempotencyKey,

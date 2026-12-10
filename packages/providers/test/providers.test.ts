@@ -276,7 +276,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
   switch (method) {
     case "initialize":
       assert.equal(params.protocolVersion, 1);
-      assert.deepEqual(params.clientCapabilities, {});
+      assert.deepEqual(params.clientCapabilities, { elicitation: { form: {}, url: {} } });
       if (process.env.ACP_GENERIC) {
         assert.deepEqual(process.argv.slice(3), ["--sandbox-home", process.env.HOME]);
       }

@@ -167,6 +167,10 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
     content.includes("Check the desktop package")), false);
   await win.screenshot("bot-workspaces");
+  const runId = await prompt(host, conversation, "Request approval for the native workspace check", "WAITING_APPROVAL");
+  await win.text(".chat-approval", "Allow the simulated workspace inspection?");
+  await win.click("批准", { root: ".chat-approval" });
+  await waitFor("approved native workspace run", async () => (await host.api(`runs/${runId}/trace`)).run.status === "COMPLETED");
 });
 
 test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its successor", async (t) => {

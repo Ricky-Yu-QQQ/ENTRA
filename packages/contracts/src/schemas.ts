@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ApprovalInteractionSchema } from "./approval.js";
 
 export const ProviderKindSchema = z.enum([
   "grok-acp",
@@ -465,6 +466,7 @@ export const ApprovalSchema = z.object({
   toolName: z.string(),
   summary: z.string(),
   commandOrArgs: z.string(),
+  interaction: ApprovalInteractionSchema.nullish(),
   riskLevel: z.enum(["low", "medium", "high"]),
   status: z.enum(["pending", "approved", "rejected"]),
   idempotencyKey: z.string(),

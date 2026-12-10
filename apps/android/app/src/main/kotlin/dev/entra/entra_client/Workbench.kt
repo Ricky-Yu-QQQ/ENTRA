@@ -1132,7 +1132,7 @@ internal class Workbench(
         }
     }
 
-    fun resolve(item: Pending, approved: Boolean, values: Map<String, String>, result: (String?) -> Unit) =
+    fun resolve(item: Pending, approved: Boolean, values: Map<String, Any>, result: (String?) -> Unit) =
         mutate("api/approvals/${item.id}/resolve",
             json("approved" to approved, "parameters" to JSONObject(values)),
             onError = result) {
