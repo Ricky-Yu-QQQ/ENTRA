@@ -11,8 +11,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Settings
@@ -30,127 +29,180 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
+
+private val assistantCapabilities = listOf(
+    "任务与自动化" to listOf("tasks", "automations"),
+    "记忆与整理" to listOf("memory", "dream"),
+    "技能与指令" to listOf("skills", "instructions"),
+)
 
 @Composable
 internal fun ProfilePage(
     model: Workbench, chat: ChatKey, snackbar: SnackbarHostState, download: (JSONObject) -> Unit,
-    jump: (String) -> Unit, close: () -> Unit,
+    jump: (String) -> Unit, workbenches: () -> Unit, close: () -> Unit,
 ) {
     val navigation = LocalWorkbenchNavigation.current
     val bot = model.bot(chat)
     val group = model.group(chat).takeIf { chat.group }
     val tabs = if (chat.group) navigation.channelTabs else navigation.assistantTabs
     var tab by rememberSaveable { mutableStateOf(tabs.first().id) }
-    var section by rememberSaveable { mutableStateOf<String?>(null) }
-    val entry = navigation.assistant.find { it.id == section }
+    var capability by rememberSaveable { mutableStateOf<String?>(null) }
+    var capabilityTab by rememberSaveable { mutableStateOf<String?>(null) }
+    var runtime by rememberSaveable { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val back: () -> Unit = {
         focus.clearFocus()
-        if (entry != null) section = null else close()
+        if (capability != null) capability = null else close()
     }
-    BackHandler(onBack = back)
     val detailScroll = rememberScrollState()
+    val title = capability ?: if (chat.group) "群聊资料" else "助手工作区"
+    val selectedEntries = assistantCapabilities.firstOrNull { it.first == capability }?.second
+    val canChangeRuntime = bot != null && model.connected && !model.assistantRunning(bot.id)
+    BackHandler(onBack = back)
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { MobilePageHeader(entry?.label ?: if (chat.group) "群聊资料" else "助手资料", back) }) { padding ->
+        topBar = {
+            Box(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                HeaderButton("返回", back, Modifier.align(Alignment.CenterStart)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(20.dp))
+                }
+                Text(title, Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
+                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (bot != null && capability == null) Box(Modifier.align(Alignment.CenterEnd)) {
+                    HeaderButton("助手设置", Icons.Outlined.Settings, { menu = true })
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("默认模型") }, enabled = canChangeRuntime, onClick = {
+                            menu = false
+                            runtime = true
+                        })
+                        DropdownMenuItem(text = { Text(if (model.pinned(bot)) "取消置顶助手" else "置顶助手") }, onClick = {
+                            menu = false
+                            model.pin(bot)
+                        })
+                        val side = model.threads.find { it.id == chat.id && it.kind == "side" }
+                        if (side != null) DropdownMenuItem(
+                            text = { Text(if (side.archived) "恢复工作台" else "归档工作台") },
+                            enabled = model.connected && !model.isRunning(chat), onClick = {
+                                menu = false
+                                model.setWorkspaceArchived(chat, !side.archived, close)
+                            })
+                    }
+                }
+            }
+        },
+    ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).pointerInput(focus) {
             detectTapGestures { focus.clearFocus() }
         }) {
             when {
-                entry != null && bot != null -> key(entry.id) {
-                    AssistantResourcePage(model, bot, entry.id) { target ->
-                        section = null
-                        model.open(model.source(target))
-                        close()
+                selectedEntries != null && bot != null -> {
+                    val entries = navigation.assistant.filter { it.id in selectedEntries }
+                    val selected = entries.find { it.id == capabilityTab } ?: entries.first()
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        CompactTabs(entries, selected.id, { capabilityTab = it }, Modifier.padding(vertical = 4.dp))
+                        key(selected.id) {
+                            AssistantResourcePage(model, bot, selected.id) { target ->
+                                capability = null
+                                model.open(model.source(target))
+                                close()
+                            }
+                        }
                     }
                 }
-                bot != null && !chat.group -> Column(Modifier.fillMaxSize().verticalScroll(detailScroll)
-                    .padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                bot != null && !chat.group -> Column(Modifier.fillMaxSize().imePadding().verticalScroll(detailScroll)
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)) {
                     AssistantProfileHeader(model, bot)
                     CompactTabs(tabs, tab, { focus.clearFocus(); tab = it }, Modifier.align(Alignment.CenterHorizontally))
                     if (tab == "files") AssistantFiles(model, bot, download)
-                    else AssistantInfo(model, bot, navigation.assistant) {
+                    else AssistantInfo(model, bot, chat, canChangeRuntime, { runtime = true }, workbenches) { label ->
                         focus.clearFocus()
-                        section = it
+                        capabilityTab = null
+                        capability = label
                     }
                 }
-                group != null -> Column(Modifier.fillMaxSize().verticalScroll(detailScroll)
-                    .padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                group != null -> Column(Modifier.fillMaxSize().imePadding().verticalScroll(detailScroll)
+                    .padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     GroupProfile(model, group, tabs, tab, { tab = it }, chat, download, jump, close)
                 }
                 else -> EmptyState("资料暂不可用", "等待工作区同步。")
             }
         }
     }
+    if (runtime && bot != null) RuntimeSheet(model, bot) { runtime = false }
 }
 
 @Composable
 private fun AssistantProfileHeader(model: Workbench, bot: Bot) {
     var appearance by rememberSaveable(bot.id) { mutableStateOf(false) }
-    val running = model.assistantRunning(bot.id)
     val focus = LocalFocusManager.current
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val state = when {
+        !model.connected -> stringResource(model.workspaceConnection.label)
+        model.assistantRunning(bot.id) -> "运行中"
+        bot.status == "paused" -> "暂停"
+        else -> "空闲"
+    }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); appearance = true }
-            .semantics { contentDescription = "编辑助手形象" }.padding(3.dp)) {
-            BotAvatar(bot, 96.dp)
+            .semantics { contentDescription = "编辑助手形象" }) {
+            BotAvatar(bot, 64.dp)
         }
         EditableBotName(model, bot.id, bot.name)
-        Text(when {
-            running -> "运行中"
-            bot.status == "paused" -> "暂停"
-            else -> "空闲"
-        }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ConnectionDot(model.connected)
+            Text(listOfNotNull(state, model.displayHost).joinToString(" · "),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
     }
     if (appearance) BotAppearanceSheet(model, bot) { appearance = false }
 }
 
 @Composable
-private fun AssistantInfo(model: Workbench, bot: Bot, sections: List<WorkbenchEntry>, open: (String) -> Unit) {
-    val running = model.assistantRunning(bot.id)
-    var runtime by rememberSaveable(bot.id) { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
-    Panel {
-        DetailRow("运行时与模型", model.runtimeTitle(bot), Icons.Outlined.Settings, enabled = !running) {
-            focus.clearFocus()
-            model.requestProviders()
-            runtime = true
-        }
+private fun AssistantInfo(
+    model: Workbench, bot: Bot, chat: ChatKey, canChangeRuntime: Boolean,
+    openRuntime: () -> Unit, workbenches: () -> Unit, open: (String) -> Unit,
+) {
+    val sides = model.workspaces(bot.id).filterNot(Thread::archived)
+    val running = sides.count { model.isRunning(ChatKey(it.id)) }
+    val current = sides.find { it.id == chat.id }
+    PhoneSection("当前工作台") {
+        PhoneRow(current?.title ?: bot.workspace.ifBlank { "主聊天" },
+            detail = if (running > 0) "$running 个后台工作台运行中" else "${sides.size} 个后台工作台",
+            leading = { MobileIcon(R.drawable.ic_mobile_terminal, tint = MaterialTheme.colorScheme.primary) },
+            click = workbenches)
+    }
+    PhoneSection("环境与模型") {
+        PhoneRow("所在主机", value = model.displayHost ?: "等待同步")
+        PanelDivider()
+        PhoneRow("默认模型", value = bot.model.ifBlank { "默认" }, enabled = canChangeRuntime, click = openRuntime)
         if (bot.role.isNotBlank() && bot.role != "Assistant") {
             PanelDivider()
-            DetailRow("角色", bot.role)
-        }
-        val paths = (listOf(bot.workspace) + model.threads.filter { it.botId == bot.id }.map { it.workspace })
-            .filter(String::isNotBlank).distinct()
-        if (paths.isNotEmpty()) {
-            PanelDivider()
-            Directories(paths, defaultPath = bot.workspace)
+            PhoneRow("角色", value = bot.role)
         }
     }
-    Panel {
-        for ((index, entry) in sections.withIndex()) {
-            if (index > 0) PanelDivider()
-            val icon = when (entry.id) {
-                "tasks" -> Icons.AutoMirrored.Outlined.List
-                "automations" -> Icons.Outlined.DateRange
-                "memory" -> Icons.Outlined.Info
-                "dream" -> Icons.Outlined.Check
-                "skills" -> Icons.Outlined.Star
-                else -> Icons.AutoMirrored.Outlined.List
-            }
-            DetailRow(entry.label, icon = icon) { open(entry.id) }
-        }
+    val paths = (listOf(bot.workspace) + model.threads.filter { it.botId == bot.id }.map { it.workspace })
+        .filter(String::isNotBlank).distinct()
+    val taskCount = model.tasks.count { it.text("agentId") == bot.id && it.text("status") !in setOf("COMPLETED", "FAILED", "CANCELLED") }
+    PhoneSection("工作区与能力") {
+        Directories(paths, bot.workspace)
+        PanelDivider()
+        PhoneRow(assistantCapabilities[0].first, icon = Icons.AutoMirrored.Outlined.List,
+            value = taskCount.takeIf { it > 0 }?.toString()) { open(assistantCapabilities[0].first) }
+        PanelDivider()
+        PhoneRow(assistantCapabilities[1].first, icon = Icons.Outlined.Info) { open(assistantCapabilities[1].first) }
+        PanelDivider()
+        PhoneRow(assistantCapabilities[2].first, icon = Icons.Outlined.Star) { open(assistantCapabilities[2].first) }
     }
-    TextButton({ model.pin(bot) }) {
-        Text(if (model.pinned(bot)) "取消置顶助手" else "置顶助手")
-    }
-    if (runtime) RuntimeSheet(model, bot) { runtime = false }
 }
 
 @Composable
@@ -165,8 +217,8 @@ private fun EditableBotName(model: Workbench, id: String, value: String) {
             .clickable(enabled = !busy, role = Role.Button) {
                 if (error == null) input = value
                 editing = true
-            }.semantics { contentDescription = "编辑名称" }.padding(vertical = 7.dp, horizontal = 10.dp),
-            style = MaterialTheme.typography.headlineSmall)
+            }.semantics { contentDescription = "编辑名称" }.padding(vertical = 4.dp, horizontal = 8.dp),
+            style = MaterialTheme.typography.titleLarge)
     } else {
         val focus = remember { FocusRequester() }
         val focusManager = LocalFocusManager.current
@@ -201,7 +253,9 @@ private fun Directories(paths: List<String>, defaultPath: String) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val focus = LocalFocusManager.current
-    DetailRow("工作目录", if (expanded) "收起" else "${paths.size} 个目录") {
+    PhoneRow("工作目录", value = if (expanded) "收起" else if (paths.isEmpty()) "暂无目录" else null,
+        leading = { MobileIcon(R.drawable.ic_mobile_folder, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        enabled = paths.isNotEmpty()) {
         focus.clearFocus()
         expanded = !expanded
     }

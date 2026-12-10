@@ -39,7 +39,7 @@ internal data class BotLook(
         private fun from(color: String, design: JSONObject?) = BotLook(
             color, when (val shape = design?.text("shape").orEmpty()) {
                 "", "round" -> "orb"
-                "square", "capsule" -> "squircle"
+                "square" -> "squircle"
                 else -> shape
             }, design?.text("material").orEmpty().ifBlank { "plush" },
             when (val accessory = design?.text("accessory").orEmpty()) {
@@ -93,7 +93,7 @@ internal fun AvatarPicker(look: BotLook, change: (BotLook) -> Unit) {
             }
         }
         LookField("形状", listOf("orb" to "圆球", "squircle" to "圆角方形", "cloud" to "云朵", "ears" to "立耳",
-            "cat" to "猫", "heart" to "爱心", "triangle" to "三角形", "drop" to "水滴", "star" to "星形"), look.shape) {
+            "cat" to "猫", "capsule" to "胶囊", "heart" to "爱心", "triangle" to "三角形", "drop" to "水滴", "star" to "星形"), look.shape) {
             change(look.copy(shape = it))
         }
         LookField("材质", listOf("plush" to "毛毡", "flat" to "纯色", "toon" to "卡通"), look.material) {

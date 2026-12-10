@@ -1,17 +1,20 @@
 package dev.entra.entra_client
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -20,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.*
@@ -30,18 +34,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,12 +115,23 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val reply = replyId?.let(rowsById::get)
     var selectedRowId by remember { mutableStateOf<String?>(null) }
     var addMenu by remember { mutableStateOf(false) }
-    var chatMenu by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     var selectedPending by rememberSaveable { mutableStateOf<String?>(null) }
     var artifactId by rememberSaveable { mutableStateOf<String?>(null) }
     var jumpTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var exchange by rememberSaveable { mutableStateOf<String?>(null) }
+    val focus = LocalFocusManager.current
+    val insertDraft: (String) -> Unit = { insertion ->
+        val selection = input.selection
+        val value = input.text.replaceRange(selection.min, selection.max, insertion)
+        input = TextFieldValue(value, TextRange(selection.min + insertion.length))
+        model.draft(chat, value)
+    }
+    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (model.activeChat == chat) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(insertDraft)
+        }
+    }
     val download = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val id = artifactId
         if (uri != null && id != null) model.saveArtifact(id, uri)
@@ -133,7 +151,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         ProfilePage(model, chat, snackbar, openArtifact, jump = {
             jumpTarget = it
             sheet = null
-        }) { sheet = null }
+        }, workbenches = { sheet = "workbenches" }) { sheet = null }
+        return
+    }
+
+    if (sheet == "workbenches") model.bot(chat)?.let { bot ->
+        BotWorkspacesPage(model, bot, chat, snackbar, back = { sheet = "profile" }, open = { sheet = null })
         return
     }
 
@@ -165,11 +188,21 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
             }
         }
     }
-    if (sheet == "runtime") model.bot(chat)?.let { bot -> RuntimeSheet(model, bot) { sheet = null } }
     val colors = MaterialTheme.colorScheme
     val thread = model.threads.find { it.id == chat.id }
-    val main = thread?.let { model.main(it.botId) }
-    val sides = main?.let { model.workspaces(it.botId).filterNot(Thread::archived) }.orEmpty()
+    val group = model.group(chat).takeIf { chat.group }
+    val runtimeBot = if (group == null) model.bot(chat) else model.bots.find { it.id == group.lead }
+    val parentChat = when (thread?.kind) {
+        "side" -> (model.threads.find { it.id == thread.parent && !it.archived } ?: model.main(thread.botId))?.let { ChatKey(it.id) }
+        "channel" -> model.source(chat.id).takeUnless { it == chat }
+        else -> null
+    }
+    val back: () -> Unit = {
+        focus.clearFocus()
+        if (parentChat == null) model.leave() else model.open(parentChat)
+    }
+    BackHandler(enabled = parentChat != null && sheet == null && editing == null && branchId == null && selectedPending == null,
+        onBack = back)
     val archived = thread?.archived == true
     val title = thread?.takeIf { it.kind == "side" }?.title ?: model.title(chat)
     val requests = model.pending.values.filter { model.source(it.conversationId) == chat }
@@ -199,80 +232,33 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         containerColor = colors.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            Column(Modifier.statusBarsPadding()) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 8.dp)) {
-                    HeaderButton("返回会话列表", model::leave, Modifier.align(Alignment.CenterStart)) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(20.dp))
-                    }
-                    Row(Modifier.align(Alignment.Center).padding(horizontal = 84.dp).widthIn(max = 360.dp)
-                        .heightIn(min = 40.dp).clip(CircleShape).background(colors.surfaceContainerHigh)
-                        .clickable(role = Role.Button) { sheet = "profile" }.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (chat.group) GroupAvatar(model.groupMembers(model.group(chat)), 28.dp) else BotAvatar(model.bot(chat), 28.dp)
-                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    }
-                    Row(Modifier.align(Alignment.CenterEnd)) {
-                        if (!chat.group) HeaderButton("Bot 工作区", Icons.Outlined.Add, { sheet = "threads" })
-                        Box {
-                            HeaderButton("聊天菜单", { chatMenu = true }, filled = false) { OverflowGlyph() }
-                            DropdownMenu(chatMenu, { chatMenu = false }) {
-                                DropdownMenuItem(text = { Text(if (chat.group) "群聊资料" else "助手资料") }, onClick = {
-                                    chatMenu = false
-                                    sheet = "profile"
-                                })
-                                val bot = model.bot(chat)
-                                if (bot != null) DropdownMenuItem(text = { Text("运行时与模型") }, enabled = !model.assistantRunning(bot.id),
-                                    onClick = {
-                                        chatMenu = false
-                                        model.requestProviders()
-                                        sheet = "runtime"
-                                    })
-                                if (!chat.group) DropdownMenuItem(text = { Text("切换工作区") }, onClick = {
-                                    chatMenu = false
-                                    sheet = "threads"
-                                })
-                                if (chat.group) DropdownMenuItem(text = { Text("刷新群聊") }, onClick = {
-                                    chatMenu = false
-                                    model.load(chat)
-                                })
-                            }
-                        }
-                    }
-                }
-                if (main != null && sides.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (entry in listOf(main) + sides) {
-                            val selected = entry.id == chat.id
-                            Text(if (entry.kind == "main") model.title(ChatKey(entry.id)) else entry.title,
-                                Modifier.clip(RoundedCornerShape(8.dp)).background(
-                                    if (selected) colors.surfaceContainerHigh else Color.Transparent,
-                                ).clickable(role = Role.Tab) { model.open(ChatKey(entry.id)) }
-                                    .heightIn(min = 32.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) colors.onSurface else colors.onSurfaceVariant)
-                        }
-                    }
-                }
-                HorizontalDivider(color = colors.outlineVariant)
-            }
+            ChatHeader(model, chat, title, parentChat != null, runtimeBot, back,
+                inspect = {
+                    focus.clearFocus()
+                    sheet = if (group == null) "profile" else "members"
+                }, openRuntime = {
+                    focus.clearFocus()
+                    sheet = "runtime"
+                })
         },
         bottomBar = {
-            if (archived) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("此工作区已归档", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                TextButton({ model.setWorkspaceArchived(chat, false) }, enabled = model.connected) { Text("恢复工作区") }
-            } else Surface(color = colors.surface) {
-                Column(Modifier.navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)) {
+            Column(Modifier.navigationBarsPadding().fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
+                if (archived) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("此工作台已归档", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        TextButton({ model.setWorkspaceArchived(chat, false) }, enabled = model.connected) { Text("恢复工作台") }
+                    }
+                } else {
                     if (requests.isNotEmpty()) {
                         val item = requests.first()
-                        TextButton({ selectedPending = item.id }) { Text("${requests.size} 项待处理 · ${item.summary}",
-                            maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        TextButton({ selectedPending = item.id }) {
+                            Text("${requests.size} 项待处理 · ${item.summary}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    val shape = RoundedCornerShape(if ('\n' in input.text || attachment != null || replyId != null) 18.dp else 22.dp)
-                    val border = if (focused) colors.primary else if (LocalDarkAppearance.current) Color(0xFF303030) else colors.outline
-                    Column(Modifier.fillMaxWidth().border(1.dp, border, shape)
-                        .background(colors.surfaceContainer, shape).padding(horizontal = 8.dp, vertical = 8.dp)) {
+                    val shape = RoundedCornerShape(24.dp)
+                    Column(Modifier.fillMaxWidth().border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
+                        .background(colors.surfaceContainer, shape).padding(6.dp)) {
                         if (replyId != null) {
                             val quoted = reply?.content.orEmpty()
                             ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
@@ -281,38 +267,11 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             attachment = null
                             model.attachment(chat, null)
                         } }
-                        BasicTextField(
-                            value = input,
-                            onValueChange = { value ->
-                                val cursor = input.selection.start
-                                val insertedNewline = input.composition == null && value.composition == null &&
-                                    input.selection.collapsed && value.selection.collapsed && value.selection.start == cursor + 1 &&
-                                    value.text == input.text.substring(0, cursor) + "\n" + input.text.substring(cursor)
-                                val continued = if (insertedNewline) continueOrderedList(input.text, cursor) else null
-                                input = if (continued == null) value else TextFieldValue(
-                                    continued, TextRange(cursor + continued.length - input.text.length),
-                                )
-                                if (input.text != model.draft(chat)) model.draft(chat, input.text)
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp).onFocusChanged { focused = it.hasFocus },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, lineHeight = 21.sp),
-                            cursorBrush = SolidColor(colors.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { submit() }),
-                            decorationBox = { field ->
-                                if (input.text.isEmpty()) Text(
-                                    if (model.connected) "给 ${model.title(chat)} 发消息..." else stringResource(R.string.workspace_draft_placeholder),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                field()
-                            }
-                        )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box {
-                                ComposerButton("添加", enabled = true, highlighted = false, { addMenu = true }) {
-                                    Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
+                                ComposerButton("添加附件或工具", enabled = true, highlighted = false, { addMenu = true }) {
+                                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
                                 }
                                 DropdownMenu(addMenu, { addMenu = false }) {
                                     DropdownMenuItem(text = { Text("附件") }, onClick = { addMenu = false; sheet = "attachment" })
@@ -322,6 +281,46 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     })
                                 }
                             }
+                            val hint = when {
+                                !model.connected -> stringResource(R.string.workspace_draft_placeholder)
+                                chat.group -> "给群聊发消息"
+                                else -> "给 ${model.title(chat)} 发消息"
+                            }
+                            BasicTextField(
+                                value = input,
+                                onValueChange = { value ->
+                                    val cursor = input.selection.start
+                                    val insertedNewline = input.composition == null && value.composition == null &&
+                                        input.selection.collapsed && value.selection.collapsed && value.selection.start == cursor + 1 &&
+                                        value.text == input.text.substring(0, cursor) + "\n" + input.text.substring(cursor)
+                                    val continued = if (insertedNewline) continueOrderedList(input.text, cursor) else null
+                                    input = if (continued == null) value else TextFieldValue(
+                                        continued, TextRange(cursor + continued.length - input.text.length),
+                                    )
+                                    if (input.text != model.draft(chat)) model.draft(chat, input.text)
+                                },
+                                modifier = Modifier.weight(1f).heightIn(max = 120.dp).padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .onFocusChanged { focused = it.hasFocus }.semantics { contentDescription = "消息输入" },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { submit() }),
+                                decorationBox = { field ->
+                                    if (input.text.isEmpty()) Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                                    field()
+                                },
+                            )
+                            ComposerButton("语音输入", enabled = true, highlighted = false, action = {
+                                focus.clearFocus()
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                try {
+                                    voice.launch(intent)
+                                } catch (_: ActivityNotFoundException) {
+                                    scope.launch { snackbar.showSnackbar("此设备没有可用的语音输入服务") }
+                                }
+                            }) { MobileIcon(R.drawable.ic_mobile_mic, 17.dp, colors.onSurfaceVariant) }
                             val label = when {
                                 stopBusy -> "正在停止"
                                 canStop -> "停止生成"
@@ -329,15 +328,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 else -> "发送消息"
                             }
                             ComposerButton(label, if (canStop) !stopBusy && model.connected else sendEnabled,
-                                canStop || sending || sendEnabled, {
-                                    if (canStop) model.stop(chat) else submit()
-                                }) {
+                                highlighted = true, action = { if (canStop) model.stop(chat) else submit() }) {
                                 when {
                                     stopBusy || sending && !canStop ->
-                                        CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                                    canStop -> Box(Modifier.size(10.dp).background(Color.White, RoundedCornerShape(2.dp)))
-                                    else -> Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(17.dp).rotate(90f),
-                                        tint = if (sendEnabled) Color.White else colors.onSurfaceVariant)
+                                        CircularProgressIndicator(Modifier.size(16.dp), color = colors.inverseOnSurface, strokeWidth = 2.dp)
+                                    canStop -> Box(Modifier.size(10.dp).background(colors.inverseOnSurface, RoundedCornerShape(2.dp)))
+                                    else -> Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(19.dp).rotate(90f),
+                                        tint = colors.inverseOnSurface.copy(alpha = if (sendEnabled) 1f else .55f))
                                 }
                             }
                         }
@@ -366,8 +363,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                 }
                 LazyColumn(
                     state = lazy, reverseLayout = true, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                 ) {
                     if (live != null || running) item("live") {
                         LiveMessages(live, model, chat, openArtifact)
@@ -395,7 +392,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         else -> "${day.monthValue}/${day.dayOfMonth}"
                                     }
                                     Box(Modifier.fillMaxWidth().padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
-                                        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                        MonoLabel(listOf(label, shortTime(row.createdAt).takeIf { day == today }).filterNotNull().joinToString(" "))
                                     }
                                 }
                                 row.quote?.let { quote ->
@@ -435,6 +432,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         }
                     }
                 }
+                ChatFade(Modifier.align(Alignment.TopCenter), top = true)
+                ChatFade(Modifier.align(Alignment.BottomCenter), top = false)
                 if (away) FilledTonalButton({ scope.launch { lazy.scrollToItem(0) } },
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
                     Icon(Icons.Outlined.KeyboardArrowDown, null)
@@ -444,18 +443,17 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         }
     }
     when (sheet) {
-        "threads" -> ThreadSheet(model, chat) { sheet = null }
+        "runtime" -> runtimeBot?.let { RuntimeSheet(model, it) { sheet = null } }
+        "members" -> group?.let {
+            GroupMembersSheet(model, it, { sheet = null }, details = { sheet = "profile" })
+        }
         "attachment" -> TextAttachmentDialog(attachment, close = { sheet = null }) { file ->
             attachment = file
             model.attachment(chat, file)
             sheet = null
         }
         "skills" -> ChatSkillSheet(model, model.bot(chat)?.id, close = { sheet = null }) { slug ->
-            val selection = input.selection
-            val insertion = "@$slug "
-            val value = input.text.replaceRange(selection.min, selection.max, insertion)
-            input = TextFieldValue(value, TextRange(selection.min + insertion.length))
-            model.draft(chat, value)
+            insertDraft("@$slug ")
             sheet = null
         }
     }
@@ -498,6 +496,60 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
 }
 
 @Composable
+private fun ChatHeader(
+    model: Workbench, chat: ChatKey, title: String, hasParent: Boolean, runtime: Bot?,
+    back: () -> Unit, inspect: () -> Unit, openRuntime: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val members = model.groupMembers(model.group(chat).takeIf { chat.group })
+    val pillColor = colors.surfaceContainer.copy(alpha = .95f)
+    val border = BorderStroke(1.dp, colors.outlineVariant)
+    Box(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)) {
+        HeaderButton(if (hasParent) "返回上级对话" else "返回助手列表", back, Modifier.align(Alignment.CenterStart)) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, Modifier.size(20.dp))
+        }
+        Surface(onClick = inspect, modifier = Modifier.align(Alignment.Center).padding(horizontal = 66.dp)
+            .widthIn(max = 420.dp).semantics { contentDescription = if (chat.group) "群聊成员" else "助手资料" },
+            shape = CircleShape, color = pillColor, border = border) {
+            Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp)
+                Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (chat.group) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp),
+                    tint = colors.onSurfaceVariant)
+                else ConnectionDot(model.connected)
+            }
+        }
+        if (runtime != null) {
+            val effort = runtime.reasoning?.let(::reasoningLabel) ?: "默认"
+            val runtimeLabel = if (chat.group) "负责人 ${runtime.name} 的模型与推理强度" else "模型与推理强度"
+            Surface(onClick = openRuntime, enabled = model.connected && !model.assistantRunning(runtime.id),
+                modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = 64.dp)
+                    .semantics { contentDescription = runtimeLabel },
+                shape = CircleShape, color = pillColor, border = border) {
+                Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MobileIcon(R.drawable.ic_mobile_bolt, 16.dp, colors.primary)
+                    Text(effort, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatFade(modifier: Modifier, top: Boolean) {
+    val surface = MaterialTheme.colorScheme.surface
+    val colors = if (top) listOf(surface, surface.copy(alpha = 0f)) else listOf(surface.copy(alpha = 0f), surface)
+    Box(modifier.fillMaxWidth().height(14.dp).background(Brush.verticalGradient(colors)))
+}
+
+@Composable
+private fun ChatReplyColor(): Color =
+    if (LocalDarkAppearance.current) Color(0xFF1B1B1E) else Color(0xFFF2F2F4)
+
+@Composable
 private fun AssistantExchange(
     model: Workbench, chat: ChatKey, messageId: String, download: (JSONObject) -> Unit, close: () -> Unit,
 ) {
@@ -523,21 +575,29 @@ private fun AssistantExchange(
         val index = rows.indexOfFirst { it.text("id") == focus }
         if (index >= 0) list.requestScrollToItem(index)
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (participants.isEmpty()) Text("Bot 私聊记录", style = MaterialTheme.typography.titleSmall)
-            for ((index, participant) in participants.withIndex()) {
-                if (index > 0) Text("↔")
-                Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BotAvatar(model.botWithAddress(participant.text("id")), 24.dp)
-                    Text(participant.text("name"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(colors.surface).statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            HeaderButton("返回对话", Icons.AutoMirrored.Outlined.ArrowBack, close)
+            Surface(Modifier.weight(1f), shape = CircleShape, color = colors.surfaceContainer,
+                border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (participants.isEmpty()) Text("Bot 私聊记录", style = MaterialTheme.typography.labelMedium)
+                    for ((index, participant) in participants.withIndex()) {
+                        if (index > 0) Text("⇄", color = colors.onSurfaceVariant)
+                        Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            BotAvatar(model.botWithAddress(participant.text("id")), 20.dp)
+                            Text(participant.text("name"), style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
-        HorizontalDivider()
         if (history == null) {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -545,18 +605,23 @@ private fun AssistantExchange(
                     TextButton({ attempt++ }) { Text("重试") }
                 }
             }
-        } else LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(rows, key = { it.text("id") }) { row ->
-                val author = row.text("authorAgentId")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                    BotAvatar(model.botWithAddress(author), 26.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(participants.find { it.text("id") == author }?.text("name").orEmpty(),
-                            style = MaterialTheme.typography.labelMedium)
-                        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = if (row.text("id") == focus) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        } else Box(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxSize(), state = list,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(rows, key = { it.text("id") }) { row ->
+                    val author = row.text("authorAgentId")
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BotAvatar(model.botWithAddress(author), 20.dp)
+                            Text(participants.find { it.text("id") == author }?.text("name").orEmpty(),
+                                Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                            MonoLabel(shortTime(row.text("createdAt")))
+                        }
+                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = ChatReplyColor(),
+                            border = if (row.text("id") == focus) BorderStroke(1.dp, colors.outlineVariant) else null) {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                 SelectionContainer { MessageText(row.text("content")) }
                                 for (file in row.objects("artifacts")) TextButton({ download(file) }) { Text(file.text("name")) }
                             }
@@ -564,9 +629,13 @@ private fun AssistantExchange(
                     }
                 }
             }
+            ChatFade(Modifier.align(Alignment.TopCenter), top = true)
+            ChatFade(Modifier.align(Alignment.BottomCenter), top = false)
         }
-        HorizontalDivider()
-        TextButton(close, Modifier.align(Alignment.CenterHorizontally)) { Text("关闭聊天") }
+        Surface(onClick = close, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 20.dp, top = 12.dp),
+            shape = CircleShape, color = colors.surfaceContainer, border = BorderStroke(1.dp, colors.outlineVariant)) {
+            Text("关闭聊天", Modifier.padding(horizontal = 20.dp, vertical = 10.dp), style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
@@ -648,16 +717,14 @@ private fun MessageBubble(
             }
             ChatActivity(openLinked) {
                 Text(label)
+                MobileIcon(R.drawable.ic_mobile_terminal, 15.dp)
                 if (title.isNotEmpty()) Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             return
         }
     }
-    val botColor = LocalWorkbenchNavigation.current.avatarColors[avatarTone(model.bot(chat))]
-    val userColor = if (!chat.group && botColor != null && LocalDarkAppearance.current) {
-        val base = colors.primaryContainer
-        Color((base.red + botColor.red) / 2, (base.green + botColor.green) / 2, (base.blue + botColor.blue) / 2)
-    } else colors.primaryContainer
+    val dark = LocalDarkAppearance.current
+    val userColor = if (dark) colors.surfaceContainerHigh else Color(0xFF1C1C1E)
     val pin = if (chat.group && selected) {
         val pinned = model.messagePins(chat).any { it.id == message.id }
         val excerpt = message.content.lineSequence().firstOrNull(String::isNotBlank).orEmpty().ifBlank {
@@ -667,48 +734,61 @@ private fun MessageBubble(
             model.setMessagePin(chat, MessagePin(message.id, excerpt), !pinned)
         }
     } else null
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start) {
-        if (showAuthor && !message.mine) {
-            val author = model.bots.find { it.id == message.author }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BotAvatar(author, 24.dp)
-                Text(author?.name ?: "助手", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+    val groupReply = !message.mine && (chat.group || showAuthor)
+    val author = model.bots.find { it.id == message.author }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+        if (groupReply) {
+            Box(Modifier.size(28.dp)) {
+                if (!followed) BotAvatar(author, 28.dp)
             }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
-            val actionSpace = 46.dp + with(LocalDensity.current) { 36.sp.toDp() }
-            val cap = (maxWidth * .8f).coerceAtMost((maxWidth - actionSpace).coerceAtLeast(0.dp)).coerceAtMost(560.dp)
-            val bubble = Modifier.widthIn(max = cap)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (message.mine && selected) MessageActions(message, reply, pin, branch, edit)
-                Surface(
-                    modifier = if (select == null) bubble else
-                        bubble.clickable(interactionSource = null, indication = null, onClick = select),
-                    color = if (message.mine) userColor else colors.surfaceContainer,
-                    contentColor = if (message.mine) colors.onPrimaryContainer else colors.onSurface,
-                    shape = RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
-                        bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
-                ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        if (content.isNotBlank()) SelectionContainer { MessageText(content) }
-                        for (file in message.artifacts) TextButton({ download(file) }) { Text(file.text("name")) }
-                        for (surface in message.surfaces) key(surface.text("surfaceId")) {
-                            InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
+        Column(Modifier.weight(1f), horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (showAuthor && !message.mine) Text(author?.name ?: "助手",
+                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
+                val actionSpace = 46.dp + with(LocalDensity.current) { 36.sp.toDp() }
+                val width = if (message.mine) maxWidth * .85f else maxWidth
+                val cap = width.coerceAtMost(if (selected) (maxWidth - actionSpace).coerceAtLeast(0.dp) else maxWidth)
+                    .coerceAtMost(680.dp)
+                val bubble = Modifier.widthIn(max = cap)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (message.mine && selected) MessageActions(message, reply, pin, branch, edit)
+                    Surface(
+                        modifier = if (select == null) bubble else
+                            bubble.clickable(interactionSource = null, indication = null, onClick = select),
+                        color = if (message.mine) userColor else ChatReplyColor(),
+                        contentColor = if (message.mine && !dark) Color.White else colors.onSurface,
+                        border = if (dark && (chat.group || message.mine)) BorderStroke(1.dp, colors.outlineVariant) else null,
+                        shape = RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
+                            bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
+                    ) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
+                            if (content.isNotBlank()) SelectionContainer { MessageText(content) }
+                            for (file in message.artifacts) TextButton({ download(file) }) { Text(file.text("name")) }
+                            for (surface in message.surfaces) key(surface.text("surfaceId")) {
+                                InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
+                            }
                         }
                     }
+                    if (!message.mine && selected) MessageActions(message, reply, pin, branch, edit)
                 }
-                if (!message.mine && selected) MessageActions(message, reply, pin, branch, edit)
             }
         }
-
     }
 }
 
 @Composable
 private fun ChatActivity(open: () -> Unit, content: @Composable RowScope.() -> Unit) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextButton(open, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+        val colors = MaterialTheme.colorScheme
+        Surface(onClick = open, shape = CircleShape, color = colors.surfaceContainerLow, contentColor = colors.onSurfaceVariant,
+            border = BorderStroke(1.dp, colors.outlineVariant)) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ProvideTextStyle(MaterialTheme.typography.labelSmall) { content() }
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(14.dp))
+            }
         }
     }
 }
@@ -724,19 +804,34 @@ private fun MessageText(text: String) {
     val parts = text.split("```")
     for ((index, part) in parts.withIndex()) {
         if (index % 2 == 0) {
-            if (part.isNotBlank()) Text(part.trim(), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 22.sp))
+            if (part.isNotBlank()) {
+                val mono = LocalEntraMono.current
+                val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
+                val body = part.trim()
+                Text(buildAnnotatedString {
+                    var cursor = 0
+                    for (code in inlineCode.findAll(body)) {
+                        append(body.substring(cursor, code.range.first))
+                        withStyle(SpanStyle(fontFamily = mono, background = codeBackground)) { append(code.groupValues[1]) }
+                        cursor = code.range.last + 1
+                    }
+                    append(body.substring(cursor))
+                }, style = MaterialTheme.typography.bodyMedium)
+            }
         } else {
             var expanded by rememberSaveable { mutableStateOf(part.length < 600) }
             val language = part.substringBefore('\n').ifBlank { "代码" }
             Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
                 Column(Modifier.padding(8.dp)) {
                     TextButton({ expanded = !expanded }) { Text(if (expanded) "收起 $language" else "展开 $language") }
-                    if (expanded) Text(part.substringAfter('\n', part), style = TextStyle(fontFamily = FontFamily.Monospace))
+                    if (expanded) Text(part.substringAfter('\n', part), style = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalEntraMono.current))
                 }
             }
         }
     }
 }
+
+private val inlineCode = Regex("`([^\\n`]+)`")
 
 private fun messageDay(value: String) =
     runCatching { Instant.parse(value).atZone(ZoneId.systemDefault()).toLocalDate() }.getOrNull()
@@ -751,8 +846,7 @@ private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<Str
         runCatching { Instant.parse(message.createdAt).atZone(ZoneId.systemDefault()).format(messageTimeFormat) }.getOrNull()
     }
     val clock: @Composable () -> Unit = {
-        if (time != null) Text(time, style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+        if (time != null) MonoLabel(time)
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (message.mine) clock()
@@ -779,8 +873,8 @@ private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<Str
 @Composable
 private fun ComposerButton(label: String, enabled: Boolean, highlighted: Boolean, action: () -> Unit, icon: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(28.dp).clip(CircleShape)
-        .background(if (highlighted) colors.primary else colors.surfaceContainerHighest)
+    Box(Modifier.size(36.dp).clip(CircleShape)
+        .background(if (highlighted) colors.inverseSurface else colors.surfaceContainerHigh)
         .clickable(enabled = enabled, role = Role.Button, onClick = action)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) { icon() }
 }

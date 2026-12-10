@@ -152,33 +152,35 @@ internal val LocalDarkAppearance = staticCompositionLocalOf { true }
 
 @Composable
 internal fun EntraTheme(dark: Boolean, content: @Composable () -> Unit) {
+    val primary = Color(0xFF1D8CFF)
     val colors = if (dark) darkColorScheme(
-        primary = Color(0xFF4B8DFF), onPrimary = Color(0xFF101A2B),
-        primaryContainer = Color(0xFF172339), onPrimaryContainer = Color(0xFFF1F1F1),
-        secondaryContainer = Color(0xFF292929), onSecondaryContainer = Color(0xFFF1F1F1),
-        background = Color(0xFF0D0D0D), surface = Color(0xFF131313),
-        onBackground = Color(0xFFF1F1F1), tertiary = Color(0xFFE4AF71),
-        surfaceContainerLow = Color(0xFF1A1A1A), surfaceContainer = Color(0xFF212121),
-        surfaceContainerHigh = Color(0xFF252525), surfaceContainerHighest = Color(0xFF2A2A2A),
-        onSurface = Color(0xFFF1F1F1), onSurfaceVariant = Color(0xFF9B9B9B),
-        outline = Color(0xFF373737), outlineVariant = Color(0xFF292929),
-        inverseSurface = Color(0xFFF0F0F0), inverseOnSurface = Color(0xFF131313),
+        primary = primary, onPrimary = Color.White,
+        primaryContainer = Color(0xFF172E49), onPrimaryContainer = Color(0xFFEAF4FF),
+        secondaryContainer = Color(0xFF27272B), onSecondaryContainer = Color(0xFFF4F4F5),
+        background = Color(0xFF111112), surface = Color(0xFF111112),
+        onBackground = Color(0xFFF4F4F5), tertiary = Color(0xFFFFB017),
+        surfaceContainerLow = Color(0xFF18181B), surfaceContainer = Color(0xFF1E1E22),
+        surfaceContainerHigh = Color(0xFF27272B), surfaceContainerHighest = Color(0xFF303035),
+        onSurface = Color(0xFFF4F4F5), onSurfaceVariant = Color(0xFFA1A1AA),
+        outline = Color(0xFF38383D), outlineVariant = Color(0xFF2A2A2E),
+        inverseSurface = Color.White, inverseOnSurface = Color(0xFF111112),
     ) else lightColorScheme(
-        primary = Color(0xFF215BA9), onPrimary = Color.White,
-        primaryContainer = Color(0xFFEFEFF2), onPrimaryContainer = Color(0xFF111114),
-        secondaryContainer = Color(0xFFEFEFF2), onSecondaryContainer = Color(0xFF111114),
-        background = Color(0xFFF4F4F2), surface = Color(0xFFFAFAF9),
-        onBackground = Color(0xFF161616), tertiary = Color(0xFF8A582A),
-        surfaceContainerLow = Color(0xFFF4F4F2), surfaceContainer = Color(0xFFEDEDEB), surfaceContainerHigh = Color(0xFFE7E7E5),
-        surfaceContainerHighest = Color(0xFFE8E8ED),
-        onSurface = Color(0xFF111114), onSurfaceVariant = Color(0xFF66666E),
-        outline = Color(0xFFDCDCE2), outlineVariant = Color(0xFFDCDCE2),
-        inverseSurface = Color(0xFF111114), inverseOnSurface = Color.White,
+        primary = primary, onPrimary = Color.White,
+        primaryContainer = Color(0xFFE7F2FF), onPrimaryContainer = Color(0xFF114A85),
+        secondaryContainer = Color(0xFFF2F2F4), onSecondaryContainer = Color(0xFF141416),
+        background = Color.White, surface = Color.White,
+        onBackground = Color(0xFF141416), tertiary = Color(0xFF92580A),
+        surfaceContainerLow = Color(0xFFF7F7F8), surfaceContainer = Color.White,
+        surfaceContainerHigh = Color(0xFFEBEBEF), surfaceContainerHighest = Color(0xFFE5E5EA),
+        onSurface = Color(0xFF141416), onSurfaceVariant = Color(0xFF6E6E73),
+        outline = Color(0xFFC7C7CC), outlineVariant = Color(0xFFE5E5EA),
+        inverseSurface = Color(0xFF111112), inverseOnSurface = Color.White,
     )
     val assets = LocalContext.current.assets
     val type = remember(assets) {
         val family = FontFamily(
             Font("fonts/Inter-Regular.ttf", assets),
+            Font("fonts/Inter-Medium.ttf", assets, FontWeight.Medium),
             Font("fonts/Inter-SemiBold.ttf", assets, FontWeight.SemiBold),
             Font("fonts/Inter-Bold.ttf", assets, FontWeight.Bold),
         )
@@ -187,13 +189,16 @@ internal fun EntraTheme(dark: Boolean, content: @Composable () -> Unit) {
         Typography(
             headlineMedium = style(24, 30, FontWeight.Bold),
             headlineSmall = style(23, 29, FontWeight.Bold),
-            titleLarge = style(20, 26, FontWeight.SemiBold),
-            titleMedium = style(16, 22, FontWeight.SemiBold),
+            titleLarge = style(18, 24, FontWeight.SemiBold),
+            titleMedium = style(15, 20, FontWeight.SemiBold),
             titleSmall = style(13, 18, FontWeight.SemiBold),
-            bodyLarge = style(16, 23), bodyMedium = style(13, 20), bodySmall = style(12, 17),
-            labelLarge = style(13, 17, FontWeight.SemiBold),
-            labelMedium = style(12, 17), labelSmall = style(11, 16),
+            bodyLarge = style(16, 24), bodyMedium = style(14, 22), bodySmall = style(13, 19),
+            labelLarge = style(14, 20, FontWeight.Medium),
+            labelMedium = style(13, 18, FontWeight.Medium), labelSmall = style(12, 16, FontWeight.Medium),
         )
     }
-    MaterialTheme(colorScheme = colors, typography = type, content = content)
+    val mono = remember(assets) { FontFamily(Font("fonts/JetBrainsMono-Regular.ttf", assets)) }
+    CompositionLocalProvider(LocalEntraMono provides mono) {
+        MaterialTheme(colorScheme = colors, typography = type, content = content)
+    }
 }

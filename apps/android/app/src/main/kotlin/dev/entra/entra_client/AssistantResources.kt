@@ -27,7 +27,7 @@ internal fun AssistantResourcePage(model: Workbench, bot: Bot, section: String, 
 
 @Composable
 internal fun RecordList(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 

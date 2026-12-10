@@ -166,7 +166,7 @@ flowchart TB
 
 ### 4.3 原生移动客户端
 
-Android 原生客户端位于 [apps/android](../apps/android/README.md)，iOS 按同一主流程验收。首轮覆盖设备配对、助手与群聊、主会话与侧线程、流式发送与停止、任务查看和审批。通知、系统分享与小组件按各端验证后的系统能力接入。
+Android 原生客户端位于 [apps/android](../apps/android/README.md)，布局与主题见 [Stitch 手机端设计](../DESIGN.android.md)。iOS 按同一主流程验收。首轮覆盖设备配对、助手与群聊、主会话与侧线程、流式发送与停止、任务查看和审批。通知、系统分享与小组件按各端验证后的系统能力接入。
 
 - **共享守护进程**。两个客户端通过设备配对和现有 HTTP / WebSocket 接口连接 ENTRA Daemon。沿用 Bot、会话、任务和审批的稳定 ID。任务与审批状态以服务端为准，断线后按事件游标补拉并去重，事件日志换代时重建本地视图。
 - **工作台入口**。Mac 和 Android 共用 [工作台清单](../packages/contracts/workbench.json) 的栏目归属、顺序、名称和头像色值。桌面用并排面板，手机用原生导航栈。工作台清单也是 iOS 实现的内容基线。

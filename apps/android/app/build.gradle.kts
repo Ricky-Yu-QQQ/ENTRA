@@ -5,8 +5,9 @@ plugins {
 
 val syncMobileAssets = tasks.register<Sync>("syncMobileAssets") {
     from("../../client/assets") {
-        include("avatars/**", "fonts/Inter-Regular.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")
+        include("fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")
     }
+    from("../../desktop/src/assets") { include("entra-wordmark-dark.jpeg", "entra-wordmark-light.jpeg") }
     from("../../../packages/contracts/workbench.json")
     into(layout.buildDirectory.dir("generated/mobile-assets"))
 }

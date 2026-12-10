@@ -1,11 +1,8 @@
 package dev.entra.entra_client
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -15,8 +12,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
@@ -34,16 +29,11 @@ internal fun BotAvatar(bot: Bot?, size: Dp = 44.dp) {
 
 @Composable
 internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
-    if (design == null) {
-        val assets = LocalContext.current.assets
-        val image = remember(assets, tone) {
-            assets.open("avatars/felt-$tone.webp").use(BitmapFactory::decodeStream).asImageBitmap()
-        }
-        Image(image, contentDescription = null, modifier = Modifier.size(size))
-        return
-    }
     val palette = LocalWorkbenchNavigation.current.avatarColors
-    val base = palette[tone] ?: palette.getValue("iris")
+    val dark = LocalDarkAppearance.current
+    val monochrome = tone == "white"
+    val base = if (monochrome && !dark) Color(0xFF111112) else palette[tone] ?: palette.getValue("iris")
+    val eyeColor = if (!dark) Color.White else Color(0xFF111112)
     Canvas(Modifier.size(size)) {
         scale(this.size.width / 64, this.size.height / 64, pivot = Offset.Zero) {
             val contour = Path().apply {
@@ -88,11 +78,10 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
                         cubicTo(67f, 15f, 69f, 53f, 51f, 54f)
                         quadraticTo(28f, 63f, 10f, 52f); close()
                     }
-                    else -> addOval(Rect(4f, 4f, 60f, 60f))
+                    else -> addOval(Rect(0f, 0f, 64f, 64f))
                 }
             }
-            val material = design?.text("material").orEmpty().ifBlank { "plush" }
-            val eyeColor = Color(0xFF1B1A2C)
+            val material = design?.text("material").orEmpty().ifBlank { "flat" }
             clipPath(contour) {
                 drawRect(base, size = Size(64f, 64f))
                 if (material != "flat") {
@@ -114,8 +103,8 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
                     when (design?.text("eyes")) {
                         "toonDot", "focused" -> drawCircle(eyeColor, 3.1f, Offset(x, 33f))
                         "cyber" -> drawLine(eyeColor, Offset(x - 3f, 32f), Offset(x + 3f, 33f), 2.3f)
-                        else -> drawRoundRect(eyeColor, Offset(x - 2.6f, if (arc) 32f else 29f),
-                            Size(5.2f, if (arc) 2.4f else 8f), CornerRadius(4f))
+                        else -> drawRoundRect(eyeColor, Offset(x - 3f, if (arc) 31f else 26f),
+                            Size(6f, if (arc) 3f else 12f), CornerRadius(4f))
                     }
                     if (design?.text("eyes") in setOf("sparkle", "bright")) {
                         drawCircle(Color.White, 1.1f, Offset(x + .4f, 31f))
