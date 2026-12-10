@@ -226,7 +226,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       underlayHash = location.hash;
       setUnderlay(r);
     }
-    if (r.page === "chat" && r.id && w.chats().some((c) => c.id === r.id)) {
+    if (r.page === "chat" && r.id && (w.chats().some((c) => c.id === r.id) ||
+        (parseWorkspaceItemId(r.id) && w.hostFor(r.id)))) {
       showCreateAgent(false);
       if (w.id() !== r.id) w.select(r.id);
     }
