@@ -109,7 +109,16 @@ try {
     const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);
     const { invite } = await (await request(peer, "workspace/invites", { endpoint: peer.url })).json();
     await request(local, "workspace/join", invite);
-    await runScreen("clipboard-chat", local);
+    try {
+      await runScreen("clipboard-chat", local);
+    } catch (error) {
+      const { messages } = await (await request(peer, `conversations/${peer.conversationId}/messages`)).json();
+      console.error("Remote clipboard fixture status", {
+        recordedLongPrompt: messages.some(({ role, content }) => role === "user" && content.includes("History position fixture 32")),
+        recordedFinalReply: messages.some(({ role, content }) => role === "assistant" && content.includes("The workspace inspection was declined")),
+      });
+      throw error;
+    }
     const { messages } = await (await request(peer, `conversations/${peer.conversationId}/messages`)).json();
     const sent = messages.find(({ role, content }) => role === "user" && content === "Clipboard text across hosts");
     assert.ok(sent, "The Bot host did not receive the pasted text");

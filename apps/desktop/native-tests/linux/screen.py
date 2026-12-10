@@ -98,14 +98,14 @@ def contains_text(text, expected):
     return re.sub(r"\s+", "", expected).casefold() in re.sub(r"\s+", "", text).casefold()
 
 
-def read_pixels(image, language="eng"):
+def read_pixels(image, language="eng", page_mode="7"):
     grey = ImageOps.grayscale(image)
     if ImageStat.Stat(grey).mean[0] < 128:
         grey = ImageOps.invert(grey)
     grey = ImageOps.autocontrast(grey).resize((grey.width * 3, grey.height * 3), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     ImageOps.expand(grey, border=8, fill=255).save(buffer, format="PNG")
-    return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", "7", "--dpi", "144"],
+    return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", page_mode, "--dpi", "144"],
                           input=buffer.getvalue(), capture_output=True, check=True, timeout=5).stdout.decode().strip()
 
 
@@ -390,18 +390,29 @@ def clipboard_chat(desktop):
         desktop.wait_for("pasting the overflowing prompt", lambda: read_text(editor) == long_prompt)
     desktop.click(desktop.control("发送"))
     desktop.click(desktop.control("拒绝"))
+    desktop.control("发送")
+
+    final_phrase = "The workspace inspection was declined"
+    last_painted = ""
 
     def final_reply_is_visible():
+        nonlocal last_painted
         composer = Rect.from_accessible(editor)
         for node in descendants(desktop.window):
-            if not visible(node) or not contains_text(read_text(node), "The workspace inspection was declined."):
+            if not visible(node) or not any(contains_text(value, final_phrase) for value in (node.get_name(), read_text(node))):
                 continue
             bounds = Rect.from_accessible(node)
             if bounds.height > 0 and desktop.bounds.y + 60 < bounds.y < bounds.y + bounds.height <= composer.y:
                 return True
-        return False
+        frame = desktop.frame()
+        body = frame.bounds.inset(261, 75, 12, frame.bounds.y + frame.bounds.height - composer.y)
+        last_painted = read_pixels(frame.crop(body), page_mode="6")
+        return contains_text(last_painted, final_phrase)
 
-    desktop.wait_for("the newest reply after the remote run finishes", final_reply_is_visible)
+    try:
+        desktop.wait_for("the newest reply after the remote run finishes", final_reply_is_visible)
+    except AssertionError as error:
+        raise AssertionError(f"{error}. Last text painted in the transcript: {last_painted[-600:]!r}") from error
     desktop.frame().image.save(desktop.output / "04-latest-remote-reply.png")
 
 
