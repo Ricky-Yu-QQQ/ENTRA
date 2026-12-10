@@ -3,6 +3,8 @@
 mod daemon;
 mod daemon_launch;
 mod desktop_updates;
+#[cfg(target_os = "linux")]
+mod linux_launcher;
 #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
 mod native_ui;
 
@@ -86,6 +88,10 @@ fn main() {
             app.manage(QuitRequest::default());
             #[cfg(target_os = "macos")]
             manage_macos_quit(app.handle())?;
+            #[cfg(target_os = "linux")]
+            if let Err(error) = linux_launcher::refresh(app.handle()) {
+                eprintln!("Could not refresh the ENTRA launcher icon: {error}");
+            }
             #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
             native_ui::start(app.handle().clone());
             Ok(())

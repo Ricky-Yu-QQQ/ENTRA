@@ -605,7 +605,6 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const assignment = feed.locator(".workspace-origin-message");
   await expect(assignment.locator(".message-line")).toHaveCSS("flex-direction", "row-reverse");
   await expect(assignment.locator(".bubble")).toHaveCSS("background-color", "rgb(30, 30, 32)");
-  await expect(assignment.locator(".workspace-origin-label")).toHaveText("主聊天");
   await expectCentered(source);
   await expect(source.locator(".avatar")).toHaveCount(0);
   await expect(feed.getByRole("button", { name: /消息来自.*后台验收助手/ })).toHaveCount(0);
@@ -1890,9 +1889,10 @@ test("keeps live approvals and stop controls available in the transcript", async
   await page.goto(`/#chat/${conversation.id}`);
   const editor = composer(page).getByRole("textbox");
   const approval = page.locator(".chat-approval");
+  const remainingScroll = () => page.locator(".transcript").evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
   async function prompt(reason: string, split = false) {
     await expect(composer(page).getByRole("button", { name: "发送", exact: true })).toBeVisible();
-    await editor.fill(`${split ? "Fixture streaming replies\n" : ""}Fixture approval: ${reason}`);
+    await editor.fill(`${split ? "Fixture streaming replies\n" + "Keep this earlier prompt above the latest reply.\n".repeat(35) : ""}Fixture approval: ${reason}`);
     await editor.press("Enter");
     await expect(approval).toContainText(reason);
     await expect(page.locator(".run-process-summary").getByText("等待批准", { exact: true })).toBeVisible();
@@ -1901,6 +1901,8 @@ test("keeps live approvals and stop controls available in the transcript", async
   const streamed = page.locator(".transcript .bubble.streaming");
   await expect(streamed).toHaveCount(2);
   await expect(page.locator(".transcript .message-turn:has(.streaming)")).toHaveCount(2);
+  await expect(page.locator(".message-turn.message-joined-previous .streaming")).toHaveCount(1);
+  await expect.poll(remainingScroll).toBeLessThan(2);
   await expect(streamed.nth(0).locator("strong")).toHaveText("正在检查");
   await expect(streamed.nth(1).getByRole("heading", { name: "检查清单" })).toBeVisible();
   await expect(streamed.nth(1).getByRole("listitem")).toHaveText(["验证分段", "验证 Markdown"]);
@@ -1914,6 +1916,7 @@ test("keeps live approvals and stop controls available in the transcript", async
   const saved = page.locator(".transcript article.message-turn.assistant .bubble");
   await expect(saved).toHaveCount(3);
   await expect(saved.last()).toHaveText("测试操作已拒绝。");
+  await expect.poll(remainingScroll).toBeLessThan(2);
   await page.reload();
   await expect(saved).toHaveCount(3);
   await expect(saved.nth(1).getByRole("listitem")).toHaveText(["验证分段", "验证 Markdown"]);

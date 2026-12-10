@@ -8,8 +8,20 @@ md.renderer.rules.table_open = (tokens, i, opts, _env, renderer) =>
   '<div class="markdown-table" tabindex="0">' + renderer.renderToken(tokens, i, opts);
 md.renderer.rules.table_close = (tokens, i, opts, _env, renderer) =>
   renderer.renderToken(tokens, i, opts) + "</div>";
-md.validateLink = (url) => /^https?:\/\//iu.test(url);
+const webLink = (url: string) => /^https?:\/\//iu.test(url);
+const fileReference = (url: string) => /^\/(?![\/\\])/u.test(url);
+md.validateLink = (url) => webLink(url) || fileReference(url);
 md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
+  const token = tokens[i];
+  const href = token.attrGet("href") ?? "";
+  if (fileReference(href)) {
+    token.tag = "span";
+    token.attrs = [["class", "markdown-file-reference"], ["title", md.normalizeLinkText(href)]];
+    // Keep the label and its inline formatting without navigating to a filesystem path.
+    const end = tokens.findIndex((candidate, index) => index > i && candidate.type === "link_close" && candidate.level === token.level);
+    if (end >= 0) tokens[end].tag = "span";
+    return renderer.renderToken(tokens, i, opts);
+  }
   tokens[i].attrSet("target", "_blank");
   tokens[i].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, i, opts);

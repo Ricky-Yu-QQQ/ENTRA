@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager } from "@entra/cognition";
-import { TaskSchema, type Conversation, type ConversationThread, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
+import { TaskSchema, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
@@ -60,7 +60,7 @@ export class TaskEngine {
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
-    { deferStart = false, outcomeActor = "user" }: { deferStart?: boolean; outcomeActor?: string } = {},
+    { deferStart = false, outcomeActor = "user", id = randomUUID() }: { deferStart?: boolean; outcomeActor?: string; id?: string } = {},
   ): Task {
     return this.journal.commit((append) => {
       this.requireAgent(input.agentId);
@@ -73,7 +73,7 @@ export class TaskEngine {
       }
       const now = new Date().toISOString();
       const parsed = TaskSchema.safeParse({
-        ...input, id: randomUUID(), status: autoStart ? "QUEUED" : "CREATED",
+        ...input, id, status: autoStart ? "QUEUED" : "CREATED",
         attemptCount: 0, createdAt: now, updatedAt: now,
       });
       if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
@@ -82,6 +82,17 @@ export class TaskEngine {
       if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
       return task;
     });
+  }
+
+  respondToAssistantReply(reply: Message): void {
+    const conversation = this.database.getConversation(reply.conversationId);
+    const thread = this.database.getThread(reply.conversationId);
+    const agent = conversation && this.database.getAgent(conversation.agentId);
+    if (!conversation || !agent || agent.status === "paused" || thread?.archivedAt || thread?.kind === "channel" ||
+        this.database.getTask(reply.id)) return;
+    this.createTask({ agentId: agent.id, conversationId: conversation.id, autoStart: true,
+      title: "Respond to a Bot reply", description: "Review the Bot's result and update the user in this conversation." },
+    { id: reply.id });
   }
 
   listTasks(filter?: TaskFilter): Task[] {
@@ -315,6 +326,11 @@ export class TaskEngine {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED") return;
       if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
+      if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
+          task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {
+        this.saveTask(append, { ...task, status: "CANCELLED", updatedAt: new Date().toISOString() });
+        return;
+      }
       if (task.attemptCount >= task.maxAttempts) {
         this.saveRecovery(append, task, this.currentRun(task), "The task has reached its attempt limit", new Date().toISOString());
         return;

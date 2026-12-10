@@ -392,7 +392,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       skills = new SkillEngine(database, files, (skill) => publishResource("skill_updated", { skill }));
       const mcp = localMcp = new LocalRunMcp(database, memories, skills);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
-      assistantMessaging = new AssistantMessaging(database, journal, files);
+      assistantMessaging = new AssistantMessaging(database, journal, files, (reply) => tasks.respondToAssistantReply(reply));
       workspaceHosts = new WorkspaceHosts(database, pairing, {
         name: options.workspaceName ?? process.env.ENTRA_WORKSPACE_HOST_NAME,
         tailnet: options.workspaceTailnet ?? createWorkspaceTailnet(files),

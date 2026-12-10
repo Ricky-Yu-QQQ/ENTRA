@@ -4,7 +4,7 @@ import { posix, relative, sep } from "node:path";
 import { encodePromptData } from "@entra/cognition";
 import {
   parseWorkspaceItemId, type Agent, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
-  type AssistantInteraction, type Conversation, type ConversationThread, type Task, type TaskRun,
+  type AssistantInteraction, type Conversation, type ConversationThread, type Message, type Task, type TaskRun,
 } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
 import type { ConversationService } from "./conversation-service.js";
@@ -82,6 +82,7 @@ export class AssistantMessaging {
     private readonly database: EntraDatabase,
     private readonly journal: EventJournal,
     private readonly files: LocalFileStore,
+    private readonly respondToReply?: (reply: Message) => void,
   ) {
     this.artifacts = new RunArtifacts(files);
   }
@@ -430,6 +431,13 @@ export class AssistantMessaging {
     if (workspaceInbox) items.unshift(...workspaceInbox.replies);
     if (request) items.unshift(this.inboxItem(request, "request"));
     if (workspaceInbox?.request) items.unshift(workspaceInbox.request);
+    const responseTo = this.database.assistantReplyForTask(run.taskId);
+    if (responseTo && responseTo.conversationId === conversation.id && responseTo.seq > historyAfterSeq &&
+        !items.some(({ messageId }) => messageId === responseTo.id)) {
+      const peer = responseTo.assistantInteraction!;
+      items.unshift({ kind: "reply", requestId: peer.requestId, from: peer.peerName, messageId: responseTo.id,
+        body: responseTo.content.slice(0, 4000), artifactIds: [] });
+    }
     if (!items.length) return { text: input };
     const directory = posix.join(relative(this.files.resolvePath("homes"), home).split(sep).join("/"), "tmp", `entra-inbox-${run.id}`);
     const dispose = items.some(({ artifactIds }) => artifactIds.length)
@@ -455,6 +463,7 @@ export class AssistantMessaging {
         (!!workspaceInbox?.request || request?.route === "task" || request?.route === "follow_up");
       const header = hasRequest
         ? "Handle the request below from a linked ENTRA thread. Use the supplied brief and attachments with your own workspace and permissions."
+        : responseTo ? "A Bot finished work requested in this conversation. Check its result before relying on it. Report what matters to the user here and continue the user's outstanding request if needed. Keep private details confidential."
         : "These private messages from other ENTRA assistants are background for this turn. Answer the current user request. Check relayed results before relying on them. Leave informational notes without an acknowledgement and keep their contents private unless authorized to share them.";
       const continuation = request?.route === "follow_up"
         ? [mainIntake ? "This follows up on an assignment. Use message_workspace if you already have a workspace for it."
@@ -576,6 +585,7 @@ export class AssistantMessaging {
       durationMs: run?.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined,
     }, text, now, { artifacts });
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attemptCount, replyDeliveredRunId: null });
+    if (status === "COMPLETED" && sender.agentId !== request.recipientAgentId && request.route !== "legacy") this.respondToReply?.(reply);
     if (ownWorkspace) this.publishMessage(append, target, {
       requestId: request.id, kind: "reply", peerAgentId: sender.agentId, peerName: recipient?.name ?? "Assistant",
       peerConversationId: origin.id, peerMessageId: reply.id, traceRunId: run?.id, workspaceActivity,

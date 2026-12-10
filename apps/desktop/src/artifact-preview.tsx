@@ -2,6 +2,7 @@ import { Match, Show, Switch, createMemo, createResource, createSignal, onCleanu
 import type { ArtifactRef } from "@entra/contracts";
 import { api, native, saveArtifact } from "./api";
 import { Download, FileText, Play, X } from "./icons";
+import { Markdown } from "./markdown";
 import { t } from "./preferences";
 import { Modal } from "./ui";
 
@@ -52,20 +53,29 @@ export function ArtifactTile(p: { item: ArtifactRef; open(): void }) {
 }
 
 export function DraftAttachment(p: { file: File; remove(): void }) {
+  const [preview, setPreview] = createSignal(false);
   const [image] = createResource(() => imageType(mimeType(p.file.type)) && p.file, (file) => new Promise<string | undefined>((resolve) => {
     const reader = new FileReader();
     reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : undefined);
     reader.onerror = () => resolve(undefined);
     reader.readAsDataURL(file);
   }));
-  return <button type="button" class="artifact draft-attachment" classList={{ "draft-image": !!image() }}
-    title={p.file.name} aria-label={t(`移除附件 ${p.file.name}`, `Remove attachment ${p.file.name}`)} onClick={p.remove}>
+  return <div class="artifact draft-attachment" classList={{ "draft-image": !!image() }}>
     <Show when={image()} fallback={<>
       <FileText size={16} aria-hidden="true" />
       <span class="file-tile-label"><strong>{p.file.name}</strong><small>{attachmentSize(p.file.size)}</small></span>
-    </>}>{(source) => <img src={source()} alt="" />}</Show>
-    <span class="draft-remove"><X size={13} aria-hidden="true" /></span>
-  </button>;
+    </>}>{(source) => <>
+      <button type="button" class="draft-thumbnail" aria-label={t(`预览 ${p.file.name}`, `Preview ${p.file.name}`)}
+        onClick={() => setPreview(true)}><img src={source()} alt="" /></button>
+      <Show when={preview()}>
+        <Modal title={p.file.name} close={() => setPreview(false)} class="artifact-dialog">
+          <img class="artifact-image" src={source()} alt={p.file.name} />
+        </Modal>
+      </Show>
+    </>}</Show>
+    <button type="button" class="draft-remove" aria-label={t(`移除附件 ${p.file.name}`, `Remove attachment ${p.file.name}`)}
+      onClick={p.remove}><X size={13} aria-hidden="true" /></button>
+  </div>;
 }
 
 export function ArtifactPreview(p: { item: PreviewArtifact; close(): void }) {
@@ -112,7 +122,9 @@ export function ArtifactPreview(p: { item: PreviewArtifact; close(): void }) {
             <>
               <Switch fallback={
                 <Show when={text() !== undefined} fallback={<p class="muted">{t("保存后可打开此文件。", "Save this file to open it.")}</p>}>
-                  <pre class="preview">{text()}</pre>
+                  <Show when={mime() === "text/markdown" || /\.md$/iu.test(p.item.name)} fallback={<pre class="preview">{text()}</pre>}>
+                    <Markdown text={text()!} report={(error) => setStatus({ saved: false, error: String(error) })} />
+                  </Show>
                 </Show>
               }>
                 <Match when={imageType(mime())}>

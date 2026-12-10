@@ -359,6 +359,12 @@ def clipboard_chat(desktop):
     assert read_text(editor) == "Clipboard text across hosts", "Image paste changed the text draft"
     filename = attachment.get_name().removeprefix("移除附件 ")
     desktop.frame().image.save(desktop.output / "01-pasted-image.png")
+    desktop.click(desktop.control(f"预览 {filename}"))
+    draft_preview = desktop.control(filename, Atspi.Role.DIALOG)
+    desktop.control(filename, Atspi.Role.IMAGE, root=draft_preview)
+    desktop.frame().image.save(desktop.output / "02-draft-preview.png")
+    desktop.click(desktop.control("关闭", root=draft_preview))
+    desktop.control(f"移除附件 {filename}")
     desktop.click(desktop.control("发送"))
     desktop.click(desktop.control(filename))
     preview = desktop.control(filename, Atspi.Role.IMAGE)
@@ -369,7 +375,7 @@ def clipboard_chat(desktop):
         rgb = ImageStat.Stat(sample.convert("RGB")).mean
         return frame if all(abs(color - value) < 5 for color, value in zip(rgb, (240, 80, 144))) else None
 
-    desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "02-remote-preview.png")
+    desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "03-remote-preview.png")
 
 
 def main():
