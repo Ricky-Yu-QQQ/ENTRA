@@ -471,7 +471,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
     expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
     const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
     const { tab } = owner;
-    let offline = false, fail = true, afterOutage = false;
+    let offline = false, historyError = 403, afterOutage = false;
     const release = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     await tab.route((url) => url.pathname === "/api/workspace", async (route) => {
@@ -483,7 +483,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
     await tab.route(`**/api/workspace/hosts/${hostId}/relay`, async (route) => {
       const { resource } = route.request().postDataJSON();
       if (afterOutage && resource.startsWith(`conversations/${linux.conversationId}/messages`)) {
-        if (fail) return route.fulfill({ status: 503, json: { message: "The host did not respond" } });
+        if (historyError) return route.fulfill({ status: historyError, json: { message: "History unavailable" } });
         entered.resolve();
         await release.promise;
       }
@@ -543,11 +543,17 @@ test("keeps saved remote history until that conversation has refreshed", async (
 
       offline = false;
       await signalWorkspaceChange("Online test marker");
+      await expect(dock.getByText("刷新消息失败")).toBeVisible();
+      await expect(saved).toBeVisible();
+      await expect(current).toBeHidden();
+
+      historyError = 503;
+      await signalWorkspaceChange("Retry test marker");
       await expect(dock.getByText("暂时无法刷新，正在自动重试")).toBeVisible();
       await expect(saved).toBeVisible();
       await expect(current).toBeHidden();
 
-      fail = false;
+      historyError = 0;
       await entered.promise;
       await local.click();
       await expect(saved).toBeHidden();
