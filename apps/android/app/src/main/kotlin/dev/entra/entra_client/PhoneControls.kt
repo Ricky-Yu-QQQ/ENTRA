@@ -136,6 +136,7 @@ internal fun PhoneRow(
     enabled: Boolean = true,
     destructive: Boolean = false,
     compact: Boolean = false,
+    titleLines: Int = Int.MAX_VALUE,
     trailing: @Composable (() -> Unit)? = null,
     click: (() -> Unit)? = null,
 ) {
@@ -148,7 +149,7 @@ internal fun PhoneRow(
         else if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
-                color = when {
+                maxLines = titleLines, overflow = TextOverflow.Ellipsis, color = when {
                     destructive -> colors.error
                     !enabled -> colors.onSurfaceVariant
                     else -> colors.onSurface

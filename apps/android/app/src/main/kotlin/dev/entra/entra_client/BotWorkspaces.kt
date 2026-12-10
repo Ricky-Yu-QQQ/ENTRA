@@ -73,12 +73,12 @@ internal fun BotWorkspacesPage(
             }
             item("active") { WorkspaceSectionTitle("后台工作台", active.size) }
             items(active, key = Thread::id) { thread ->
-                WorkspaceRow(model, thread, thread.id == current?.id) { showChat(ChatKey(thread.id)) }
+                WorkspaceRow(model, thread, bot.workspace, thread.id == current?.id) { showChat(ChatKey(thread.id)) }
                 HorizontalDivider(color = colors.outlineVariant)
             }
             item("archived") { WorkspaceSectionTitle("已归档", archived.size) }
             items(archived, key = Thread::id) { thread ->
-                WorkspaceRow(model, thread, thread.id == current?.id) { showChat(ChatKey(thread.id)) }
+                WorkspaceRow(model, thread, bot.workspace, thread.id == current?.id) { showChat(ChatKey(thread.id)) }
                 HorizontalDivider(color = colors.outlineVariant)
             }
         }
@@ -93,7 +93,7 @@ private fun WorkspaceSectionTitle(title: String, count: Int) {
 }
 
 @Composable
-private fun WorkspaceRow(model: Workbench, thread: Thread, selected: Boolean, open: () -> Unit) {
+private fun WorkspaceRow(model: Workbench, thread: Thread, directory: String, selected: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val running = model.isRunning(ChatKey(thread.id))
     val task = model.tasks.firstOrNull { it.text("conversationId") == thread.id }
@@ -102,7 +102,9 @@ private fun WorkspaceRow(model: Workbench, thread: Thread, selected: Boolean, op
         task != null -> statusText(task.text("status"))
         else -> ""
     }
-    val context = thread.workspace.takeIf(String::isNotBlank) ?: shortTime(thread.updated)
+    val context = thread.workspace.takeIf { it.isNotBlank() && it != directory }
+        ?.let { if (directory.isBlank()) it else it.removePrefix(directory.trimEnd('/') + "/") }
+        ?: shortTime(thread.updated)
     val detail = listOf(status, context).filter(String::isNotBlank).joinToString(" · ")
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

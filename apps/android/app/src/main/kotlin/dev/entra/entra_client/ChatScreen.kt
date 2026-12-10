@@ -545,7 +545,7 @@ private fun ChatHeader(
 private fun ChatFade(modifier: Modifier, top: Boolean) {
     val surface = MaterialTheme.colorScheme.surface
     val colors = if (top) listOf(surface, surface.copy(alpha = 0f)) else listOf(surface.copy(alpha = 0f), surface)
-    Box(modifier.fillMaxWidth().height(14.dp).background(Brush.verticalGradient(colors)))
+    Box(modifier.fillMaxWidth().height(10.dp).background(Brush.verticalGradient(colors)))
 }
 
 @Composable
@@ -783,12 +783,13 @@ private fun MessageBubble(
 
 @Composable
 private fun ChatActivity(open: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val colors = MaterialTheme.colorScheme
-        Surface(onClick = open, shape = CircleShape, color = colors.surfaceContainerLow, contentColor = colors.onSurfaceVariant,
-            border = BorderStroke(1.dp, colors.outlineVariant)) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.clip(CircleShape).background(colors.surfaceContainerLow)
+            .border(1.dp, colors.outlineVariant, CircleShape).clickable(role = Role.Button, onClick = open)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {
                 ProvideTextStyle(MaterialTheme.typography.labelSmall) { content() }
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(14.dp))
             }
@@ -799,7 +800,8 @@ private fun ChatActivity(open: () -> Unit, content: @Composable RowScope.() -> U
 @Composable
 private fun RowScope.ActivityBot(bot: Bot?, name: String) {
     BotAvatar(bot, 18.dp)
-    Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(name, Modifier.weight(1f, fill = false), color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

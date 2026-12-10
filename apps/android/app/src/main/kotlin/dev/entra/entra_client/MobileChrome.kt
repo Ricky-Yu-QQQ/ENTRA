@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Offset
@@ -44,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -57,7 +60,7 @@ internal val LocalEntraMono = staticCompositionLocalOf<FontFamily> { FontFamily.
 internal fun MonoLabel(text: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     Text(text, modifier, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalEntraMono.current,
-            fontFeatureSettings = "tnum", lineHeight = 18.sp))
+            fontFeatureSettings = "tnum", fontWeight = FontWeight.Normal, lineHeight = 18.sp))
 }
 
 @Composable
@@ -93,6 +96,13 @@ internal fun HeaderButton(label: String, icon: ImageVector, onClick: () -> Unit,
         Icon(icon, null, Modifier.size(20.dp))
     }
 
+private val wordmarkContrast = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+    1.14f, 0f, 0f, 0f, -35f,
+    0f, 1.14f, 0f, 0f, -35f,
+    0f, 0f, 1.14f, 0f, -35f,
+    0f, 0f, 0f, 1f, 0f,
+)))
+
 @Composable
 internal fun EntraWordmark() {
     val dark = LocalDarkAppearance.current
@@ -112,6 +122,7 @@ internal fun EntraWordmark() {
         clipRect {
             drawImage(mark, srcOffset = IntOffset(116, 145), srcSize = IntSize(550, 82),
                 dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                colorFilter = if (dark) wordmarkContrast else null,
                 blendMode = if (dark) BlendMode.Screen else BlendMode.Multiply)
         }
     }

@@ -179,7 +179,7 @@ private fun AssistantInfo(
         PhoneRow(current?.title ?: bot.workspace.ifBlank { "主聊天" },
             detail = if (running > 0) "$running 个后台工作台运行中" else "${sides.size} 个后台工作台",
             leading = { MobileIcon(R.drawable.ic_mobile_terminal, tint = MaterialTheme.colorScheme.primary) },
-            click = workbenches)
+            titleLines = 1, click = workbenches)
     }
     PhoneSection("环境与模型") {
         PhoneRow("所在主机", value = model.displayHost ?: "等待同步", compact = true)

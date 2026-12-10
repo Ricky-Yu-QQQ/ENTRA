@@ -67,7 +67,11 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     val scope = rememberCoroutineScope()
     val closeDrawer: () -> Unit = { scope.launch { drawer.close() } }
     val openDrawer: () -> Unit = { scope.launch { drawer.open() } }
-    val pageBack = { page = "chat" }
+    val pageBack = {
+        workbenchHost = null
+        workbenchBot = null
+        page = "chat"
+    }
     val notices = if (selected.notice != null) selected else model
     LaunchedEffect(notices, notices.notice) {
         notices.notice?.let {
