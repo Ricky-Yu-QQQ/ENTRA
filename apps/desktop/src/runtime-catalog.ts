@@ -9,7 +9,10 @@ const retryInterval = 60_000;
 type CatalogEntry = { models?: RuntimeModel[]; failed: boolean };
 type CatalogTarget = { kind: ProviderProfile["kind"]; version: string; refreshAt: number };
 
-export function createRuntimeCatalog(providers: Accessor<readonly ProviderProfile[]>) {
+export function createRuntimeCatalog(
+  providers: Accessor<readonly ProviderProfile[]>,
+  readModels = (id: string) => api<{ models: unknown }>(`providers/${encodeURIComponent(id)}/models`),
+) {
   const [entries, setEntries] = createStore<Record<string, CatalogEntry | undefined>>(Object.create(null));
   const targets = new Map<string, CatalogTarget>();
   const pending = new Set<string>();
@@ -30,7 +33,7 @@ export function createRuntimeCatalog(providers: Accessor<readonly ProviderProfil
     target.refreshAt = Date.now() + refreshInterval;
     setEntries(id, (previous) => ({ ...previous, failed: false }));
     try {
-      const data = await api<{ models: unknown }>(`providers/${encodeURIComponent(id)}/models`);
+      const data = await readModels(id);
       const models = RuntimeModelSchema.array().parse(data.models);
       if (!disposed && targets.get(id) === target) setEntries(id, reconcile({ models, failed: false }));
     } catch {

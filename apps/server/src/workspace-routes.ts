@@ -43,6 +43,7 @@ const getRoutes = [
   /^(?:memories|outcomes|routines)$/u,
 ];
 const postRoutes = [
+  /^agents\/workspace-create$/u,
   /^conversations(?:\/[\w.-]+\/(?:prompt|cancel|side-threads|a2ui-action))?$/u,
   /^conversations\/[\w.-]+\/messages\/[\w.-]+\/reprocess$/u,
   /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry))?$/u,
@@ -90,7 +91,7 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
       path.startsWith("artifacts/") && query !== "encoding=base64") {
     throw new ServiceError(403, "This operation is outside the workspace connection");
   }
-  if (path.endsWith("/instructions") && !admin) throw new ServiceError(403, "Admin credentials required");
+  if ((path.endsWith("/instructions") || path === "agents/workspace-create") && !admin) throw new ServiceError(403, "Admin credentials required");
   if (!app.authToken) throw new ServiceError(409, "Workspace relay requires authenticated daemon mode");
   const response = await app.inject({
     method, url: "/api/" + resource, payload: method === "GET" ? undefined : body ?? {},

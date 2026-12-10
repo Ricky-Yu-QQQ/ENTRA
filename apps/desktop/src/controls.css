@@ -148,7 +148,7 @@ dialog.agent-create-modal {
   justify-content: stretch;
   gap: 0;
   border: 0;
-  border-radius: 12px 12px 0 0;
+  border-radius: 0 0 12px 12px;
   padding: 2px 12px;
   background: transparent;
 }
@@ -164,9 +164,10 @@ dialog.agent-create-modal {
   font-size: 12px;
 }
 .runtime-select-row:not(:last-child) { border-bottom: 1px solid var(--border-subtle); }
-.runtime-select-row > span:last-child,
-.agent-create-host > span:last-child { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
-.agent-create-host { border-top: 1px solid var(--border-subtle); padding: 0 12px; }
+.runtime-select-row > span:last-child { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+.agent-create-host { border-bottom: 1px solid var(--border-subtle); padding: 4px 12px; }
+.agent-create-host > span:first-child { flex-shrink: 0; }
+.agent-create-host .select-trigger { min-height: 28px; padding: 3px 8px; }
 .agent-create-runtime .runtime-picker-panel { margin: 0 8px 8px; }
 .agent-create-actions {
   display: flex;

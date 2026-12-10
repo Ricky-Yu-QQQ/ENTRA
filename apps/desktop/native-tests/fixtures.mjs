@@ -109,18 +109,25 @@ async function bundleFor(fixture, parent) {
   return executable;
 }
 
-export async function workspace(fixture, directory, name) {
+export async function workspace(fixture, directory, name, { codex = false } = {}) {
   await mkdir(directory);
   const data = join(directory, "workspace");
   await mkdir(data);
   const bin = join(directory, "bin");
   await mkdir(bin);
+  const codexHome = join(directory, "codex");
+  if (codex) {
+    const runner = await readFile(join(repository, "apps/server/test/fixtures/runner-device-login.cjs"), "utf8");
+    await mkdir(codexHome);
+    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${runner}`, { mode: 0o700 });
+    await writeFile(join(codexHome, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+  }
   const port = await privatePort();
   const url = `http://127.0.0.1:${port}`;
   const env = {
     PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
-    CODEX_HOME: join(directory, "codex"), GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
-    ENTRA_SIMULATED_PROVIDERS: "1", ENTRA_WORKSPACE_HOST_NAME: name, ENTRA_ROUTINE_INTERVAL_MS: "0",
+    CODEX_HOME: codexHome, GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
+    ENTRA_SIMULATED_PROVIDERS: codex ? "0" : "1", ENTRA_WORKSPACE_HOST_NAME: name, ENTRA_ROUTINE_INTERVAL_MS: "0",
     ENTRA_DESKTOP_PORT: String(port), ENTRA_NATIVE_UI_TESTS: "1", HOST: "127.0.0.1", PORT: String(port),
     ...(process.env.LLVM_PROFILE_FILE ? { LLVM_PROFILE_FILE: resolve(process.env.LLVM_PROFILE_FILE) } : {}),
   };

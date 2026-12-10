@@ -606,6 +606,16 @@ export const migrations: readonly Migration[] = [
     `,
   },
   { version: 20, sql: `ALTER TABLE approvals ADD COLUMN interaction TEXT;` },
+  {
+    version: 21,
+    sql: `
+      CREATE TABLE workspace_agent_creations (
+        request_id TEXT PRIMARY KEY NOT NULL,
+        fingerprint TEXT NOT NULL,
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

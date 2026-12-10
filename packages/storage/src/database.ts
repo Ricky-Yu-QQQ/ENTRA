@@ -217,6 +217,16 @@ export class EntraDatabase {
   );
   deleteAgent = (id: string): boolean => this.agents.deleteById(id);
 
+  getWorkspaceAgentCreation(requestId: string) {
+    return this.sqlite.prepare("SELECT fingerprint, conversation_id FROM workspace_agent_creations WHERE request_id = ?")
+      .get(requestId) as { fingerprint: string; conversation_id: string | null } | undefined;
+  }
+
+  recordWorkspaceAgentCreation(requestId: string, fingerprint: string, conversationId: string): void {
+    this.sqlite.prepare("INSERT INTO workspace_agent_creations (request_id, fingerprint, conversation_id) VALUES (?, ?, ?)")
+      .run(requestId, fingerprint, conversationId);
+  }
+
   hasSelectedAgentProvider(agentId: string): boolean {
     return !!this.sqlite.prepare("SELECT 1 FROM agent_provider_selections WHERE agent_id = ?").get(agentId);
   }
