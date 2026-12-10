@@ -1,57 +1,66 @@
 package dev.entra.entra_client
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+internal const val NewWorkbenchTitle = "新工作台"
 
 @Composable
 internal fun BotWorkspacesPage(
     model: Workbench, bot: Bot, current: ChatKey?, snackbar: SnackbarHostState, back: () -> Unit, open: () -> Unit,
 ) {
     val main = model.main(bot.id)
-    val sideThreads = model.workspaces(bot.id)
-    val (archived, active) = sideThreads.partition(Thread::archived)
+    val (archived, active) = model.workspaces(bot.id).partition(Thread::archived)
     val colors = MaterialTheme.colorScheme
-    var creating by rememberSaveable(bot.id) { mutableStateOf(false) }
+    var creating by remember(bot.id) { mutableStateOf(false) }
     val showChat: (ChatKey) -> Unit = { chat ->
         model.open(chat)
         open()
     }
     BackHandler(onBack = back)
-    Scaffold(
-        containerColor = colors.surface,
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            Column(Modifier.statusBarsPadding()) {
-                PhoneToolbar("工作台", back, trailing = {
-                    Button({ creating = true }, enabled = model.connected && main != null,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.inverseSurface, contentColor = colors.inverseOnSurface),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        MobileIcon(R.drawable.kubai_plus, 16.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text("新建", style = MaterialTheme.typography.labelSmall)
-                    }
-                })
-                HorizontalDivider(color = colors.outlineVariant)
+    Scaffold(containerColor = colors.surface, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
+        Row(Modifier.statusBarsPadding().fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HeaderButton("返回对话", R.drawable.kubai_arrow_left, back)
+            Text("工作台", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Button({
+                val parent = main ?: return@Button
+                creating = true
+                model.createWorkspace(ChatKey(parent.id), NewWorkbenchTitle, done = { creating = false }, opened = open)
+            }, enabled = model.connected && main != null && !creating,
+                modifier = Modifier.height(36.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.inverseSurface, contentColor = colors.inverseOnSurface),
+                contentPadding = PaddingValues(horizontal = 12.dp)) {
+                MobileIcon(R.drawable.kubai_plus, 16.dp)
+                Spacer(Modifier.width(4.dp))
+                Text(if (creating) "新建中…" else "新建", style = MaterialTheme.typography.labelSmall)
             }
-        },
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(8.dp)) {
+        }
+    }) { padding ->
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item("main") {
                 val selected = main != null && main.id == current?.id
-                Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                    .background(colors.surfaceContainerHigh.copy(alpha = .6f))
                     .clickable(enabled = main != null || model.connected, role = Role.Button) {
                         if (main == null) {
                             model.open(bot)
@@ -60,87 +69,51 @@ internal fun BotWorkspacesPage(
                     }.padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BotAvatar(bot, 32.dp)
-                    Text(bot.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                    Text(bot.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("· 主聊天", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Text("· 主聊天", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
                     if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "当前聊天")
                 }
             }
-            item("active") { WorkspaceSectionTitle("后台工作台", active.size) }
-            items(active, key = Thread::id) { thread ->
-                WorkspaceRow(model, thread, bot.workspace, thread.id == current?.id) { showChat(ChatKey(thread.id)) }
-                HorizontalDivider(color = colors.outlineVariant)
-            }
-            item("archived") { WorkspaceSectionTitle("已归档", archived.size) }
-            items(archived, key = Thread::id) { thread ->
-                WorkspaceRow(model, thread, bot.workspace, thread.id == current?.id) { showChat(ChatKey(thread.id)) }
-                HorizontalDivider(color = colors.outlineVariant)
-            }
+            item("active") { WorkspaceSectionTitle("后台工作台", active.size, R.drawable.kubai_waypoints) }
+            items(active, key = Thread::id) { thread -> WorkspaceRow(model, thread) { showChat(ChatKey(thread.id)) } }
+            item("archived") { WorkspaceSectionTitle("已归档", archived.size, R.drawable.kubai_archive) }
+            items(archived, key = Thread::id) { thread -> WorkspaceRow(model, thread) { showChat(ChatKey(thread.id)) } }
         }
     }
-    if (creating && main != null) NewWorkbenchDialog(model, ChatKey(main.id), { creating = false }, open)
 }
 
 @Composable
-private fun WorkspaceSectionTitle(title: String, count: Int) {
-    Text("$title ($count)", Modifier.padding(start = 8.dp, top = 16.dp, bottom = 4.dp),
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun WorkspaceSectionTitle(title: String, count: Int, @DrawableRes icon: Int) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.padding(start = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        MobileIcon(icon, 16.dp, color)
+        Text("$title ($count)", style = MaterialTheme.typography.labelSmall, color = color)
+    }
 }
 
 @Composable
-private fun WorkspaceRow(model: Workbench, thread: Thread, directory: String, selected: Boolean, open: () -> Unit) {
+private fun WorkspaceRow(model: Workbench, thread: Thread, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val running = model.isRunning(ChatKey(thread.id))
-    val task = model.tasks.firstOrNull { it.text("conversationId") == thread.id }
-    val status = when {
-        running -> "运行中"
-        task != null -> statusText(task.text("status"))
-        else -> ""
-    }
-    val context = thread.workspace.takeIf { it.isNotBlank() && it != directory }
-        ?.let { if (directory.isBlank()) it else it.removePrefix(directory.trimEnd('/') + "/") }
-        ?: shortTime(thread.updated)
-    val detail = listOf(status, context).filter(String::isNotBlank).joinToString(" · ")
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).padding(horizontal = 8.dp, vertical = 10.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(RoundedCornerShape(18.dp))
+        .clickable(role = Role.Button, onClick = open).padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val icon = if (thread.archived) R.drawable.kubai_archive else R.drawable.kubai_waypoints
-        Box(Modifier.size(32.dp).background(colors.surfaceContainerHigh, MaterialTheme.shapes.small),
-            contentAlignment = Alignment.Center) {
-            MobileIcon(icon, 17.dp, if (running) colors.primary else colors.onSurfaceVariant)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(thread.title, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (detail.isNotBlank()) Text(detail, color = if (running) Color(0xFF18C964) else colors.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "当前工作台")
-        else MobileIcon(R.drawable.kubai_chevron_right, 18.dp, tint = colors.onSurfaceVariant)
+        Text(thread.title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            color = if (thread.archived) colors.onSurfaceVariant else colors.onSurface,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!thread.archived && model.isRunning(ChatKey(thread.id))) WorkbenchRunningRing(model.reduceMotion)
+        else if (!thread.archived && model.unread(thread)) Box(Modifier.size(8.dp).clip(CircleShape)
+            .background(Color(0xFF18C964)).semantics { contentDescription = "未查看" })
     }
 }
 
 @Composable
-private fun NewWorkbenchDialog(model: Workbench, main: ChatKey, close: () -> Unit, open: () -> Unit) {
-    var title by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("新建工作台") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(title, { title = it.take(160) }, label = { Text("工作台名称") },
-                    singleLine = true, enabled = !busy)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        dismissButton = { TextButton(close, enabled = !busy) { Text("取消") } },
-        confirmButton = {
-            TextButton({
-                busy = true
-                error = null
-                model.createWorkspace(main, title.trim(), done = { busy = false }, error = { error = it }, opened = {
-                    close()
-                    open()
-                })
-            }, enabled = model.connected && title.isNotBlank() && !busy) { Text(if (busy) "创建中…" else "创建") }
-        })
+internal fun WorkbenchRunningRing(reduceMotion: Boolean, modifier: Modifier = Modifier.size(16.dp)) {
+    val color = MaterialTheme.colorScheme.primary
+    val ring = modifier.semantics { contentDescription = "运行中" }
+    if (reduceMotion) CircularProgressIndicator(progress = { .25f }, modifier = ring, color = color,
+        trackColor = color.copy(alpha = .25f), strokeWidth = 2.dp)
+    else CircularProgressIndicator(ring, color = color, trackColor = color.copy(alpha = .25f), strokeWidth = 2.dp)
 }

@@ -1,6 +1,9 @@
 package dev.entra.entra_client
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,8 +15,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,35 +106,53 @@ internal fun ColumnScope.GroupProfile(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun GroupMembersSheet(model: Workbench, group: Group, close: () -> Unit, details: () -> Unit) {
+internal fun GroupMembersOverlay(model: Workbench, group: Group, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surfaceContainer, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        scrimColor = Color.Black.copy(alpha = .58f), dragHandle = null) {
-        OverlaySystemBars()
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("群聊成员 (${group.members.size + 1})", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                HeaderButton("群聊资料", R.drawable.kubai_settings, details, filled = false)
-                HeaderButton("关闭成员面板", R.drawable.kubai_x, close)
+    val dark = LocalDarkAppearance.current
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = if (dark) .60f else .35f))
+            .clickable(interactionSource = null, indication = null, onClick = close))
+        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(start = 12.dp, end = 12.dp, top = 64.dp, bottom = 12.dp)) {
+            Surface(modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 448.dp).fillMaxWidth()
+                .heightIn(max = maxHeight).semantics { paneTitle = "群聊成员" },
+                color = if (dark) ChatReplyColor() else colors.surfaceContainer,
+                shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GroupMemberRows(model, group, close, showHeader = true)
+                }
             }
-            GroupMemberRows(model, group, close)
         }
     }
 }
 
 @Composable
-private fun GroupMemberRows(model: Workbench, group: Group, close: () -> Unit) {
+private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: () -> Unit, showHeader: Boolean = false) {
     val members = model.groupMembers(group)
     val colors = MaterialTheme.colorScheme
+    val dark = LocalDarkAppearance.current
+    val red = LocalWorkbenchNavigation.current.avatarColors.getValue("coral")
+    val border = if (dark) Color.White.copy(alpha = .05f) else colors.outlineVariant
     val available = model.bots.filterNot { it.id in group.members }
     var adding by rememberSaveable(group.id) { mutableStateOf(false) }
+    var search by rememberSaveable(group.id) { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val query = search.trim()
     var changing by remember(group.id) { mutableStateOf(false) }
     var error by remember(group.id) { mutableStateOf<String?>(null) }
+
+    val back: () -> Unit = {
+        if (adding) {
+            if (!changing) {
+                focus.clearFocus()
+                adding = false
+                search = ""
+                error = null
+            }
+        } else close()
+    }
+    BackHandler(enabled = showHeader || adding, onBack = back)
 
     fun changeMembers(ids: List<String>) {
         if (ids.isEmpty() || changing) return
@@ -136,44 +163,89 @@ private fun GroupMemberRows(model: Workbench, group: Group, close: () -> Unit) {
             done = { changing = false }, onError = { error = it }) {
             model.acceptGroup(it)
             adding = false
+            search = ""
         }
     }
 
-    Panel {
-        for ((index, member) in members.withIndex()) {
-            if (index > 0) PanelDivider()
-            val thread = model.groupThread(group, member.id)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BotAvatar(member, 32.dp)
-                val open = if (thread == null) Modifier else Modifier.clickable(role = Role.Button) {
-                    close()
-                    model.open(ChatKey(thread.id))
+    if (showHeader || adding) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (adding) GroupMemberControl("返回成员列表", R.drawable.kubai_arrow_left, back, enabled = !changing)
+        Text(if (adding) "添加成员" else "群聊成员 (${group.members.size + 1})", Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium)
+        if (showHeader) GroupMemberControl("关闭成员面板", R.drawable.kubai_x, close)
+    }
+
+    if (adding) PhoneSearchField(search, { search = it }, "搜索助手", Modifier.fillMaxWidth())
+    val scroll = if (showHeader) key(adding, query) { Modifier.verticalScroll(rememberScrollState()) } else Modifier
+    Surface(modifier = if (showHeader) Modifier.weight(1f, fill = false) else Modifier,
+        color = if (dark) Color(0xFF0B0B0C) else colors.surfaceContainerLow,
+        shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, border)) {
+        Column(Modifier.fillMaxWidth().then(scroll)) {
+            if (adding) {
+                val candidates = available.filter { it.name.contains(query, ignoreCase = true) }
+                if (candidates.isEmpty()) {
+                    val message = if (available.isEmpty()) "没有可添加的助手" else "没有匹配的助手"
+                    Text(message, Modifier.padding(12.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
-                Column(Modifier.weight(1f).then(open)) {
-                    Text(member.name, style = MaterialTheme.typography.labelMedium)
-                    if (member.id == group.lead) Text("负责人", style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant)
+                for ((index, member) in candidates.withIndex()) {
+                    if (index > 0) HorizontalDivider(color = border)
+                    Row(Modifier.fillMaxWidth().clickable(enabled = model.connected && !changing, role = Role.Button) {
+                        focus.clearFocus()
+                        changeMembers(group.members + member.id)
+                    }.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BotAvatar(member, 32.dp)
+                        Text(member.name, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        MobileIcon(R.drawable.kubai_user_plus, 18.dp, colors.onSurfaceVariant)
+                    }
                 }
-                if (group.members.size > 1) Surface(
-                    onClick = { changeMembers(group.members - member.id) }, enabled = model.connected && !changing,
-                    shape = CircleShape, color = colors.error.copy(alpha = .10f),
-                    border = BorderStroke(1.dp, colors.error.copy(alpha = .25f)),
-                ) {
-                    Text("移除", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+            } else {
+                for ((index, member) in members.withIndex()) {
+                    if (index > 0) HorizontalDivider(color = border)
+                    val thread = model.groupThread(group, member.id)
+                    val open = if (thread == null) Modifier else Modifier.clickable(role = Role.Button) {
+                        close()
+                        model.open(ChatKey(thread.id))
+                    }
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.weight(1f).then(open), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BotAvatar(member, 32.dp)
+                            Text(member.name, style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = if (member.id == group.lead) Modifier.semantics { contentDescription = "\${member.name}，负责人" }
+                                    else Modifier)
+                        }
+                        if (group.members.size > 1) Box(Modifier.clip(CircleShape)
+                            .background(red.copy(alpha = if (dark) .20f else .15f))
+                            .border(1.dp, red.copy(alpha = .40f), CircleShape)
+                            .clickable(enabled = model.connected && !changing, role = Role.Button) {
+                                changeMembers(group.members - member.id)
+                            }.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                            Text("移除", style = MaterialTheme.typography.labelSmall, color = if (dark) colors.onSurface else red)
+                        }
+                    }
+                }
+                HorizontalDivider(color = border)
+                Row(Modifier.fillMaxWidth().clickable(enabled = available.isNotEmpty() && model.connected && !changing,
+                    role = Role.Button) { adding = true; error = null }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MobileIcon(R.drawable.kubai_user_plus, 18.dp, colors.onSurfaceVariant)
+                    Text("添加成员", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 }
             }
         }
-        if (available.isNotEmpty()) {
-            PanelDivider()
-            PhoneRow("添加成员", icon = R.drawable.kubai_plus, enabled = model.connected && !changing) { adding = true }
-        }
     }
-    if (!adding) error?.let { Text(it, color = colors.error) }
-    if (adding) Sheet("添加成员", { if (!changing) adding = false }) {
-        for (member in available) PhoneRow(member.name, leading = { BotAvatar(member, 32.dp) }, enabled = model.connected && !changing) {
-            changeMembers(group.members + member.id)
-        }
-        error?.let { Text(it, color = colors.error) }
+    error?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+}
+
+@Composable
+private fun GroupMemberControl(label: String, icon: Int, click: () -> Unit, enabled: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = click, enabled = enabled, modifier = Modifier.size(32.dp).semantics { contentDescription = label },
+        shape = CircleShape, color = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant) {
+        Box(contentAlignment = Alignment.Center) { MobileIcon(icon, 18.dp) }
     }
 }

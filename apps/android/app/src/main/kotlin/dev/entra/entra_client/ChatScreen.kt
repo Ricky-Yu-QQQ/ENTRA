@@ -25,10 +25,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -38,15 +43,20 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -57,7 +67,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostState) {
     val transcript = model.transcript(chat)
@@ -110,6 +120,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val reply = replyId?.let(rowsById::get)
     var selectedRowId by remember { mutableStateOf<String?>(null) }
     var addMenu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var workspaceBusy by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     var selectedPending by rememberSaveable { mutableStateOf<String?>(null) }
     var artifactId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -146,12 +158,26 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         ProfilePage(model, chat, snackbar, openArtifact, jump = {
             jumpTarget = it
             sheet = null
-        }, workbenches = { sheet = "workbenches" }) { sheet = null }
+        }, workbenches = { sheet = "profile-workbenches" }) { sheet = null }
         return
     }
 
-    if (sheet == "workbenches") model.bot(chat)?.let { bot ->
-        BotWorkspacesPage(model, bot, chat, snackbar, back = { sheet = "profile" }, open = { sheet = null })
+    val thread = model.threads.find { it.id == chat.id }
+    val workspace = thread?.takeIf { it.kind == "side" }
+    val parentChat = when (thread?.kind) {
+        "side" -> (model.threads.find { it.id == thread.parent && !it.archived } ?: model.main(thread.botId))?.let { ChatKey(it.id) }
+        "channel" -> model.source(chat.id).takeUnless { it == chat }
+        else -> null
+    }
+    val leaveChat: () -> Unit = {
+        if (parentChat == null) model.leave() else model.open(parentChat)
+    }
+    if (sheet == "workbenches" || sheet == "profile-workbenches" || sheet == "return-workbenches") model.bot(chat)?.let { bot ->
+        BotWorkspacesPage(model, bot, chat, snackbar, back = {
+            val origin = sheet
+            sheet = if (origin == "profile-workbenches") "profile" else null
+            if (origin == "return-workbenches") leaveChat()
+        }, open = { sheet = null })
         return
     }
 
@@ -184,22 +210,27 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         }
     }
     val colors = MaterialTheme.colorScheme
-    val thread = model.threads.find { it.id == chat.id }
     val group = model.group(chat).takeIf { chat.group }
-    val runtimeBot = if (group == null) model.bot(chat) else model.bots.find { it.id == group.lead }
-    val parentChat = when (thread?.kind) {
-        "side" -> (model.threads.find { it.id == thread.parent && !it.archived } ?: model.main(thread.botId))?.let { ChatKey(it.id) }
-        "channel" -> model.source(chat.id).takeUnless { it == chat }
-        else -> null
+    val members = model.groupMembers(group)
+    val palette = LocalWorkbenchNavigation.current.avatarColors
+    val memberColors = remember(members, palette) {
+        members.filter { avatarTone(it) != "white" }.mapNotNull { bot ->
+            palette[avatarTone(bot)]?.let { bot.name to it }
+        }.toMap()
     }
+    val runtimeBot = if (group == null) model.bot(chat) else model.bots.find { it.id == group.lead }
     val back: () -> Unit = {
         focus.clearFocus()
-        if (parentChat == null) model.leave() else model.open(parentChat)
+        if (workspace != null) sheet = "return-workbenches" else leaveChat()
     }
-    BackHandler(enabled = parentChat != null && sheet == null && editing == null && branchId == null && selectedPending == null,
+    BackHandler(enabled = (workspace != null || parentChat != null) && sheet == null && editing == null && branchId == null && selectedPending == null,
         onBack = back)
     val archived = thread?.archived == true
-    val title = thread?.takeIf { it.kind == "side" }?.title ?: model.title(chat)
+    val parent = runtimeBot?.let { model.main(it.id) }
+    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerHeight = statusInset + if (workspace == null) 64.dp else 90.dp
+    val firstMessageInset = statusInset + if (workspace == null) 56.dp else 80.dp
+    val showConnection = model.workspaceConnection != WorkspaceConnection.Connected || transcript.error != null
     val requests = model.pending.values.filter { model.source(it.conversationId) == chat }
     val sending = model.sending(chat)
     val replyReady = replyId == null || (reply != null && (reply.partIndex == null || transcript.canReplyToParts))
@@ -222,228 +253,277 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
             scope.launch { lazy.scrollToItem(0) }
         }
     }
-    Scaffold(
-        modifier = Modifier.imePadding(),
-        containerColor = colors.surface,
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            ChatHeader(model, chat, title, parentChat != null, runtimeBot, back,
+    val membersOpen = sheet == "members" && group != null
+    val memberBackdrop = if (membersOpen) Modifier.blur(8.dp).semantics { invisibleToUser() } else Modifier
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Box(Modifier.fillMaxSize().then(memberBackdrop)) {
+            Scaffold(
+                contentWindowInsets = WindowInsets(0),
+                containerColor = colors.surface,
+                snackbarHost = { SnackbarHost(snackbar) },
+                bottomBar = {
+                    Column(Modifier.navigationBarsPadding().fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
+                        if (archived) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("此工作台已归档", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                TextButton({ model.setWorkspaceArchived(chat, false) }, enabled = model.connected) { Text("恢复工作台") }
+                            }
+                        } else {
+                            if (requests.isNotEmpty()) {
+                                val item = requests.first()
+                                TextButton({ selectedPending = item.id }) {
+                                    Text("${requests.size} 项待处理 · ${item.summary}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            val shape = RoundedCornerShape(24.dp)
+                            val elevation = if (LocalDarkAppearance.current) 0.dp else 2.dp
+                            Column(Modifier.fillMaxWidth().shadow(elevation, shape)
+                                .border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
+                                .background(colors.surfaceContainer, shape).padding(6.dp)) {
+                                if (replyId != null) {
+                                    val quoted = reply?.content.orEmpty()
+                                    ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
+                                }
+                                attachment?.let { file -> ComposerTag(file.name) {
+                                    attachment = null
+                                    model.attachment(chat, null)
+                                } }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box {
+                                        ComposerButton("添加附件或工具", enabled = true, highlighted = false, { addMenu = true }) {
+                                            MobileIcon(R.drawable.kubai_plus, 18.dp)
+                                        }
+                                        DropdownMenu(addMenu, { addMenu = false }) {
+                                            DropdownMenuItem(text = { Text("附件") }, onClick = { addMenu = false; sheet = "attachment" })
+                                            if (!chat.group) DropdownMenuItem(text = { Text("技能") }, onClick = {
+                                                addMenu = false
+                                                sheet = "skills"
+                                            })
+                                        }
+                                    }
+                                    val hint = when {
+                                        !model.connected -> stringResource(R.string.workspace_draft_placeholder)
+                                        chat.group -> "给群聊发消息（@ 提及助手）"
+                                        workspace != null && rows.isEmpty() -> "输入指令开始工作台任务"
+                                        workspace != null -> "在工作区中继续发消息"
+                                        else -> "给 ${model.title(chat)} 发消息"
+                                    }
+                                    BasicTextField(
+                                        value = input,
+                                        onValueChange = { value ->
+                                            val cursor = input.selection.start
+                                            val insertedNewline = input.composition == null && value.composition == null &&
+                                                input.selection.collapsed && value.selection.collapsed && value.selection.start == cursor + 1 &&
+                                                value.text == input.text.substring(0, cursor) + "\n" + input.text.substring(cursor)
+                                            val continued = if (insertedNewline) continueOrderedList(input.text, cursor) else null
+                                            input = if (continued == null) value else TextFieldValue(
+                                                continued, TextRange(cursor + continued.length - input.text.length),
+                                            )
+                                            if (input.text != model.draft(chat)) model.draft(chat, input.text)
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(max = 120.dp).padding(horizontal = 4.dp, vertical = 6.dp)
+                                            .onFocusChanged { focused = it.hasFocus }.semantics { contentDescription = "消息输入" },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                                        cursorBrush = SolidColor(colors.primary),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(onSend = { submit() }),
+                                        decorationBox = { field ->
+                                            if (input.text.isEmpty()) Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                                            field()
+                                        },
+                                    )
+                                    ComposerButton("语音输入", enabled = true, highlighted = false, action = {
+                                        focus.clearFocus()
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        try {
+                                            voice.launch(intent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            scope.launch { snackbar.showSnackbar("此设备没有可用的语音输入服务") }
+                                        }
+                                    }) { MobileIcon(R.drawable.kubai_mic, 17.dp, colors.onSurfaceVariant) }
+                                    val label = when {
+                                        stopBusy -> "正在停止"
+                                        canStop -> "停止生成"
+                                        sending -> "正在发送"
+                                        else -> "发送消息"
+                                    }
+                                    ComposerButton(label, if (canStop) !stopBusy && model.connected else sendEnabled,
+                                        highlighted = true, action = { if (canStop) model.stop(chat) else submit() }) {
+                                        when {
+                                            stopBusy || sending && !canStop ->
+                                                CircularProgressIndicator(Modifier.size(16.dp), color = colors.inverseOnSurface, strokeWidth = 2.dp)
+                                            canStop -> MobileIcon(R.drawable.kubai_square, 14.dp, colors.inverseOnSurface)
+                                            else -> MobileIcon(R.drawable.kubai_arrow_up, 19.dp,
+                                                tint = colors.inverseOnSurface.copy(alpha = if (sendEnabled) 1f else .55f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (showConnection) Column(Modifier.fillMaxWidth().padding(top = headerHeight)) {
+                        WorkspaceConnectionRow(model.workspaceConnection, model::reconnect)
+                        if (model.connected) transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        if (!transcript.loaded && transcript.working) {
+                            CircularProgressIndicator(Modifier.align(Alignment.Center))
+                        }
+                        if (!transcript.loaded && !transcript.working && model.workspaceConnection == WorkspaceConnection.Offline) {
+                            Text(stringResource(R.string.workspace_no_cached_history), Modifier.align(Alignment.Center),
+                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        LazyColumn(
+                            state = lazy, reverseLayout = true, modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
+                                top = if (showConnection) 6.dp else firstMessageInset, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
+                        ) {
+                            if (live != null || running) item("live") {
+                                LiveMessages(live, model, chat, openArtifact)
+                            }
+                            items(groupLive, key = { (_, reply) -> "live:${reply.id}" }) { (member, reply) ->
+                                val source = ChatKey(member.id)
+                                LiveMessages(reply, model, source, openArtifact, author = member.botId,
+                                    stop = { model.stop(source) }, memberColors = memberColors)
+                            }
+                            for (index in rows.indices.reversed()) {
+                                val row = rows[index]
+                                val day = messageDay(row.createdAt)
+                                val previous = rows.getOrNull(index - 1)
+                                val next = rows.getOrNull(index + 1)
+                                val sameGroup = { other: Message? ->
+                                    chat.group && !row.mine && other != null && !other.mine &&
+                                        row.author == other.author && day == messageDay(other.createdAt)
+                                }
+                                item(row.rowId) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (day != null && day != messageDay(previous?.createdAt.orEmpty())) {
+                                            val today = LocalDate.now()
+                                            val label = when (day) {
+                                                today -> "今天"
+                                                today.minusDays(1) -> "昨天"
+                                                else -> "${day.monthValue}/${day.dayOfMonth}"
+                                            }
+                                            Box(Modifier.fillMaxWidth().padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
+                                                MonoLabel(listOf(label, shortTime(row.createdAt).takeIf { day == today }).filterNotNull().joinToString(" "))
+                                            }
+                                        }
+                                        row.quote?.let { quote ->
+                                            val quoted = quote.content ?: rowsById[quote.target.rowId]?.content
+                                                ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }?.content
+                                            Row(Modifier.fillMaxWidth(),
+                                                horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
+                                                Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
+                                                    Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) { jumpTarget = quote.target.rowId }
+                                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                            }
+                                        }
+                                        MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
+                                            continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
+                                            memberColors = memberColors,
+                                            openExchange = { exchange = row.id },
+                                            select = { selectedRowId = row.rowId },
+                                            reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
+                                                { replyId = row.rowId }
+                                            } else null,
+                                            edit = if (!chat.group && !archived && !sending && model.connected &&
+                                                transcript.editableMessageId == row.id && row.run != null) {
+                                                { editing = row }
+                                            } else null,
+                                            branch = if (!chat.group && !archived && model.connected && next?.id != row.id) {
+                                                { branchId = row.id }
+                                            } else null)
+                                    }
+                                }
+                            }
+                            if (transcript.before != null) item("earlier") {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    TextButton({ model.load(chat, earlier = true) }, enabled = model.connected && !transcript.working) {
+                                        Text(if (transcript.working) "正在加载" else "加载更早消息")
+                                    }
+                                }
+                            }
+                        }
+                        if (transcript.loaded && transcript.messages.isEmpty() && liveCount == 0) {
+                            Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (workspace == null) {
+                                    if (chat.group) GroupAvatar(model.groupMembers(group), 76.dp) else BotAvatar(model.bot(chat), 84.dp)
+                                    Text(model.title(chat), style = MaterialTheme.typography.titleLarge)
+                                } else {
+                                    Box(Modifier.size(52.dp).background(colors.surfaceContainer, RoundedCornerShape(18.dp)),
+                                        contentAlignment = Alignment.Center) { MobileIcon(R.drawable.kubai_waypoints, 23.dp) }
+                                    Text("新后台工作台已就绪", style = MaterialTheme.typography.titleMedium)
+                                    Text("发送首条指令即可在独立工作区运行，完成后会自动回传摘要。",
+                                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                                        textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, colors.surface))))
+                        if (away) FilledTonalButton({ scope.launch { lazy.scrollToItem(0) } },
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
+                            MobileIcon(R.drawable.kubai_chevron_down, 24.dp)
+                            Text("回到最新")
+                        }
+                    }
+                }
+            }
+            if (moreMenu) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .45f)))
+            ChatHeader(model, chat, workspace, parentChat != null, running, back,
                 inspect = {
                     focus.clearFocus()
                     sheet = if (group == null) "profile" else "members"
-                }, openRuntime = {
+                }, menuOpen = moreMenu, toggleMenu = {
                     focus.clearFocus()
+                    moreMenu = !moreMenu
+                }, dismissMenu = { moreMenu = false }) {
+                if (group == null) {
+                    val count = runtimeBot?.let { bot -> model.workspaces(bot.id).count { !it.archived } } ?: 0
+                    ChatMenuItem("切换工作台", R.drawable.kubai_waypoints, value = count.toString(), navigate = true,
+                        enabled = runtimeBot != null) { moreMenu = false; sheet = "workbenches" }
+                    ChatMenuItem("新建后台工作台", R.drawable.kubai_plus,
+                        enabled = model.connected && parent != null && !workspaceBusy) {
+                        moreMenu = false
+                        workspaceBusy = true
+                        parent?.let { model.createWorkspace(ChatKey(it.id), NewWorkbenchTitle, done = { workspaceBusy = false }) }
+                    }
+                }
+                if (runtimeBot != null) ChatMenuItem("模型 · " + runtimeBot.model.substringAfterLast('/').ifBlank { "默认" },
+                    R.drawable.kubai_zap, value = runtimeBot.reasoning?.let(::reasoningLabel), navigate = true,
+                    tint = colors.primary, enabled = model.connected && !model.assistantRunning(runtimeBot.id)) {
+                    moreMenu = false
                     sheet = "runtime"
-                })
-        },
-        bottomBar = {
-            Column(Modifier.navigationBarsPadding().fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
-                if (archived) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("此工作台已归档", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        TextButton({ model.setWorkspaceArchived(chat, false) }, enabled = model.connected) { Text("恢复工作台") }
-                    }
-                } else {
-                    if (requests.isNotEmpty()) {
-                        val item = requests.first()
-                        TextButton({ selectedPending = item.id }) {
-                            Text("${requests.size} 项待处理 · ${item.summary}", maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    val shape = RoundedCornerShape(24.dp)
-                    val elevation = if (LocalDarkAppearance.current) 0.dp else 2.dp
-                    Column(Modifier.fillMaxWidth().shadow(elevation, shape)
-                        .border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
-                        .background(colors.surfaceContainer, shape).padding(6.dp)) {
-                        if (replyId != null) {
-                            val quoted = reply?.content.orEmpty()
-                            ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
-                        }
-                        attachment?.let { file -> ComposerTag(file.name) {
-                            attachment = null
-                            model.attachment(chat, null)
-                        } }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box {
-                                ComposerButton("添加附件或工具", enabled = true, highlighted = false, { addMenu = true }) {
-                                    MobileIcon(R.drawable.kubai_plus, 18.dp)
-                                }
-                                DropdownMenu(addMenu, { addMenu = false }) {
-                                    DropdownMenuItem(text = { Text("附件") }, onClick = { addMenu = false; sheet = "attachment" })
-                                    if (!chat.group) DropdownMenuItem(text = { Text("技能") }, onClick = {
-                                        addMenu = false
-                                        sheet = "skills"
-                                    })
-                                }
-                            }
-                            val hint = when {
-                                !model.connected -> stringResource(R.string.workspace_draft_placeholder)
-                                chat.group -> "给群聊发消息"
-                                else -> "给 ${model.title(chat)} 发消息"
-                            }
-                            BasicTextField(
-                                value = input,
-                                onValueChange = { value ->
-                                    val cursor = input.selection.start
-                                    val insertedNewline = input.composition == null && value.composition == null &&
-                                        input.selection.collapsed && value.selection.collapsed && value.selection.start == cursor + 1 &&
-                                        value.text == input.text.substring(0, cursor) + "\n" + input.text.substring(cursor)
-                                    val continued = if (insertedNewline) continueOrderedList(input.text, cursor) else null
-                                    input = if (continued == null) value else TextFieldValue(
-                                        continued, TextRange(cursor + continued.length - input.text.length),
-                                    )
-                                    if (input.text != model.draft(chat)) model.draft(chat, input.text)
-                                },
-                                modifier = Modifier.weight(1f).heightIn(max = 120.dp).padding(horizontal = 4.dp, vertical = 6.dp)
-                                    .onFocusChanged { focused = it.hasFocus }.semantics { contentDescription = "消息输入" },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
-                                cursorBrush = SolidColor(colors.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { submit() }),
-                                decorationBox = { field ->
-                                    if (input.text.isEmpty()) Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                                    field()
-                                },
-                            )
-                            ComposerButton("语音输入", enabled = true, highlighted = false, action = {
-                                focus.clearFocus()
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                try {
-                                    voice.launch(intent)
-                                } catch (_: ActivityNotFoundException) {
-                                    scope.launch { snackbar.showSnackbar("此设备没有可用的语音输入服务") }
-                                }
-                            }) { MobileIcon(R.drawable.kubai_mic, 17.dp, colors.onSurfaceVariant) }
-                            val label = when {
-                                stopBusy -> "正在停止"
-                                canStop -> "停止生成"
-                                sending -> "正在发送"
-                                else -> "发送消息"
-                            }
-                            ComposerButton(label, if (canStop) !stopBusy && model.connected else sendEnabled,
-                                highlighted = true, action = { if (canStop) model.stop(chat) else submit() }) {
-                                when {
-                                    stopBusy || sending && !canStop ->
-                                        CircularProgressIndicator(Modifier.size(16.dp), color = colors.inverseOnSurface, strokeWidth = 2.dp)
-                                    canStop -> MobileIcon(R.drawable.kubai_square, 14.dp, colors.inverseOnSurface)
-                                    else -> MobileIcon(R.drawable.kubai_arrow_up, 19.dp,
-                                        tint = colors.inverseOnSurface.copy(alpha = if (sendEnabled) 1f else .55f))
-                                }
-                            }
-                        }
-                    }
                 }
-            }
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            WorkspaceConnectionRow(model.workspaceConnection, model::reconnect)
-            if (model.connected) transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (!transcript.loaded && transcript.working) {
-                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                ChatMenuItem(if (group == null) "工作区与能力" else "群聊资料", R.drawable.kubai_settings, navigate = true) {
+                    moreMenu = false
+                    sheet = "profile"
                 }
-                if (!transcript.loaded && !transcript.working && model.workspaceConnection == WorkspaceConnection.Offline) {
-                    Text(stringResource(R.string.workspace_no_cached_history), Modifier.align(Alignment.Center),
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (transcript.loaded && transcript.messages.isEmpty() && liveCount == 0) {
-                    Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (chat.group) GroupAvatar(model.groupMembers(model.group(chat)), 76.dp) else BotAvatar(model.bot(chat), 84.dp)
-                        Text(model.title(chat), style = MaterialTheme.typography.titleLarge)
+                if (group == null) {
+                    HorizontalDivider(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), color = colors.outlineVariant)
+                    ChatMenuItem(if (archived) "恢复工作台" else "归档当前工作台", R.drawable.kubai_archive,
+                        tint = colors.onSurfaceVariant, enabled = workspace != null && model.connected && !running && !workspaceBusy) {
+                        moreMenu = false
+                        model.setWorkspaceArchived(chat, !archived)
                     }
-                }
-                LazyColumn(
-                    state = lazy, reverseLayout = true, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
-                ) {
-                    if (live != null || running) item("live") {
-                        LiveMessages(live, model, chat, openArtifact)
-                    }
-                    items(groupLive, key = { (_, reply) -> "live:${reply.id}" }) { (member, reply) ->
-                        val source = ChatKey(member.id)
-                        LiveMessages(reply, model, source, openArtifact, author = member.botId, stop = { model.stop(source) })
-                    }
-                    for (index in rows.indices.reversed()) {
-                        val row = rows[index]
-                        val day = messageDay(row.createdAt)
-                        val previous = rows.getOrNull(index - 1)
-                        val next = rows.getOrNull(index + 1)
-                        val sameGroup = { other: Message? ->
-                            chat.group && !row.mine && other != null && !other.mine &&
-                                row.author == other.author && day == messageDay(other.createdAt)
-                        }
-                        item(row.rowId) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (day != null && day != messageDay(previous?.createdAt.orEmpty())) {
-                                    val today = LocalDate.now()
-                                    val label = when (day) {
-                                        today -> "今天"
-                                        today.minusDays(1) -> "昨天"
-                                        else -> "${day.monthValue}/${day.dayOfMonth}"
-                                    }
-                                    Box(Modifier.fillMaxWidth().padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
-                                        MonoLabel(listOf(label, shortTime(row.createdAt).takeIf { day == today }).filterNotNull().joinToString(" "))
-                                    }
-                                }
-                                row.quote?.let { quote ->
-                                    val quoted = quote.content ?: rowsById[quote.target.rowId]?.content
-                                        ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }?.content
-                                    Row(Modifier.fillMaxWidth(),
-                                        horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
-                                        Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
-                                            Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) { jumpTarget = quote.target.rowId }
-                                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                    }
-                                }
-                                MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
-                                    continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
-                                    openExchange = { exchange = row.id },
-                                    select = { selectedRowId = row.rowId },
-                                    reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
-                                        { replyId = row.rowId }
-                                    } else null,
-                                    edit = if (!chat.group && !archived && !sending && model.connected &&
-                                        transcript.editableMessageId == row.id && row.run != null) {
-                                        { editing = row }
-                                    } else null,
-                                    branch = if (!chat.group && !archived && model.connected && next?.id != row.id) {
-                                        { branchId = row.id }
-                                    } else null)
-                            }
-                        }
-                    }
-                    if (transcript.before != null) item("earlier") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            TextButton({ model.load(chat, earlier = true) }, enabled = model.connected && !transcript.working) {
-                                Text(if (transcript.working) "正在加载" else "加载更早消息")
-                            }
-                        }
-                    }
-                }
-                ChatFade(Modifier.align(Alignment.TopCenter), top = true)
-                ChatFade(Modifier.align(Alignment.BottomCenter), top = false)
-                if (away) FilledTonalButton({ scope.launch { lazy.scrollToItem(0) } },
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
-                    MobileIcon(R.drawable.kubai_chevron_down, 24.dp)
-                    Text("回到最新")
                 }
             }
         }
+        if (membersOpen) GroupMembersOverlay(model, group) { sheet = null }
     }
     when (sheet) {
         "runtime" -> runtimeBot?.let { RuntimeSheet(model, it) { sheet = null } }
-        "members" -> group?.let {
-            GroupMembersSheet(model, it, { sheet = null }, details = { sheet = "profile" })
-        }
         "attachment" -> TextAttachmentDialog(attachment, close = { sheet = null }) { file ->
             attachment = file
             model.attachment(chat, file)
@@ -494,43 +574,76 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
 
 @Composable
 private fun ChatHeader(
-    model: Workbench, chat: ChatKey, title: String, hasParent: Boolean, runtime: Bot?,
-    back: () -> Unit, inspect: () -> Unit, openRuntime: () -> Unit,
+    model: Workbench, chat: ChatKey, workspace: Thread?, hasParent: Boolean, running: Boolean,
+    back: () -> Unit, inspect: () -> Unit, menuOpen: Boolean, toggleMenu: () -> Unit, dismissMenu: () -> Unit,
+    actions: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val members = model.groupMembers(model.group(chat).takeIf { chat.group })
     val pillColor = colors.surfaceContainer.copy(alpha = .95f)
-    val border = BorderStroke(1.dp, colors.outlineVariant)
-    Box(Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)) {
-        HeaderButton(if (hasParent) "返回上级对话" else "返回助手列表", back, Modifier.align(Alignment.CenterStart)) {
-            MobileIcon(R.drawable.kubai_arrow_left, 20.dp)
-        }
-        Surface(onClick = inspect, modifier = Modifier.align(Alignment.Center).padding(horizontal = 66.dp)
-            .widthIn(max = 420.dp).semantics { contentDescription = if (chat.group) "群聊成员" else "助手资料" },
-            shape = CircleShape, color = pillColor, border = border) {
-            Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp)
-                Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (chat.group) MobileIcon(R.drawable.kubai_chevron_right, 16.dp,
-                    tint = colors.onSurfaceVariant)
-                else ConnectionDot(model.connected)
+    Column(Modifier.fillMaxWidth().statusBarsPadding().background(Brush.verticalGradient(
+        0f to colors.surface, .3f to colors.surface, .65f to colors.surface.copy(alpha = .8f), 1f to Color.Transparent,
+    )).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.fillMaxWidth()) {
+            val backLabel = when {
+                workspace != null -> "返回工作台列表"
+                hasParent -> "返回上级对话"
+                else -> "返回助手列表"
             }
-        }
-        if (runtime != null) {
-            val effort = runtime.reasoning?.let(::reasoningLabel) ?: "默认"
-            val runtimeLabel = if (chat.group) "负责人 ${runtime.name} 的模型与推理强度" else "模型与推理强度"
-            Surface(onClick = openRuntime, enabled = model.connected && !model.assistantRunning(runtime.id),
-                modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = 64.dp)
-                    .semantics { contentDescription = runtimeLabel },
-                shape = CircleShape, color = pillColor, border = border) {
-                Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MobileIcon(R.drawable.kubai_zap, 16.dp, colors.primary)
-                    Text(effort, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            HeaderButton(backLabel, back, Modifier.align(Alignment.CenterStart).alpha(if (menuOpen) .48f else 1f)) {
+                MobileIcon(R.drawable.kubai_arrow_left)
+            }
+            Surface(onClick = inspect, modifier = Modifier.align(Alignment.Center).alpha(if (menuOpen) .48f else 1f)
+                .padding(horizontal = 48.dp)
+                .widthIn(max = 420.dp).semantics { contentDescription = if (chat.group) "群聊成员" else "助手资料" },
+                shape = CircleShape, color = pillColor, border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp)
+                    val title = if (chat.group && members.isNotEmpty()) (listOf("你") + members.map(Bot::name)).joinToString("、")
+                        else model.bot(chat)?.name ?: model.title(chat)
+                    Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (chat.group) MobileIcon(R.drawable.kubai_chevron_right, 16.dp, colors.onSurfaceVariant)
+                    else ConnectionDot(model.connected)
                 }
             }
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                HeaderButton(if (menuOpen) "关闭更多操作" else "更多操作", R.drawable.kubai_more_horizontal, toggleMenu)
+                DropdownMenu(menuOpen, dismissMenu, modifier = Modifier.width(264.dp), offset = DpOffset(0.dp, 12.dp),
+                    shape = RoundedCornerShape(24.dp), containerColor = colors.surfaceContainerLow.copy(alpha = .95f),
+                    border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 12.dp, content = actions)
+            }
+        }
+        if (workspace != null) Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            MobileIcon(R.drawable.kubai_waypoints, 15.dp, colors.onSurfaceVariant)
+            Text(workspace.title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (running) WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun ChatMenuItem(
+    title: String, icon: Int, value: String? = null, navigate: Boolean = false, enabled: Boolean = true,
+    tint: Color = MaterialTheme.colorScheme.onSurface, action: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val foreground = if (enabled) tint else colors.onSurfaceVariant.copy(alpha = .55f)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
+        .clickable(enabled = enabled, role = Role.Button, onClick = action)
+        .heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        MobileIcon(icon, 18.dp, foreground)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) colors.onSurface else foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (value != null || navigate) Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            value?.let { MonoLabel(it) }
+            if (navigate) MobileIcon(R.drawable.kubai_chevron_right, 15.dp, colors.onSurfaceVariant)
         }
     }
 }
@@ -538,12 +651,12 @@ private fun ChatHeader(
 @Composable
 private fun ChatFade(modifier: Modifier, top: Boolean) {
     val surface = MaterialTheme.colorScheme.surface
-    val colors = if (top) listOf(surface, surface.copy(alpha = 0f)) else listOf(surface.copy(alpha = 0f), surface)
-    Box(modifier.fillMaxWidth().height(10.dp).background(Brush.verticalGradient(colors)))
+    val colors = if (top) listOf(surface, Color.Transparent) else listOf(Color.Transparent, surface)
+    Box(modifier.fillMaxWidth().height(28.dp).background(Brush.verticalGradient(colors)))
 }
 
 @Composable
-private fun ChatReplyColor(): Color =
+internal fun ChatReplyColor(): Color =
     if (LocalDarkAppearance.current) Color(0xFF1B1B1E) else Color(0xFFF2F2F4)
 
 @Composable
@@ -639,14 +752,15 @@ private fun AssistantExchange(
 @Composable
 private fun LiveMessages(
     reply: LiveReply?, model: Workbench, chat: ChatKey, download: (JSONObject) -> Unit,
-    author: String? = null, stop: (() -> Unit)? = null,
+    author: String? = null, stop: (() -> Unit)? = null, memberColors: Map<String, Color> = emptyMap(),
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (reply != null) {
             reply.parts.entries.forEachIndexed { index, (itemId, text) ->
                 key(itemId) {
                     MessageBubble(Message(reply.id, text, mine = false, author = author, run = reply.id),
-                        model, chat, download, transient = true, showAuthor = author != null && index == 0)
+                        model, chat, download, transient = true, showAuthor = author != null && index == 0,
+                        memberColors = memberColors)
                 }
             }
             if (reply.surfaces.isNotEmpty()) {
@@ -676,6 +790,7 @@ private fun MessageBubble(
     branch: (() -> Unit)? = null,
     edit: (() -> Unit)? = null,
     openExchange: (() -> Unit)? = null,
+    memberColors: Map<String, Color> = emptyMap(),
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = message.assistantInteraction
@@ -741,8 +856,12 @@ private fun MessageBubble(
         }
         Column(Modifier.weight(1f), horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (showAuthor && !message.mine) Text(author?.name ?: "助手",
-                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            if (showAuthor && !message.mine) {
+                val accent = memberColors[author?.name]
+                val nameColor = if (accent == null) colors.onSurfaceVariant else if (dark) accent else colors.onSurface
+                Text(author?.name ?: "助手", Modifier.padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.labelSmall, color = nameColor)
+            }
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
                 val actionSpace = 46.dp + with(LocalDensity.current) { 36.sp.toDp() }
                 val width = if (message.mine) maxWidth * .85f else maxWidth
@@ -761,7 +880,7 @@ private fun MessageBubble(
                             bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
                     ) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
-                            if (content.isNotBlank()) SelectionContainer { MessageText(content) }
+                            if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors) }
                             for (file in message.artifacts) TextButton({ download(file) }) { Text(file.text("name")) }
                             for (surface in message.surfaces) key(surface.text("surfaceId")) {
                                 InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
@@ -799,7 +918,14 @@ private fun RowScope.ActivityBot(bot: Bot?, name: String) {
 }
 
 @Composable
-private fun MessageText(text: String) {
+private fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap()) {
+    val dark = LocalDarkAppearance.current
+    val names = remember(memberColors) {
+        memberColors.keys.filter(String::isNotBlank).sortedByDescending(String::length)
+            .takeIf { it.isNotEmpty() }?.joinToString("|", transform = Regex::escape)?.let { alternatives ->
+                Regex("(?<![A-Za-z0-9_])(?:$alternatives)(?![A-Za-z0-9_])")
+            }
+    }
     val parts = text.split("```")
     for ((index, part) in parts.withIndex()) {
         if (index % 2 == 0) {
@@ -807,15 +933,48 @@ private fun MessageText(text: String) {
                 val mono = LocalEntraMono.current
                 val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
                 val body = part.trim()
-                Text(buildAnnotatedString {
+                val paragraph = buildAnnotatedString {
+                    fun appendProse(prose: String) {
+                        var cursor = 0
+                        for (match in names?.findAll(prose).orEmpty()) {
+                            append(prose.substring(cursor, match.range.first))
+                            val start = length
+                            val accent = memberColors.getValue(match.value)
+                            withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = if (dark) accent else Color.Unspecified)) {
+                                append(match.value)
+                            }
+                            if (!dark) addStringAnnotation("member", match.value, start, length)
+                            cursor = match.range.last + 1
+                        }
+                        append(prose.substring(cursor))
+                    }
                     var cursor = 0
                     for (code in inlineCode.findAll(body)) {
-                        append(body.substring(cursor, code.range.first))
+                        appendProse(body.substring(cursor, code.range.first))
                         withStyle(SpanStyle(fontFamily = mono, background = codeBackground)) { append(code.groupValues[1]) }
                         cursor = code.range.last + 1
                     }
-                    append(body.substring(cursor))
-                }, style = MaterialTheme.typography.bodyMedium)
+                    appendProse(body.substring(cursor))
+                }
+                val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
+                var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                Text(paragraph, style = MaterialTheme.typography.bodyMedium, onTextLayout = { layout = it },
+                    modifier = if (underlines.isEmpty()) Modifier else Modifier.drawBehind {
+                        val measured = layout ?: return@drawBehind
+                        if (measured.layoutInput.text != paragraph) return@drawBehind
+                        for (member in underlines) {
+                            val firstLine = measured.getLineForOffset(member.start)
+                            val lastLine = measured.getLineForOffset(member.end - 1)
+                            for (line in firstLine..lastLine) {
+                                val start = maxOf(member.start, measured.getLineStart(line))
+                                val end = minOf(member.end, measured.getLineEnd(line, visibleEnd = true))
+                                if (start >= end) continue
+                                val bounds = measured.getPathForRange(start, end).getBounds()
+                                val y = minOf(measured.getLineBottom(line) - 1.dp.toPx(), measured.getLineBaseline(line) + 2.dp.toPx())
+                                drawLine(memberColors.getValue(member.item), Offset(bounds.left, y), Offset(bounds.right, y), 2.dp.toPx())
+                            }
+                        }
+                    })
             }
         } else {
             var expanded by rememberSaveable { mutableStateOf(part.length < 600) }

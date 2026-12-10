@@ -2,8 +2,7 @@ package dev.entra.entra_client
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,8 +13,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,46 +54,36 @@ internal fun PairingScreen(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
             Unit
         }
         val colors = MaterialTheme.colorScheme
-        Scaffold(containerColor = colors.background, bottomBar = {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                PhoneAction("扫描配对二维码", scan, Modifier.fillMaxWidth(), !model.busy && !scanning)
-                TextButton({ manual = true }, enabled = !model.busy) { Text("手动配对") }
+        Scaffold(containerColor = colors.surface, bottomBar = {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 40.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(scan, enabled = !model.busy && !scanning, modifier = Modifier.fillMaxWidth().height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.inverseSurface, contentColor = colors.inverseOnSurface)) {
+                    MobileIcon(R.drawable.kubai_qr_code, 20.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("扫码登录", style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton({ manual = true }, enabled = !model.busy, modifier = Modifier.fillMaxWidth().height(48.dp),
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surfaceContainer, contentColor = colors.onSurface)) {
+                    MobileIcon(R.drawable.kubai_clipboard_paste, 20.dp, colors.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Text("粘贴邀请信息登录", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, top = 26.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("连接工作区", style = MaterialTheme.typography.headlineMedium)
-                Text("在 Mac 的「设备与配对」中打开二维码，再用手机扫描。",
-                    style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
-                Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                    PairingViewfinder()
+            Box(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrandWell(80.dp)
+                    EntraWordmark(120.dp, 20.dp)
+                    Text("扫码或使用邀请信息接入工作区", style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                    if (scannerError) Text("扫码暂不可用。可以手动粘贴配对信息。", color = colors.error,
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
+                    model.issue?.let { Text(it, color = colors.error, textAlign = TextAlign.Center) }
                 }
-                if (scannerError) Text("扫码暂不可用。可以手动粘贴配对信息。", color = colors.error)
-                model.issue?.let { Text(it, color = colors.error) }
             }
         }
-    }
-}
-
-@Composable
-private fun PairingViewfinder() {
-    val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(156.dp).background(colors.surfaceContainerLow, RoundedCornerShape(28.dp)),
-        contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(116.dp)) {
-            val edge = size.width
-            val arm = size.width * .19f
-            val tint = colors.primary
-            for (corner in listOf(Offset.Zero, Offset(edge, 0f), Offset(0f, edge), Offset(edge, edge))) {
-                val x = if (corner.x == 0f) arm else -arm
-                val y = if (corner.y == 0f) arm else -arm
-                drawLine(tint, corner, corner + Offset(x, 0f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, corner, corner + Offset(0f, y), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-            }
-        }
-        BrandWell(46.dp)
     }
 }
 

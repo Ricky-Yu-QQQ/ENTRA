@@ -102,7 +102,7 @@ private val wordmarkContrast = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
 )))
 
 @Composable
-internal fun EntraWordmark() {
+internal fun EntraWordmark(width: Dp = 112.dp, height: Dp = 18.dp) {
     val dark = LocalDarkAppearance.current
     val assets = LocalContext.current.assets
     val mark = remember(assets, dark) {
@@ -115,7 +115,7 @@ internal fun EntraWordmark() {
         Text("ENTRA", style = MaterialTheme.typography.titleMedium)
         return
     }
-    Canvas(Modifier.size(width = 112.dp, height = 18.dp)) {
+    Canvas(Modifier.size(width = width, height = height)) {
         // Both desktop assets share the same padded canvas. Blend its background into the dock.
         clipRect {
             drawImage(mark, srcOffset = IntOffset(116, 145), srcSize = IntSize(550, 82),
@@ -131,6 +131,16 @@ internal fun BrandWell(size: Dp) {
     val shape = RoundedCornerShape(size * .28f)
     Image(painterResource(R.drawable.ic_entra_workspace), null,
         Modifier.size(size).clip(shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape))
+}
+
+@Composable
+internal fun BrandLaunchScreen() {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        Box(Modifier.align(Alignment.Center).offset(y = (-8).dp)) { BrandWell(96.dp) }
+        Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp)) {
+            EntraWordmark(128.dp, 20.dp)
+        }
+    }
 }
 
 @Composable

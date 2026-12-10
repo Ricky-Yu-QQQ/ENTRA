@@ -5,22 +5,36 @@ import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
@@ -170,6 +184,29 @@ internal fun ConnectionDot(connected: Boolean) {
     val colors = MaterialTheme.colorScheme
     val color = if (connected) Color(0xFF18C964) else colors.onSurfaceVariant
     Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+}
+
+@Composable
+internal fun PhoneSearchField(value: String, change: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    var focused by remember { mutableStateOf(false) }
+    Row(modifier.heightIn(min = 40.dp).background(colors.surfaceContainer, CircleShape)
+        .border(1.dp, if (focused) colors.primary else colors.outlineVariant, CircleShape).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MobileIcon(R.drawable.kubai_search, 18.dp, colors.onSurfaceVariant)
+        BasicTextField(value, change, Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }
+            .semantics { contentDescription = hint }, singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }), decorationBox = { field ->
+                if (value.isEmpty()) Text(hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                field()
+            })
+        if (value.isNotEmpty()) Box(Modifier.size(32.dp).clip(CircleShape)
+            .clickable(role = Role.Button) { change("") }.semantics { contentDescription = "清除搜索" },
+            contentAlignment = Alignment.Center) { MobileIcon(R.drawable.kubai_x, 16.dp) }
+    }
 }
 
 @Composable
