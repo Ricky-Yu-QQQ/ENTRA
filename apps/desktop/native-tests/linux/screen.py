@@ -98,14 +98,14 @@ def contains_text(text, expected):
     return re.sub(r"\s+", "", expected).casefold() in re.sub(r"\s+", "", text).casefold()
 
 
-def read_pixels(image, language="eng"):
+def read_pixels(image, language="eng", page_mode="7"):
     grey = ImageOps.grayscale(image)
     if ImageStat.Stat(grey).mean[0] < 128:
         grey = ImageOps.invert(grey)
     grey = ImageOps.autocontrast(grey).resize((grey.width * 3, grey.height * 3), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     ImageOps.expand(grey, border=8, fill=255).save(buffer, format="PNG")
-    return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", "7", "--dpi", "144"],
+    return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", page_mode, "--dpi", "144"],
                           input=buffer.getvalue(), capture_output=True, check=True, timeout=5).stdout.decode().strip()
 
 
@@ -319,10 +319,15 @@ def remote_profile_paints(desktop, renamed):
     show_attachments("06-attachments-after-avatar")
 
 
+long_prompt = "\n".join(f"History position fixture {line}" for line in range(1, 33)) + "\nRequest approval now."
+
+
 def clipboard_owner(kind):
     clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     if kind == "text":
         clipboard.set_text("Clipboard text across hosts", -1)
+    elif kind == "long-prompt":
+        clipboard.set_text(long_prompt, -1)
     else:
         image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 32, 20)
         image.fill(0xF05090FF)
@@ -359,9 +364,16 @@ def clipboard_chat(desktop):
     assert read_text(editor) == "Clipboard text across hosts", "Image paste changed the text draft"
     filename = attachment.get_name().removeprefix("移除附件 ")
     desktop.frame().image.save(desktop.output / "01-pasted-image.png")
+    desktop.click(desktop.control(f"预览 {filename}"))
+    draft_preview = desktop.control(filename, Atspi.Role.DIALOG)
+    desktop.control(filename, Atspi.Role.IMAGE, root=draft_preview)
+    desktop.frame().image.save(desktop.output / "02-draft-preview.png")
+    desktop.click(desktop.control("关闭", root=draft_preview))
+    desktop.control(f"移除附件 {filename}")
     desktop.click(desktop.control("发送"))
     desktop.click(desktop.control(filename))
-    preview = desktop.control(filename, Atspi.Role.IMAGE)
+    received_preview = desktop.control(filename, Atspi.Role.DIALOG)
+    preview = desktop.control(filename, Atspi.Role.IMAGE, root=received_preview)
 
     def image_drawn():
         frame = desktop.frame()
@@ -369,7 +381,39 @@ def clipboard_chat(desktop):
         rgb = ImageStat.Stat(sample.convert("RGB")).mean
         return frame if all(abs(color - value) < 5 for color, value in zip(rgb, (240, 80, 144))) else None
 
-    desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "02-remote-preview.png")
+    desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "03-remote-preview.png")
+    desktop.click(desktop.control("关闭", root=received_preview))
+    desktop.control("发送")
+    desktop.click(editor)
+    with owned_clipboard("long-prompt"):
+        command("xdotool", "key", "--clearmodifiers", "ctrl+v")
+        desktop.wait_for("pasting the overflowing prompt", lambda: read_text(editor) == long_prompt)
+    desktop.click(desktop.control("发送"))
+    desktop.click(desktop.control("拒绝"))
+    desktop.control("发送")
+
+    final_phrase = "The workspace inspection was declined"
+    last_painted = ""
+
+    def final_reply_is_visible():
+        nonlocal last_painted
+        composer = Rect.from_accessible(editor)
+        for node in descendants(desktop.window):
+            if not visible(node) or not any(contains_text(value, final_phrase) for value in (node.get_name(), read_text(node))):
+                continue
+            bounds = Rect.from_accessible(node)
+            if bounds.height > 0 and desktop.bounds.y + 60 < bounds.y < bounds.y + bounds.height <= composer.y:
+                return True
+        frame = desktop.frame()
+        body = frame.bounds.inset(261, 75, 12, frame.bounds.y + frame.bounds.height - composer.y)
+        last_painted = read_pixels(frame.crop(body), page_mode="6")
+        return contains_text(last_painted, final_phrase)
+
+    try:
+        desktop.wait_for("the newest reply after the remote run finishes", final_reply_is_visible)
+    except AssertionError as error:
+        raise AssertionError(f"{error}. Last text painted in the transcript: {last_painted[-600:]!r}") from error
+    desktop.frame().image.save(desktop.output / "04-latest-remote-reply.png")
 
 
 def main():

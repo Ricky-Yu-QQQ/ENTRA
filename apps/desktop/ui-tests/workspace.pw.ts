@@ -190,6 +190,20 @@ test("imports an invitation and keeps peer chats working after the first host st
       await expect(left.tab.getByRole("tabpanel", { name: "Linux 测试 Bot" }).getByText("Check the Linux conversation", { exact: true })).toBeVisible();
       await expect(left.tab.getByText("未收到发送确认", { exact: false })).toHaveCount(0);
       await read(left.tab, "Mac 开发 Bot").click();
+      const refreshHistory = Promise.withResolvers<void>();
+      await left.tab.route(relay, async (route) => {
+        const { resource } = route.request().postDataJSON();
+        if (resource === `conversations/${linux.conversationId}/messages?replyParts=1`) await refreshHistory.promise;
+        await route.fallback();
+      });
+      try {
+        await linuxBot.click();
+        await expect(left.tab.locator(".transcript").getByText("Check the Linux conversation", { exact: true })).toBeVisible();
+      } finally {
+        refreshHistory.resolve();
+        await left.tab.unroute(relay);
+      }
+      await read(left.tab, "Mac 开发 Bot").click();
       await expect(left.tab.locator(".composer").getByRole("button", { name: "委派任务" })).toHaveCount(0);
       await seedDelegation(left.context.request, mac, "Linux 测试 Bot", "Run Linux regression with approval");
       await left.tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
@@ -311,8 +325,27 @@ test("drops a settled remote approval after reconnect and restores an approval s
     });
     await owner.tab.route((url) => url.pathname === `/api/workspace/hosts/${remoteId}/events`, (route) =>
       offline ? route.fulfill({ json: { reset: false, events: [] } }) : route.continue());
+    const index = Promise.withResolvers<void>();
+    const relay = `**/api/workspace/hosts/${remoteId}/relay`;
+    await owner.context.route(relay, async (route) => {
+      const { resource } = route.request().postDataJSON();
+      if (resource.startsWith("conversations?")) await index.promise;
+      await route.continue();
+    });
     await owner.tab.reload();
-    await owner.tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();
+    const deepLink = await owner.context.newPage();
+    try {
+      await deepLink.goto(`${mac.url}/#chat/${encodeURIComponent(workspaceItemId(remoteId, linux.conversationId))}`);
+      await expect(deepLink.getByRole("status").filter({ hasText: "正在读取会话" })).toBeVisible();
+      await owner.tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();
+      await expect(owner.tab.getByRole("status").filter({ hasText: "正在读取会话" })).toBeVisible();
+    } finally {
+      index.resolve();
+      await owner.context.unrouteAll({ behavior: "wait" });
+    }
+    await expect(owner.tab).toHaveURL(new RegExp(`${linux.conversationId}$`, "u"));
+    await expect(deepLink.getByRole("tabpanel", { name: "Linux 测试 Bot" })).toBeVisible();
+    await deepLink.close();
     const card = owner.tab.locator(".chat-approval");
     const prompt = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/prompt`, {
       data: { content: "Request approval for the fixture inspection" },

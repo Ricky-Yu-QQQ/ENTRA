@@ -633,6 +633,10 @@ it.each([
     const originMessages: Message[] = await messages(origin.id);
     const reply = originMessages.find((row) => row.assistantInteraction?.kind === "reply"
       && row.assistantInteraction.requestId === request.requestId)!;
+    const resumedInputs = () => [...inputs.values()].filter((text) =>
+      text.includes("A Bot finished work requested in this conversation") && text.includes(reply.id));
+    await vi.waitFor(() => expect(resumedInputs()).toEqual([expect.stringContaining(request.requestId)]));
+    await waitForIdle(origin.id);
     const runnerMessages: Message[] = await messages(request.recipientConversationId);
     const received = runnerMessages.find((row) => row.assistantInteraction?.kind === "received"
       && row.assistantInteraction.requestId === request.requestId)!;
@@ -660,8 +664,8 @@ it.each([
     const laterRecipient = await start(normalChat.id, "One more normal check");
     expect(inputs.get(laterRecipient)).not.toContain("Background progress");
     const nextOrigin = await start(origin.id, "What did the verifier say?");
-    expect(inputs.get(nextOrigin)).toContain('"kind":"reply"');
-    expect(inputs.get(nextOrigin)).toContain(request.requestId);
+    expect(inputs.get(nextOrigin)).not.toContain('"kind":"reply"');
+    expect(resumedInputs()).toHaveLength(1);
     await Promise.all([waitForIdle(normalChat.id), waitForIdle(origin.id)]);
 
     const unrelatedRun = await start(unrelated.id, "Check another thread's task");
@@ -688,6 +692,7 @@ it.each([
     await vi.waitFor(async () => expect(await task(queued.taskId)).toMatchObject({ status: "COMPLETED", attemptCount: 1 }));
     expect((await messages(origin.id)).filter((row: { content: string }) =>
       row.content.startsWith("← 验收助手\n") && row.content.includes("fixture reply."))).toHaveLength(2);
+    await waitForIdle(origin.id);
 
     const routingRun = await start(origin.id, "Route explicit collaboration");
     expect(await tool(routingRun, "task_status", { taskId: queued.taskId })).toMatchObject({
@@ -1434,8 +1439,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     ...fixture.options, dataDir: linuxData, workspaceName: "Linux fixture",
   });
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
-  const turns = new Map(["Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"']
+  const continuation = "A Bot finished work requested in this conversation";
+  const turns = new Map(["Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { runId: undefined as string | undefined, done: Promise.withResolvers<void>() }]));
+  const resumedInputs: string[] = [];
   const waitTurn = (phrase: string) => vi.waitFor(() => {
     const runId = turns.get(phrase)?.runId;
     expect(runId, phrase).toBeDefined();
@@ -1444,6 +1451,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const prompt = CodexAppServerDriver.prototype.prompt;
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
     const turn = [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
+    if (input.text.includes(continuation)) resumedInputs.push(input.text);
     if (turn) turn.runId = input.runId;
     await turn?.done.promise;
     await Reflect.apply(prompt, this, [id, input]);
@@ -1536,6 +1544,12 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(outgoingChat.messages.map(({ content }) => content)).toEqual(incomingChat.messages.map(({ content }) => content));
     expect(outgoingChat.focusMessageId).toBe(result.id);
     expect(incomingChat.focusMessageId).toBe(received.id);
+    expect(resumedInputs).toEqual([]);
+    turns.get("Prepare cross-host regression")!.done.resolve();
+    const resumed = await waitTurn(continuation);
+    expect(resumedInputs).toEqual([expect.stringContaining(result.id)]);
+    expect((await api(mac, `runs/${resumed}/trace`)).run.conversationId).toBe(source.conversation.id);
+    turns.get(continuation)!.done.resolve();
   } finally {
     for (const turn of turns.values()) turn.done.resolve();
     await Promise.allSettled([linux.close(), mac.close()]);

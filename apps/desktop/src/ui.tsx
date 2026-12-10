@@ -48,10 +48,17 @@ export async function copyText(value: string, restoreFocus = document.activeElem
 }
 
 export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) {
+  let caretFrame = 0;
   function fit() {
     if (!editor.offsetWidth) return;
+    const offset = editor.scrollTop;
     editor.style.height = "auto";
     editor.style.height = `${editor.scrollHeight}px`;
+    editor.scrollTop = offset;
+    cancelAnimationFrame(caretFrame);
+    caretFrame = requestAnimationFrame(() => {
+      if (document.activeElement === editor && editor.scrollHeight > editor.clientHeight) revealEditorCaret(editor);
+    });
   }
 
   createEffect(on(draft, fit));
@@ -64,7 +71,37 @@ export function fitChatEditor(editor: HTMLTextAreaElement, draft: () => string) 
     fit();
   });
   observer.observe(editor);
-  onCleanup(() => observer.disconnect());
+  onCleanup(() => {
+    cancelAnimationFrame(caretFrame);
+    observer.disconnect();
+  });
+}
+
+function revealEditorCaret(editor: HTMLTextAreaElement) {
+  const offset = editor.selectionDirection === "backward" ? editor.selectionStart : editor.selectionEnd;
+  if (offset === editor.value.length) {
+    editor.scrollTop = editor.scrollHeight;
+    return;
+  }
+  const style = getComputedStyle(editor);
+  const mirror = document.createElement("div");
+  Object.assign(mirror.style, {
+    position: "fixed", visibility: "hidden", left: "0", top: "0", width: `${editor.clientWidth}px`,
+    boxSizing: "border-box", font: style.font, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing,
+    padding: style.padding, tabSize: style.tabSize, whiteSpace: "pre-wrap", overflowWrap: "break-word",
+  });
+  const text = document.createTextNode(editor.value + "\u200b");
+  mirror.append(text);
+  document.body.append(mirror);
+  const range = document.createRange();
+  range.setStart(text, offset);
+  range.collapse(true);
+  const caret = range.getBoundingClientRect();
+  const top = caret.top - mirror.getBoundingClientRect().top;
+  const bottom = top + caret.height;
+  mirror.remove();
+  if (top < editor.scrollTop) editor.scrollTop = top;
+  else if (bottom > editor.scrollTop + editor.clientHeight) editor.scrollTop = bottom - editor.clientHeight;
 }
 
 export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean; open?: boolean }) {

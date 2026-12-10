@@ -508,7 +508,7 @@ export class ExecutionCoordinator {
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery,
       };
-      this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
+      if (!this.database.assistantReplyForTask(run.taskId)) this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
       this.database.afterCommit(() => {
         this.active.set(run.id, execution);
         this.launch(execution, agent, conversation, accessKey, content);

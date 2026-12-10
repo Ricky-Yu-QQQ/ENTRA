@@ -18,6 +18,7 @@ import { botColor, resolveAvatarColor } from "./avatar";
 import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
 import { api, linuxNative, native, readClipboardImage } from "./api";
 import { ApprovalCard } from "./approval-card";
+import { createBotMentions } from "./bot-mentions";
 import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
@@ -80,6 +81,8 @@ export function Chat(p: {
     const host = agent && w.hostFor(agent.id);
     return host && !host.online ? host : undefined;
   };
+  const pendingConversation = () => !w.id() && w.remoteIndexPending(w.agent()?.id ?? "");
+  const loadingHistory = () => pendingConversation() || !w.historyLoaded();
   const [delegations, { refetch: refreshDelegations }] = createResource(
     () => w.id() && w.messages().some((message) => message.assistantInteraction?.workspaceDelegationId
       && message.assistantInteraction.kind === "sent") && ([w.id(), w.revision()] as const),
@@ -142,6 +145,9 @@ export function Chat(p: {
   let follow = true,
     lastId = "",
     lastOffset = 0,
+    lastScrollEnd = 0,
+    tailSettlesAt = 0,
+    scrollInputUntil = 0,
     unreadOnOpen: string | undefined,
     composing = false;
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
@@ -150,6 +156,7 @@ export function Chat(p: {
     conversationId: string; messageId: string; trigger: HTMLButtonElement; delegationId?: string;
   }>();
   const [editing, setEditing] = createSignal<Message>();
+  const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name);
   const stop = () => w.running() || w.sending() || w.stopping();
   const composerAction = () => w.stopping() ? t("正在停止", "Stopping")
     : stop() ? t("停止生成", "Stop generating") : t("发送", "Send");
@@ -172,7 +179,20 @@ export function Chat(p: {
     return message.role === "assistant" ? w.agent()?.name || t("助手", "Assistant") : t("系统", "System");
   }
   function jump(messageId: string, partIndex?: number) {
-    if (jumpToMessage(scroll, messageId, partIndex)) follow = false;
+    if (jumpToMessage(scroll, messageId, partIndex)) {
+      follow = false;
+      lastOffset = scroll.scrollTop;
+    }
+  }
+  function scrollToEnd() {
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    if (end !== lastScrollEnd) tailSettlesAt = performance.now() + 200;
+    lastScrollEnd = end;
+    scroll.scrollTop = end;
+    lastOffset = scroll.scrollTop;
+  }
+  function allowReadingScroll() {
+    scrollInputUntil = performance.now() + 250;
   }
   function taskLink(task: Task) {
     return (
@@ -189,6 +209,7 @@ export function Chat(p: {
     setTrace(undefined);
     setAssistantChat(undefined);
     setEditing(undefined);
+    mentions.dismiss();
   }, { defer: true }));
   async function attach(file?: File) {
     if (!file) return;
@@ -266,7 +287,9 @@ export function Chat(p: {
           if (unreadOnOpen && jumpToMessage(scroll, unreadOnOpen)) {
             unreadOnOpen = undefined;
             follow = false;
-          } else scroll.scrollTop = follow ? scroll.scrollHeight : lastOffset;
+            lastOffset = scroll.scrollTop;
+          } else if (follow) scrollToEnd();
+          else scroll.scrollTop = lastOffset;
         });
         onCleanup(() => cancelAnimationFrame(frame));
       },
@@ -284,6 +307,7 @@ export function Chat(p: {
       if (jumpToMessage(scroll, match.id)) {
         follow = false;
         unreadOnOpen = undefined;
+        lastOffset = scroll.scrollTop;
         p.clearFocus();
       }
     });
@@ -291,9 +315,10 @@ export function Chat(p: {
   });
   createEffect(() => {
     const observer = new ResizeObserver(() => {
-      if (p.active && follow) scroll.scrollTop = scroll.scrollHeight;
+      if (p.active && follow) scrollToEnd();
     });
     observer.observe(feed);
+    observer.observe(scroll);
     onCleanup(() => observer.disconnect());
   });
   return (
@@ -309,21 +334,38 @@ export function Chat(p: {
       <div
         ref={scroll}
         class="transcript"
+        onWheel={allowReadingScroll}
+        onTouchMove={allowReadingScroll}
+        onPointerDown={(event) => { if (event.target === scroll) allowReadingScroll(); }}
+        onKeyDown={(event) => {
+          if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) allowReadingScroll();
+        }}
         onScroll={() => {
           if (!p.active) return;
+          const end = scroll.scrollHeight - scroll.clientHeight;
+          if (lastOffset === scroll.scrollTop && end === lastScrollEnd) return;
+          const now = performance.now();
+          // WebKit can restore the previous anchor again after the new reply has been laid out.
+          if (follow && now >= scrollInputUntil && (end !== lastScrollEnd || now < tailSettlesAt)) return scrollToEnd();
+          lastScrollEnd = end;
           lastOffset = scroll.scrollTop;
-          follow = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 70;
+          follow = end - lastOffset < 70;
         }}
       >
         <div ref={feed} class="feed">
           <Show
-            when={w.messages().length || w.running()}
+            when={w.messages().length || w.run() || w.running()}
             fallback={
-              <div class="chat-empty">
-                <Avatar agent={w.agent()} gaze={p.active ? "nearby" : undefined} />
-                <h2>{w.agent()?.name || "ENTRA"}</h2>
-                <p>{t("从一条消息开始对话", "Start with a message")}</p>
-              </div>
+              <Show when={!loadingHistory()} fallback={
+                <p class="chat-loading muted" role="status">{offlineHost() ? hostConnectionLabel(offlineHost()!)
+                  : t("正在读取会话…", "Loading conversation…")}</p>
+              }>
+                <div class="chat-empty">
+                  <Avatar agent={w.agent()} gaze={p.active ? "nearby" : undefined} />
+                  <h2>{w.agent()?.name || "ENTRA"}</h2>
+                  <p>{t("从一条消息开始对话", "Start with a message")}</p>
+                </div>
+              </Show>
             }
           >
             <For each={w.messages()}>
@@ -390,9 +432,6 @@ export function Chat(p: {
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
                       <div class="message-line">
                         <div class="message-content">
-                          <Show when={activity === "origin"}>
-                            <span class="workspace-origin-label">{t("主聊天", "Main chat")}</span>
-                          </Show>
                           <Show when={m.replyToMessageId}>
                             <ReplyPreview author={original() ? author(original()!) : undefined}
                               content={m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
@@ -470,6 +509,9 @@ export function Chat(p: {
                           {peerIdentity(interaction())}
                         </>, (trigger) => setAssistantChat({ conversationId: m.conversationId, messageId: m.id,
                           trigger, delegationId: interaction().workspaceDelegationId }), t("查看 Bot 私聊", "View bot chat"))}
+                        <Show when={w.threadFor(w.id())?.kind === "side" && interaction().kind !== "sent"}>
+                          {row(body, undefined, "reply")}
+                        </Show>
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "received"}>
                         {activity(<span>{t("查看发起消息", "View originating message")}</span>, openLinkedMessage)}
@@ -520,9 +562,13 @@ export function Chat(p: {
               {(r) => (
                 <>
                   <For each={[...r().parts.keys()]}>
-                    {(itemId) => (
-                      <div class="turn message-turn assistant">
-                        <div class="bubble streaming"><Markdown text={r().parts.get(itemId) ?? ""} report={w.report} /></div>
+                    {(itemId, index) => (
+                      <div class="turn message-turn assistant" classList={{
+                        "message-joined-previous": index() > 0, "message-joined-next": index() + 1 < r().parts.size,
+                      }}>
+                        <div class="message-line"><div class="message-content">
+                          <div class="bubble streaming"><Markdown text={r().parts.get(itemId) ?? ""} report={w.report} /></div>
+                        </div></div>
                       </div>
                     )}
                   </For>
@@ -549,7 +595,7 @@ export function Chat(p: {
               )}
             </For>
             <Show when={w.run()}>
-              {(r) => <RunProcess steps={r().steps} metrics={r().metrics} startedAt={r().startedAt} active waitingApproval={approvals().length > 0} />}
+              {(r) => <RunProcess steps={r().steps} metrics={r().metrics} startedAt={r().startedAt} active={!r().finished} waitingApproval={approvals().length > 0} />}
             </Show>
           </Show>
         </div>
@@ -587,6 +633,7 @@ export function Chat(p: {
         onSubmit={(e) => {
           e.preventDefault();
           follow = true;
+          mentions.dismiss();
           void w.send(p.chatStarted);
         }}
       >
@@ -597,6 +644,7 @@ export function Chat(p: {
           accept="image/*,text/*,.md,.csv,.json,.yaml,.yml,.log"
           onChange={(e) => void attach(e.currentTarget.files?.[0])}
         />
+        <mentions.Menu />
         <textarea
           ref={(element) => {
             editor = element;
@@ -604,17 +652,26 @@ export function Chat(p: {
           }}
           rows={1}
           aria-label={t("消息", "Message")}
+          aria-autocomplete="list"
+          aria-controls={mentions.controls()}
+          aria-activedescendant={mentions.activeOption()}
           placeholder={w.threadFor(w.id())?.kind === "side" && w.chat()?.title
             ? t("在「" + w.chat()!.title + "」中发消息", "Message in " + w.chat()!.title)
             : t("发消息给", "Message") + " " + (w.agent()?.name || "ENTRA")}
           value={w.draft()}
-          onInput={(e) => w.writeDraft(e.currentTarget.value)}
+          onInput={(e) => {
+            w.writeDraft(e.currentTarget.value);
+            if (!composing) mentions.update(e.currentTarget);
+          }}
+          onClick={(e) => mentions.update(e.currentTarget)}
+          onBlur={mentions.dismiss}
           onPaste={paste}
           onCompositionStart={() => {
             composing = true;
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(e) => {
             composing = false;
+            mentions.update(e.currentTarget);
           }}
           onKeyDown={(e) => {
             if (linuxNative && e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
@@ -626,12 +683,13 @@ export function Chat(p: {
                 if (pasteCount === sequence && editor === document.activeElement) void pasteNativeImage(key);
               }, 50);
             }
-            if (e.key !== "Enter" || e.isComposing || composing || e.keyCode === 229) return;
+            if (e.isComposing || composing || e.keyCode === 229 || mentions.keydown(e) || e.key !== "Enter") return;
             if (e.shiftKey) {
               if (continueOrderedList(e.currentTarget, w.writeDraft)) e.preventDefault();
             } else {
               e.preventDefault();
               follow = true;
+              mentions.dismiss();
               void w.send(p.chatStarted);
             }
           }}
@@ -646,7 +704,7 @@ export function Chat(p: {
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
           <button type={stop() ? "button" : "submit"} classList={{ send: !stop(), stop: stop() }}
             aria-label={composerAction()} title={composerAction()} aria-busy={w.stopping() || undefined}
-            disabled={stop() ? w.stopping() : (!w.draft().trim() && !w.attachments().length) || w.sendBusy() || !w.agent()}
+            disabled={stop() ? w.stopping() : (!w.draft().trim() && !w.attachments().length) || w.sendBusy() || !w.agent() || pendingConversation()}
             onClick={(event) => {
               if (stop()) {
                 event.preventDefault();

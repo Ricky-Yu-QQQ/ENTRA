@@ -45,6 +45,12 @@ test("pastes an image, opens it from the transcript and retains it after editing
     input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   }, png);
   await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
+  await page.getByRole("button", { name: "预览 clipboard.png" }).click();
+  const draftPreview = page.getByRole("dialog", { name: "clipboard.png" });
+  await expect(draftPreview.getByRole("img")).toBeVisible();
+  await draftPreview.getByRole("button", { name: "关闭" }).click();
+  await expect(editor).toHaveValue("Fixture approval: 提早发送的草稿");
+  await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
   await editor.press("Enter");
   await expect(page.getByRole("button", { name: "批准", exact: true })).toBeVisible();
   const row = page.locator(".transcript article.user").last();
@@ -60,6 +66,54 @@ test("pastes an image, opens it from the transcript and retains it after editing
   await row.getByRole("button", { name: "clipboard.png" }).click();
   await expect(page.getByRole("img", { name: "clipboard.png" })).toBeVisible();
   expect(await page.getByRole("img", { name: "clipboard.png" }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+});
+
+test("selects a Bot mention and keeps the caret visible when editing a long draft", async ({ page, request }, info) => {
+  const prefix = `发布提及 ${info.repeatEachIndex}`;
+  const tester = `${prefix} Tester`, writer = `${prefix} Writer`;
+  for (const name of [tester, writer]) {
+    await expect(await request.post("/api/agents", { data: { name, providerId: "codex-app-server" } })).toBeOK();
+  }
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await page.reload();
+  await editor.fill(`@${prefix}`);
+  const menu = page.getByRole("listbox", { name: "提及 Bot" });
+  await expect(menu.getByRole("option")).toHaveCount(2);
+  await editor.press("ArrowDown");
+  await expect(menu.getByRole("option", { selected: true })).toHaveCount(1);
+  await editor.press("ArrowUp");
+  await editor.press("Escape");
+  await expect(menu).toBeHidden();
+  await editor.fill(`@${prefix} Te`);
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await editor.press("Enter");
+  await expect(editor).toHaveValue(`@${tester} `);
+  await editor.fill(`@${prefix} W`);
+  await menu.getByRole("option", { name: new RegExp(writer, "u") }).click();
+  await expect(editor).toHaveValue(`@${writer} `);
+  const draft = `@${writer} 检查\n` + "这是仍然可以继续写的草稿。\n".repeat(38);
+  await editor.fill(draft);
+  await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0));
+  await editor.press("Home");
+  await editor.press("Shift+Enter");
+  await expect.poll(() => editor.evaluate((field) => field.scrollTop)).toBeLessThan(40);
+  await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(field.value.length, field.value.length));
+  await editor.press("Shift+Enter");
+  await expect.poll(() => editor.evaluate((field) => field.scrollHeight - field.clientHeight - field.scrollTop)).toBeLessThan(32);
+  await editor.press("Enter");
+  await expect(page.locator(".message-turn.user")).toContainText(`@${writer} 检查`);
+});
+
+test("renders local file references inside a Bot Markdown reply", async ({ page }) => {
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("Fixture reply: **报告** [发布](https://example.test/releases) · [草稿](</workspace/notes/Draft file.md>)");
+  await editor.press("Enter");
+  const reply = page.locator(".message-turn.assistant").last();
+  await expect(reply.locator("strong")).toHaveText("报告");
+  await expect(reply.getByRole("link", { name: "发布" })).toHaveAttribute("href", "https://example.test/releases");
+  await expect(reply.locator(".markdown-file-reference")).toHaveText("草稿");
+  await expect(reply.locator(".markdown-file-reference")).toHaveAttribute("title", "/workspace/notes/Draft file.md");
+  await expect(reply.getByRole("link", { name: "草稿" })).toHaveCount(0);
 });
 
 test("accepts stop while a prompt request is queued", async ({ page, request }) => {

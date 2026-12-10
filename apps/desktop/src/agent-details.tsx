@@ -160,11 +160,8 @@ function AgentSummary(p: {
     const edit = avatarEdit();
     return edit?.agentId === p.agent.id ? edit : undefined;
   };
-  const runtime = () => [
-    p.provider ? runnerName(p.provider) : p.agent.providerId,
-    p.agent.modelName,
-    p.agent.reasoningEffort && reasoningLabel(p.agent.reasoningEffort),
-  ].filter(Boolean).join(" · ");
+  const runtime = () => p.provider ? runnerName(p.provider) : p.agent.providerId;
+  const model = () => [p.agent.modelName, p.agent.reasoningEffort && reasoningLabel(p.agent.reasoningEffort)].filter(Boolean).join(" · ");
   return (
     <>
       <Show when={p.agent.id} keyed>
@@ -203,9 +200,12 @@ function AgentSummary(p: {
             <dt>{t("运行时与模型", "Runtime and model")}</dt>
             <dd>
               <button type="button" class="context-runtime-button" disabled={p.running}
-                title={runtime()} aria-label={t("切换运行时与模型", "Switch runtime and model")} onClick={p.switchRunner}>
+                aria-label={t("切换运行时与模型", "Switch runtime and model")} onClick={p.switchRunner}>
                 <RuntimeIcon kind={p.provider?.kind} size={14} />
-                <span>{runtime()}</span>
+                <span class="context-runtime-text">
+                  <span>{runtime()}</span>
+                  <Show when={model()}><small>{model()}</small></Show>
+                </span>
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
             </dd>

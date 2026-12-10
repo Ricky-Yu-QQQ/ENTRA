@@ -467,9 +467,16 @@ export class EntraDatabase {
     return this.messages.list(and(eq(messages.runId, runId), eq(messages.role, "assistant")), [asc(messages.seq)]);
   }
 
+  // An automatic response uses the triggering message ID as its durable task ID.
+  assistantReplyForTask(id: string): MessageRecord | undefined {
+    const message = this.getMessage(id);
+    return message?.assistantInteraction?.kind === "reply" ? message : undefined;
+  }
+
   isInternalTask(id: string): boolean {
     const message = this.findAssistantMessage({ taskId: id });
-    return message?.route === "message" || message?.route === "follow_up" || !!this.channelDeliveries.get(id);
+    return message?.route === "message" || message?.route === "follow_up" || !!this.channelDeliveries.get(id) ||
+      !!this.assistantReplyForTask(id);
   }
 
   pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean) {

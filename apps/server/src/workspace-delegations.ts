@@ -42,6 +42,7 @@ type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" |
 };
 type Outgoing = WorkspaceDelegation & {
   agentId: string; sourceName: string; ancestors: string[]; artifactIds: string[]; expectsReply: boolean;
+  respondToReply?: boolean;
   followUps: FollowUp[]; retryAttempt?: number; repliedAttempt?: number; replyMessageId?: string; deliveredRunId?: string;
 };
 type Origin = Pick<Conversation, "id" | "agentId">;
@@ -119,12 +120,12 @@ export class WorkspaceDelegations {
       return WorkspaceDelegationSchema.parse(saved);
     }
     const ancestors = [workspaceItemId(this.hosts.id, origin.agentId)];
-    return this.submit(origin, target, brief, artifactIds, true, ancestors, requestId, () => true, requestId)
+    return this.submit(origin, target, brief, artifactIds, true, ancestors, undefined, () => true, requestId)
       .then(() => WorkspaceDelegationSchema.parse(this.requireOutgoing(requestId)));
   }
 
   private async submit(origin: Origin, target: string, brief: string, artifactIds: string[], expectsReply: boolean,
-    ancestors: string[], originId: string, authorize: () => boolean, requestId: string, historyAfterSeq = 0) {
+    ancestors: string[], originRunId: string | undefined, authorize: () => boolean, requestId: string, historyAfterSeq = 0) {
     const address = parseWorkspaceItemId(target);
     if (!address || address.hostId === this.hosts.id) throw new ServiceError(400, "Choose a Bot on another workspace host");
     if (ancestors.length >= 8 || ancestors.includes(target)) throw new ServiceError(409, "The recipient is already in the delegation chain");
@@ -133,7 +134,7 @@ export class WorkspaceDelegations {
     const recipient = host?.agents.find(({ id, status }) => id === address.id && status !== "paused");
     if (!host || !recipient) throw new ServiceError(404, "The recipient Bot is unavailable");
     if (!authorize()) throw new ServiceError(409, "This run is no longer active");
-    const dedupe = createHash("sha256").update(JSON.stringify([originId, target, brief, [...artifactIds].sort(), expectsReply])).digest("hex");
+    const dedupe = createHash("sha256").update(JSON.stringify([originRunId ?? requestId, target, brief, [...artifactIds].sort(), expectsReply])).digest("hex");
     return this.journal.commit((append) => {
       const row = this.database.sqlite.prepare("SELECT state FROM workspace_outgoing WHERE dedupe_key = ?").get(dedupe);
       if (typeof row?.state === "string") return this.receipt(JSON.parse(row.state) as Outgoing);
@@ -148,7 +149,7 @@ export class WorkspaceDelegations {
         id: requestId, conversationId: origin.id, agentId: sender.id, targetHostId: host.id, targetAgentId: recipient.id,
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
         attemptCount: 0, cancellationPending: false, followUps: [], artifactIds: assets.map(({ id }) => id),
-        ancestors, expectsReply, updatedAt: now,
+        ancestors, expectsReply, respondToReply: !!originRunId, updatedAt: now,
       };
       this.database.sqlite.prepare(`
         INSERT INTO workspace_outgoing (id, conversation_id, agent_id, dedupe_key, state) VALUES (?, ?, ?, ?, ?)
@@ -516,6 +517,7 @@ export class WorkspaceDelegations {
         entry.repliedAttempt = entry.attemptCount;
         entry.replyMessageId = reply.id;
         entry.deliveredRunId = undefined;
+        if (entry.respondToReply && status === "COMPLETED") this.tasks.respondToAssistantReply(reply);
       }
       if (JSON.stringify(entry) !== JSON.stringify(current)) {
         const now = new Date().toISOString();
@@ -533,6 +535,7 @@ export class WorkspaceDelegations {
       const result = origin?.agentId === current.agentId ? this.publishResult(append, origin, current, outcome, actionId) : undefined;
       this.save({ ...current, replyMessageId: result?.id ?? current.replyMessageId, deliveredRunId: result ? undefined : current.deliveredRunId,
         followUps: current.followUps.map((item) => item.actionId === actionId ? { ...item, finished: true } : item) });
+      if (current.respondToReply && outcome.status === "COMPLETED" && result) this.tasks.respondToAssistantReply(result);
     });
   }
 

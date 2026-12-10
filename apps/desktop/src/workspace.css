@@ -1101,28 +1101,32 @@ table {
   gap: 8px;
 }
 .context-runtime-button {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 5px;
-  background: transparent;
-  padding: 4px 6px;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--bg-surface);
   font-size: 12px;
+  text-align: start;
 }
 .context-runtime-button:hover:enabled {
   background: var(--hover);
 }
-.context-runtime-button {
-  max-width: 100%;
-}
 .context-runtime-button svg {
   flex: none;
 }
-.context-runtime-button span:not(.runtime-logo) {
+.context-runtime-text {
+  display: grid;
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-  text-align: end;
   line-height: 1.5;
 }
+.context-runtime-text small { color: var(--text-secondary); }
+.markdown-file-reference { color: var(--text-secondary); text-decoration: underline dotted; }
 .context-editor {
   display: grid;
   gap: 10px;
@@ -1590,6 +1594,7 @@ th {
   padding: 3px 7px;
 }
 .toast {
+  pointer-events: none;
   position: fixed;
   bottom: 70px;
   left: 50%;
@@ -1606,6 +1611,7 @@ th {
   max-width: 80%;
   overflow-wrap: anywhere;
 }
+.toast button { pointer-events: auto; }
 dialog {
   width: min(430px, 92vw);
   max-height: 86vh;

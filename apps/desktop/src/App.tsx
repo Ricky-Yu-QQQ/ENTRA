@@ -226,7 +226,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       underlayHash = location.hash;
       setUnderlay(r);
     }
-    if (r.page === "chat" && r.id && w.chats().some((c) => c.id === r.id)) {
+    if (r.page === "chat" && r.id && (w.chats().some((c) => c.id === r.id) ||
+        (parseWorkspaceItemId(r.id) && w.hostFor(r.id)))) {
       showCreateAgent(false);
       if (w.id() !== r.id) w.select(r.id);
     }
@@ -349,6 +350,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       || message.assistantInteraction?.kind === "reply" || message.assistantInteraction?.kind === "received");
     if (typeof newest?.seq === "number") w.markRead(id, newest.seq);
   });
+  createEffect(() => {
+    const agentId = view().draftAgentId;
+    if (!chatActive() || !agentId || !parseWorkspaceItemId(agentId)) return;
+    const existing = w.lastChatFor(agentId);
+    if (existing && parse().draftAgentId === agentId) openChat(existing.id);
+  });
 
   async function startWorkspace() {
     await w.start();
@@ -464,8 +471,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         onClick={toggleDetails}>
         <Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />
         <span>{agent().name}</span>
-        <Show when={w.hostFor(agent().id)?.online ?? w.online()}>
-          <i class="status-dot online" aria-label={currentAgentRunning() ? t("运行中", "Running") : t("在线", "Online")} />
+        <Show when={w.hostFor(agent().id)} fallback={w.online() && <i class="status-dot online" aria-label={t("在线", "Online")} />}>
+          {(host) => host().online
+            ? <i class="status-dot online" aria-label={currentAgentRunning() ? t("运行中", "Running") : t("在线", "Online")} />
+            : <small class="chat-host-status">{hostConnectionLabel(host())}</small>}
         </Show>
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>
