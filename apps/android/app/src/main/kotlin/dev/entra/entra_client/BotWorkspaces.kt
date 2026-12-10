@@ -6,10 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,7 +39,7 @@ internal fun BotWorkspacesPage(
                     Button({ creating = true }, enabled = model.connected && main != null,
                         colors = ButtonDefaults.buttonColors(containerColor = colors.inverseSurface, contentColor = colors.inverseOnSurface),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
+                        MobileIcon(R.drawable.kubai_plus, 16.dp)
                         Spacer(Modifier.width(4.dp))
                         Text("新建", style = MaterialTheme.typography.labelSmall)
                     }
@@ -68,7 +64,7 @@ internal fun BotWorkspacesPage(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("· 主聊天", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
-                    if (selected) Icon(Icons.Outlined.Check, "当前聊天", Modifier.size(18.dp))
+                    if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "当前聊天")
                 }
             }
             item("active") { WorkspaceSectionTitle("后台工作台", active.size) }
@@ -108,7 +104,7 @@ private fun WorkspaceRow(model: Workbench, thread: Thread, directory: String, se
     val detail = listOf(status, context).filter(String::isNotBlank).joinToString(" · ")
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val icon = if (thread.archived) R.drawable.ic_mobile_archive else R.drawable.ic_mobile_terminal
+        val icon = if (thread.archived) R.drawable.kubai_archive else R.drawable.kubai_waypoints
         Box(Modifier.size(32.dp).background(colors.surfaceContainerHigh, MaterialTheme.shapes.small),
             contentAlignment = Alignment.Center) {
             MobileIcon(icon, 17.dp, if (running) colors.primary else colors.onSurfaceVariant)
@@ -118,8 +114,8 @@ private fun WorkspaceRow(model: Workbench, thread: Thread, directory: String, se
             if (detail.isNotBlank()) Text(detail, color = if (running) Color(0xFF18C964) else colors.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (selected) Icon(Icons.Outlined.Check, "当前工作台", Modifier.size(18.dp))
-        else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "当前工作台")
+        else MobileIcon(R.drawable.kubai_chevron_right, 18.dp, tint = colors.onSurfaceVariant)
     }
 }
 

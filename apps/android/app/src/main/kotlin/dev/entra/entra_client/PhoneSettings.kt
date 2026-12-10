@@ -20,8 +20,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -92,26 +90,25 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
 @Composable
 private fun SettingsIndex(model: Workbench, updateTitle: String, goTo: (String) -> Unit) {
     val navigation = LocalWorkbenchNavigation.current
-    val colors = MaterialTheme.colorScheme
     val usage = rememberResource(model, "api/usage".takeIf { model.connected }, query = mapOf("days" to "30"))
     val total = usage.data?.objects("usage")?.let(::mobileTokenTotals)?.total
     fun label(id: String) = navigation.settings.first { it.id == id }.label
     RecordList {
         PhoneCard {
             PhoneRow(label("settings"), detail = "主题、动效偏好与界面显示语言", value = model.appearance.label,
-                leading = { MobileIcon(R.drawable.ic_mobile_palette, tint = colors.onSurfaceVariant) }) { goTo("settings") }
+                icon = R.drawable.kubai_palette) { goTo("settings") }
             PanelDivider()
             PhoneRow(label("devices"),
                 detail = listOfNotNull(model.displayHost, stringResource(model.workspaceConnection.label)).joinToString(" · "),
-                leading = { MobileIcon(R.drawable.ic_mobile_devices, tint = colors.onSurfaceVariant) }) { goTo("devices") }
+                icon = R.drawable.kubai_monitor_smartphone) { goTo("devices") }
         }
         PhoneCard {
             PhoneRow(label("usage"), detail = "按助手与会话统计", value = total?.let(::compactTokenCount),
-                leading = { MobileIcon(R.drawable.ic_mobile_usage, tint = colors.onSurfaceVariant) }) { goTo("usage") }
+                icon = R.drawable.kubai_activity) { goTo("usage") }
             PanelDivider()
             PhoneRow(updateTitle, detail = "entra-daemon · ${stringResource(model.workspaceConnection.label)}",
                 value = "v${model.updates.versionName}",
-                leading = { MobileIcon(R.drawable.ic_mobile_update, tint = colors.onSurfaceVariant) }) { goTo("updates") }
+                icon = R.drawable.kubai_download) { goTo("updates") }
         }
     }
 }
@@ -170,7 +167,7 @@ private fun ThemeTile(choice: ThemeChoice, selected: Boolean, dark: Boolean, mod
         } else ThemePreview(dark, Modifier.fillMaxWidth().height(64.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(choice.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-            if (selected) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(14.dp), tint = colors.primary)
+            if (selected) MobileIcon(R.drawable.kubai_circle_check, 14.dp, tint = colors.primary)
         }
     }
 }

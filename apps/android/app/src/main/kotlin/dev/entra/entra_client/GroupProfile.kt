@@ -7,10 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -114,8 +110,8 @@ internal fun GroupMembersSheet(model: Workbench, group: Group, close: () -> Unit
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("群聊成员 (${group.members.size + 1})", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                HeaderButton("群聊资料", Icons.Outlined.Settings, details, filled = false)
-                HeaderButton("关闭成员面板", Icons.Outlined.Close, close)
+                HeaderButton("群聊资料", R.drawable.kubai_settings, details, filled = false)
+                HeaderButton("关闭成员面板", R.drawable.kubai_x, close)
             }
             GroupMemberRows(model, group, close)
         }
@@ -170,7 +166,7 @@ private fun GroupMemberRows(model: Workbench, group: Group, close: () -> Unit) {
         }
         if (available.isNotEmpty()) {
             PanelDivider()
-            PhoneRow("添加成员", icon = Icons.Outlined.Add, enabled = model.connected && !changing) { adding = true }
+            PhoneRow("添加成员", icon = R.drawable.kubai_plus, enabled = model.connected && !changing) { adding = true }
         }
     }
     if (!adding) error?.let { Text(it, color = colors.error) }

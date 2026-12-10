@@ -11,9 +11,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,9 +29,9 @@ internal fun CreationMenu(hasAssistants: Boolean, close: () -> Unit, choose: (Bo
     PhoneOverlay("新建", close, fraction = .36f) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             PhoneCard {
-                PhoneRow("新建助手", icon = Icons.Outlined.Person, click = { choose(false) })
+                PhoneRow("新建助手", icon = R.drawable.kubai_bot, click = { choose(false) })
                 PanelDivider()
-                PhoneRow("新建群聊", icon = Icons.Outlined.Email,
+                PhoneRow("新建群聊", icon = R.drawable.kubai_messages,
                     detail = if (hasAssistants) null else "创建助手后即可发起群聊", enabled = hasAssistants, click = { choose(true) })
             }
         }

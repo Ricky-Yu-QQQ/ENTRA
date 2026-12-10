@@ -1,6 +1,7 @@
 package dev.entra.entra_client
 
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -10,11 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -22,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -40,7 +35,7 @@ internal fun PhoneToolbar(
 ) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        HeaderButton(if (close) "关闭" else "返回", if (close) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack, back)
+        HeaderButton(if (close) "关闭" else "返回", if (close) R.drawable.kubai_x else R.drawable.kubai_arrow_left, back)
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         trailing?.invoke()
@@ -130,7 +125,7 @@ internal fun PhoneRow(
     title: String,
     detail: String? = null,
     value: String? = null,
-    icon: ImageVector? = null,
+    @DrawableRes icon: Int? = null,
     leading: @Composable (() -> Unit)? = null,
     selected: Boolean = false,
     enabled: Boolean = true,
@@ -146,7 +141,7 @@ internal fun PhoneRow(
         .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         if (leading != null) leading()
-        else if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        else if (icon != null) MobileIcon(icon, tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
                 maxLines = titleLines, overflow = TextOverflow.Ellipsis, color = when {
@@ -163,9 +158,10 @@ internal fun PhoneRow(
                 color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing?.invoke()
-        if (selected) Icon(Icons.Outlined.Check, "已选择", Modifier.size(18.dp), tint = colors.primary)
-        else if (click != null && !destructive && trailing == null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
-            Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "已选择", tint = colors.primary)
+        else if (click != null && !destructive && trailing == null) {
+            MobileIcon(R.drawable.kubai_chevron_right, 18.dp, colors.onSurfaceVariant)
+        }
     }
 }
 

@@ -9,7 +9,7 @@ ENTRA Android adapts the three-column [dark](DESIGN.md) and [light](DESIGN.light
 
 ## Mobile Architecture & Navigation
 
-- **助手列表** uses flat rows, 1px dividers, 40px Bot avatars, a search capsule and filter chips. The bottom dock contains the ENTRA wordmark and Settings.
+- **助手列表** uses flat rows, 1px dividers, 40px Bot avatars, a search capsule and filter chips. The bottom dock uses the desktop ENTRA workspace icon and wordmark alongside Settings.
 - **主对话 / 群聊 / 子对话** use an edge-to-edge transcript, gradient scrims and a suspended capsule composer. The centered pill opens assistant details or group members.
 - **工作台** groups the selected Bot’s main chat, background workbenches and archived workbenches into flat rows.
 - **助手工作区** shows the host binding, current workbench, default model, attachments and capabilities (工作目录、任务与自动化、记忆与整理、技能与指令).
@@ -121,6 +121,7 @@ motion:
 
 ## Components
 
+- **Icons** share desktop Kubai Line glyphs and the desktop light and dark runtime logos.
 - **Compact list row** pairs a 40px Bot avatar with a title, timestamp and single-line preview above a 1px divider.
 - **Floating header pill** is a translucent 40px capsule centered above the transcript.
 - **Suspended composer** has a 24px radius, an attachment button, system voice input and a circular send action.

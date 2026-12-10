@@ -13,6 +13,17 @@
 
 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev.entra.entra_client.nativepreview`，可与 Flutter 版并存。Go Tailnet 库使用 arm64 构建，联调请选择 arm64 设备或模拟器。还需验证 16 KB 内存页设备。
 
+## 图标
+
+启动器和工作区图标在构建时直接读取桌面端的 [应用图标](../desktop/src-tauri/icons/icon.png) 和 [工作区图标](../desktop/src/assets/workspace-icon.jpeg)。界面按钮使用桌面端同版本的 Kubai Line 图标，运行时使用桌面端的深浅主题 SVG。Android 打包使用已生成的图片，更新图标后在仓库根目录重新生成并提交。
+
+```sh
+npm ci
+npx playwright install chromium
+node apps/android/scripts/generate-icons.mjs
+node apps/android/scripts/generate-icons.mjs --check
+```
+
 ## 差分 OTA
 
 手机先覆盖安装一次支持 OTA 的 APK，再从「设置 → 更新与守护进程」安装后续版本。在线时通过工作区连接收到更新提示，打开应用时也会检查。允许安装应用的权限和最终安装确认使用 Android 系统界面。

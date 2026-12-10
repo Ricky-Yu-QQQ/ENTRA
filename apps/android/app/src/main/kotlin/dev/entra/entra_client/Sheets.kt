@@ -5,8 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,7 +38,7 @@ private fun SheetLink(label: String, detail: String? = null, select: () -> Unit)
         ListItem(headlineContent = { Text(label) },
             supportingContent = detail?.let { { Text(it) } },
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) })
+            trailingContent = { MobileIcon(R.drawable.kubai_chevron_right, 24.dp) })
     }
 }
 
@@ -239,7 +237,7 @@ internal fun Choice(label: String, options: List<Pair<String, String>>, value: S
     Box {
         OutlinedButton({ open = true }, enabled = options.isNotEmpty()) {
             Text(options.find { it.first == value }?.second ?: label)
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
+            MobileIcon(R.drawable.kubai_chevron_right, 24.dp)
         }
         DropdownMenu(open, { open = false }) {
             for ((id, name) in options) DropdownMenuItem(text = { Text(name) }, onClick = { open = false; change(id) })
