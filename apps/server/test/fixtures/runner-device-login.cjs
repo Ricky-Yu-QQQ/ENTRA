@@ -270,21 +270,6 @@ if (grok && process.argv[2] === "--version") {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
-        if (lines.includes("Fixture long streamed reply")) {
-          const itemId = "long-stream";
-          let paragraph = 0;
-          const streamParagraph = () => {
-            if (paragraph === 14) {
-              streamTimer = undefined;
-              complete("\n\nFinal local scroll marker", itemId);
-            } else {
-              emitDelta(`${paragraph ? "\n\n" : ""}Stream paragraph ${++paragraph}.`, itemId);
-              streamTimer = setTimeout(streamParagraph, paragraph === 14 ? 1000 : 65);
-            }
-          };
-          streamParagraph();
-          break;
-        }
         const scope = { threadId: params.threadId, turnId: turn.id };
         const askForApproval = (reason, resolve) => {
           pendingApproval = { id: randomUUID(), resolve };
@@ -292,6 +277,24 @@ if (grok && process.argv[2] === "--version") {
             ...scope, reason, command: "fixture approval",
           } });
         };
+        if (lines.includes("Fixture long streamed reply")) {
+          const itemId = "long-stream";
+          const waitForApproval = lines.includes("Fixture wait before ending stream");
+          const finish = () => complete("\n\nFinal local scroll marker", itemId);
+          let paragraph = 0;
+          const streamParagraph = () => {
+            if (paragraph === 14) {
+              streamTimer = undefined;
+              if (waitForApproval) askForApproval("Finish streamed reply", finish);
+              else finish();
+            } else {
+              emitDelta(`${paragraph ? "\n\n" : ""}Stream paragraph ${++paragraph}.`, itemId);
+              streamTimer = setTimeout(streamParagraph, paragraph === 14 && !waitForApproval ? 1000 : 65);
+            }
+          };
+          streamParagraph();
+          break;
+        }
         if (lines.includes("Fixture scroll approval")) {
           const itemId = "long-approval";
           emitDelta(Array.from({ length: 21 }, (_, index) => `Before approval paragraph ${index + 1}.`).join("\n\n"), itemId);

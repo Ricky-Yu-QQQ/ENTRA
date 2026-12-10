@@ -38,22 +38,29 @@ test("follows the saved reply after a late layout scroll and preserves manual re
   await expect(saved.getByText(finalMarker, { exact: true })).toBeInViewport();
   await page.screenshot({ path: info.outputPath("saved-after-stream.png") });
 
-  await editor.fill("Fixture long streamed reply");
+  const submitted = page.waitForResponse(`**/api/conversations/${conversation.id}/prompt`);
+  await editor.fill("Fixture long streamed reply\nFixture wait before ending stream");
   await editor.press("Enter");
+  const { taskId } = await (await submitted).json();
+  await expect(transcript.locator(".chat-approval")).toContainText("Finish streamed reply");
+  const { events } = await (await request.get(`/api/tasks/${taskId}/events`)).json();
+  const approvalId = events.find(({ type }: { type: string }) => type === "approval_requested").payload.approvalId;
   await expect(streamed.getByText("Stream paragraph 14.", { exact: true })).toBeVisible();
   await expect.poll(remaining).toBeLessThan(2);
   const box = (await transcript.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, -520);
   await expect.poll(remaining).toBeGreaterThan(300);
-  // Playwright's wheel event can return before WebKit completes its wheel animation.
+  // Wait through the reading input window so WebKit's wheel animation can settle.
   await expect.poll(async () => {
     const before = await offset();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, 300));
     return await offset() - before;
   }).toBe(0);
   await expect(streamed).toHaveCount(1);
   const readingOffset = await offset();
+  // Release the fixture from the daemon without moving focus to the offscreen card.
+  await expect(await request.post(`/api/approvals/${approvalId}/resolve`, { data: { approved: true } })).toBeOK();
   await expect(saved.getByText(finalMarker, { exact: true })).toHaveCount(2);
   await expect(streamed).toHaveCount(0);
   expect(await offset()).toBe(readingOffset);
@@ -119,7 +126,7 @@ test("keeps following through fast approval and preserves wheel reading during d
     await expect.poll(remaining).toBeGreaterThan(360);
     await expect.poll(async () => {
       const before = await offset();
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await new Promise((resolve) => setTimeout(resolve, 300));
       return await offset() - before;
     }).toBe(0);
     const readingOffset = await offset();
