@@ -132,7 +132,9 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await bot(host, "Mention Target");
   await win.click("Preview Bot", { root: ".chat-list" });
   await win.click(null, { selector: composer });
-  await win.type("Draft @Mention");
+  await win.replaceText(composer, "Draft @Mention");
+  await waitFor("the caret to reach the end of the mention", async () =>
+    await win.read(composer, "selectionEnd") === "Draft @Mention".length);
   const menu = ".bot-mentions";
   await win.text(menu, "Mention Target");
   await waitFor("the menu to align near the caret", () => win.evaluate(() => {
@@ -185,13 +187,22 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await win.click("关闭图片", { root: viewer });
   await win.click("移除附件 Portrait.png", { root: ".composer" });
   assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
-  await win.click("预览 Landscape.png", { root: ".composer" });
-  await waitFor("the remaining image to reopen", () => canvasFits("Landscape.png", 4));
+  await win.click("发送", { root: ".composer" });
+  await win.click("Landscape.png", { root: ".transcript" });
+  await waitFor("the sent image to open", () => canvasFits("Landscape.png", 4));
+  await waitFor("the first reply to finish", () => win.evaluate(() => !document.querySelector(".composer button.stop")));
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Send while the image is open");
   await win.click("发送", { root: ".composer" });
   await win.click("展开聊天记录", { selector: ".chat-image-history" });
-  await win.text(".transcript", "The simulated review is complete");
+  await win.text(".transcript", "Send while the image is open");
+  await waitFor("the new reply while the image stays open", () => win.evaluate(() => {
+    const replies = [...document.querySelectorAll(".transcript article.assistant")];
+    const sent = [...document.querySelectorAll(".transcript article.user")].at(-1);
+    const reply = replies.at(-1);
+    return reply?.textContent.includes("The simulated review is complete") &&
+      !!(sent?.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }));
   await waitFor("the image to stay visible beside the reply", () => canvasFits("Landscape.png", 4));
   await win.screenshot("native-chat-image-reply");
   await win.click("关闭图片", { root: viewer });

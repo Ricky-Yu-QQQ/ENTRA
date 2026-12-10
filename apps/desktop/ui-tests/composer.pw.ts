@@ -503,4 +503,18 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await expect(editor).toHaveValue("保留退出前的草稿");
   await expect(page.getByRole("button", { name: "移除附件 retained.png" })).toBeVisible();
   await expect(page.locator(".composer-reply")).toContainText("大图打开时的实时追加");
+
+  const sentImage = page.locator(".transcript").getByRole("button", { name: "fixture.png", exact: true });
+  await sentImage.click();
+  await page.getByRole("button", { name: "预览 retained.png", exact: true }).click();
+  const draftViewer = page.getByRole("region", { name: "retained.png", exact: true });
+  await expect(draftViewer.getByRole("img")).toBeVisible();
+  await expect(viewer).toHaveCount(0);
+  await history.click();
+  await sentImage.click();
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await expect(draftViewer).toHaveCount(0);
+  await editor.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(editor).toHaveValue("保留退出前的草稿");
 });

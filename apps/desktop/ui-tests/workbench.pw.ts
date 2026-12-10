@@ -312,6 +312,15 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   const { runId } = await (await prompt).json();
   await expect(approve).toBeVisible();
   await expect(stop).toBeEnabled();
+  const retry = "Fixture reply: 发送重试成功。";
+  await editor.fill(retry);
+  await page.route(promptPath, (route) => route.fulfill({
+    status: 409, json: { message: "This conversation already has an active run" },
+  }), { times: 1 });
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText("此主机暂不支持运行中追加，草稿已保留");
+  await expect(editor).toHaveValue(retry);
+  await expect(stop).toBeEnabled();
   const cancelled = page.waitForResponse(`**/api/conversations/${conversation.id}/cancel`);
   await stop.click();
   expect(await (await cancelled).json()).toEqual({ cancelled: true });
@@ -319,8 +328,6 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   await expect(send).toHaveAccessibleName("发送");
 
   await page.route(promptPath, (route) => route.fulfill({ status: 503, json: { message: "暂时无法发送消息" } }), { times: 1 });
-  const retry = "Fixture reply: 发送重试成功。";
-  await editor.fill(retry);
   await send.click();
   await expect(page.getByText("暂时无法发送消息", { exact: true })).toBeVisible();
   await expect(editor).toHaveValue(retry);
@@ -834,8 +841,8 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const eyeX = async () => Number(await eye.getAttribute("cx"));
   const box = (await portrait.boundingBox())!;
   await page.mouse.move(530, 300);
-  await expect.poll(eyeX).toBeCloseTo(138.7, 1);
-  const rest = await eyeX();
+  const rest = 138.7;
+  await expect.poll(eyeX).toBe(rest);
   await page.mouse.move(box.x + box.width + 28, box.y + box.height / 2);
   await expect.poll(eyeX).toBeGreaterThan(rest + 15);
   await page.mouse.move(box.x + 1, box.y + box.height / 2);

@@ -151,25 +151,22 @@ export function Chat(p: {
     scrollInputUntil = 0,
     unreadOnOpen: string | undefined,
     composing = false;
-  const [artifact, setArtifact] = createSignal<{ item: ArtifactRef; items: ArtifactRef[] }>();
-  const [draftImage, setDraftImage] = createSignal<File>();
+  const [artifact, setArtifact] = createSignal<ArtifactRef>();
+  const [previewImage, setPreviewImage] = createSignal<{ file: File } | { item: ArtifactRef; items: ArtifactRef[] }>();
   const [historyExpanded, setHistoryExpanded] = createSignal(false);
-  const imageArtifact = () => {
-    const selected = artifact();
-    return selected && isPreviewImage(selected.item.mimeType) ? selected : undefined;
-  };
-  const imageMode = () => !!(draftImage() || imageArtifact());
+  const imageMode = () => !!previewImage();
   const historyVisible = () => !imageMode() || historyExpanded();
   const historyToggle = () => historyExpanded() ? t("收起聊天记录", "Collapse chat history") : t("展开聊天记录", "Expand chat history");
 
-  function openImage() {
-    if (imageMode()) return;
-    lastOffset = scroll.scrollTop;
-    setHistoryExpanded(false);
+  function openImage(image: NonNullable<ReturnType<typeof previewImage>>) {
+    if (!imageMode()) {
+      lastOffset = scroll.scrollTop;
+      setHistoryExpanded(false);
+    }
+    setPreviewImage(image);
   }
   function closeImage() {
-    setArtifact(undefined);
-    setDraftImage(undefined);
+    setPreviewImage(undefined);
     editor?.focus({ preventScroll: true });
   }
   createEffect(on(historyVisible, (visible) => {
@@ -235,7 +232,7 @@ export function Chat(p: {
   }
   createEffect(on(() => [w.id(), p.active], () => {
     setArtifact(undefined);
-    setDraftImage(undefined);
+    setPreviewImage(undefined);
     setHistoryExpanded(false);
     setTrace(undefined);
     setAssistantChat(undefined);
@@ -371,11 +368,10 @@ export function Chat(p: {
       <header class="chat-identity-bar">
         <div class="chat-header-row" classList={{ "native-chat-header": native }} data-tauri-drag-region>{p.identity}</div>
       </header>
-      <Show when={imageArtifact()} keyed>
-        {({ item, items }) => <ArtifactPreview item={item} items={items} close={closeImage} inline />}
-      </Show>
-      <Show when={draftImage()} keyed>
-        {(file) => <DraftImagePreview file={file} files={w.attachments()} close={closeImage} />}
+      <Show when={previewImage()} keyed>
+        {(image) => "file" in image
+          ? <DraftImagePreview file={image.file} files={w.attachments()} close={closeImage} />
+          : <ArtifactPreview item={image.item} items={image.items} close={closeImage} inline />}
       </Show>
       <Show when={imageMode()}>
         <button class="chat-image-history" type="button" aria-label={historyToggle()} aria-expanded={historyExpanded()}
@@ -504,8 +500,8 @@ export function Chat(p: {
                             <Show when={m.artifacts?.length}>
                               <div class="message-artifacts">
                                 <For each={m.artifacts}>{(a) => <ArtifactTile item={a} open={() => {
-                                  if (isPreviewImage(a.mimeType)) openImage();
-                                  setArtifact({ item: a, items: m.artifacts });
+                                  if (isPreviewImage(a.mimeType)) openImage({ item: a, items: m.artifacts });
+                                  else setArtifact(a);
                                 }} />}</For>
                               </div>
                             </Show>
@@ -794,7 +790,7 @@ export function Chat(p: {
         />
         <Show when={w.attachments().length}>
           <div class="composer-files">
-            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => { openImage(); setDraftImage(file); }}
+            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => openImage({ file })}
               remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
           </div>
         </Show>
@@ -816,8 +812,8 @@ export function Chat(p: {
       </form>
       </Show>
       </div>
-      <Show when={artifact() && !imageArtifact() && artifact()} keyed>
-        {({ item, items }) => <ArtifactPreview item={item} items={items} close={() => setArtifact(undefined)} />}
+      <Show when={artifact()} keyed>
+        {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
       </Show>
       <Show when={trace()} keyed>
         {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}
