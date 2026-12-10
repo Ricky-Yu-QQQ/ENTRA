@@ -320,7 +320,10 @@
 .composer-toolbar { display: contents; }
 .composer .plus { grid-area: 2 / 1; }
 .composer textarea { grid-area: 2 / 2; }
-.composer-toolbar > :is(.send, .stop) { grid-area: 2 / 3; }
+.composer-toolbar > .send { grid-area: 2 / 3; }
+.composer-can-stop { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.composer-toolbar > .stop { grid-area: 2 / 4; }
+
 :is(.composer-toolbar, .channel-composer-row) > .send { background: var(--chat-send-fill); color: var(--chat-send-ink); }
 :is(.composer-toolbar, .channel-composer-row) > .send:not(:disabled):hover { background: var(--chat-send-fill); filter: brightness(1.15); }
 .composer-files {
@@ -1183,3 +1186,49 @@ details[open].timeline-tasks > .timeline-link {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+
+.chat-image-mode > .chat-identity-bar,
+.chat-history-collapsed > :is(.transcript, .message-pins) { display: none; }
+.chat-image-viewer {
+  flex: 1 1 55%;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  margin: 8px var(--chat-gutter) 4px;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--bg-surface);
+}
+.chat-image-viewer .modal-head { margin-bottom: 6px; }
+.chat-image-viewer .modal-head h2 { font-size: 13px; }
+.chat-image-mode > .transcript { flex: 1 1 28%; min-height: 0; }
+.chat-image-mode > .transcript .feed { padding-block: 12px; }
+.chat-image-mode .chat-dock::before { display: none; }
+.chat-image-mode .composer { margin-bottom: 8px; }
+.chat-image-mode .composer textarea { max-height: 80px; }
+.chat-image-history {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-inline: auto;
+  padding: 6px 10px;
+  color: var(--text-secondary);
+}
+.chat-image-history:hover { color: var(--text); }
+.chat-image-history[aria-expanded="true"] > svg { rotate: 180deg; }
+.queued-chat-prompts {
+  width: min(var(--chat-flow-width), calc(100% - 2 * var(--chat-gutter)));
+  max-height: 76px;
+  overflow: auto;
+  margin: 0 auto 6px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.queued-chat-prompts li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 8px; }
+.queued-chat-prompts span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-chat-prompts small { flex: none; }

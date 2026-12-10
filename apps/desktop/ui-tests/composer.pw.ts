@@ -46,9 +46,9 @@ test("pastes an image, opens it from the transcript and retains it after editing
   }, png);
   await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
   await page.getByRole("button", { name: "预览 clipboard.png" }).click();
-  const draftPreview = page.getByRole("dialog", { name: "clipboard.png" });
+  const draftPreview = page.getByRole("region", { name: "clipboard.png" });
   await expect(draftPreview.getByRole("img")).toBeVisible();
-  await draftPreview.getByRole("button", { name: "关闭" }).click();
+  await draftPreview.getByRole("button", { name: "关闭图片" }).click();
   await expect(editor).toHaveValue("Fixture approval: 提早发送的草稿");
   await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
   await editor.press("Enter");
@@ -183,7 +183,7 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
     input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   });
   await page.getByRole("button", { name: "预览 image-1.png" }).click();
-  const viewer = page.getByRole("dialog", { name: /image-/u });
+  const viewer = page.getByRole("region", { name: /image-/u });
   const image = viewer.getByRole("img");
   await expect(image).toHaveJSProperty("naturalWidth", 1200);
   const checkFit = async (ratio: number) => {
@@ -206,7 +206,7 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
   await checkFit(0.25);
   await expect(viewer.getByRole("link", { name: "下载" })).toHaveAttribute("download", "image-2.png");
   await page.screenshot({ path: info.outputPath("draft-portrait.png") });
-  await viewer.getByRole("button", { name: "关闭" }).click();
+  await viewer.getByRole("button", { name: "关闭图片" }).click();
   await page.getByRole("button", { name: "移除附件 image-6.png" }).click();
 
   await page.route("**/api/conversations?attachmentLimits=1", (route) => route.fulfill({ json: { conversations: [] } }), { times: 1 });
@@ -244,12 +244,12 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
   const download = page.waitForEvent("download");
   await viewer.getByRole("link", { name: "下载" }).click();
   expect((await download).suggestedFilename()).toBe("image-4.png");
-  await viewer.getByRole("button", { name: "关闭" }).click();
+  await viewer.getByRole("button", { name: "关闭图片" }).click();
   await page.locator(".composer input[type=file]").setInputFiles({
     name: "broken.png", mimeType: "image/png", buffer: Buffer.from("invalid image data"),
   });
   await page.getByRole("button", { name: "预览 broken.png" }).click();
-  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText("无法显示图片");
+  await expect(page.getByRole("region", { name: "broken.png" }).getByRole("alert")).toHaveText("无法显示图片");
 });
 
 test("renders local file references inside a Bot Markdown reply", async ({ page }) => {
@@ -432,4 +432,90 @@ test("keeps controls usable after a failed stop or edit request", async ({ page,
   await reprocess.click();
   await expect(dialog).toBeHidden();
   await expect(page.locator(".transcript article.assistant").getByText("停止后重新处理", { exact: true })).toBeVisible();
+});
+
+test("keeps the conversation composer mounted in large-image mode and opens new replies", async ({ page }, info) => {
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  await editor.fill("Fixture reply: 原始图片");
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = 600;
+    const context = canvas.getContext("2d")!;
+    const gradient = context.createLinearGradient(0, 0, 1024, 600);
+    gradient.addColorStop(0, "#153461");
+    gradient.addColorStop(1, "#19455c");
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 1024, 600);
+    context.font = "36px sans-serif";
+    context.fillStyle = "#ffffff";
+    context.fillText("Workspace preview fixture", 64, 95);
+    context.fillStyle = "#4cc7c5";
+    for (let index = 0; index < 7; index++) {
+      const height = 145 + index * 35;
+      context.fillRect(64 + index * 132, 534 - height, 86, height);
+    }
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.locator(".composer input[type=file]").setInputFiles({ name: "fixture.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") });
+  await editor.press("Enter");
+  await expect(page.locator(".transcript article.assistant").last()).toContainText("原始图片");
+  await editor.fill("Fixture reply: 大图中的新回复");
+  await page.locator(".transcript").getByRole("button", { name: "fixture.png", exact: true }).click();
+  const viewer = page.getByRole("region", { name: "fixture.png", exact: true });
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveValue("Fixture reply: 大图中的新回复");
+  await expect(page.locator(".transcript")).toBeHidden();
+  await page.screenshot({ path: info.outputPath("large-image-chat-collapsed.png") });
+  await editor.press("Enter");
+  await expect(editor).toBeEmpty();
+  await expect(viewer.getByRole("img")).toBeVisible();
+  const history = page.getByRole("button", { name: "展开聊天记录" });
+  await history.click();
+  const replies = page.locator(".transcript article.assistant");
+  await expect(replies.last().getByText("大图中的新回复", { exact: true })).toBeInViewport();
+  await editor.fill("Fixture reply: 展开状态下发送");
+  await editor.press("Enter");
+  await expect(replies.last().getByText("展开状态下发送", { exact: true })).toBeInViewport();
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("large-image-chat-expanded.png") });
+  await editor.fill("Fixture hold for follow-up");
+  await editor.press("Enter");
+  const followUp = page.getByRole("button", { name: "追加发送", exact: true });
+  await expect(followUp).toBeVisible();
+  await expect(editor).toBeEmpty();
+  await editor.fill("大图打开时的实时追加");
+  await followUp.click();
+  const newReply = page.locator(".transcript article.assistant").last();
+  await expect(newReply).toContainText("大图打开时的实时追加");
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await newReply.hover();
+  await newReply.getByRole("button", { name: "消息操作" }).click();
+  await page.getByRole("menuitem", { name: "回复", exact: true }).click();
+  await page.locator(".composer input[type=file]").setInputFiles({
+    name: "retained.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+  });
+  await editor.fill("保留退出前的草稿");
+  await page.getByRole("button", { name: "收起聊天记录" }).click();
+  await expect(page.locator(".transcript")).toBeHidden();
+  await viewer.getByRole("button", { name: "关闭图片" }).click();
+  await expect(page.locator(".transcript")).toBeVisible();
+  await expect(editor).toHaveValue("保留退出前的草稿");
+  await expect(page.getByRole("button", { name: "移除附件 retained.png" })).toBeVisible();
+  await expect(page.locator(".composer-reply")).toContainText("大图打开时的实时追加");
+
+  const sentImage = page.locator(".transcript").getByRole("button", { name: "fixture.png", exact: true });
+  await sentImage.click();
+  await page.getByRole("button", { name: "预览 retained.png", exact: true }).click();
+  const draftViewer = page.getByRole("region", { name: "retained.png", exact: true });
+  await expect(draftViewer.getByRole("img")).toBeVisible();
+  await expect(viewer).toHaveCount(0);
+  await history.click();
+  await sentImage.click();
+  await expect(viewer.getByRole("img")).toBeVisible();
+  await expect(draftViewer).toHaveCount(0);
+  await editor.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(editor).toHaveValue("保留退出前的草稿");
 });

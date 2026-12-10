@@ -60,7 +60,9 @@ export class TaskEngine {
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
-    { deferStart = false, outcomeActor = "user", id = randomUUID() }: { deferStart?: boolean; outcomeActor?: string; id?: string } = {},
+    { deferStart = false, outcomeActor = "user", id = randomUUID(), checkpointJson, createdAt }: {
+      deferStart?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
+    } = {},
   ): Task {
     return this.journal.commit((append) => {
       this.requireAgent(input.agentId);
@@ -74,7 +76,7 @@ export class TaskEngine {
       const now = new Date().toISOString();
       const parsed = TaskSchema.safeParse({
         ...input, id, status: autoStart ? "QUEUED" : "CREATED",
-        attemptCount: 0, createdAt: now, updatedAt: now,
+        attemptCount: 0, checkpointJson, createdAt: createdAt ?? now, updatedAt: now,
       });
       if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
       const task = this.saveTask(append, parsed.data);

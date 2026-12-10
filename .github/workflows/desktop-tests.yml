@@ -60,6 +60,9 @@ jobs:
             apps/desktop/build/ui-review/browser-coverage/**/draft-portrait.png
             apps/desktop/build/ui-review/browser-coverage/**/saved-remote-messages.png
             apps/desktop/build/ui-review/browser-coverage/**/refreshed-remote-messages.png
+            apps/desktop/build/ui-review/browser-coverage/**/large-image-chat-collapsed.png
+            apps/desktop/build/ui-review/browser-coverage/**/large-image-chat-expanded.png
+            apps/desktop/build/ui-review/browser-coverage/**/chat-followups-queued.png
 
   linux:
     name: Linux WebKitGTK clicks and screen checks
@@ -79,6 +82,12 @@ jobs:
       - run: npm ci
       - run: xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- npm run test:desktop-linux
       - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --features tauri/custom-protocol linux_launcher
+      - name: Upload Linux native chat screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-native-chat-${{ github.run_attempt }}
+          path: apps/desktop/build/ui-review/linux-native/**/clipboard-chat/*.png
 
   macos:
     name: macOS native clicks and Rust coverage

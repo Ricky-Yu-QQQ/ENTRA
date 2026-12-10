@@ -4,12 +4,13 @@ import { api, native, saveArtifact } from "./api";
 import { Download, FileText, Play, X } from "./icons";
 import { Markdown } from "./markdown";
 import { t } from "./preferences";
-import { Modal } from "./ui";
+import { IconButton, Modal } from "./ui";
 
 export type PreviewArtifact = Pick<ArtifactRef, "id" | "name" | "mimeType">;
 
 const mimeType = (type: string) => type.split(";", 1)[0].toLowerCase();
 const imageType = (type: string) => /^image\/(?:png|jpeg|gif|webp|avif)$/u.test(type);
+export const isPreviewImage = (type: string) => imageType(mimeType(type));
 const videoType = (type: string) => /^video\/(?:mp4|webm|ogg|quicktime)$/u.test(type);
 const audioType = (type: string) => /^audio\/(?:mpeg|mp4|ogg|wav|x-wav|webm|aac)$/u.test(type);
 const asDataUrl = (type: string, data: string) => `data:${type};base64,${data}`;
@@ -78,16 +79,16 @@ type GalleryImage = File | PreviewArtifact;
 
 export function DraftImagePreview(p: { file: File; files: File[]; close(): void }) {
   const images = p.files.filter((file) => imageType(mimeType(file.type)));
-  return <ImageViewer images={images} initial={images.indexOf(p.file)} close={p.close} />;
+  return <ImageViewer images={images} initial={images.indexOf(p.file)} close={p.close} inline />;
 }
 
-export function ArtifactPreview(p: { item: PreviewArtifact; items?: PreviewArtifact[]; close(): void }) {
+export function ArtifactPreview(p: { item: PreviewArtifact; items?: PreviewArtifact[]; close(): void; inline?: boolean }) {
   if (!imageType(mimeType(p.item.mimeType))) return <FilePreview item={p.item} close={p.close} />;
   const images = (p.items ?? [p.item]).filter((item) => imageType(mimeType(item.mimeType)));
-  return <ImageViewer images={images} initial={images.findIndex(({ id }) => id === p.item.id)} close={p.close} />;
+  return <ImageViewer images={images} initial={images.findIndex(({ id }) => id === p.item.id)} close={p.close} inline={p.inline} />;
 }
 
-function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void }) {
+function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void; inline?: boolean }) {
   const [index, setIndex] = createSignal(Math.max(0, p.initial));
   const [zoom, setZoom] = createSignal(false);
   const [frameSize, setFrameSize] = createSignal({ width: 0, height: 0 });
@@ -124,7 +125,7 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
     setZoom((value) => !value);
     viewport.scrollTo((viewport.scrollWidth - viewport.clientWidth) / 2, (viewport.scrollHeight - viewport.clientHeight) / 2);
   }
-  return <Modal title={item().name} close={p.close} class="artifact-dialog image-viewer">
+  const content = () => <>
     <div class="image-viewport" ref={viewport} tabindex={zoom() ? 0 : undefined}
       aria-label={t("图片预览", "Image preview")}>
       <Show when={!source.loading} fallback={<p role="status">{t("正在读取文件…", "Opening file…")}</p>}>
@@ -158,7 +159,14 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
         }</Show>
       </div>
     </div>
-  </Modal>;
+  </>;
+  return p.inline ? <section class="artifact-dialog chat-image-viewer" aria-label={item().name}>
+    <div class="modal-head">
+      <h2>{item().name}</h2>
+      <IconButton icon={X} label={t("关闭图片", "Close image")} onClick={p.close} />
+    </div>
+    {content()}
+  </section> : <Modal title={item().name} close={p.close} class="artifact-dialog image-viewer">{content()}</Modal>;
 }
 
 function FilePreview(p: { item: PreviewArtifact; close(): void }) {

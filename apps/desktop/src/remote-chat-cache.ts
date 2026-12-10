@@ -1,12 +1,13 @@
 import {
   ConversationSchema, ConversationThreadSchema, MessageSchema, parseWorkspaceItemId,
-  type Conversation, type ConversationThread, type Message,
+  type Conversation, type ConversationThread, type Message, type QueuedChatPrompt,
 } from "@entra/contracts";
 import { read, save } from "./preferences";
 import type { WorkspaceDirectory } from "./workspace-address";
 
 export type ChatHistory = {
   messages: Message[];
+  queuedPrompts?: QueuedChatPrompt[];
   editableMessageId?: string;
   replyParts?: Record<string, string[]>;
   canReplyToParts?: boolean;

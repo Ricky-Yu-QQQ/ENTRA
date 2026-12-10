@@ -6,6 +6,7 @@ import {
   maxChatAttachmentBytes,
   maxChatAttachmentTotalBytes,
   maxChatAttachments,
+  type QueuedChatPrompt,
   parseWorkspaceItemId,
   TaskEventSchema,
   TraceMetricsSchema,
@@ -39,7 +40,7 @@ export type LiveRun = {
   finished?: boolean;
 };
 
-type PendingPrompt = { key: string; target: string; runId: string; dispatched: boolean; stopped: boolean };
+type PendingPrompt = { key: string; target: string; runId: string; followUp: boolean; dispatched: boolean; stopped: boolean };
 
 function encodeAttachment(file: File) {
   return new Promise<{ name: string; mimeType: string; bytes: string }>((resolve, reject) => {
@@ -160,14 +161,15 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const [historyLoaded, setHistoryLoaded] = createSignal(false);
   const [historyState, setHistoryState] = createStore<ChatHistory>({ messages: [], replyParts: {} });
   const messages = () => historyState.messages;
+  const queuedPrompts = () => historyState.queuedPrompts ?? [];
   function remoteHistoryStatus(): HistorySync | undefined {
     if (!messages().length || !parseWorkspaceItemId(id())) return;
     return hostFor(id())?.online === false ? "saved" : historySync[id()];
   }
   const replyParts = (messageId: string) => historyState.replyParts?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
-  const setHistory = ({ messages, replyParts = {}, canReplyToParts = false, editableMessageId }: ChatHistory) =>
-    setHistoryState(reconcile({ messages, replyParts, canReplyToParts, editableMessageId }));
+  const setHistory = ({ messages, queuedPrompts = [], replyParts = {}, canReplyToParts = false, editableMessageId }: ChatHistory) =>
+    setHistoryState(reconcile({ messages, queuedPrompts, replyParts, canReplyToParts, editableMessageId }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [error, setError] = createSignal("");
@@ -742,12 +744,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     setThreads((rows) => ({ ...rows, [thread.id]: thread }));
     await refresh();
   }
+  const retries = new Map<string, { id: string; text: string; reply?: string; files: File[] }>();
   async function send(onChatStarted?: (id: string) => void) {
     const text = draft().trim(),
       author = agent();
     const selected = threadFor(id());
     const files = attachments();
-    if ((!text && !files.length) || !author || (!id() && remoteIndexPending(author.id)) || running() || pending() || selected?.archivedAt || selected?.kind === "channel") return;
+    if ((!text && !files.length) || !author || (!id() && remoteIndexPending(author.id)) || pending() || selected?.archivedAt || selected?.kind === "channel") return;
     const reference = replyReference();
     if (reference?.replyToPartIndex !== undefined && (!canReplyToParts() || replyTo()?.partContent === undefined)) {
       report(t("无法引用这段历史回复，请重新选择。", "This reply part is unavailable. Select it again."));
@@ -755,7 +758,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     }
     const originalKey = draftKey(), originalDraft = draft(), originalReply = savedReply();
     // The ID lets the host match a stop even before the send has been acknowledged.
-    const initial: PendingPrompt = { key: originalKey, target: id(), runId: requestId(), dispatched: false, stopped: false };
+    const retry = retries.get(originalKey);
+    const idForSend = retry && retry.text === text && retry.reply === originalReply &&
+      retry.files.length === files.length && retry.files.every((file, index) => file === files[index]) ? retry.id : requestId();
+    retries.delete(originalKey);
+    const initial: PendingPrompt = { key: originalKey, target: id(), runId: idForSend, followUp: running(), dispatched: false, stopped: false };
+    const clearPending = () => setPending((entry) => entry?.runId === idForSend ? undefined : entry);
     setPending(initial);
     setFailedSendDraft(undefined);
     setError("");
@@ -795,10 +803,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }
       if (pending()?.stopped) return;
       setPending((entry) => entry && { ...entry, dispatched: true });
-      const accepted = await api<{ runId: string }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
-        content: text, ...reference, runId: initial.runId, ...(encoded.length ? { attachments: encoded } : {}),
+      const accepted = await api<{ runId?: string; requestId?: string }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
+        content: text, ...reference, runId: initial.runId, allowFollowUp: true, ...(encoded.length ? { attachments: encoded } : {}),
       });
-      const acceptedId = parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
+      const acceptedId = accepted?.requestId ?? parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
       if (encoded.length && acceptedId !== initial.runId) {
         // An older daemon can accept the text while ignoring the attachment fields.
         await Promise.all([refresh(), history()]);
@@ -812,15 +820,22 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (id() === target && savedReply() === originalReply) writeReply();
         else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
       }
-      await Promise.all([refresh(), history()]);
+      clearPending();
+      await Promise.all([refresh(), history()]).catch(report);
     } catch (error) {
+      if (target && pending()?.dispatched && (!(error instanceof ApiError) || error.status === 503)) {
+        retries.set(`${scope}.draft.${target}`, { id: idForSend, text, reply: originalReply, files });
+      }
       if (!disposed && error instanceof RemoteHostConnectionError) setFailedSendDraft(target ? `${scope}.draft.${target}` : originalKey);
-      else if (error instanceof ApiError && error.status === 413) {
+      else if (error instanceof ApiError && error.status === 409 && error.message === "This conversation already has an active run") {
+        report(t("此主机暂不支持运行中追加，草稿已保留。",
+          "This host does not support follow-ups during a reply. Your draft was kept."));
+      } else if (error instanceof ApiError && error.status === 413) {
         report(t("消息请求过大，请缩短正文或移除部分图片。草稿已保留。",
           "The message request is too large. Shorten the text or remove some images. Your draft was kept."));
       } else report(error);
     } finally {
-      setPending(undefined);
+      clearPending();
     }
   }
 
@@ -831,13 +846,18 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
 
   const stopping = () => Boolean(pendingHere()?.stopped || stops().has(id()));
+  const pendingStart = () => {
+    const prompt = pendingHere();
+    return prompt?.followUp ? undefined : prompt;
+  };
   async function cancel() {
     if (stopping()) return;
-    const entry = pendingHere();
+    const active = running() ? run()?.id ?? chat()?.activeRunId : undefined;
+    const entry = active ? undefined : pendingStart();
     const target = entry?.target || id();
     if (entry) setPending({ ...entry, stopped: true });
     if (entry && !entry.dispatched) return;
-    const runId = entry?.runId ?? run()?.id ?? chat()?.activeRunId;
+    const runId = active ?? entry?.runId;
     if (!target || !runId) return;
     setStops((previous) => new Set([...previous, target]));
     try {
@@ -877,6 +897,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     mainChatFor,
     remoteIndexPending,
     historyLoaded,
+    queuedPrompts,
     remoteHistoryStatus,
     chatTitle,
     threadFor,
@@ -909,6 +930,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     replyTo,
     writeReply,
     sending: () => Boolean(pendingHere()),
+    canStop: () => Boolean(running() || pendingStart() || stopping()),
     sendBusy: () => Boolean(pending()),
     stopping,
     sendConnectionFailed: () => Boolean(draft().trim() || attachments().length) && failedSendDraft() === draftKey(),

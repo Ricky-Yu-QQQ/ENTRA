@@ -366,25 +366,30 @@ def clipboard_chat(desktop):
     assert read_text(editor) == "Clipboard text across hosts", "Image paste changed the text draft"
     filename = attachment.get_name().removeprefix("移除附件 ")
     desktop.frame().image.save(desktop.output / "01-pasted-image.png")
+    def preview_image(screenshot, description):
+        close = desktop.control("关闭图片")
+        history = Rect.from_accessible(desktop.control("展开聊天记录"))
+        close_bounds = Rect.from_accessible(close)
+        top = close_bounds.y + close_bounds.height
+        center = history.x + history.width // 2
+        # Sample inside the viewer, above the draft thumbnail in the composer.
+        bounds = Rect(center - 24, top, 48, history.y - top)
+
+        def image_drawn():
+            frame = desktop.frame()
+            sample = frame.crop(bounds)
+            colors = sample.getcolors(sample.width * sample.height)
+            return frame if (32 * 20, (240, 80, 144)) in colors else None
+
+        desktop.wait_for(description, image_drawn).image.save(desktop.output / screenshot)
+        desktop.click(close)
+
     desktop.click(desktop.control(f"预览 {filename}"))
-    draft_preview = desktop.control(filename, Atspi.Role.DIALOG)
-    desktop.control(filename, Atspi.Role.IMAGE, root=draft_preview)
-    desktop.frame().image.save(desktop.output / "02-draft-preview.png")
-    desktop.click(desktop.control("关闭", root=draft_preview))
+    preview_image("02-draft-preview.png", "the draft image painted in WebKitGTK")
     desktop.control(f"移除附件 {filename}")
     desktop.click(desktop.control("发送"))
     desktop.click(desktop.control(filename))
-    received_preview = desktop.control(filename, Atspi.Role.DIALOG)
-    preview = desktop.control(filename, Atspi.Role.IMAGE, root=received_preview)
-
-    def image_drawn():
-        frame = desktop.frame()
-        sample = frame.crop(Rect.from_accessible(preview))
-        rgb = ImageStat.Stat(sample.convert("RGB")).mean
-        return frame if all(abs(color - value) < 5 for color, value in zip(rgb, (240, 80, 144))) else None
-
-    desktop.wait_for("the remote image painted in WebKitGTK", image_drawn).image.save(desktop.output / "03-remote-preview.png")
-    desktop.click(desktop.control("关闭", root=received_preview))
+    preview_image("03-remote-preview.png", "the remote image painted in WebKitGTK")
     desktop.control("发送")
     desktop.click(editor)
     with owned_clipboard("long-prompt"):
