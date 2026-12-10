@@ -674,6 +674,7 @@ test("restores read peer history after reopening while the host is offline", asy
     const joined = await local.context.request.post(linux.url + "/api/workspace/join", { data: (await invite.json()).invite });
     expect(joined.status()).toBe(204);
     const { hostId } = await (await remote.context.request.get(mac.url + "/api/workspace")).json();
+    const { hostId: localHostId } = await (await local.context.request.get(linux.url + "/api/workspace?cached=1")).json();
     const title = "离线历史工作区";
     const created = await remote.context.request.post(mac.url + `/api/conversations/${mac.conversationId}/side-threads`, { data: { title } });
     await expect(created).toBeOK();
@@ -740,13 +741,15 @@ test("restores read peer history after reopening while the host is offline", asy
     await reopened.getByRole("textbox", { name: "消息", exact: true }).fill("Keep this remote draft");
     const send = reopened.getByRole("button", { name: "发送", exact: true });
 
-    await botButton(reopened, "Linux 测试 Bot").hover();
+    const linuxBot = botButton(reopened, "Linux 测试 Bot");
+    await linuxBot.hover();
     await reopened.mouse.down();
     try {
       // A background roster refresh can land between pressing and releasing the button.
-      const marker = "Roster refresh during click";
-      await announce(marker);
-      await expect(botButton(reopened, marker)).toBeVisible();
+      const name = "Linux 刷新验收";
+      const renamed = await local.context.request.patch(linux.url + `/api/workspace/hosts/${localHostId}`, { data: { name } });
+      await expect(renamed).toBeOK();
+      await expect(linuxBot.locator(".sidebar-agent-host")).toHaveText(name);
     } finally {
       await reopened.mouse.up();
     }
