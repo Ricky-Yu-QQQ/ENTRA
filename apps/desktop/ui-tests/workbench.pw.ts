@@ -761,8 +761,9 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   const dialog = switcher.getByRole("dialog");
   await expect.poll(async () => Math.abs((await dialog.boundingBox())!.x - pickerBox.x)).toBeLessThan(1);
   const menu = (await dialog.boundingBox())!;
-  expect(menu.width).toBeLessThanOrEqual(576);
-  expect(menu.y).toBeGreaterThanOrEqual(pickerBox.y + pickerBox.height);
+  // Chromium's bounding boxes can differ from whole CSS pixels by a fraction.
+  expect(Math.round(menu.width)).toBeLessThanOrEqual(576);
+  expect(Math.round(menu.y - pickerBox.y - pickerBox.height)).toBeGreaterThanOrEqual(0);
   await page.mouse.move(pickerBox.x + 10, menu.y + 10, { steps: 8 });
   await expect(dialog).toBeVisible();
   await tabs.getByRole("tab", { name: "本周安排" }).hover();
