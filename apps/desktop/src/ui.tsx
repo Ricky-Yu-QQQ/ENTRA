@@ -83,12 +83,21 @@ function revealEditorCaret(editor: HTMLTextAreaElement) {
     editor.scrollTop = editor.scrollHeight;
     return;
   }
+  const caret = editorCaretRect(editor, offset);
+  const top = caret.top - editor.getBoundingClientRect().top - editor.clientTop + editor.scrollTop;
+  const bottom = top + caret.height;
+  if (top < editor.scrollTop) editor.scrollTop = top;
+  else if (bottom > editor.scrollTop + editor.clientHeight) editor.scrollTop = bottom - editor.clientHeight;
+}
+
+export function editorCaretRect(editor: HTMLTextAreaElement, offset = editor.selectionEnd) {
   const style = getComputedStyle(editor);
   const mirror = document.createElement("div");
   Object.assign(mirror.style, {
     position: "fixed", visibility: "hidden", left: "0", top: "0", width: `${editor.clientWidth}px`,
     boxSizing: "border-box", font: style.font, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing,
-    padding: style.padding, tabSize: style.tabSize, whiteSpace: "pre-wrap", overflowWrap: "break-word",
+    padding: style.padding, tabSize: style.tabSize, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
+    wordBreak: style.wordBreak, direction: style.direction, textAlign: style.textAlign,
   });
   const text = document.createTextNode(editor.value + "\u200b");
   mirror.append(text);
@@ -97,11 +106,11 @@ function revealEditorCaret(editor: HTMLTextAreaElement) {
   range.setStart(text, offset);
   range.collapse(true);
   const caret = range.getBoundingClientRect();
-  const top = caret.top - mirror.getBoundingClientRect().top;
-  const bottom = top + caret.height;
+  const origin = mirror.getBoundingClientRect();
+  const field = editor.getBoundingClientRect();
   mirror.remove();
-  if (top < editor.scrollTop) editor.scrollTop = top;
-  else if (bottom > editor.scrollTop + editor.clientHeight) editor.scrollTop = bottom - editor.clientHeight;
+  return new DOMRect(field.left + editor.clientLeft + caret.left - origin.left - editor.scrollLeft,
+    field.top + editor.clientTop + caret.top - origin.top - editor.scrollTop, caret.width, caret.height);
 }
 
 export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean; open?: boolean }) {

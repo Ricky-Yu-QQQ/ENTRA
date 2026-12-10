@@ -1,7 +1,9 @@
-import { For, Show, createEffect, createMemo, createSignal, createUniqueId } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
+import { Portal } from "solid-js/web";
 import type { Agent } from "@entra/contracts";
 import { Avatar } from "./avatar";
 import { t } from "./preferences";
+import { editorCaretRect } from "./ui";
 
 export function createBotMentions(agents: () => Agent[], write: (value: string) => void, hostName: (id: string) => string | undefined) {
   const listId = createUniqueId();
@@ -9,6 +11,14 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
   const [active, setActive] = createSignal(0);
   let editor: HTMLTextAreaElement | undefined;
   let list: HTMLDivElement | undefined;
+  let frame = 0;
+  const resize = new ResizeObserver(reposition);
+  onMount(() => window.addEventListener("resize", reposition));
+  onCleanup(() => {
+    cancelAnimationFrame(frame);
+    resize.disconnect();
+    window.removeEventListener("resize", reposition);
+  });
   const choices = createMemo(() => {
     const current = query();
     return current ? agents().filter(({ name }) => name.toLocaleLowerCase().includes(current.term)) : [];
@@ -16,13 +26,45 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
   const isOpen = () => choices().length > 0;
   const dismiss = () => setQuery(undefined);
 
+  function reposition() {
+    if (!isOpen()) return;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (!editor || !list || !isOpen()) return;
+      const caret = editorCaretRect(editor);
+      const field = editor.getBoundingClientRect();
+      const edge = 8, gap = 5;
+      const width = Math.min(320, window.innerWidth - 2 * edge);
+      const top = Math.max(field.top, Math.min(caret.top, field.bottom));
+      const bottom = Math.max(field.top, Math.min(caret.bottom, field.bottom));
+      const above = top - edge - gap;
+      const below = window.innerHeight - bottom - edge - gap;
+      const maxHeight = Math.min(224, window.innerHeight * 0.36);
+      const opensAbove = above >= Math.min(list.scrollHeight, maxHeight) || above >= below;
+      Object.assign(list.style, {
+        width: `${width}px`,
+        left: `${Math.max(edge, Math.min(caret.left, window.innerWidth - width - edge))}px`,
+        top: opensAbove ? "auto" : `${bottom + gap}px`,
+        bottom: opensAbove ? `${window.innerHeight - top + gap}px` : "auto",
+        maxHeight: `${Math.max(0, Math.min(maxHeight, opensAbove ? above : below))}px`,
+        visibility: "visible",
+      });
+    });
+  }
+
   function update(field: HTMLTextAreaElement) {
-    editor = field;
+    if (field !== editor) {
+      resize.disconnect();
+      resize.observe(field);
+      editor = field;
+    }
     const { selectionStart, selectionEnd, value } = field;
     const match = selectionStart === selectionEnd && /(?:^|[\s(（])@([^@\r\n]{0,80})$/u.exec(value.slice(0, selectionStart));
     if (!match) return dismiss();
+    if (query()?.value === value && query()?.end === selectionStart) return reposition();
     setActive(0);
     setQuery({ start: selectionStart - match[1].length - 1, end: selectionStart, term: match[1].toLocaleLowerCase(), value });
+    reposition();
   }
 
   function insert(agent: Agent) {
@@ -53,15 +95,22 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
   }
 
   createEffect(() => {
-    if (isOpen()) list?.children[active()]?.scrollIntoView({ block: "nearest" });
+    if (!isOpen()) return;
+    const option = list?.children[active()];
+    if (!list || !(option instanceof HTMLElement)) return;
+    if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = option.offsetTop + option.offsetHeight - list.clientHeight;
+    }
   });
 
   return {
-    update, dismiss, keydown,
+    update, dismiss, keydown, reposition,
     controls: () => isOpen() ? listId : undefined,
     activeOption: () => isOpen() ? `${listId}-${active()}` : undefined,
     Menu: () => <Show when={isOpen()}>
-      <div class="bot-mentions" ref={list} role="listbox" id={listId} aria-label={t("提及 Bot", "Mention a Bot")}>
+      <Portal><div class="bot-mentions" ref={(element) => { list = element; reposition(); }}
+        role="listbox" id={listId} aria-label={t("提及 Bot", "Mention a Bot")}>
         <For each={choices()}>{(agent, index) =>
           <div role="option" id={`${listId}-${index()}`} aria-selected={active() === index()}
             class="select-option" classList={{ highlighted: active() === index() }}
@@ -72,7 +121,7 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
             <Show when={hostName(agent.id)}>{(host) => <small>{host()}</small>}</Show>
           </div>
         }</For>
-      </div>
+      </div></Portal>
     </Show>,
   };
 }

@@ -24,7 +24,7 @@ export function AssistantChatPane(p: {
       return { error: error instanceof Error ? error.message : String(error) };
     }
   });
-  const [attachment, setAttachment] = createSignal<ArtifactRef>();
+  const [attachment, setAttachment] = createSignal<{ item: ArtifactRef; items: ArtifactRef[] }>();
   let closeButton!: HTMLButtonElement, feed: HTMLDivElement | undefined;
   onMount(() => closeButton.focus({ preventScroll: true }));
   createEffect(on(() => history.latest?.data?.focusMessageId, (focusId) => {
@@ -74,7 +74,7 @@ export function AssistantChatPane(p: {
                   <div class="assistant-chat-bubble"><Markdown text={message.content} report={p.report} /></div>
                   <Show when={message.artifacts.length}>
                     <div class="message-artifacts"><For each={message.artifacts}>{(file) =>
-                      <ArtifactTile item={file} open={() => setAttachment(file)} />
+                      <ArtifactTile item={file} open={() => setAttachment({ item: file, items: message.artifacts })} />
                     }</For></div>
                   </Show>
                 </div>
@@ -87,7 +87,7 @@ export function AssistantChatPane(p: {
       <footer class="assistant-chat-footer">
         <button ref={closeButton} type="button" onClick={p.close}>{t("关闭聊天", "Close chat")}</button>
       </footer>
-      <Show when={attachment()} keyed>{(file) => <ArtifactPreview item={file} close={() => setAttachment(undefined)} />}</Show>
+      <Show when={attachment()} keyed>{({ item, items }) => <ArtifactPreview item={item} items={items} close={() => setAttachment(undefined)} />}</Show>
     </section>
   );
 }

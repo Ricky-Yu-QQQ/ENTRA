@@ -127,7 +127,8 @@ export type Agent = z.infer<typeof AgentSchema>;
 
 export const maxChatAttachmentBytes = 4 * 1024 * 1024;
 export const maxChatAttachmentTotalBytes = 6 * 1024 * 1024;
-export const maxChatAttachments = 4;
+export const maxChatAttachments = 8;
+export const maxChatRequestBytes = 10 * 1024 * 1024;
 
 export const ArtifactRefSchema = z.object({
   id: z.string(),

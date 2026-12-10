@@ -57,6 +57,7 @@ type ChatIndex = {
   conversations: Conversation[]; threads?: ConversationThread[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
+type HistorySync = "saved" | "refreshing" | "retrying" | "failed" | "current";
 type ChatHistory = { messages: Message[]; editableMessageId?: string; replyParts?: Record<string, string[]>; canReplyToParts?: boolean };
 type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
 type AgentProfileChanges = Partial<Pick<Agent, "name" | "avatarId" | "avatarDesign">>;
@@ -93,6 +94,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const remoteCursors = new Map<string, Cursor>();
   const histories = new Map<string, ChatHistory>();
   const historyRequests = new Map<string, number>();
+  const [historySync, setHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
   const hostFor = (id: string) => {
     const data = directory();
     if (!data) return;
@@ -157,6 +159,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const [historyLoaded, setHistoryLoaded] = createSignal(false);
   const [historyState, setHistoryState] = createStore<ChatHistory>({ messages: [], replyParts: {} });
   const messages = () => historyState.messages;
+  function remoteHistoryStatus(): HistorySync | undefined {
+    if (!messages().length || !parseWorkspaceItemId(id())) return;
+    return hostFor(id())?.online === false ? "saved" : historySync[id()];
+  }
   const replyParts = (messageId: string) => historyState.replyParts?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({ messages, replyParts = {}, canReplyToParts = false, editableMessageId }: ChatHistory) =>
@@ -222,10 +228,16 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const attachments = () => draftFiles()[draftKey()] ?? [];
   function addAttachment(file: File, key = draftKey()) {
     const files = draftFiles()[key] ?? [];
-    if (!file.size || file.size > maxChatAttachmentBytes) throw Error(t("请选择 4 MB 以内的非空图片", "Choose a nonempty image up to 4 MB"));
-    if (files.length >= maxChatAttachments) throw Error(t("每条消息最多添加 4 张图片", "A message can have up to 4 images"));
+    if (!file.size || file.size > maxChatAttachmentBytes) {
+      const limit = maxChatAttachmentBytes / (1024 * 1024);
+      throw Error(t(`请选择 ${limit} MB 以内的非空图片`, `Choose a nonempty image up to ${limit} MB`));
+    }
+    if (files.length >= maxChatAttachments) {
+      throw Error(t(`每条消息最多添加 ${maxChatAttachments} 张图片`, `A message can have up to ${maxChatAttachments} images`));
+    }
     if (files.reduce((total, item) => total + item.size, file.size) > maxChatAttachmentTotalBytes) {
-      throw Error(t("附件总大小不能超过 6 MB", "Combined attachments must be 6 MB or less"));
+      const limit = maxChatAttachmentTotalBytes / (1024 * 1024);
+      throw Error(t(`附件总大小不能超过 ${limit} MB`, `Combined attachments must be ${limit} MB or less`));
     }
     setDraftFiles((previous) => ({ ...previous, [key]: [...files, file] }));
   }
@@ -263,14 +275,21 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const peer = parseWorkspaceItemId(current);
     if (peer && hostFor(current)?.online === false) return;
     historyRequests.set(current, request);
+    const sync = historySync[current];
+    if (peer && (sync === "saved" || sync === "failed")) setHistorySync(current, "refreshing");
     const finishedRun = live()[current]?.finished ? live()[current].id : undefined;
     try {
       const result = await api<ChatHistory>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1`);
       if (disposed || historyRequests.get(current) !== request) return;
       histories.delete(current);
       histories.set(current, result);
-      if (histories.size > 24) histories.delete(histories.keys().next().value!);
+      if (histories.size > 24) {
+        const oldest = histories.keys().next().value!;
+        histories.delete(oldest);
+        setHistorySync(oldest, undefined);
+      }
       batch(() => {
+        if (peer && historySync[current]) setHistorySync(current, "current");
         if (current === id()) {
           setHistory(result);
           setHistoryLoaded(true);
@@ -282,6 +301,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         }
       });
     } catch (error) {
+      if (disposed || historyRequests.get(current) !== request) return;
+      if (peer && histories.get(current)?.messages.length) {
+        setHistorySync(current, error instanceof ApiError && error.status < 500 ? "failed" : "retrying");
+        return;
+      }
       if (!peer || !(error instanceof ApiError) || error.status !== 503) throw error;
     } finally {
       if (historyRequests.get(current) === request) historyRequests.delete(current);
@@ -368,6 +392,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     if (workspace) setLocalWorkspaceHost(workspace.hostId);
     const others = workspace?.hosts.filter((host) => host.id !== workspace.hostId) ?? [];
     const peerIds = new Set(others.map(({ id }) => id));
+    const offlinePeers = new Set(others.filter(({ online }) => !online).map(({ id }) => id));
     const workspaceChanged = directory()?.workspaceId !== workspace?.workspaceId;
     const known = new Map(remoteIndexes());
     for (const hostId of new Set([...known.keys(), ...remoteReads.keys(), ...remoteCursors.keys()])) {
@@ -383,9 +408,15 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     }
     for (const id of new Set([...histories.keys(), ...historyRequests.keys()])) {
       const peer = parseWorkspaceItemId(id);
-      if (peer && (workspaceChanged || !peerIds.has(peer.hostId))) {
+      if (!peer) continue;
+      if (workspaceChanged || !peerIds.has(peer.hostId)) {
         histories.delete(id);
         historyRequests.delete(id);
+        setHistorySync(id, undefined);
+      } else if (offlinePeers.has(peer.hostId)) {
+        // Responses from before the outage cannot acknowledge a refresh after it.
+        historyRequests.delete(id);
+        if (histories.get(id)?.messages.length) setHistorySync(id, "saved");
       }
     }
     const indexes = () => [c, ...others.flatMap(({ id }) => remoteIndexes().get(id) ?? [])];
@@ -499,6 +530,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     });
   }
   async function pollHosts() {
+    const selected = id();
+    if (historySync[selected] === "retrying" && hostFor(selected)?.online && !historyRequests.has(selected)) {
+      void history().catch(report);
+    }
     const peers = directory()?.hosts.filter(({ id }) => id !== directory()?.hostId) ?? [];
     if (!peers.length || remotePoll || disposed) return;
     remotePoll = true;
@@ -710,6 +745,19 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     setError("");
     let target = id();
     try {
+      // Daemons that predate the capability field may reject or silently ignore newer prompt fields.
+      if (files.length > 4) {
+        const resource = "conversations?attachmentLimits=1";
+        const peer = parseWorkspaceItemId(target || author.id);
+        const limits = await (peer ? apiAt<{ maxChatAttachments?: number }>(peer.hostId, resource)
+          : api<{ maxChatAttachments?: number }>(resource));
+        if (pending()?.stopped) return;
+        const max = limits.maxChatAttachments ?? 4;
+        if (files.length > max) {
+          throw Error(t(`此主机每条消息最多支持 ${max} 张图片，草稿已保留。`,
+            `This host supports up to ${max} images per message. Your draft was kept.`));
+        }
+      }
       const encoded = await Promise.all(files.map(encodeAttachment));
       if (pending()?.stopped) return;
       if (!target) {
@@ -751,7 +799,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       await Promise.all([refresh(), history()]);
     } catch (error) {
       if (!disposed && error instanceof RemoteHostConnectionError) setFailedSendDraft(target ? `${scope}.draft.${target}` : originalKey);
-      else report(error);
+      else if (error instanceof ApiError && error.status === 413) {
+        report(t("消息请求过大，请缩短正文或移除部分图片。草稿已保留。",
+          "The message request is too large. Shorten the text or remove some images. Your draft was kept."));
+      } else report(error);
     } finally {
       setPending(undefined);
     }
@@ -810,6 +861,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     mainChatFor,
     remoteIndexPending,
     historyLoaded,
+    remoteHistoryStatus,
     chatTitle,
     threadFor,
     archivedChats,

@@ -15,7 +15,7 @@ const fixtureFile = new URL("../../server/test/fixtures/runner-device-login.cjs"
 const runtimes = ["codex", "grok", "opencode"];
 const port = Number(process.env.ENTRA_UI_TEST_PORT || "33727");
 const app = createEntraServer({
-  dataDir, webDir, port, localDebug: true, simulatedProviders: process.env.ENTRA_UI_TEST_SIMULATED === "1", acpProviders: [],
+  dataDir, webDir, port, workspaceName: "Desktop fixture", localDebug: true, simulatedProviders: process.env.ENTRA_UI_TEST_SIMULATED === "1", acpProviders: [],
   worktrees: false, dreamProvider: new RuleAssistedDreamProvider(), dreamOnRunFinished: false,
   dreamIntervalMs: 0, routinePollIntervalMs: 0,
   runnerFetch: async () => new Response(null, { status: 404 }),

@@ -123,6 +123,74 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await host.stopped();
 });
 
+test("macOS opens the Bot menu at the caret and fits a multi-image preview", async (t) => {
+  const host = await workspace(fixture, `${root}/composer`, "Native chat fixture");
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("the native daemon", () => host.api("health"));
+  await bot(host, "Preview Bot");
+  await bot(host, "Mention Target");
+  await win.click("Preview Bot", { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  await win.type("Draft @Mention");
+  const menu = ".bot-mentions";
+  await win.text(menu, "Mention Target");
+  await waitFor("the menu to align near the caret", () => win.evaluate(() => {
+    const field = document.querySelector(".composer textarea").getBoundingClientRect();
+    const menu = document.querySelector(".bot-mentions").getBoundingClientRect();
+    return menu.left > field.left + 35 && Math.abs(menu.bottom - field.top) < 20;
+  }));
+  await win.screenshot("native-chat-bot-menu");
+  await win.click(null, { root: menu, selector: "[role=option]" });
+  assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
+
+  await win.evaluate(() => {
+    const data = new DataTransfer();
+    for (const [name, width, height] of [["Landscape", 1400, 350], ["Portrait", 350, 1400]]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      context.fillStyle = width > height ? "#8e321e" : "#185bd1";
+      context.fillRect(0, 0, width, height);
+      context.strokeStyle = "#fff";
+      context.strokeRect(5, 5, width - 10, height - 10);
+      const encoded = canvas.toDataURL().split(",")[1];
+      const bytes = Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));
+      data.items.add(new File([bytes], name + ".png", { type: "image/png" }));
+    }
+    document.querySelector(".composer textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+  });
+  const viewer = "dialog.image-viewer";
+  const canvasFits = (name, ratio) => win.evaluate((name, ratio) => {
+    const frame = document.querySelector(".image-viewport").getBoundingClientRect();
+    const image = document.querySelector(".image-viewport img");
+    if (!image || image.alt !== name) return false;
+    const bounds = image.getBoundingClientRect();
+    return bounds.width > 0 && Math.abs(bounds.width / bounds.height - ratio) < 0.02 &&
+      bounds.width <= frame.width + 1 && bounds.height <= frame.height + 1;
+  }, name, ratio);
+  await win.click("预览 Landscape.png", { root: ".composer" });
+  await waitFor("the whole landscape", () => canvasFits("Landscape.png", 4));
+  await win.click("下一张", { root: viewer });
+  await waitFor("the whole portrait", () => canvasFits("Portrait.png", 0.25));
+  await win.screenshot("native-chat-portrait");
+  await win.click("放大", { root: viewer });
+  await waitFor("the image to scroll when zoomed", () => win.evaluate(() => {
+    const frame = document.querySelector(".image-viewport");
+    return frame.scrollHeight > frame.clientHeight;
+  }));
+  await win.click("适应窗口", { root: viewer });
+  await waitFor("the whole portrait after zoom", () => canvasFits("Portrait.png", 0.25));
+  await win.click("关闭", { root: viewer });
+  await win.click("移除附件 Portrait.png", { root: ".composer" });
+  assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
+  await win.click("预览 Landscape.png", { root: ".composer" });
+  await waitFor("the remaining image to reopen", () => canvasFits("Landscape.png", 4));
+  await win.click("关闭", { root: viewer });
+  await exitDesktop(win, host, "close");
+});
+
 test("macOS creates a Bot on a peer and sends from the resulting main chat", async (t) => {
   const local = await workspace(fixture, `${root}/create-local`, "Create origin");
   const peer = await workspace(fixture, `${root}/create-peer`, "Create target", { codex: true });
