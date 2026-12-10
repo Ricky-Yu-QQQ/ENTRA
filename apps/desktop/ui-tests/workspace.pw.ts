@@ -740,7 +740,16 @@ test("restores read peer history after reopening while the host is offline", asy
     await reopened.getByRole("textbox", { name: "消息", exact: true }).fill("Keep this remote draft");
     const send = reopened.getByRole("button", { name: "发送", exact: true });
 
-    await botButton(reopened, "Linux 测试 Bot").click();
+    await botButton(reopened, "Linux 测试 Bot").hover();
+    await reopened.mouse.down();
+    try {
+      // A background roster refresh can land between pressing and releasing the button.
+      const marker = "Roster refresh during click";
+      await announce(marker);
+      await expect(botButton(reopened, marker)).toBeVisible();
+    } finally {
+      await reopened.mouse.up();
+    }
     await expect(reopened).toHaveURL(new RegExp(`${linux.conversationId}$`, "u"));
     await expect(transcript(reopened)).not.toContainText("Earlier remote history stays readable");
     await botButton(reopened, "Mac 开发 Bot").click();
