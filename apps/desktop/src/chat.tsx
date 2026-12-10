@@ -36,9 +36,9 @@ export type MessageFocus = {
 
 function workspaceStatus(activity: AssistantInteraction["workspaceActivity"]) {
   switch (activity) {
-    case "started": return t("已下发任务", "Task sent");
-    case "updated": return t("已更新任务", "Task updated");
-    case "progress": return t("收到任务更新", "Received a task update");
+    case "started": return t("已下发任务 · 处理中", "Task sent · In progress");
+    case "updated": return t("已更新任务 · 处理中", "Task updated · In progress");
+    case "progress": return t("收到任务更新 · 仍在处理", "Task update · Still in progress");
     case "completed": return t("任务已完成", "Task completed");
     case "failed": return t("任务失败", "Task failed");
     case "cancelled": return t("任务已取消", "Task cancelled");
@@ -145,8 +145,6 @@ export function Chat(p: {
   let follow = true,
     lastId = "",
     lastOffset = 0,
-    lastScrollEnd = 0,
-    tailSettlesAt = 0,
     scrollInputUntil = 0,
     unreadOnOpen: string | undefined,
     composing = false;
@@ -185,12 +183,12 @@ export function Chat(p: {
       lastOffset = scroll.scrollTop;
     }
   }
-  function scrollToEnd() {
-    const end = scroll.scrollHeight - scroll.clientHeight;
-    if (end !== lastScrollEnd) tailSettlesAt = performance.now() + 200;
-    lastScrollEnd = end;
-    scroll.scrollTop = end;
+  function scrollToOffset(offset: number) {
+    scroll.scrollTop = offset;
     lastOffset = scroll.scrollTop;
+  }
+  function scrollToEnd() {
+    scrollToOffset(scroll.scrollHeight - scroll.clientHeight);
   }
   function allowReadingScroll() {
     scrollInputUntil = performance.now() + 250;
@@ -284,6 +282,7 @@ export function Chat(p: {
           lastId = w.id();
           follow = true;
           lastOffset = 0;
+          scrollInputUntil = 0;
           unreadOnOpen = unread();
         }
         if (!active || (!follow && previous?.[0])) return;
@@ -294,7 +293,7 @@ export function Chat(p: {
             follow = false;
             lastOffset = scroll.scrollTop;
           } else if (follow) scrollToEnd();
-          else scroll.scrollTop = lastOffset;
+          else scrollToOffset(lastOffset);
         });
         onCleanup(() => cancelAnimationFrame(frame));
       },
@@ -341,18 +340,17 @@ export function Chat(p: {
         class="transcript"
         onWheel={allowReadingScroll}
         onTouchMove={allowReadingScroll}
+        onFocusIn={allowReadingScroll}
         onPointerDown={(event) => { if (event.target === scroll) allowReadingScroll(); }}
         onKeyDown={(event) => {
           if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) allowReadingScroll();
         }}
         onScroll={() => {
-          if (!p.active) return;
+          if (!p.active || lastOffset === scroll.scrollTop) return;
           const end = scroll.scrollHeight - scroll.clientHeight;
-          if (lastOffset === scroll.scrollTop && end === lastScrollEnd) return;
-          const now = performance.now();
-          // WebKit can restore the previous anchor again after the new reply has been laid out.
-          if (follow && now >= scrollInputUntil && (end !== lastScrollEnd || now < tailSettlesAt)) return scrollToEnd();
-          lastScrollEnd = end;
+          // The stream-to-saved swap can reposition WebKit even after layout has settled.
+          // Only reading input or an explicit jump should replace the current anchor.
+          if (performance.now() >= scrollInputUntil) return scrollToOffset(follow ? end : lastOffset);
           lastOffset = scroll.scrollTop;
           follow = end - lastOffset < 70;
         }}
@@ -389,16 +387,21 @@ export function Chat(p: {
                   <Avatar agent={w.agents().find(({ id }) => id === interaction.peerAgentId) ?? { id: interaction.peerAgentId }} size="tiny" />
                   <span class="timeline-name" title={interaction.peerName}>{interaction.peerName}</span>
                 </>;
-                const openLinkedMessage = () => {
-                  const id = linkedThread();
-                  const interaction = peer();
-                  if (id && interaction) p.openMessage({ conversationId: id, messageId: interaction.peerMessageId,
+                const openLinkedInteraction = (interaction: AssistantInteraction | null | undefined) => {
+                  const id = interaction?.peerConversationId;
+                  if (id && id !== w.id() && interaction) p.openMessage({ conversationId: id, messageId: interaction.peerMessageId,
                     requestId: interaction.requestId,
                     kind: interaction.kind === "received" ? "sent" : interaction.kind === "sent" ? "received" : "reply",
                     runId: interaction.traceRunId,
                   });
                 };
+                const openLinkedMessage = () => openLinkedInteraction(peer());
                 const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
+                const workspaceResult = () => {
+                  const interaction = original()?.assistantInteraction;
+                  return m.role === "assistant" && interaction?.kind === "reply" && interaction.workspaceTitle &&
+                    interaction.peerAgentId === w.agent()?.id ? interaction : undefined;
+                };
                 const hasTrace = () => m.traceSteps?.length > 0 || !!m.traceMetrics;
                 const elapsed = () => duration(m);
                 const isUnread = (partIndex?: number) => unread() === messageRowId(m.id, partIndex)
@@ -439,8 +442,13 @@ export function Chat(p: {
                         <div class="message-content">
                           <Show when={m.replyToMessageId}>
                             <ReplyPreview author={original() ? author(original()!) : undefined}
-                              content={m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
-                              jump={original() ? () => jump(m.replyToMessageId!, m.replyToPart?.index) : undefined} />
+                              content={workspaceResult() ? t("查看工作区结果", "View workspace result")
+                                : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
+                              jump={original() ? () => {
+                                const result = workspaceResult();
+                                if (result) openLinkedInteraction(result);
+                                else jump(m.replyToMessageId!, m.replyToPart?.index);
+                              } : undefined} />
                           </Show>
                           <Show when={text()}>
                             <div class="bubble">

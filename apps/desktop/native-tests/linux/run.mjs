@@ -10,7 +10,8 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
 assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
 assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
-assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat"].includes(values.case), "Unknown Linux window case");
+assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll"].includes(values.case),
+  "Unknown Linux window case");
 
 const desktop = resolve(import.meta.dirname, "../..");
 const repository = resolve(desktop, "../..");
@@ -36,6 +37,7 @@ const env = {
   GDK_BACKEND: "x11",
   NO_AT_BRIDGE: "0",
   APPIMAGE_EXTRACT_AND_RUN: "1",
+  ENTRA_WORKSPACE_HOST_NAME: "Linux UI Fixture",
   TMPDIR: temporary,
   XDG_CONFIG_HOME: join(temporary, "config"),
   XDG_DATA_HOME: join(temporary, "data"),
@@ -69,7 +71,7 @@ async function startFixture(name, args = []) {
 async function request({ url, token }, resource, body) {
   const response = await fetch(new URL(`/api/${resource}`, url), {
     method: body === undefined ? "GET" : "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(10_000),
   });
@@ -95,6 +97,17 @@ try {
   if (!values.case || values.case === "new-agent") {
     const url = await startFixture("server");
     await runScreen("new-agent", { url });
+  }
+  if (!values.case || values.case === "local-stream-scroll") {
+    const local = { url: await startFixture("server") };
+    const name = "Linux Local Scroll Bot";
+    const { conversation } = await (await request(local, "agents", {
+      name, providerId: "codex-app-server", greetingLanguage: "zh-CN",
+    })).json();
+    await request(local, `conversations/${conversation.id}/prompt`, {
+      content: "Fixture reply: History seeded\n\n" + "Earlier message for scroll history.\n\n".repeat(32),
+    });
+    await runScreen("local-stream-scroll", local, name, conversation.id);
   }
   if (!values.case || values.case === "remote-profile") {
     const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);

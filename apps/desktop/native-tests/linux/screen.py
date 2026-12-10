@@ -1,6 +1,7 @@
 """Drive the GTK desktop through X11 and read pixels already drawn on screen."""
 
 import io
+import json
 import os
 import re
 import select
@@ -11,6 +12,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.request import urlopen
 
 import gi
 from PIL import Image, ImageOps, ImageStat
@@ -392,8 +394,34 @@ def clipboard_chat(desktop):
     desktop.click(desktop.control("拒绝"))
     desktop.control("发送")
 
-    final_phrase = "The workspace inspection was declined"
+    wait_for_latest_reply(desktop, editor, "The workspace inspection was declined", "04-latest-remote-reply.png")
+
+
+def local_stream_scroll(desktop, bot, conversation_id):
+    desktop.click(desktop.control(bot))
+    editor = desktop.control("消息", Atspi.Role.ENTRY)
+    messages_url = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/conversations/{conversation_id}/messages"
+
+    def saved_reply(phrase):
+        with urlopen(messages_url, timeout=2) as response:
+            return any(message["role"] == "assistant" and phrase in message["content"]
+                       for message in json.load(response)["messages"])
+
+    desktop.wait_for("local history to be committed", lambda: saved_reply("History seeded"))
+    wait_for_latest_reply(desktop, editor, "History seeded", "01-local-history.png")
+    desktop.click(editor)
+    command("xdotool", "type", "--clearmodifiers", "Fixture long streamed reply")
+    desktop.click(desktop.control("发送"))
+    desktop.control("停止生成")
+    final_phrase = "Final local scroll marker"
+    desktop.wait_for("the streamed local reply to be committed", lambda: saved_reply(final_phrase))
+    desktop.control("发送")
+    wait_for_latest_reply(desktop, editor, final_phrase, "02-latest-local-reply.png")
+
+
+def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):
     last_painted = ""
+    visible_since = None
 
     def final_reply_is_visible():
         nonlocal last_painted
@@ -409,16 +437,27 @@ def clipboard_chat(desktop):
         last_painted = read_pixels(frame.crop(body), page_mode="6")
         return contains_text(last_painted, final_phrase)
 
+    def final_reply_stays_visible():
+        nonlocal visible_since
+        if not final_reply_is_visible():
+            visible_since = None
+            return False
+        now = time.monotonic()
+        if visible_since is None:
+            visible_since = now
+        return now - visible_since >= 0.35
+
     try:
-        desktop.wait_for("the newest reply after the remote run finishes", final_reply_is_visible)
+        desktop.wait_for("the newest saved reply to stay in the viewport", final_reply_stays_visible)
     except AssertionError as error:
         raise AssertionError(f"{error}. Last text painted in the transcript: {last_painted[-600:]!r}") from error
-    desktop.frame().image.save(desktop.output / "04-latest-remote-reply.png")
+    desktop.frame().image.save(desktop.output / screenshot)
 
 
 def main():
     case, binary, directory, *args = sys.argv[1:]
-    test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat}[case]
+    test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat,
+            "local-stream-scroll": local_stream_scroll}[case]
     output = Path(directory)
     Gdk.init([])
     Atspi.init()

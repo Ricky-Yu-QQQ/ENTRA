@@ -1,0 +1,121 @@
+import {
+  ConversationSchema, ConversationThreadSchema, MessageSchema, parseWorkspaceItemId,
+  type Conversation, type ConversationThread, type Message,
+} from "@entra/contracts";
+import { read, save } from "./preferences";
+import type { WorkspaceDirectory } from "./workspace-address";
+
+export type ChatHistory = {
+  messages: Message[];
+  editableMessageId?: string;
+  replyParts?: Record<string, string[]>;
+  canReplyToParts?: boolean;
+};
+
+type CachedChat = { conversation: Conversation; thread?: ConversationThread; history: ChatHistory };
+const maxChats = 24;
+const maxCharacters = 2_000_000;
+
+function load(key: string, workspaceId: string): CachedChat[] {
+  try {
+    const saved = JSON.parse(read(key) ?? "null") as { workspaceId?: unknown; chats?: unknown } | null;
+    if (saved?.workspaceId !== workspaceId || !Array.isArray(saved.chats)) return [];
+    return saved.chats.flatMap((value: unknown) => {
+      const item = value as Partial<CachedChat> | null;
+      const conversation = ConversationSchema.safeParse(item?.conversation);
+      const history = MessageSchema.array().safeParse(item?.history?.messages);
+      if (!conversation.success || !history.success ||
+        history.data.some((message) => message.conversationId !== conversation.data.id)) return [];
+      const thread = ConversationThreadSchema.safeParse(item?.thread);
+      const parts = Object.entries(item?.history?.replyParts ?? {}).filter((entry): entry is [string, string[]] =>
+        Array.isArray(entry[1]) && entry[1].every((part) => typeof part === "string"));
+      return [{
+        conversation: { ...conversation.data, activeRunId: null },
+        thread: thread.success && thread.data.id === conversation.data.id ? thread.data : undefined,
+        history: { messages: history.data, replyParts: Object.fromEntries(parts) },
+      }];
+    });
+  } catch { return []; }
+}
+
+export function createRemoteChatCache(scope: string) {
+  const key = `${scope}.remoteChats.v1`;
+  let workspaceId: string | undefined;
+  let peers = new Set<string>();
+  const chats = new Map<string, CachedChat>();
+
+  function persist() {
+    const kept: CachedChat[] = [];
+    let size = 0;
+    for (const [id, chat] of [...chats].reverse()) {
+      const length = JSON.stringify(chat).length;
+      if (kept.length >= maxChats || size + length > maxCharacters) chats.delete(id);
+      else {
+        kept.push(chat);
+        size += length;
+      }
+    }
+    save(key, kept.length ? JSON.stringify({ workspaceId, chats: kept.reverse() }) : null);
+  }
+
+  function sync(directory: WorkspaceDirectory) {
+    peers = new Set(directory.hosts.filter(({ id }) => id !== directory.hostId).map(({ id }) => id));
+    const changed = workspaceId !== directory.workspaceId;
+    if (changed) {
+      workspaceId = directory.workspaceId;
+      chats.clear();
+      for (const chat of load(key, workspaceId)) chats.set(chat.conversation.id, chat);
+    }
+    let pruned = false;
+    for (const id of chats.keys()) {
+      const host = parseWorkspaceItemId(id)?.hostId;
+      if (!host || !peers.has(host)) {
+        chats.delete(id);
+        pruned = true;
+      }
+    }
+    if (changed || pruned) persist();
+  }
+
+  function remember(conversation: Conversation, thread: ConversationThread | undefined, history: ChatHistory) {
+    const host = parseWorkspaceItemId(conversation.id)?.hostId;
+    if (!host || !peers.has(host)) return;
+    const saved = { conversation: { ...conversation, activeRunId: null }, thread,
+      history: { messages: history.messages, replyParts: history.replyParts } };
+    if (JSON.stringify(chats.get(conversation.id)) === JSON.stringify(saved)) return;
+    chats.delete(conversation.id);
+    chats.set(conversation.id, saved);
+    persist();
+  }
+
+  function reconcile(host: string, conversations: Conversation[], threads: ConversationThread[]) {
+    const next = new Map(conversations.map((conversation) => [conversation.id, conversation]));
+    const nextThreads = new Map(threads.map((thread) => [thread.id, thread]));
+    let changed = false;
+    for (const [id, chat] of chats) {
+      if (parseWorkspaceItemId(id)?.hostId !== host) continue;
+      const conversation = next.get(id);
+      if (!conversation) {
+        chats.delete(id);
+        changed = true;
+      } else {
+        const updated = { conversation: { ...conversation, activeRunId: null }, thread: nextThreads.get(id) };
+        if (JSON.stringify(updated.conversation) !== JSON.stringify(chat.conversation) ||
+          JSON.stringify(updated.thread) !== JSON.stringify(chat.thread)) {
+          chats.set(id, { ...updated, history: chat.history });
+          changed = true;
+        }
+      }
+    }
+    if (changed) persist();
+  }
+
+  return {
+    sync, remember, reconcile,
+    read: (id: string) => chats.get(id)?.history,
+    index(host: string) {
+      const cached = [...chats.values()].filter(({ conversation }) => parseWorkspaceItemId(conversation.id)?.hostId === host);
+      return { conversations: cached.map(({ conversation }) => conversation), threads: cached.flatMap(({ thread }) => thread ?? []) };
+    },
+  };
+}

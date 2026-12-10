@@ -1231,9 +1231,10 @@ export class ExecutionCoordinator {
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = outcome.artifacts ?? run.artifacts;
+    const workspaceResult = this.options.assistantMessaging?.workspaceResultForTask(run.taskId);
     const replies = [...execution.replies.values()].map(({ chunks, createdAt }) => ({ content: chunks.join(""), createdAt }));
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const finalReply = replies.pop();
+    const finalContent = workspaceResult ? content : replies.pop()?.content ?? "";
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
@@ -1247,14 +1248,15 @@ export class ExecutionCoordinator {
         };
       });
       // The last message anchors run metrics, artifacts and the completed native turn.
-      for (const reply of replies) {
+      for (const reply of workspaceResult ? [] : replies) {
         const message = this.database.upsertMessage({
           id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", ...reply,
         });
         append(runEvent(run, "message_added", { message }, now));
       }
       const message = this.database.upsertMessage({
-        id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalReply?.content ?? "",
+        id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
+        replyToMessageId: workspaceResult?.id,
         traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
       });
       const savedTask = this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
