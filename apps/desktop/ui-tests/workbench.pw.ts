@@ -704,6 +704,99 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(editor).toBeHidden();
 });
 
+test("preserves live workspace message order after saving and quotes the task bodies", async ({ page, request }, info) => {
+  const created = await request.post("/api/agents", { data: {
+    name: "交错流程验收助手", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  const main = conversationTab(page, conversation.id);
+  const editor = composer(page).getByRole("textbox");
+  const feed = page.locator(".transcript");
+  const approve = feed.getByRole("button", { name: "批准", exact: true });
+  const workbench = () => page.getByRole("tab", { name: "交错验收", exact: true });
+  const before = "主聊天先发出的片段。";
+  const between = "主聊天下发后的片段。";
+  const after = "主聊天补充后的片段。";
+  const assigned = "已下发任务";
+  const updated = "已更新任务";
+  const task = "交错验收需要等待补充。";
+  const update = "交错验收的补充正文。";
+  const early = "工作区收到补充前的片段。";
+  const late = "工作区收到补充后的片段。";
+  const inOrder = (...texts: string[]) => expect(feed.locator(".message-turn, .message-activity")
+    .filter({ hasText: new RegExp(texts.join("|"), "u") })).toHaveText(texts.map((text) => new RegExp(text, "u")));
+
+  await page.goto(`/#chat/${conversation.id}`);
+  await editor.fill("Fixture interleaved workspace");
+  await editor.press("Enter");
+  await expect(approve).toBeVisible();
+  await inOrder(before, assigned, between);
+  const streamed = feed.locator(".message-turn").filter({ has: page.locator(".streaming").getByText(between, { exact: true }) });
+  await streamed.hover();
+  const time = streamed.locator("time");
+  await expect(time).toBeVisible();
+  const streamedAt = (await time.getAttribute("datetime"))!;
+  expect(Date.parse(streamedAt)).toBeGreaterThan(0);
+  await streamed.getByRole("button", { name: "消息操作" }).click();
+  const menu = page.getByRole("menu", { name: "消息操作" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["查看 Trace", "复制消息", "复制运行 ID"]);
+  await screenshot(page, info, "streamed-reply-actions");
+  await page.keyboard.press("Escape");
+  await openChatPicker(page);
+  await workbench().click();
+  await expect(approve).toBeVisible();
+  await inOrder(task, early);
+
+  await openChatPicker(page);
+  await main.click();
+  await approve.click();
+  await inOrder(before, assigned, between, updated, after);
+  await expect(feed.locator(".streaming")).toHaveCount(0);
+  await page.reload();
+  await inOrder(before, assigned, between, updated, after);
+  await expect(feed.locator("article.assistant").filter({ hasText: between }).locator("time")).toHaveAttribute("datetime", streamedAt);
+
+  await openChatPicker(page);
+  await workbench().click();
+  const workspaceHash = new URL(page.url()).hash;
+  await inOrder(task, early, update);
+  await expect(feed.locator(".streaming").getByText(early, { exact: true })).toBeVisible();
+  await approve.click();
+  await inOrder(task, early, update, late);
+  await expect(feed.locator(".streaming")).toHaveCount(0);
+  await page.reload();
+  await inOrder(task, early, update, late);
+
+  const replyDraft = page.locator(".composer-reply");
+  const taskBody = (content: string) => feed.locator(".workspace-origin-message").filter({ hasText: content });
+  for (const content of [task, update]) {
+    const bubble = taskBody(content).locator(".bubble");
+    await bubble.hover();
+    if (content === task) {
+      await taskBody(content).getByRole("button", { name: "消息操作" }).click();
+    } else {
+      await bubble.click({ button: "right" });
+    }
+    await menu.getByRole("menuitem", { name: "回复", exact: true }).click();
+    await expect(replyDraft).toContainText(content);
+    if (content === task) await replyDraft.getByRole("button", { name: "取消回复" }).click();
+  }
+  const updateId = await taskBody(update).getAttribute("data-message-id");
+  expect(updateId).toBeTruthy();
+  await expect(composer(page).getByRole("button", { name: "发送", exact: true })).toBeVisible();
+  await editor.fill("Fixture echo quote");
+  const submitted = page.waitForRequest(`**/api/conversations/${workspaceHash.split("/").at(-1)}/prompt`);
+  await editor.press("Enter");
+  expect((await submitted).postDataJSON()).toMatchObject({ replyToMessageId: updateId });
+  await expect(feed.getByText("收到的引用：", { exact: true })).toBeVisible();
+  await feed.locator("article.user .message-reply").getByRole("button").click();
+  await expect(taskBody(update)).toBeFocused();
+  await screenshot(page, info, "quoted-workspace-update");
+  await feed.getByRole("button", { name: "查看发起消息", exact: true }).last().click();
+  await expect(feed.getByRole("button", { name: /已更新任务.*交错验收/u }).locator("../..")).toBeFocused();
+});
+
 test("shows bot details and saved attachments and turns avatars toward nearby mouse input", async ({ page, request }, info) => {
   async function post(path: string, data: Record<string, string>) {
     const response = await request.post(`/api/${path}`, { data });

@@ -286,6 +286,23 @@ if (grok && process.argv[2] === "--version") {
           break;
         }
         const scope = { threadId: params.threadId, turnId: turn.id };
+        const askForApproval = (reason, resolve) => {
+          pendingApproval = { id: randomUUID(), resolve };
+          send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
+            ...scope, reason, command: "fixture approval",
+          } });
+        };
+        if (lines.includes("Fixture scroll approval")) {
+          const itemId = "long-approval";
+          emitDelta(Array.from({ length: 21 }, (_, index) => `Before approval paragraph ${index + 1}.`).join("\n\n"), itemId);
+          askForApproval("Continue long fixture", (result) => {
+            streamTimer = setTimeout(() => {
+              streamTimer = undefined;
+              complete(result?.decision === "accept" ? "\n\nFinal approval scroll marker" : "\n\nApproval declined", itemId);
+            }, 180);
+          });
+          break;
+        }
         if (lines.includes("Fixture hold for follow-up")) {
           heldForSteer = { ...scope, complete };
           break;
@@ -355,6 +372,26 @@ if (grok && process.argv[2] === "--version") {
           complete("补充的校验和检查已结束。");
           break;
         }
+        const interleavedTask = "交错验收需要等待补充。";
+        const interleavedUpdate = "交错验收的补充正文。";
+        if (codexMcp && lines.includes("Fixture interleaved workspace")) {
+          emitDelta("主聊天先发出的片段。", "before-assignment");
+          void call("start_task", { title: "交错验收", description: interleavedTask }).then(({ threadId }) => {
+            emitDelta("主聊天下发后的片段。", "before-update");
+            askForApproval("发送工作区补充", (result) => {
+              if (result?.decision !== "accept") return complete("未发送补充。", "after-update");
+              void call("message_workspace", { threadId, message: interleavedUpdate })
+                .then(() => complete("主聊天补充后的片段。", "after-update"))
+                .catch(() => complete("无法发送工作区补充。", "after-update"));
+            });
+          }).catch(() => complete("无法启动交错验收工作区。"));
+          break;
+        }
+        if (workspaceReport < 0 && lines.some((line) => line.includes(`"body":"${interleavedTask}"`))) {
+          emitDelta("工作区收到补充前的片段。", "workspace-before-update");
+          askForApproval("继续交错验收", () => complete("工作区收到补充后的片段。", "workspace-after-update"));
+          break;
+        }
         const workspaceApproval = lines.some((line) => line.includes('"body":"等待安装包验收确认。"'));
         const approval = lines.findLast((line) => line.startsWith("Fixture approval: ")) ??
           (workspaceApproval ? "Fixture approval: 安装包验收" : undefined);
@@ -367,13 +404,9 @@ if (grok && process.argv[2] === "--version") {
               emitDelta("检查**", "intro");
               emitDelta("分段\n- 验证 Markdown", "checklist");
             }
-            pendingApproval = { id: randomUUID(), resolve: (result) => complete(
+            askForApproval(approval.slice("Fixture approval: ".length), (result) => complete(
               result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。", split ? "result" : undefined,
-            ) };
-            send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
-              threadId: params.threadId, turnId: turn.id, reason: approval.slice("Fixture approval: ".length),
-              command: "fixture approval",
-            } });
+            ));
           };
           if (workspaceApproval && codexMcp) void call("report_workspace_progress", { message: "已核对安装包清单。" })
             .then(ask).catch(() => complete("无法回报工作区进度。"));

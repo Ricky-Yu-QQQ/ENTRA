@@ -10,10 +10,10 @@ export function MessageActions(p: {
   requestId?: string | null;
   runId?: string | null;
   createdAt: string;
-  pinned: boolean;
-  unread: boolean;
-  togglePin(): void;
-  toggleUnread(): void;
+  pinned?: boolean;
+  unread?: boolean;
+  togglePin?(): void;
+  toggleUnread?(): void;
   reply?(): void;
   edit?(): void;
   jumpToReply?(): void;
@@ -28,6 +28,7 @@ export function MessageActions(p: {
   const label = () => t("消息操作", "Message actions");
   let trigger!: HTMLButtonElement, popup: HTMLDivElement | undefined;
   let copiedTimer: number | undefined;
+  let selectedBeforeContextClick: boolean | undefined;
   function close(restoreFocus = false) {
     setOpen(false);
     if (restoreFocus) trigger.focus({ preventScroll: true });
@@ -48,8 +49,12 @@ export function MessageActions(p: {
     });
   }
   function onContextMenu(e: MouseEvent) {
-    if (window.getSelection()?.toString()) return;
+    const selection = window.getSelection();
+    const selected = selectedBeforeContextClick ?? Boolean(selection?.toString());
+    selectedBeforeContextClick = undefined;
+    if (selected) return;
     e.preventDefault();
+    selection?.removeAllRanges();
     show({ x: e.clientX, y: e.clientY });
   }
   onMount(() => {
@@ -59,10 +64,17 @@ export function MessageActions(p: {
       if (event.target instanceof Element && !event.target.closest("a, button, input, textarea, select, summary, [contenteditable]")
           && !window.getSelection()?.toString()) row.focus({ preventScroll: true });
     };
+    const rememberSelection = (event: PointerEvent) => {
+      // WebKit can select a word as part of the context click itself.
+      selectedBeforeContextClick = event.button === 2 || (event.button === 0 && event.ctrlKey)
+        ? Boolean(window.getSelection()?.toString()) : undefined;
+    };
     row.addEventListener("click", focusMessage);
+    row.addEventListener("pointerdown", rememberSelection);
     row.addEventListener("contextmenu", onContextMenu);
     onCleanup(() => {
       row.removeEventListener("click", focusMessage);
+      row.removeEventListener("pointerdown", rememberSelection);
       row.removeEventListener("contextmenu", onContextMenu);
     });
   });
@@ -100,8 +112,10 @@ export function MessageActions(p: {
     { label: () => t("查看引用消息", "Show quoted message"), enabled: () => !!p.jumpToReply, run: () => p.jumpToReply?.() },
     { label: () => t("查看 Trace", "View trace"), enabled: () => !!p.trace, run: () => p.trace?.() },
     { label: () => t("查看关联消息", "View linked message"), enabled: () => !!p.openThread, run: () => p.openThread?.() },
-    { label: () => p.pinned ? t("取消置顶", "Unpin message") : t("置顶消息", "Pin message"), run: () => p.togglePin() },
-    { label: () => p.unread ? t("标为已读", "Mark as read") : t("标为未读", "Mark as unread"), run: () => p.toggleUnread() },
+    { label: () => p.pinned ? t("取消置顶", "Unpin message") : t("置顶消息", "Pin message"), enabled: () => !!p.togglePin,
+      run: () => p.togglePin?.() },
+    { label: () => p.unread ? t("标为已读", "Mark as read") : t("标为未读", "Mark as unread"), enabled: () => !!p.toggleUnread,
+      run: () => p.toggleUnread?.() },
     { label: () => t("从这条消息创建工作区", "Fork workspace from message"), enabled: () => !!p.branch, run: () => p.branch?.() },
     { label: () => t("复制消息", "Copy message"), enabled: () => !!p.content, run: () => void copy(p.content) },
     { label: () => p.requestId ? t("复制请求 ID", "Copy request ID") : t("复制运行 ID", "Copy run ID"),

@@ -3,6 +3,7 @@ import { createRuntimeCatalog } from "./runtime-catalog";
 import {
   A2uiSurfaceSchema,
   ApprovalSchema,
+  ReplyPositionSchema,
   maxChatAttachmentBytes,
   maxChatAttachmentTotalBytes,
   maxChatAttachments,
@@ -33,7 +34,7 @@ import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type Wor
 export type LiveRun = {
   id: string;
   startedAt: string;
-  parts: ReadonlyMap<string, string>;
+  parts: ReadonlyMap<string, { content: string; createdAt: string; afterMessageSeq?: number }>;
   steps: TraceStep[];
   surfaces: A2uiSurface[];
   metrics?: TraceMetrics;
@@ -54,6 +55,7 @@ function encodeAttachment(file: File) {
 
 const noChats: readonly Conversation[] = [];
 const emptyHistory: ChatHistory = { messages: [] };
+const historyCurrentDuration = 2200;
 type ChatPreview = { content: string; attachmentCount: number };
 type ChatIndex = {
   conversations: Conversation[]; threads?: ConversationThread[]; replySeqs?: Record<string, number>;
@@ -96,7 +98,19 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const histories = new Map<string, ChatHistory>();
   const remoteCache = createRemoteChatCache(scope);
   const historyRequests = new Map<string, number>();
-  const [historySync, setHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
+  const [historySync, writeHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
+  const historyNotices = new Map<string, ReturnType<typeof setTimeout>>();
+  function setHistorySync(conversationId: string, status: HistorySync | undefined) {
+    if (historySync[conversationId] === status) return;
+    clearTimeout(historyNotices.get(conversationId));
+    historyNotices.delete(conversationId);
+    writeHistorySync(conversationId, status);
+    if (status === "current") {
+      historyNotices.set(conversationId, setTimeout(() => {
+        setHistorySync(conversationId, undefined);
+      }, historyCurrentDuration));
+    }
+  }
   const hostFor = (id: string) => {
     const data = directory();
     if (!data) return;
@@ -167,9 +181,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     return hostFor(id())?.online === false ? "saved" : historySync[id()];
   }
   const replyParts = (messageId: string) => historyState.replyParts?.[messageId];
+  const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
-  const setHistory = ({ messages, queuedPrompts = [], replyParts = {}, canReplyToParts = false, editableMessageId }: ChatHistory) =>
-    setHistoryState(reconcile({ messages, queuedPrompts, replyParts, canReplyToParts, editableMessageId }));
+  const setHistory = ({
+    messages, queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [error, setError] = createSignal("");
@@ -641,7 +657,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (typeof payload.delta !== "string" || !payload.delta) return;
         const itemId = typeof payload.itemId === "string" ? payload.itemId : "";
         const parts = new Map(next.parts);
-        parts.set(itemId, (parts.get(itemId) ?? "") + payload.delta);
+        const previous = parts.get(itemId);
+        if (previous) parts.set(itemId, { ...previous, content: previous.content + payload.delta });
+        else {
+          const position = ReplyPositionSchema.safeParse(payload.replyPosition).data;
+          parts.set(itemId, { content: payload.delta, createdAt: event.createdAt, ...position });
+        }
         next.parts = parts;
         break;
       }
@@ -883,6 +904,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     stopJournal?.();
     clearTimeout(refreshTimer);
     clearInterval(remoteTimer);
+    for (const timer of historyNotices.values()) clearTimeout(timer);
     window.removeEventListener("storage", syncReadReplies);
   });
   return {
@@ -916,6 +938,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     messages,
     editableMessageId: () => historyState.editableMessageId,
     replyParts,
+    replyPosition,
     canReplyToParts,
     run,
     running,

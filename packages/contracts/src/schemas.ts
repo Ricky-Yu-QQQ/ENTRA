@@ -304,6 +304,12 @@ export const AssistantChatSchema = z.object({
 });
 export type AssistantChat = z.infer<typeof AssistantChatSchema>;
 
+export const ReplyPositionSchema = z.object({
+  afterMessageSeq: z.number().int().nonnegative().safe(),
+  createdAt: z.string(),
+});
+export type ReplyPosition = z.infer<typeof ReplyPositionSchema>;
+
 export const ReplyPartQuoteSchema = z.object({
   index: z.number().int().nonnegative(),
   content: z.string(),

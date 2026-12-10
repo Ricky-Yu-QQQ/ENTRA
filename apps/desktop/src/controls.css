@@ -167,7 +167,14 @@ dialog.agent-create-modal {
 .runtime-select-row > span:last-child { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .agent-create-host { border-bottom: 1px solid var(--border-subtle); padding: 4px 12px; }
 .agent-create-host > span:first-child { flex-shrink: 0; }
-.agent-create-host .select-trigger { min-height: 28px; padding: 3px 8px; }
+.agent-create-host .select-trigger {
+  min-height: 28px;
+  padding: 3px 0 3px 8px;
+  border: 0;
+  background: transparent;
+}
+.agent-create-host .select-trigger:hover:enabled,
+.agent-create-host .select-trigger[aria-expanded="true"] { background: var(--hover); }
 .agent-create-runtime .runtime-picker-panel { margin: 0 8px 8px; }
 .agent-create-actions {
   display: flex;

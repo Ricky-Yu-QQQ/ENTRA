@@ -238,11 +238,11 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                 {(r) => (
                   <tr>
                     <th scope="row">
-                      <Show when={r.href} fallback={r.title}>
+                      <Show when={r.href} fallback={<span class="usage-row-title" title={r.title}>{r.title}</span>}>
                         {(url) => (
-                          <a href={url()}>
+                          <a href={url()} title={r.title}>
                             <Show when={r.agent}>{(agent) => <Avatar agent={agent()} size="tiny" />}</Show>
-                            {r.title}
+                            <span class="usage-row-title">{r.title}</span>
                             <ChevronRight size={13} />
                           </a>
                         )}
@@ -265,6 +265,7 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
 }
 export function UsagePage(p: WorkbenchProps) {
   const [days, setDays] = createSignal<Period>(30);
+  const hostName = () => p.w.hostFor("")?.name;
   return (
     <>
       <PageHeading title={t("用量", "Usage")}>
@@ -273,6 +274,9 @@ export function UsagePage(p: WorkbenchProps) {
           options={[7, 30, 90].map((n) => ({ value: String(n), label: t(`近 ${n} 天`, `Last ${n} days`) }))}
           change={(value) => setDays(Number(value) as Period)} />
       </PageHeading>
+      <p class="usage-scope">{t("统计范围 · 当前主机", "Usage scope · Connected host")}
+        <Show when={hostName()}>{(name) => <> · {name()}</>}</Show>
+      </p>
       <Read source={p.w.revision} load={loadReport}>
         {(report) => (
           <UsageReport w={p.w} report={report()} days={days()} />

@@ -422,6 +422,13 @@ def local_stream_scroll(desktop, bot, conversation_id):
     desktop.wait_for("the streamed local reply to be committed", lambda: saved_reply(final_phrase))
     desktop.control("发送")
     wait_for_latest_reply(desktop, editor, final_phrase, "02-latest-local-reply.png")
+    desktop.click(editor)
+    command("xdotool", "type", "--clearmodifiers", "Fixture scroll approval")
+    desktop.click(desktop.control("发送"))
+    desktop.click(desktop.control("批准"))
+    approved_phrase = "Final approval scroll marker"
+    desktop.wait_for("the approved reply to be committed", lambda: saved_reply(approved_phrase))
+    wait_for_latest_reply(desktop, editor, approved_phrase, "03-latest-approved-reply.png")
 
 
 def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):

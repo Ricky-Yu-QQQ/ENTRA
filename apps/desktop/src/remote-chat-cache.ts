@@ -1,6 +1,6 @@
 import {
-  ConversationSchema, ConversationThreadSchema, MessageSchema, parseWorkspaceItemId,
-  type Conversation, type ConversationThread, type Message, type QueuedChatPrompt,
+  ConversationSchema, ConversationThreadSchema, MessageSchema, ReplyPositionSchema, parseWorkspaceItemId,
+  type Conversation, type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPosition,
 } from "@entra/contracts";
 import { read, save } from "./preferences";
 import type { WorkspaceDirectory } from "./workspace-address";
@@ -10,6 +10,7 @@ export type ChatHistory = {
   queuedPrompts?: QueuedChatPrompt[];
   editableMessageId?: string;
   replyParts?: Record<string, string[]>;
+  replyPositions?: Record<string, ReplyPosition>;
   canReplyToParts?: boolean;
 };
 
@@ -30,10 +31,14 @@ function load(key: string, workspaceId: string): CachedChat[] {
       const thread = ConversationThreadSchema.safeParse(item?.thread);
       const parts = Object.entries(item?.history?.replyParts ?? {}).filter((entry): entry is [string, string[]] =>
         Array.isArray(entry[1]) && entry[1].every((part) => typeof part === "string"));
+      const positions = Object.entries(item?.history?.replyPositions ?? {}).flatMap(([id, value]) => {
+        const position = ReplyPositionSchema.safeParse(value);
+        return position.success ? [[id, position.data] as const] : [];
+      });
       return [{
         conversation: { ...conversation.data, activeRunId: null },
         thread: thread.success && thread.data.id === conversation.data.id ? thread.data : undefined,
-        history: { messages: history.data, replyParts: Object.fromEntries(parts) },
+        history: { messages: history.data, replyParts: Object.fromEntries(parts), replyPositions: Object.fromEntries(positions) },
       }];
     });
   } catch { return []; }
@@ -82,7 +87,7 @@ export function createRemoteChatCache(scope: string) {
     const host = parseWorkspaceItemId(conversation.id)?.hostId;
     if (!host || !peers.has(host)) return;
     const saved = { conversation: { ...conversation, activeRunId: null }, thread,
-      history: { messages: history.messages, replyParts: history.replyParts } };
+      history: { messages: history.messages, replyParts: history.replyParts, replyPositions: history.replyPositions } };
     if (JSON.stringify(chats.get(conversation.id)) === JSON.stringify(saved)) return;
     chats.delete(conversation.id);
     chats.set(conversation.id, saved);
@@ -116,7 +121,19 @@ export function createRemoteChatCache(scope: string) {
     read: (id: string) => chats.get(id)?.history,
     index(host: string) {
       const cached = [...chats.values()].filter(({ conversation }) => parseWorkspaceItemId(conversation.id)?.hostId === host);
-      return { conversations: cached.map(({ conversation }) => conversation), threads: cached.flatMap(({ thread }) => thread ?? []) };
+      const previews = Object.fromEntries(cached.flatMap(({ conversation, history }) => {
+        const latest = history.messages.findLast(({ role, assistantInteraction, content, artifacts }) =>
+          !assistantInteraction && (role === "user" || role === "assistant") && (content.trim() || artifacts.length));
+        return latest ? [[conversation.id, {
+          content: Array.from(latest.content.trimStart()).slice(0, 240).join(""),
+          attachmentCount: latest.artifacts.length,
+        }]] : [];
+      }));
+      return {
+        conversations: cached.map(({ conversation }) => conversation),
+        threads: cached.flatMap(({ thread }) => thread ?? []),
+        previews,
+      };
     },
   };
 }

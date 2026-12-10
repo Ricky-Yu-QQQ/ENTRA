@@ -1,4 +1,4 @@
-import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
   Archive,
   ArrowUp,
@@ -55,14 +55,14 @@ function messageText(message: Message): string {
 }
 
 const timestampGap = 30 * 60_000;
-function timeDivider(previous: Message | undefined, next: Message) {
-  return !previous || new Date(previous.createdAt).toDateString() !== new Date(next.createdAt).toDateString() ||
-    Date.parse(next.createdAt) - Date.parse(previous.createdAt) >= timestampGap;
+function timeDivider(previous: string | undefined, next: string) {
+  return !previous || new Date(previous).toDateString() !== new Date(next).toDateString() ||
+    Date.parse(next) - Date.parse(previous) >= timestampGap;
 }
 function consecutiveReplies(previous: Message | undefined, next: Message | undefined) {
   return previous?.role === "assistant" && next?.role === "assistant" &&
     !previous.assistantInteraction && !next.assistantInteraction &&
-    !previous.traceSteps?.length && !previous.traceMetrics && !timeDivider(previous, next);
+    !previous.traceSteps?.length && !previous.traceMetrics && !timeDivider(previous.createdAt, next.createdAt);
 }
 
 export function Chat(p: {
@@ -189,6 +189,57 @@ export function Chat(p: {
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
   const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
   const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
+  const timeline = createMemo(() => {
+    const liveParts = new Map<string, string>();
+    let lastSeq = 0;
+    const rows = w.messages().map((message) => {
+      lastSeq = message.seq ?? lastSeq;
+      const position = w.replyPosition(message.id);
+      return { id: message.id, order: position ? position.afterMessageSeq + 0.5 : lastSeq };
+    });
+    const run = w.run();
+    if (run) for (const [itemId, part] of run.parts) {
+      const id = `${run.id}:live:${itemId}`;
+      liveParts.set(id, itemId);
+      rows.push({ id, order: part.afterMessageSeq === undefined ? Infinity : part.afterMessageSeq + 0.5 });
+    }
+    // Replies stay between the messages that preceded and followed their first chunk.
+    rows.sort((first, second) => first.order - second.order);
+    return { ids: rows.map(({ id }) => id), liveParts };
+  });
+  function livePart(id: string) {
+    const itemId = timeline().liveParts.get(id);
+    return itemId === undefined ? undefined : w.run()?.parts.get(itemId);
+  }
+  function timelineTime(id: string | undefined) {
+    return id === undefined ? undefined : livePart(id)?.createdAt ?? w.replyPosition(id)?.createdAt ?? messagesById().get(id)?.createdAt;
+  }
+  function dateDivider(index: Accessor<number>, createdAt: string) {
+    return <Show when={timeDivider(timelineTime(timeline().ids[index() - 1]), createdAt)}>
+      <div class="day">
+        {new Date(createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} ·{" "}{stamp(createdAt)}
+      </div>
+    </Show>;
+  }
+  function renderLivePart(id: string, index: Accessor<number>) {
+    const adjacentStream = (offset: number) => timeline().liveParts.has(timeline().ids[index() + offset]);
+    return <Show when={livePart(id)}>{(part) => <>
+      {dateDivider(index, part().createdAt)}
+      <div class="turn message-turn assistant" tabIndex={-1} data-message-id={id} classList={{
+        "message-joined-previous": adjacentStream(-1), "message-joined-next": adjacentStream(1),
+      }}>
+        <div class="message-line">
+          <div class="message-content">
+            <div class="bubble streaming"><Markdown text={part().content} report={w.report} /></div>
+          </div>
+          <Show when={p.active && w.run()}>{(run) =>
+            <MessageActions content={part().content} createdAt={part().createdAt} runId={run().id}
+              trace={() => setTrace(run().id)} report={w.report} />
+          }</Show>
+        </div>
+      </div>
+    </>}</Show>;
+  }
   const messageRowIds = createMemo(() => new Set(w.messages().flatMap(({ id }) => [
     id, ...(w.replyParts(id)?.map((_, index) => messageRowId(id, index)) ?? []),
   ])));
@@ -389,10 +440,20 @@ export function Chat(p: {
         class="transcript"
         onWheel={allowReadingScroll}
         onTouchMove={allowReadingScroll}
-        onFocusIn={allowReadingScroll}
+        onFocusIn={(event) => {
+          // A control losing focus on removal can scroll WebKit to an older anchor.
+          if (event.target instanceof Element && event.target.matches(":focus-visible") && !event.target.closest(".chat-approval")) {
+            allowReadingScroll();
+          }
+        }}
         onPointerDown={(event) => { if (event.target === scroll) allowReadingScroll(); }}
         onKeyDown={(event) => {
-          if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) allowReadingScroll();
+          const control = event.target instanceof Element && event.target.closest(
+            "button, input, select, textarea, summary, [contenteditable], [role=menuitem]",
+          );
+          if (!control && ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) {
+            allowReadingScroll();
+          }
         }}
         onScroll={() => {
           if (!p.active || !historyVisible() || lastOffset === scroll.scrollTop) return;
@@ -420,8 +481,11 @@ export function Chat(p: {
               </Show>
             }
           >
-            <For each={w.messages()}>
-              {(m, i) => {
+            <For each={timeline().ids}>
+              {(id, i) => {
+                const m = messagesById().get(id);
+                if (!m) return renderLivePart(id, i);
+                const createdAt = () => w.replyPosition(m.id)?.createdAt ?? m.createdAt;
                 const peer = () => m.assistantInteraction;
                 const body = () => messageText(m);
                 const parts = () => w.replyParts(m.id);
@@ -433,8 +497,8 @@ export function Chat(p: {
                     if (isPreviewImage(item.mimeType)) openImage({ item, items: m.artifacts });
                     else setArtifact(item);
                   }} />;
-                const previous = () => w.messages()[i() - 1];
-                const next = () => w.messages()[i() + 1];
+                const previous = () => messagesById().get(timeline().ids[i() - 1]);
+                const next = () => messagesById().get(timeline().ids[i() + 1]);
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
                 const own = () => peer()?.peerAgentId === w.agent()?.id;
@@ -468,7 +532,7 @@ export function Chat(p: {
                   return (
                     <Show when={p.active}>
                       <MessageActions content={text()} requestId={peer()?.requestId} runId={runId()}
-                        createdAt={m.createdAt} report={w.report}
+                        createdAt={createdAt()} report={w.report}
                         pinned={pins().some(({ id }) => id === pinId())} unread={isUnread(partIndex)}
                         togglePin={() => w.messageMarks.togglePin(w.id(), { id: pinId(), preview: messageExcerpt(text()) })}
                         toggleUnread={() => w.messageMarks.markUnread(w.id(), isUnread(partIndex) ? undefined : rowId)}
@@ -484,7 +548,7 @@ export function Chat(p: {
                 };
                 const row = (text = body, partIndex?: number, activity?: "origin" | "reply") => (
                   <>
-                    <Show when={!activity && isUnread(partIndex)}>
+                    <Show when={activity !== "reply" && isUnread(partIndex)}>
                       <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
                     </Show>
                     <article class={`turn message-turn ${m.role}${activity === "origin" ? " workspace-origin-message" : ""}`} classList={{
@@ -492,7 +556,7 @@ export function Chat(p: {
                       "message-joined-previous": (partIndex !== undefined && partIndex > 0) || consecutiveReplies(previous(), m),
                       "message-joined-next": !lastPart(partIndex) || consecutiveReplies(m, next()),
                     }}
-                      tabIndex={-1} data-message-id={activity ? undefined : messageRowId(m.id, partIndex)}
+                      tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
                       <div class="message-line">
                         <div class="message-content">
@@ -532,35 +596,30 @@ export function Chat(p: {
                             </For>
                           </Show>
                         </div>
-                        <Show when={!activity}>{actions(text, partIndex)}</Show>
+                        <Show when={activity !== "reply"}>{actions(text, partIndex)}</Show>
                       </div>
                     </article>
                   </>
                 );
-                const activity = (label: JSX.Element, open: (trigger: HTMLButtonElement) => void, title?: string) => (
+                const activity = (label: JSX.Element, open: (trigger: HTMLButtonElement) => void, title?: string, linkOnly = false) => (
                   <>
-                    <Show when={isUnread()}>
+                    <Show when={!linkOnly && isUnread()}>
                       <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
                     </Show>
-                    <article class="message-activity" tabIndex={-1} data-message-id={m.id} data-peer-kind={peer()?.kind}>
+                    <article class="message-activity" tabIndex={-1} data-message-id={linkOnly ? undefined : m.id} data-peer-kind={peer()?.kind}>
                       <div class="activity-line">
                         <button type="button" class="timeline-summary collaboration-link" title={title}
                           onClick={(event) => open(event.currentTarget)}>
                           {label}
                           <ChevronRight size={14} aria-hidden="true" />
                         </button>
-                        {actions()}
+                        <Show when={!linkOnly}>{actions()}</Show>
                       </div>
                     </article>
                   </>
                 );
                 return <>
-                  <Show when={timeDivider(previous(), m)}>
-                    <div class="day">
-                      {new Date(m.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} ·{" "}
-                      {stamp(m.createdAt)}
-                    </div>
-                  </Show>
+                  {dateDivider(i, createdAt())}
                   <Show when={peer()} fallback={
                     <>
                       <Show when={parts()} fallback={row()}>
@@ -585,7 +644,7 @@ export function Chat(p: {
                         </Show>
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "received"}>
-                        {activity(<span>{t("查看发起消息", "View originating message")}</span>, openLinkedMessage)}
+                        {activity(<span>{t("查看发起消息", "View originating message")}</span>, openLinkedMessage, undefined, true)}
                         {row(body, undefined, "origin")}
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && w.threadFor(w.id())?.kind === "side"}>
@@ -632,17 +691,6 @@ export function Chat(p: {
             <Show when={w.run()}>
               {(r) => (
                 <>
-                  <For each={[...r().parts.keys()]}>
-                    {(itemId, index) => (
-                      <div class="turn message-turn assistant" classList={{
-                        "message-joined-previous": index() > 0, "message-joined-next": index() + 1 < r().parts.size,
-                      }}>
-                        <div class="message-line"><div class="message-content">
-                          <div class="bubble streaming"><Markdown text={r().parts.get(itemId) ?? ""} report={w.report} /></div>
-                        </div></div>
-                      </div>
-                    )}
-                  </For>
                   <For each={r().surfaces}>
                     {(s) => (
                       <div class="turn message-turn assistant">
@@ -681,7 +729,7 @@ export function Chat(p: {
         </p>
       </Show>
       <Show when={w.remoteHistoryStatus()}>
-        <p class="thread-readonly history-sync" role="status">
+        <p class="thread-readonly history-sync" classList={{ "history-sync-current": w.remoteHistoryStatus() === "current" }} role="status">
           <Switch>
             <Match when={w.remoteHistoryStatus() === "current"}>{t("已是最新", "Up to date")}</Match>
             <Match when={w.remoteHistoryStatus()}>

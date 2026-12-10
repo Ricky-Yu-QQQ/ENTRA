@@ -1121,7 +1121,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         messages: conversations.listMessages(params.id),
         editableMessageId: conversations.latestEditableMessageId(params.id),
         ...(query.replyParts === "1" ? {
-          replyParts: database!.listReplyParts(params.id), canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
+          replyParts: database!.listReplyParts(params.id), replyPositions: database!.listReplyPositions(params.id),
+          canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
         } : {}),
         ...journal.snapshot(),
       }),

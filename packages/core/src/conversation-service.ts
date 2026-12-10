@@ -7,7 +7,7 @@ import {
 import {
   approvalAnswers, forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
   type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
-  type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPartQuote,
+  type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPartQuote, type ReplyPosition,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import { dockerIsolatedHome, SteerUnavailableError, type AgentProvider, type AgentSessionHandle, type NativeForkPoint, type NativeTurnPosition,
@@ -147,7 +147,7 @@ interface Execution {
   provider: AgentProvider;
   workspacePath: string;
   home: string;
-  replies: Map<string, { chunks: string[]; createdAt: string }>;
+  replies: Map<string, { chunks: string[]; position: ReplyPosition }>;
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
   previousSessionId?: string;
@@ -1222,6 +1222,7 @@ export class ExecutionCoordinator {
     const now = new Date().toISOString();
     const { run } = execution;
     let steps: StepUpdate[] | undefined;
+    let replyPosition: ReplyPosition | undefined;
     let traceMetrics = run.traceMetrics;
 
     switch (event.type) {
@@ -1247,7 +1248,10 @@ export class ExecutionCoordinator {
         const itemId = event.itemId ?? "";
         const reply = execution.replies.get(itemId);
         if (reply) reply.chunks.push(event.delta);
-        else execution.replies.set(itemId, { chunks: [event.delta], createdAt: now });
+        else {
+          replyPosition = { afterMessageSeq: this.database.latestMessageSeq(run.conversationId), createdAt: now };
+          execution.replies.set(itemId, { chunks: [event.delta], position: replyPosition });
+        }
         break;
       }
       case "a2ui_surface": {
@@ -1319,7 +1323,7 @@ export class ExecutionCoordinator {
         }
       }
       const { type: _type, ...detail } = payload;
-      append(runEvent(run, type, { ...detail, ...trace }, now));
+      append(runEvent(run, type, { ...detail, ...trace, ...(replyPosition && { replyPosition }) }, now));
     });
   }
 
@@ -1415,9 +1419,11 @@ export class ExecutionCoordinator {
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = outcome.artifacts ?? run.artifacts;
     const workspaceResult = this.options.assistantMessaging?.workspaceResultForTask(run.taskId);
-    const replies = [...execution.replies.values()].map(({ chunks, createdAt }) => ({ content: chunks.join(""), createdAt }));
+    const replies = [...execution.replies.values()].map(({ chunks, position }) => ({ content: chunks.join(""), position }));
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const finalContent = workspaceResult ? content : replies.pop()?.content ?? "";
+    const last = workspaceResult ? undefined : replies.pop();
+    const finalContent = workspaceResult ? content : last?.content ?? "";
+    const replyPosition = workspaceResult ? replies[0]?.position : last?.position;
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
@@ -1433,9 +1439,10 @@ export class ExecutionCoordinator {
       // The last message anchors run metrics, artifacts and the completed native turn.
       for (const reply of workspaceResult ? [] : replies) {
         const message = this.database.upsertMessage({
-          id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", ...reply,
+          id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant",
+          content: reply.content, createdAt: reply.position.createdAt,
         });
-        append(runEvent(run, "message_added", { message }, now));
+        append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
       }
       const message = this.database.upsertMessage({
         id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
@@ -1479,7 +1486,7 @@ export class ExecutionCoordinator {
         const approval = this.database.resolveApproval(item.id, "rejected", "The run ended", now)!;
         append(runEvent(run, "approval_resolved", { approvalId: approval.id, approval }, now));
       }
-      append(runEvent(run, type, { message, content, artifacts, error, stopReason }, now));
+      append(runEvent(run, type, { message, content, artifacts, error, stopReason, ...(replyPosition && { replyPosition }) }, now));
       this.database.afterCommit(() => {
         this.active.delete(run.id);
         for (const request of execution.memoryApprovals?.values() ?? []) request.resolve(false);

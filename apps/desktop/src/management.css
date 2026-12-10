@@ -480,6 +480,12 @@ button.danger-text {
   padding: 3px 10px;
   font-size: 12px;
 }
+.usage-scope {
+  margin: -4px 0 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .usage-table-wrap {
   max-width: 100%;
   overflow-x: auto;
@@ -503,6 +509,7 @@ button.danger-text {
 }
 .usage-table tbody tr:last-child > * { border-bottom: 0; }
 .usage-table th:first-child {
+  width: 100%;
   text-align: left;
 }
 .usage-table thead {
@@ -513,7 +520,17 @@ button.danger-text {
   font-weight: 500;
 }
 .usage-table a {
+  display: flex;
   color: var(--text);
+}
+.usage-row-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  contain: inline-size;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .usage-table a:hover,
 .record-facts a:hover,
