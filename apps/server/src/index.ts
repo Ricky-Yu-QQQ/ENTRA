@@ -27,6 +27,8 @@ async function main(): Promise<void> {
     app.log.info("Daemon shutdown started");
     const stalled = setTimeout(() => {
       app.log.warn({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown is still in progress");
+      // Once the grace period expires, a client that keeps its request open must not hold the workspace lock.
+      app.server.closeAllConnections();
     }, 15_000).unref();
     void app.close().then(() => {
       app.log.info({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown completed");
