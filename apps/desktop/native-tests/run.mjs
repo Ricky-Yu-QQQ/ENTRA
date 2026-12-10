@@ -44,6 +44,19 @@ async function openUpdates(win) {
   await win.click("桌面更新", { root: `${settings} nav` });
 }
 
+async function exitDesktop(win, host, action) {
+  try {
+    await win.exit(action);
+  } catch (error) {
+    const owner = await host.marker().catch(() => "released");
+    const health = await host.api("health").catch(() => "unreachable");
+    const log = await readFile(`${host.data}/daemon.log`, "utf8").catch(() => "");
+    const detail = [error.message, `Daemon lock: ${owner}`, `Daemon health: ${JSON.stringify(health)}`,
+      ...log.trimEnd().split("\n").slice(-18)].join("\n");
+    throw new Error(detail, { cause: error });
+  }
+}
+
 test("macOS clicks focus and save Bot profile fields, isolate avatar changes and browse real attachments", async (t) => {
   const host = await workspace(fixture, `${root}/profile`, "Mac profile fixture");
   t.after(host.dispose);
@@ -106,7 +119,7 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   assert.equal(saved.avatarDesign.shape, "cat");
   assert.equal(await win.read(composer, "value"), "Unsent native draft");
 
-  await win.exit("close");
+  await exitDesktop(win, host, "close");
   await host.stopped();
 });
 
@@ -184,16 +197,7 @@ test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its
   await win.click("关闭", { root: settings });
   await openBot(win, agent.name);
   assert.equal((await host.api("conversations")).conversations.some(({ id }) => id === conversation.id), true);
-  try {
-    await win.exit("quit");
-  } catch (error) {
-    const owner = await host.marker().catch(() => "released");
-    const health = await host.api("health").catch(() => "unreachable");
-    const log = await readFile(`${host.data}/daemon.log`, "utf8").catch(() => "");
-    const detail = [error.message, `Daemon lock: ${owner}`, `Daemon health: ${JSON.stringify(health)}`,
-      ...log.trimEnd().split("\n").slice(-18)].join("\n");
-    throw new Error(detail, { cause: error });
-  }
+  await exitDesktop(win, host, "quit");
   await host.stopped();
 });
 

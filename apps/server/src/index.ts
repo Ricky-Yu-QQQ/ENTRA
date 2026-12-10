@@ -24,10 +24,16 @@ async function main(): Promise<void> {
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    void app.close().catch((error: unknown) => {
+    app.log.info("Daemon shutdown started");
+    const stalled = setTimeout(() => {
+      app.log.warn({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown is still in progress");
+    }, 15_000).unref();
+    void app.close().then(() => {
+      app.log.info({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown completed");
+    }).catch((error: unknown) => {
       app.log.error(error);
       process.exitCode = 1;
-    });
+    }).finally(() => clearTimeout(stalled));
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
