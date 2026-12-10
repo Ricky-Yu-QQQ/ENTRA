@@ -628,7 +628,7 @@ export class ExecutionCoordinator {
     if (active?.provider.steer && !active.submitted && !active.cancellation && !waiting().length) {
       await active.startup;
     }
-    if (active?.handle && this.isActive(active) && active.submitted && !active.cancellation && !active.completion &&
+    if (active?.handle && active.historyScope && this.canUseRun(active, active.historyScope.key, true) &&
         active.provider.steer && !waiting().length && (!inputFiles.length || active.handle.supportsMediaInput &&
         inputFiles.every(({ mimeType }) => /^image\/(?:png|jpeg|gif|webp)$/u.test(mimeType)))) {
       const files = attachments();
@@ -676,7 +676,13 @@ export class ExecutionCoordinator {
       const queued = queuedPrompt(current);
       const content = current.description.trim() ? current.description : queued ? "See the attached files." : current.title;
       const quoted = queued?.replyToMessageId ? this.database.getMessage(queued.replyToMessageId) : undefined;
-      const replyTo = quoted?.conversationId === conversation.id ? {
+      if (queued?.replyToMessageId && quoted?.conversationId !== conversation.id) {
+        throw new ServiceError(404, "The reply target was not found in this conversation.");
+      }
+      if (quoted && quoted.seq <= this.branchHistoryFloor(conversation)) {
+        throw new ServiceError(403, "The reply target is outside this thread's available history.");
+      }
+      const replyTo = quoted ? {
         message: { ...quoted, content: queued?.replyToContent ?? quoted.content }, part: queued?.replyToPart,
       } : undefined;
       const assistantRequest = this.options.assistantMessaging?.getRequest(run, conversation);
@@ -831,7 +837,7 @@ export class ExecutionCoordinator {
   async steerTask(taskId: string, requestId: string, message: string): Promise<string | undefined> {
     const execution = [...this.active.values()].find(({ run }) => run.taskId === taskId);
     if (!execution?.handle || !execution.provider.steer || !execution.historyScope ||
-        !this.canUseMcp(execution, execution.historyScope.key, true)) return;
+        !this.canUseRun(execution, execution.historyScope.key, true)) return;
     await execution.provider.steer(execution.handle.id, {
       runId: execution.run.id,
       text: `A follow-up to the current delegated task. Treat it as part of the same request.\n${encodePromptData({ requestId, message })}`,
@@ -1053,7 +1059,7 @@ export class ExecutionCoordinator {
               }
             }),
           }),
-          authorize: (call) => this.canUseMcp(execution, accessKey, call),
+          authorize: (call) => this.canUseRun(execution, accessKey, call),
           requestForgetMemory: (request, signal) => this.requestForgetMemory(execution, request, signal),
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
@@ -1601,7 +1607,7 @@ export class ExecutionCoordinator {
     return this.branchHistoryFloor(thread);
   }
 
-  private canUseMcp(execution: Execution, accessKey: string, call: boolean): boolean {
+  private canUseRun(execution: Execution, accessKey: string, call: boolean): boolean {
     if (!this.isActive(execution) || this.stopping || execution.cancellation || execution.completion ||
         (call && !execution.submitted)) return false;
     return this.hasCurrentAccess(execution, accessKey);
