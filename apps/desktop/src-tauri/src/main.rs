@@ -44,6 +44,8 @@ fn quit_desktop(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let result = app.state::<daemon::Daemon>().prepare_exit().await;
         if let Err(error) = result {
+            #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
+            eprintln!("Native test quit refused: {error}");
             let message = if error == daemon_launch::DAEMON_BUSY {
                 "本机仍有任务或对话在运行。请完成或取消后再退出 ENTRA。".into()
             } else {

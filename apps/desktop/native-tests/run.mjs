@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { test, before, after } from "node:test";
 import { prepare, removeScratch, scratch, waitFor, workspace } from "./fixtures.mjs";
 import { nativeWindow } from "./window.mjs";
@@ -184,7 +184,16 @@ test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its
   await win.click("关闭", { root: settings });
   await openBot(win, agent.name);
   assert.equal((await host.api("conversations")).conversations.some(({ id }) => id === conversation.id), true);
-  await win.exit("quit");
+  try {
+    await win.exit("quit");
+  } catch (error) {
+    const owner = await host.marker().catch(() => "released");
+    const health = await host.api("health").catch(() => "unreachable");
+    const log = await readFile(`${host.data}/daemon.log`, "utf8").catch(() => "");
+    const detail = [error.message, `Daemon lock: ${owner}`, `Daemon health: ${JSON.stringify(health)}`,
+      ...log.trimEnd().split("\n").slice(-18)].join("\n");
+    throw new Error(detail, { cause: error });
+  }
   await host.stopped();
 });
 
