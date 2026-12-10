@@ -700,27 +700,24 @@ test("restores read peer history after reopening while the host is offline", asy
     const announce = async (name: string) => {
       await expect(await local.context.request.post(linux.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
     };
-    const openBot = async (tab: Page, name: string) => {
-      const bot = tab.getByRole("button", { name, exact: true });
-      await bot.focus();
-      await bot.press("Enter");
-    };
+    const botButton = (tab: Page, name: string) => tab.getByRole("button", { name, exact: true });
     await prompt("Earlier remote history stays readable");
     await local.tab.reload();
     const first = local.tab;
-    await openBot(first, "Mac 开发 Bot");
+    await botButton(first, "Mac 开发 Bot").click();
     await (await openChatPicker(first)).getByRole("tab", { name: title, exact: true }).click();
     const transcript = (tab: Page) => tab.locator(".transcript");
     const header = (tab: Page) => tab.getByRole("button", { name: "查看助手资料：Mac 开发 Bot", exact: true });
     const latest = "The simulated review is complete. I found one follow-up item and added it to the summary.";
     const expectCachedPreview = async (tab: Page) => {
-      await expect(tab.getByRole("button", { name: "Mac 开发 Bot", exact: true }).locator(".sidebar-agent-preview")).toContainText(latest);
+      await expect(botButton(tab, "Mac 开发 Bot").locator(".sidebar-agent-preview")).toContainText(latest);
       const picker = await openChatPicker(tab);
       await picker.getByRole("searchbox", { name: "搜索工作区" }).fill("simulated review is complete");
       const entry = picker.getByRole("tab", { name: title, exact: true });
       await expect(entry).toBeVisible();
       await expect(entry).toContainText(latest);
       await tab.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
     };
     await expect(transcript(first)).toContainText(latest);
     await expect(header(first).locator(".status-dot.online")).toBeVisible();
@@ -743,9 +740,11 @@ test("restores read peer history after reopening while the host is offline", asy
     await reopened.getByRole("textbox", { name: "消息", exact: true }).fill("Keep this remote draft");
     const send = reopened.getByRole("button", { name: "发送", exact: true });
 
-    await openBot(reopened, "Linux 测试 Bot");
+    await botButton(reopened, "Linux 测试 Bot").click();
+    await expect(reopened).toHaveURL(new RegExp(`${linux.conversationId}$`, "u"));
     await expect(transcript(reopened)).not.toContainText("Earlier remote history stays readable");
-    await openBot(reopened, "Mac 开发 Bot");
+    await botButton(reopened, "Mac 开发 Bot").click();
+    await expect(reopened).toHaveURL(new RegExp(`${savedWorkspace.id}$`, "u"));
     await expect(transcript(reopened)).toContainText("Earlier remote history stays readable");
     await reopened.screenshot({ path: info.outputPath("offline-history-after-reopen.png") });
 
