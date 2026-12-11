@@ -996,7 +996,7 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(page.getByRole("button", { name: "快速查找", exact: true })).toHaveCSS("width", "36px");
   await expect(page.getByRole("button", { name: "新建", exact: true })).toHaveCSS("height", "36px");
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
-  await expect(trigger).toHaveText("资料助手");
+  await expect(trigger).toHaveText("资料助手", { useInnerText: true });
   const pill = trigger;
   await expect(pill).toHaveCSS("height", "40px");
   await expect(trigger.locator(".avatar")).toHaveCSS("width", "24px");

@@ -296,6 +296,53 @@ test("links outcomes and automations and keeps scheduled results in their run hi
   await expect(page.locator(".transcript")).toContainText("测试操作已批准。");
 });
 
+test("creates a Bot goal and runs its event automation from the Bot panel", async ({ page, request }) => {
+  const { agent, conversation } = await seedChat(request, "入库检查助手", "入库检查对话");
+  await page.goto(`/#chat/${conversation.id}`);
+  await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
+  const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const goalTitle = "跟踪发布包入库";
+  const automationTitle = "校验新入库的发布包";
+  await panel.getByRole("button", { name: "目标", exact: true }).click();
+  await panel.getByRole("button", { name: "新建目标", exact: true }).click();
+  const goal = page.getByRole("dialog", { name: "新建目标", exact: true });
+  await goal.getByRole("textbox", { name: "名称", exact: true }).fill(goalTitle);
+  await goal.getByRole("textbox", { name: "目标说明", exact: true }).fill("记录每次新入库的发布包校验结果。");
+  await goal.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByRole("heading", { name: goalTitle, exact: true })).toBeVisible();
+  const response = await request.get(`/api/outcomes?agentId=${agent.id}`);
+  await expect(response).toBeOK();
+  const { outcomes } = await response.json() as { outcomes: Outcome[] };
+  expect(outcomes).toContainEqual(expect.objectContaining({ title: goalTitle, agentId: agent.id }));
+
+  const backToOverview = async () => {
+    await panel.getByRole("button", { name: "返回列表", exact: true }).click();
+    await panel.getByRole("button", { name: "返回助手资料", exact: true }).click();
+  };
+  await backToOverview();
+  await panel.getByRole("button", { name: "自动化", exact: true }).click();
+  await panel.getByRole("button", { name: "新建自动化", exact: true }).click();
+  const automation = page.getByRole("dialog", { name: "新建自动化", exact: true });
+  await choose(automation, "目标", goalTitle);
+  await automation.getByRole("textbox", { name: "名称", exact: true }).fill(automationTitle);
+  await automation.getByRole("textbox", { name: "执行指令", exact: true }).fill("Fixture reply: 入库发布包校验通过。");
+  await choose(automation, "触发方式", "事件触发");
+  await expect(automation.getByRole("spinbutton", { name: "间隔（分钟）", exact: true })).toBeHidden();
+  await automation.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByRole("heading", { name: automationTitle, exact: true })).toBeVisible();
+  await expect(panel.getByText("等待事件", { exact: true })).toBeVisible();
+
+  await backToOverview();
+  await panel.getByRole("button", { name: "目标", exact: true }).click();
+  await panel.getByRole("button", { name: new RegExp(goalTitle, "u") }).click();
+  await panel.getByRole("link", { name: automationTitle, exact: true }).click();
+  await panel.getByRole("button", { name: "立即运行", exact: true }).click();
+  const result = panel.locator(".work-result");
+  await expect(result).toContainText("入库发布包校验通过。");
+  await result.getByRole("button", { name: "查看结果", exact: true }).click();
+  await expect(page.locator(".transcript")).toContainText("入库发布包校验通过。");
+});
+
 test("starts, filters and cancels an approval task and retries it from its activity panel", async ({ page, request }) => {
   const { agent, conversation } = await seedChat(request, "任务回归助手", "任务审批入口");
   const { task: seeded } = await post<{ task: Task }>(request, "tasks", {

@@ -1169,6 +1169,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     }
     vi.stubEnv("ENTRA_EDGE_RELAY_URL", relayUrl);
     vi.stubEnv("ENTRA_EDGE_RELAY_SECRET", "local-relay-secret");
+    const fetchRelay = vi.spyOn(globalThis, "fetch");
+    const pollAttempts = () => fetchRelay.mock.calls.filter(([url]) => String(url).startsWith(`${relayUrl}/relay/poll`)).length;
     const onEvents = vi.fn();
     const app = await setup(false, { edgeRelay: { pollIntervalMs: 20, onEvents } });
     const http = await cognitionHttp(app);
@@ -1185,9 +1187,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     });
     expect(onEvents).toHaveBeenCalledExactlyOnceWith([event], expect.any(AbortSignal));
     await app.close();
-    const count = calls.length;
+    // The mock can receive a request that was already in flight at shutdown.
+    const count = pollAttempts();
+    expect(count).toBeGreaterThanOrEqual(3);
     await delay(60);
-    expect(calls).toHaveLength(count);
+    expect(pollAttempts()).toBe(count);
   });
 
   it("commits relay dispatch and audit with the cursor, retries a failed commit and resumes after restart", async () => {
