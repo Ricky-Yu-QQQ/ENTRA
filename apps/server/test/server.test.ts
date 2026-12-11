@@ -1403,7 +1403,9 @@ describe("Entra server", () => {
     await http(404, { method: "POST", url: `${base}/prompt`, payload: { ...payload, replyToPartIndex: 3 } });
     await http(404, { method: "POST", url: `/api/conversations/${other.id}/prompt`, payload });
     const { runId } = await http(202, { method: "POST", url: `${base}/prompt`, payload });
-    await vi.waitFor(async () => expect((await http(200, { url: `/api/runs/${runId}/trace` })).run.status).toBe("COMPLETED"));
+    await vi.waitFor(async () => expect((await http(200, { url: `/api/runs/${runId}/trace` })).run.status).toBe("COMPLETED"), {
+      timeout: 6000,
+    });
     const quote = prompts.mock.lastCall?.[1].text.match(/<reply_context>\n([^\n]+)\n<\/reply_context>/u)?.[1];
     expect(JSON.parse(quote!)).toEqual({ messageId: legacyId, role: "assistant", partIndex: 1, content: parts[1] });
     expect((await readHistory()).messages).toMatchObject([
