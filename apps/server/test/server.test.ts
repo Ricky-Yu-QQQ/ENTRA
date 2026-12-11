@@ -488,11 +488,64 @@ describe("Cognition API", () => {
 });
 
 describe("M4 API", () => {
+  it("stores one workspace approval for both chats and delivers only the first decision", async () => {
+    const app = await setupWithAgents(false, { worktrees: false });
+    const resolve = vi.spyOn(SimulatedProviderDriver.prototype, "resolveApproval");
+    const http = await cognitionHttp(app);
+    const phone = await pairDevice(http);
+    const { agents: [agent, other] } = await http(200, { url: "/api/agents" });
+    const create = (agentId: string) => http(201, { method: "POST", url: "/api/conversations", payload: { agentId, title: "Main" } });
+    const { conversation: main } = await create(agent.id);
+    const { conversation: unrelated } = await create(other.id);
+    const { conversation: workspace } = await http(201, {
+      method: "POST", url: `/api/conversations/${main.id}/side-threads`, payload: { title: "Package inspection" },
+    });
+    const stream = await connect(app, 0);
+    const start = () => http(202, { method: "POST", url: `/api/conversations/${workspace.id}/prompt`, payload: { content: "Ask for approval" } });
+    const messages = (id: string, token?: string) => http(200, { url: `/api/conversations/${id}/messages` }, token);
+    const { runId } = await start();
+    const { payload: { approvalId } } = await stream.wait(runId, "approval_requested");
+    const left = await messages(main.id);
+    const right = await messages(workspace.id, phone);
+    expect(left.approvals).toEqual(right.approvals);
+    expect(left.approvals).toMatchObject([{ id: approvalId, runId, conversationId: workspace.id, status: "pending" }]);
+    const notice = left.messages.find((row: { assistantInteraction?: { approvalId: unknown } }) => row.assistantInteraction?.approvalId === approvalId);
+    expect(notice).toMatchObject({ assistantInteraction: { approvalId, peerAgentId: agent.id, peerConversationId: workspace.id } });
+    expect(right.messages).toContainEqual(expect.objectContaining({
+      id: notice.assistantInteraction.peerMessageId,
+      assistantInteraction: expect.objectContaining({ approvalId, peerMessageId: notice.id }),
+    }));
+    expect((await messages(unrelated.id)).approvals).toBeUndefined();
+    const { conversation: fork } = await http(201, {
+      method: "POST", url: `/api/conversations/${main.id}/side-threads`, payload: { title: "Fork", branchMessageId: notice.id },
+    });
+    expect((await messages(fork.id)).approvals).toBeUndefined();
+
+    const url = `/api/approvals/${approvalId}/resolve`;
+    const decisions = await Promise.all([
+      http(200, { method: "POST", url, payload: { approved: true } }),
+      http(200, { method: "POST", url, payload: { approved: false } }, phone),
+    ]);
+    expect(decisions[0].approval.status).toBe(decisions[1].approval.status);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await stream.wait(runId, "run_finished");
+    expect((await messages(main.id)).approvals).toMatchObject([{ id: approvalId, status: decisions[0].approval.status }]);
+    expect((await messages(workspace.id, phone)).approvals).toEqual((await messages(main.id)).approvals);
+
+    const next = await start();
+    const pending = await stream.wait(next.runId, "approval_requested");
+    await http(200, { method: "POST", url: `/api/conversations/${workspace.id}/cancel`, payload: { runId: next.runId } });
+    await stream.wait(next.runId, "run_cancelled");
+    expect((await messages(main.id)).approvals).toContainEqual(expect.objectContaining({ id: pending.payload.approvalId, status: "rejected" }));
+    expect((await messages(workspace.id)).approvals).toEqual((await messages(main.id)).approvals);
+  });
+
   it("requires authentication on all task, skill, outcome, and routine routes", async () => {
     const app = await setup();
     const requests: InjectOptions[] = [
       { method: "GET", url: "/api/tasks" },
       { method: "POST", url: "/api/tasks" },
+      { method: "POST", url: "/api/tasks/example/updates" },
       { method: "POST", url: "/api/tasks/example/start" },
       { method: "POST", url: "/api/tasks/example/retry" },
       { method: "POST", url: "/api/tasks/example/cancel" },
@@ -691,6 +744,13 @@ describe("M4 API", () => {
       method: "POST", url: "/api/tasks",
       payload: { agentId: agent.id, title: "Follow up", description: "Check the draft", outcomeId: outcome.id },
     }, phone)).task);
+    expect((await http(200, { url: "/api/tasks" })).tasks).toMatchObject([{ id: direct.id, source: "task" }]);
+    await vi.waitFor(async () => {
+      expect((await http(200, { url: `${routineUrl}/runs` })).runs).toMatchObject([{
+        task: { id: task.id, status: "COMPLETED", source: "automation" },
+        result: { runId: expect.any(String), messageId: expect.any(String), summary: expect.any(String) },
+      }]);
+    });
     await app.close();
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
     try {
@@ -715,12 +775,12 @@ describe("M4 API", () => {
     const first = await http(200, request);
     expect(first.routine).toMatchObject({ id: routine.id, lastRunAt: expect.any(String), nextRunAt: null });
     await vi.waitFor(async () => {
-      const { tasks } = await http(200, { url: "/api/tasks?status=WAITING_APPROVAL" });
-      expect(tasks).toMatchObject([{ id: first.task.id }]);
+      const { runs } = await http(200, { url: `/api/routines/${routine.id}/runs` });
+      expect(runs).toMatchObject([{ task: { id: first.task.id, status: "WAITING_APPROVAL", conversationId: expect.any(String) }, result: null }]);
     });
     expect(prompt.mock.lastCall?.[1].text).toContain('"status":{"source":"routine"}');
     await http(409, request);
-    expect((await http(200, { url: "/api/tasks" })).tasks).toHaveLength(1);
+    expect((await http(200, { url: "/api/tasks" })).tasks).toHaveLength(0);
     await http(200, { method: "POST", url: `/api/tasks/${first.task.id}/cancel` });
     const second = await http(200, request);
     expect(second.task.id).not.toBe(first.task.id);
@@ -770,8 +830,8 @@ describe("M4 API", () => {
     expect(await http(200, { url: "/api/tasks" })).toEqual({ tasks: [] });
     vi.setSystemTime(new Date(routine.nextRunAt));
     await vi.advanceTimersByTimeAsync(100);
-    expect((await http(200, { url: "/api/tasks" })).tasks)
-      .toMatchObject([{ title: routine.title, description: routine.prompt, agentId: agent.id, attemptCount: 1 }]);
+    expect((await http(200, { url: `/api/routines/${routine.id}/runs` })).runs)
+      .toMatchObject([{ task: { title: routine.title, description: routine.prompt, agentId: agent.id, attemptCount: 1 } }]);
     const { routines: [updated] } = await http(200, { url: "/api/routines" });
     expect(Date.parse(updated.nextRunAt)).toBeGreaterThan(Date.now());
     await app.close();
@@ -1109,6 +1169,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     }
     vi.stubEnv("ENTRA_EDGE_RELAY_URL", relayUrl);
     vi.stubEnv("ENTRA_EDGE_RELAY_SECRET", "local-relay-secret");
+    const fetchRelay = vi.spyOn(globalThis, "fetch");
+    const pollAttempts = () => fetchRelay.mock.calls.filter(([url]) => String(url).startsWith(`${relayUrl}/relay/poll`)).length;
     const onEvents = vi.fn();
     const app = await setup(false, { edgeRelay: { pollIntervalMs: 20, onEvents } });
     const http = await cognitionHttp(app);
@@ -1125,9 +1187,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     });
     expect(onEvents).toHaveBeenCalledExactlyOnceWith([event], expect.any(AbortSignal));
     await app.close();
-    const count = calls.length;
+    // The mock can receive a request that was already in flight at shutdown.
+    const count = pollAttempts();
+    expect(count).toBeGreaterThanOrEqual(3);
     await delay(60);
-    expect(calls).toHaveLength(count);
+    expect(pollAttempts()).toBe(count);
   });
 
   it("commits relay dispatch and audit with the cursor, retries a failed commit and resumes after restart", async () => {
@@ -1140,7 +1204,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const { task } = await seedHttp(201, { method: "POST", url: "/api/tasks",
       payload: { agentId: agent.id, title: "Relay task", description: "Review the task" } });
     const { routine } = await seedHttp(201, { method: "POST", url: "/api/routines",
-      payload: { agentId: agent.id, title: "Relay routine", prompt: "Review the routine", intervalMinutes: 60 } });
+      payload: { agentId: agent.id, title: "Relay routine", prompt: "Review the routine", intervalMinutes: 60, schedule: { kind: "event" } } });
+    expect(routine).toMatchObject({ schedule: { kind: "event" }, nextRunAt: null });
     await seed.close();
 
     const key = "https://relay.example.test";
@@ -1317,6 +1382,11 @@ describe("Entra server", () => {
           ALTER TABLE messages DROP COLUMN reply_to_part;
           DROP TABLE workspace_agent_creations;
           ALTER TABLE approvals DROP COLUMN interaction;
+          ALTER TABLE conversation_threads DROP COLUMN workspace_origin;
+          ALTER TABLE conversation_threads DROP COLUMN auto_archive;
+          ALTER TABLE outcomes DROP COLUMN agent_id;
+          ALTER TABLE tasks DROP COLUMN source;
+          ALTER TABLE routines DROP COLUMN schedule;
           PRAGMA user_version = 12;
         `);
       });

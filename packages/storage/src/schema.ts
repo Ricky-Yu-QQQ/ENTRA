@@ -1,6 +1,6 @@
 import type {
   Agent, AgentSession, Approval, ConversationThread, Device, MemoryItem, Message, Outcome,
-  ProviderProfile, Skill, Task, TaskEvent, TaskRun,
+  ProviderProfile, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { sql } from "drizzle-orm";
 import {
@@ -82,6 +82,8 @@ export const conversationThreads = sqliteTable("conversation_threads", {
   parentThreadId: text("parent_thread_id").references(() => conversations.id, { onDelete: "set null" }),
   branchMessageId: text("branch_message_id").references((): AnySQLiteColumn => messages.id, { onDelete: "set null" }),
   archivedAt: text("archived_at"),
+  workspaceOrigin: text("workspace_origin", { enum: ["user", "bot"] }),
+  autoArchive: integer("auto_archive", { mode: "boolean" }).notNull().default(false),
 }, (t) => [
   index("conversation_threads_space_idx").on(t.spaceId, t.kind),
   uniqueIndex("conversation_threads_main_idx").on(t.spaceId).where(sql`${t.kind} = 'main'`),
@@ -98,6 +100,7 @@ export const outcomes = sqliteTable("outcomes", {
   routineIds: text("routine_ids", { mode: "json" }).$type<string[]>().notNull(),
   taskIds: text("task_ids", { mode: "json" }).$type<string[]>().notNull(),
   updatedAt: text("updated_at").notNull(),
+  agentId: text("agent_id").references(() => agents.id, { onDelete: "set null" }),
 }, (t) => [index("outcomes_owner_idx").on(t.ownerId, t.updatedAt)]);
 
 export const tasks = sqliteTable("tasks", {
@@ -117,6 +120,7 @@ export const tasks = sqliteTable("tasks", {
   outcomeId: text("outcome_id").references(() => outcomes.id, { onDelete: "set null" }),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  source: text("source", { enum: ["task", "chat", "automation"] }).notNull().default("task"),
 }, (t) => [
   index("tasks_conversation_idx").on(t.conversationId, t.updatedAt),
   index("tasks_agent_idx").on(t.agentId),
@@ -208,6 +212,7 @@ export const assistantMessages = sqliteTable("assistant_messages", {
 }, (t) => [
   index("assistant_messages_inbox_idx").on(t.recipientAgentId, t.createdAt),
   index("assistant_messages_sender_idx").on(t.senderRunId, t.createdAt),
+  index("assistant_messages_target_task_idx").on(t.targetTaskId).where(sql`${t.targetTaskId} IS NOT NULL`),
 ]);
 
 export const threadBranchMessages = sqliteTable("thread_branch_messages", {
@@ -305,6 +310,7 @@ export const routines = sqliteTable("routines", {
   lastRunAt: text("last_run_at"),
   nextRunAt: text("next_run_at"),
   createdAt: text("created_at").notNull(),
+  schedule: text("schedule", { mode: "json" }).$type<NonNullable<Routine["schedule"]>>(),
 }, (t) => [
   index("routines_agent_idx").on(t.agentId),
   index("routines_schedule_idx").on(t.enabled, t.nextRunAt),

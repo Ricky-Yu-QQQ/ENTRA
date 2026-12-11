@@ -96,7 +96,7 @@ export class EdgeRelayDispatcher {
       : target;
     try {
       if ("routineId" in entry) {
-        return { ...entry, taskId: this.routines.triggerRoutine(entry.routineId).task.id };
+        return { ...entry, taskId: this.routines.triggerEventRoutine(entry.routineId).task.id };
       }
       const id = entry.taskId;
       const task = this.tasks.getTask(id);

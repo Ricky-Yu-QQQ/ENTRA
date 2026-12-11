@@ -49,12 +49,14 @@ internal data class Thread(
     val archived: Boolean,
     val runId: String?,
     val workspace: String,
+    val workspaceOrigin: String? = null,
+    val autoArchive: Boolean? = null,
 ) {
     constructor(row: JSONObject, meta: JSONObject?) : this(
         row.getString("id"), row.getString("agentId"), row.getString("title"),
         row.text("updatedAt"), meta?.string("kind") ?: "main",
         meta?.string("spaceId"), meta?.string("parentThreadId"), meta?.string("archivedAt") != null, row.string("activeRunId"),
-        row.text("workspacePath"),
+        row.text("workspacePath"), meta?.string("workspaceOrigin"), meta?.opt("autoArchive") as? Boolean,
     )
 }
 
@@ -154,16 +156,17 @@ internal data class Pending(
             interaction !is ApprovalInteraction.Blocked
 
     companion object {
-        fun from(event: Event): Pending? {
-            val row = event.payload.optJSONObject("approval") ?: event.payload
+        fun from(event: Event): Pending? = from(event.payload.optJSONObject("approval") ?: event.payload, event)
+
+        fun from(row: JSONObject, event: Event? = null): Pending? {
             if ((row.string("status") ?: "pending") != "pending") return null
-            val fields = event.payload.optJSONObject("fields")
+            val fields = event?.payload?.optJSONObject("fields")
             return Pending(
-                row.string("id") ?: event.payload.string("approvalId") ?: return null,
-                row.string("conversationId") ?: event.conversationId ?: return null,
-                event.runId, row.string("summary") ?: row.string("title") ?: "需要确认",
+                row.string("id") ?: event?.payload?.string("approvalId") ?: return null,
+                row.string("conversationId") ?: event?.conversationId ?: return null,
+                row.string("runId") ?: event?.runId, row.string("summary") ?: row.string("title") ?: "需要确认",
                 row.text("commandOrArgs"), fields?.keys()?.asSequence()?.associateWith { fields.text(it) }.orEmpty(),
-                event.type == "human_interrupt", row.text("toolName"), row.optJSONObject("interaction")?.let(ApprovalInteraction::from),
+                event?.type == "human_interrupt", row.text("toolName"), row.optJSONObject("interaction")?.let(ApprovalInteraction::from),
             )
         }
     }

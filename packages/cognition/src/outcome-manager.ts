@@ -3,7 +3,7 @@ import { OutcomeSchema, RoutineSchema, type Outcome, type Routine, type Task } f
 import type { EntraDatabase } from "@entra/storage";
 import { CognitionServiceError } from "./cognition-error.js";
 
-export type CreateOutcomeInput = Pick<Outcome, "title" | "aim"> & Partial<Pick<Outcome, "ownerId" | "needs" | "results">>;
+export type CreateOutcomeInput = Pick<Outcome, "title" | "aim"> & Partial<Pick<Outcome, "ownerId" | "agentId" | "needs" | "results">>;
 export type UpdateOutcomeInput = Partial<Pick<Outcome, "title" | "aim" | "status" | "needs" | "results" | "routineIds" | "taskIds">>
   & { actor?: string };
 
@@ -13,19 +13,26 @@ export class OutcomeManager {
     private readonly onUpdated?: (outcome: Outcome) => void,
   ) {}
 
-  listOutcomes(ownerId?: string): Outcome[] {
-    return this.database.listOutcomes(ownerId);
+  listOutcomes(ownerId?: string, agentId?: string): Outcome[] {
+    const outcomes = this.database.listOutcomes(ownerId);
+    if (agentId === undefined) return outcomes;
+    return outcomes.filter((outcome) => outcome.agentId != null ? outcome.agentId === agentId :
+      outcome.taskIds.some((id) => this.database.getTask(id)?.agentId === agentId) ||
+      outcome.routineIds.some((id) => this.database.getRoutine(id)?.agentId === agentId));
   }
 
   getOutcome(id: string): Outcome {
     return requireOutcome(this.database, id);
   }
 
-  createOutcome(input: CreateOutcomeInput): Outcome {
+  createOutcome(input: CreateOutcomeInput, id: string = randomUUID()): Outcome {
     return this.database.transaction(() => {
+      if (input.agentId && !this.database.getAgent(input.agentId)) {
+        throw new CognitionServiceError(404, "Agent was not found");
+      }
       const outcome = this.database.upsertOutcome(OutcomeSchema.parse({
         ...input, ownerId: input.ownerId ?? "user", needs: input.needs ?? [], results: input.results ?? [],
-        id: randomUUID(), status: "active", routineIds: [], taskIds: [], updatedAt: new Date().toISOString(),
+        id, status: "active", routineIds: [], taskIds: [], updatedAt: new Date().toISOString(),
       }));
       this.onUpdated?.(outcome);
       return outcome;
@@ -36,10 +43,16 @@ export class OutcomeManager {
     return this.database.transaction(() => {
       const current = this.getOutcome(id);
       for (const taskId of changes.taskIds ?? []) {
-        if (!this.database.getTask(taskId)) throw new CognitionServiceError(404, `Task ${taskId} was not found`);
+        const task = this.database.getTask(taskId);
+        if (!task || current.agentId && current.agentId !== task.agentId) {
+          throw new CognitionServiceError(404, `Task ${taskId} was not found for this outcome`);
+        }
       }
       for (const routineId of changes.routineIds ?? []) {
-        if (!this.database.getRoutine(routineId)) throw new CognitionServiceError(404, `Routine ${routineId} was not found`);
+        const routine = this.database.getRoutine(routineId);
+        if (!routine || current.agentId && current.agentId !== routine.agentId) {
+          throw new CognitionServiceError(404, `Routine ${routineId} was not found for this outcome`);
+        }
       }
       const outcome = this.database.upsertOutcome(OutcomeSchema.parse({
         ...current, updatedAt: new Date().toISOString(),
@@ -95,8 +108,8 @@ export class OutcomeManager {
 }
 
 export type CreateRoutineInput = Pick<Routine, "agentId" | "title" | "prompt" | "intervalMinutes">
-  & Partial<Pick<Routine, "outcomeId" | "enabled">>;
-export type UpdateRoutineInput = Partial<Pick<Routine, "title" | "prompt" | "intervalMinutes" | "enabled">>;
+  & Partial<Pick<Routine, "outcomeId" | "enabled" | "schedule">>;
+export type UpdateRoutineInput = Partial<Pick<Routine, "title" | "prompt" | "intervalMinutes" | "enabled" | "schedule">>;
 export type RoutineTaskInput = Pick<Routine, "agentId" | "title" | "prompt"> & { outcomeId?: string; routineId: string };
 
 export type TriggerRoutineTask = (input: RoutineTaskInput) => Task;
@@ -159,14 +172,24 @@ export class RoutineScheduler {
     return routine;
   }
 
-  createRoutine({ enabled = true, ...input }: CreateRoutineInput): Routine {
+  listRunTasks(id: string, limit: number): Task[] {
+    this.getRoutine(id);
+    return this.database.listRoutineTasks(id, limit);
+  }
+
+  createRoutine({ enabled = true, ...input }: CreateRoutineInput, id: string = randomUUID()): Routine {
     return this.database.transaction(() => {
       this.requireAgent(input.agentId);
-      if (input.outcomeId != null) requireOutcome(this.database, input.outcomeId);
+      if (input.outcomeId != null) {
+        const outcome = requireOutcome(this.database, input.outcomeId);
+        if (outcome.agentId && outcome.agentId !== input.agentId) {
+          throw new CognitionServiceError(404, "The outcome was not found for this Bot");
+        }
+      }
       const now = new Date();
-      const next = nextRun(now, input.intervalMinutes);
+      const next = nextRun(now, input);
       const routine = this.database.upsertRoutine(RoutineSchema.parse({
-        ...input, enabled, id: randomUUID(), nextRunAt: enabled ? next : null, lastRunAt: null, createdAt: now.toISOString(),
+        ...input, enabled, id, nextRunAt: enabled ? next : null, lastRunAt: null, createdAt: now.toISOString(),
       }));
       if (routine.outcomeId != null) {
         this.outcomes.linkRoutine(routine.outcomeId, routine.id);
@@ -181,10 +204,12 @@ export class RoutineScheduler {
       const current = this.getRoutine(id);
       const enabled = input.enabled ?? current.enabled;
       const intervalMinutes = input.intervalMinutes ?? current.intervalMinutes;
-      const next = nextRun(new Date(), intervalMinutes);
-      const reschedule = enabled && (!current.enabled || intervalMinutes !== current.intervalMinutes || !current.nextRunAt);
+      const schedule = input.schedule === undefined ? current.schedule : input.schedule;
+      const next = nextRun(new Date(), { intervalMinutes, schedule });
+      const reschedule = enabled && (!current.enabled || intervalMinutes !== current.intervalMinutes || !current.nextRunAt ||
+        JSON.stringify(schedule) !== JSON.stringify(current.schedule));
       const routine = this.database.upsertRoutine(RoutineSchema.parse({
-        ...current, title: input.title ?? current.title, prompt: input.prompt ?? current.prompt, enabled, intervalMinutes,
+        ...current, title: input.title ?? current.title, prompt: input.prompt ?? current.prompt, enabled, intervalMinutes, schedule,
         nextRunAt: enabled ? (reschedule ? next : current.nextRunAt) : null,
       }));
       this.options.onUpdated?.(routine);
@@ -194,6 +219,16 @@ export class RoutineScheduler {
 
   triggerRoutine(id: string): { routine: Routine; task: Task } {
     return this.runRoutine(id);
+  }
+
+  triggerEventRoutine(id: string): { routine: Routine; task: Task } {
+    return this.database.transaction(() => {
+      const routine = this.getRoutine(id);
+      if (routine.schedule?.kind === "event" && !routine.enabled) {
+        throw new CognitionServiceError(409, "The event automation is paused");
+      }
+      return this.runRoutine(id);
+    });
   }
 
   private runRoutine(id: string, dueBy?: string): { routine: Routine; task: Task } {
@@ -212,7 +247,7 @@ export class RoutineScheduler {
       if (outcomeId != null) this.outcomes.linkTask(outcomeId, task.id, "scheduler");
       const now = new Date();
       const routine = this.database.upsertRoutine({
-        ...current, lastRunAt: now.toISOString(), nextRunAt: current.enabled ? nextRun(now, current.intervalMinutes) : null,
+        ...current, lastRunAt: now.toISOString(), nextRunAt: current.enabled ? nextRun(now, current) : null,
       });
       this.options.onUpdated?.(routine);
       this.database.afterCommit(() => {
@@ -265,11 +300,24 @@ function requireOutcome(database: EntraDatabase, id: string): Outcome {
   return outcome;
 }
 
-function nextRun(now: Date, intervalMinutes: number): string {
+function nextRun(now: Date, { intervalMinutes, schedule }: Pick<Routine, "intervalMinutes" | "schedule">): string | null {
   const next = new Date(now.getTime() + intervalMinutes * 60_000);
   if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < 1 ||
       !Number.isFinite(next.getTime()) || next.getUTCFullYear() > 9999) {
     throw new CognitionServiceError(400, "Routine interval must be a positive number of whole minutes within the scheduling range");
+  }
+  if (schedule?.kind === "event") return null;
+  if (schedule?.kind === "weekly") {
+    // Weekly schedules follow the daemon's wall clock, including daylight-saving transitions.
+    const [hour, minute] = schedule.time.split(":").map(Number);
+    const day = new Date(now);
+    day.setDate(day.getDate() + (schedule.weekday + 7 - day.getDay()) % 7);
+    day.setHours(hour, minute, 0, 0);
+    if (day <= now) {
+      day.setDate(day.getDate() + 7);
+      day.setHours(hour, minute, 0, 0);
+    }
+    return day.toISOString();
   }
   return next.toISOString();
 }

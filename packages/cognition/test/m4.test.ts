@@ -293,6 +293,25 @@ describe("OutcomeManager", () => {
 });
 
 describe("RoutineScheduler", () => {
+  it("schedules weekly work in host time and keeps paused event automations available for manual runs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 2, 15));
+    const { scheduler } = routineSetup();
+    const weekly = scheduler.createRoutine({ ...routineInput, schedule: { kind: "weekly", weekday: 5, time: "16:30" } });
+    const event = scheduler.createRoutine({ ...routineInput, schedule: { kind: "event" }, enabled: false });
+    const due = new Date(2026, 0, 2, 16, 30);
+    expect(weekly.nextRunAt).toBe(due.toISOString());
+    expect(event.nextRunAt).toBeNull();
+    expect(() => scheduler.triggerEventRoutine(event.id)).toThrow(expect.objectContaining({ statusCode: 409 }));
+    expect(scheduler.listRunTasks(event.id, 10)).toEqual([]);
+    const manual = scheduler.triggerRoutine(event.id);
+    expect(scheduler.listRunTasks(event.id, 10)).toEqual([manual.task]);
+    vi.setSystemTime(due);
+    await scheduler.tick();
+    expect(scheduler.getRoutine(weekly.id).nextRunAt).toBe(new Date(2026, 0, 9, 16, 30).toISOString());
+    expect(scheduler.listRunTasks(weekly.id, 10)).toHaveLength(1);
+  });
+
   it("validates routine inputs, lists by agent, and reschedules changes to interval or enabled state", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(timestamp));

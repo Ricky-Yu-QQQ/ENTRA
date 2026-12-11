@@ -224,6 +224,20 @@ progress::-moz-progress-bar {
   gap: 12px;
   min-height: 62px;
 }
+.schedule-rule { min-width: 0; padding-block: 8px 12px; }
+.schedule-rule > p {
+  margin: 0 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.schedule-rule .schedule-title { min-height: 44px; }
+.schedule-rule .detail-actions { margin: 0; }
+.work-result { padding-block: 12px; border-top: 1px solid var(--border-subtle); min-width: 0; }
+.work-result .detail-copy { margin-block: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.work-result > button, .work-result > a { color: var(--accent-text); display: inline-flex; align-items: center; gap: 4px; }
 .schedule-icon {
   background: var(--control);
   color: var(--muted);

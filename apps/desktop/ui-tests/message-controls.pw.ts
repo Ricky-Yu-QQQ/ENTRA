@@ -131,6 +131,7 @@ test("opens an archived thread from the conversation menu and restores its draft
   await expect(create).toBeHidden();
   await picker.press("ArrowDown");
   await expect(side).toHaveAttribute("aria-selected", "true");
+  await expect(side).toContainText("用户发起");
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
   await page.keyboard.press("Escape");
   await editor.fill("留给下次评审的草稿。");
@@ -156,10 +157,11 @@ test("opens an archived thread from the conversation menu and restores its draft
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(side).toBeFocused();
-  await side.press("Shift+F10");
-  await menu.getByRole("menuitem", { name: "归档工作区" }).click();
-  await expect(main).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "归档工作区", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(conversation.id + "$"));
   await picker.press("ArrowDown");
+  await expect(main).toHaveAttribute("aria-selected", "true");
   const archives = page.getByRole("dialog", { name: "工作区与归档管理" });
   await archives.getByRole("button", { name: /^已归档 \d/u }).click();
   await archives.getByRole("tab", { name: "等待评审的线程" }).click();
@@ -172,4 +174,9 @@ test("opens an archived thread from the conversation menu and restores its draft
   await menu.getByRole("menuitem", { name: "恢复工作区" }).click();
   await expect(editor).toHaveValue("留给下次评审的草稿。");
   await page.screenshot({ path: info.outputPath("reopened-thread-draft.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".chat-compact-workspace-title")).toHaveText("等待评审的线程");
+  await expect(page.locator(".chat-compact-workspace-title")).toBeVisible();
+  await expect(page.getByRole("button", { name: "归档工作区", exact: true })).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath("reopened-workspace-narrow.png") });
 });

@@ -39,6 +39,8 @@ test("recovers from a startup failure and opens an old task link only while it i
   const lookup = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const taskList = (url: URL) => url.pathname === "/api/tasks" && url.search === "";
+  await page.route(`**/api/tasks/${task.id}`, (route) =>
+    route.fulfill({ status: 404, json: { message: "Endpoint unavailable on this daemon" } }), { times: 1 });
   await page.route(taskList, async (route) => {
     lookup.resolve();
     await release.promise;

@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { checkRoutineTaskRetry, OutcomeManager } from "@entra/cognition";
-import { TaskSchema, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskRun } from "@entra/contracts";
+import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
+import { TaskSchema, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
 import type { ConversationService } from "./conversation-service.js";
-import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
+import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { ServiceError } from "./service-error.js";
 
 export type CreateTaskInput = Pick<Task, "agentId" | "title" | "description">
-  & Partial<Pick<Task, "priority" | "maxAttempts" | "outcomeId" | "conversationId">>
+  & Partial<Pick<Task, "priority" | "maxAttempts" | "outcomeId" | "conversationId" | "source">>
   & { autoStart?: boolean };
 
 export interface TaskRunContext {
@@ -40,6 +40,7 @@ const legacyRestartReason = "Daemon restarted while run was active";
 const waiting = new Set<Task["status"]>(["WAITING_USER", "WAITING_APPROVAL", "WAITING_EXTERNAL"]);
 const startable = new Set<Task["status"]>(["CREATED", "QUEUED", "RETRYING"]);
 const retryable = new Set<Task["status"]>(["FAILED", "CANCELLED", "WAITING_EXTERNAL"]);
+const terminal = new Set<Task["status"]>(["COMPLETED", "FAILED", "CANCELLED"]);
 
 export class TaskEngine {
   private readonly executions = new Map<string, AbortController>();
@@ -70,8 +71,11 @@ export class TaskEngine {
         this.requireConversation(input.conversationId, input.agentId);
         if (autoStart) this.checkThreadAllowsTask(this.database.getThread(input.conversationId));
       }
-      if (input.outcomeId != null && !this.database.getOutcome(input.outcomeId)) {
-        throw new ServiceError(404, `Outcome ${input.outcomeId} was not found`);
+      if (input.outcomeId != null) {
+        const outcome = this.database.getOutcome(input.outcomeId);
+        if (!outcome || (outcome.agentId && outcome.agentId !== input.agentId)) {
+          throw new ServiceError(404, `Outcome ${input.outcomeId} was not found for this Bot`);
+        }
       }
       const now = new Date().toISOString();
       const parsed = TaskSchema.safeParse({
@@ -97,8 +101,77 @@ export class TaskEngine {
     { id: reply.id });
   }
 
-  listTasks(filter?: TaskFilter): Task[] {
-    return this.database.listTasks(filter).filter(({ id }) => !this.database.isInternalTask(id));
+  listTasks({ status, ...filter }: TaskFilter = {}, view: "tracked" | "executions" = "tracked"): Task[] {
+    if (view === "executions") return this.database.listTasks({ ...filter, status }).filter(({ id }) => !this.database.isInternalTask(id));
+    return this.database.listTasks({ ...filter, source: "task" }).filter((task) => this.isTrackedTask(task)).map((task) => this.trackedTask(task))
+      .filter((task) => status === undefined || task.status === status)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
+  }
+
+  isTrackedTask({ id, source }: Task): boolean {
+    if (source !== "task") return false;
+    const message = this.database.findAssistantMessage({ taskId: id });
+    return !message?.targetTaskId && !this.database.isInternalTask(id) && !routineIdForTask(this.database, id);
+  }
+
+  taskExecutions(id: string): Task[] {
+    const task = this.getTask(id);
+    return [task, ...this.database.listWorkspaceTaskFollowUps(task)];
+  }
+
+  taskSummary(id: string): Task {
+    return this.trackedTask(this.getTask(id));
+  }
+
+  taskActionTarget(id: string): Task {
+    return this.taskFocus(this.taskExecutions(id));
+  }
+
+  taskResult(id: string): TaskResult | null {
+    const run = this.database.listTaskRuns(id).at(-1);
+    if (!run?.finishedAt) return null;
+    const replies = this.database.listRunReplies(run.id);
+    return {
+      runId: run.id, conversationId: run.conversationId, messageId: replies.at(-1)?.id,
+      summary: replies.map(({ content }) => content).join("\n\n").slice(0, 4000),
+      artifacts: run.artifacts, finishedAt: run.finishedAt,
+    };
+  }
+
+  private taskFocus(work: Task[]): Task {
+    return work.find(({ status }) => status === "WAITING_APPROVAL")
+      ?? work.find(({ status }) => !terminal.has(status))
+      ?? work.find(({ status }) => status === "FAILED")
+      ?? work.find(({ status }) => status === "CANCELLED")
+      ?? work.at(-1)!;
+  }
+
+  private trackedTask(task: Task): Task {
+    const work = [task, ...this.database.listWorkspaceTaskFollowUps(task)];
+    const focus = this.taskFocus(work);
+    const status = taskWaitingForWorkspaceInput(this.database, focus) ? "WAITING_USER" : focus.status;
+    if (work.length === 1 && status === task.status) return task;
+    const { attemptCount, maxAttempts, errorMessage } = focus;
+    const updatedAt = work.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);
+    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt };
+  }
+
+  async cancelTrackedTask(id: string): Promise<Task> {
+    const pending = this.taskExecutions(id).filter(({ status }) => !terminal.has(status));
+    if (!pending.length) {
+      const focus = this.taskActionTarget(id);
+      if (!taskWaitingForWorkspaceInput(this.database, focus)) return this.cancelTask(id);
+      this.journal.commit((append) =>
+        this.saveTask(append, { ...focus, status: "CANCELLED", updatedAt: new Date().toISOString() }));
+      return this.taskSummary(id);
+    }
+    // Cancel queued work first so finishing the current execution cannot start another member.
+    const hasActiveRun = ({ status }: Task) => status === "RUNNING" || waiting.has(status);
+    pending.sort((left, right) => Number(hasActiveRun(left)) - Number(hasActiveRun(right)));
+    for (const execution of pending) {
+      if (!terminal.has(this.getTask(execution.id).status)) await this.cancelTask(execution.id);
+    }
+    return this.taskSummary(id);
   }
 
   getTask(id: string): Task {
@@ -108,13 +181,16 @@ export class TaskEngine {
   }
 
   getTaskEvents(taskId: string): TaskEvent[] {
-    this.getTask(taskId);
+    return this.taskExecutions(taskId).flatMap(({ id }) => this.executionEvents(id)).sort((left, right) => left.seq - right.seq);
+  }
+
+  private executionEvents(taskId: string): TaskEvent[] {
     const runIds = new Set(this.database.listTaskRuns(taskId).map(({ id }) => id));
     const events = this.journal.listEventsSince(0, { taskId }).filter(({ runId }) => !runId || runIds.has(runId));
     for (const runId of runIds) {
       events.push(...this.journal.listEventsSince(0, { runId }).filter((event) => event.taskId == null));
     }
-    return events.sort((left, right) => left.seq - right.seq);
+    return events;
   }
 
   /** Claim the task synchronously. Execution starts after the claim commits. */

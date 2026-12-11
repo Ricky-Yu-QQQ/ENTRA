@@ -103,6 +103,10 @@ private fun WorkspaceRow(model: Workbench, thread: Thread, open: () -> Unit) {
         Text(thread.title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
             color = if (thread.archived) colors.onSurfaceVariant else colors.onSurface,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
+        when (thread.workspaceOrigin) {
+            "bot" -> Text("Bot 发起", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            "user" -> Text("用户发起", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
         if (!thread.archived && model.isRunning(ChatKey(thread.id))) WorkbenchRunningRing(model.reduceMotion)
         else if (!thread.archived && model.unread(thread)) Box(Modifier.size(8.dp).clip(CircleShape)
             .background(Color(0xFF18C964)).semantics { contentDescription = "未查看" })

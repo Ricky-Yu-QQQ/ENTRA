@@ -298,6 +298,22 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const { threads } = await host.api("conversations?threads=1");
   assert.ok(threads.some(({ parentThreadId, branchMessageId, kind }) =>
     parentThreadId === workspaceId && branchMessageId && kind === "side"));
+  const archivedId = (await win.read(selected, "id")).replace(/^conversation-tab-/, "");
+  const readThread = async () => (await host.api("conversations?threads=1")).threads.find(({ id }) => id === archivedId);
+  assert.equal((await readThread()).workspaceOrigin, "user");
+  await win.click("切换会话");
+  await win.click("归档工作区", { root: ".chat-header-leading" });
+  await waitFor("the workspace to be archived", async () => (await readThread())?.archivedAt);
+  await waitFor("the main chat to be selected after archiving", () => win.evaluate((id) =>
+    location.hash === `#chat/${id}` && document.querySelector(".composer textarea") !== null, conversation.id));
+  await win.click("切换会话");
+  await win.click("Package verification alternate", { selector: '[role="tab"]' });
+  await win.click("恢复工作区");
+  await waitFor("the same workspace to be restored", async () => (await readThread())?.archivedAt === null);
+  await waitFor("the restored workspace composer", () => win.evaluate(() => document.querySelector(".composer textarea") !== null));
+  await win.text(".transcript", "Check the desktop package");
+  await win.screenshot("restored-workspace");
+  await win.click("切换会话");
   await win.click(agent.name, { selector: '[role="tab"]' });
   await win.text(".bot-details-toggle", agent.name);
   assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
@@ -307,6 +323,17 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.text(".chat-approval", "Allow the simulated workspace inspection?");
   await win.click("批准", { root: ".chat-approval" });
   await waitFor("approved native workspace run", async () => (await host.api(`runs/${runId}/trace`)).run.status === "COMPLETED");
+
+  const inspection = await prompt(host, { id: workspaceId }, "Request approval for package inspection", "WAITING_APPROVAL");
+  const mirrored = ".task-approval-notice .chat-approval";
+  await win.text(mirrored, "Allow the simulated workspace inspection?");
+  await win.screenshot("workbench-approval-in-main-chat");
+  await win.click("批准", { root: mirrored });
+  await win.text(mirrored, "已批准");
+  await waitFor("the workbench inspection to finish", async () => (await host.api(`runs/${inspection}/trace`)).run.status === "COMPLETED");
+  await win.click("切换会话");
+  await win.click("Package verification", { selector: '[role="tab"]' });
+  await win.text(mirrored, "已批准");
 });
 
 test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its successor", async (t) => {

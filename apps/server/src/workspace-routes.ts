@@ -34,23 +34,26 @@ const cursor = z.object({
 const getRoutes = [
   /^conversations(?:\/[\w.-]+\/messages(?:\/[\w.-]+\/assistant-chat)?)?$/u,
   /^agents(?:\/[\w.-]+\/(?:artifacts|instructions|skills|dream\/runs))?$/u,
-  /^tasks(?:\/[\w.-]+\/events)?$/u,
+  /^tasks(?:\/[\w.-]+(?:\/events)?)?$/u,
   /^runs\/[\w.-]+\/trace$/u,
   /^approvals\/[\w.-]+\/memory$/u,
   /^artifacts\/[\w.-]+$/u,
   /^providers(?:\/[\w.-]+\/models)?$/u,
   /^workspace\/delegations$/u,
   /^(?:memories|outcomes|routines)$/u,
+  /^routines\/[\w.-]+\/runs$/u,
 ];
 const postRoutes = [
   /^agents\/workspace-create$/u,
   /^conversations(?:\/[\w.-]+\/(?:prompt|cancel|side-threads|a2ui-action))?$/u,
   /^conversations\/[\w.-]+\/messages\/[\w.-]+\/reprocess$/u,
-  /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry))?$/u,
+  /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry|updates))?$/u,
+  /^(?:outcomes|routines(?:\/[\w.-]+\/trigger)?)$/u,
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,
 ];
-const patchRoutes = [/^conversations\/[\w.-]+\/archive$/u, /^agents\/[\w.-]+(?:\/(?:provider|instructions))?$/u];
+const patchRoutes = [/^conversations\/[\w.-]+\/archive$/u, /^agents\/[\w.-]+(?:\/(?:provider|instructions))?$/u,
+  /^(?:outcomes|routines)\/[\w.-]+$/u];
 const relay = z.object({
   method: z.enum(["GET", "POST", "PATCH"]),
   resource: z.string().min(1).max(1024).regex(/^[\w.%?&=+/~-]+$/u),
@@ -91,7 +94,10 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
       path.startsWith("artifacts/") && query !== "encoding=base64") {
     throw new ServiceError(403, "This operation is outside the workspace connection");
   }
-  if ((path.endsWith("/instructions") || path === "agents/workspace-create") && !admin) throw new ServiceError(403, "Admin credentials required");
+  if ((path.endsWith("/instructions") || path === "agents/workspace-create" ||
+      method !== "GET" && /^(?:outcomes|routines)(?:\/|$)/u.test(path)) && !admin) {
+    throw new ServiceError(403, "Admin credentials required");
+  }
   if (!app.authToken) throw new ServiceError(409, "Workspace relay requires authenticated daemon mode");
   const response = await app.inject({
     method, url: "/api/" + resource, payload: method === "GET" ? undefined : body ?? {},

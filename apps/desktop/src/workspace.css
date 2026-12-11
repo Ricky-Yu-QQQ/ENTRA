@@ -661,6 +661,7 @@ pre {
   font-size: 13px;
   font-weight: 500;
 }
+.chat-compact-workspace-title { display: none; }
 .chat-identity-bar > .bot-details-toggle,
 .chat-header-controls > .bot-details-toggle {
   pointer-events: auto;
@@ -848,6 +849,9 @@ pre {
   .chat-header-controls { --chat-header-gutter: 10px; }
   .chat-header-leading { gap: 1px; }
   .chat-header-controls > .bot-details-toggle { max-width: calc(100cqw - 212px); }
+  .chat-workspace-title,
+  .bot-details-toggle:has(> .chat-compact-workspace-title) > .chat-bot-title { display: none; }
+  .chat-compact-workspace-title { display: block; }
 }
 @container (max-width: 600px) {
   .chat-header-tools > .runner { justify-content: center; }

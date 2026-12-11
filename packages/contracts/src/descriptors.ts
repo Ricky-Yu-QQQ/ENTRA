@@ -189,6 +189,8 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "parentThreadId", type: "String", nullable: true },
       { name: "branchMessageId", type: "String", nullable: true },
       { name: "archivedAt", type: "String", nullable: true },
+      { name: "workspaceOrigin", type: "String", nullable: true },
+      { name: "autoArchive", type: "bool", defaultExpr: "false" },
     ],
   },
   {
@@ -230,6 +232,13 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "peerMessageId", type: "String", nullable: true },
       { name: "workspaceTitle", type: "String", nullable: true },
       { name: "workspaceActivity", type: "String", nullable: true },
+      { name: "taskId", type: "String", nullable: true },
+      { name: "taskTitle", type: "String", nullable: true },
+      { name: "taskUpdateByUser", type: "bool", nullable: true },
+      { name: "taskNeedsUserInput", type: "bool", nullable: true },
+      { name: "outcomeId", type: "String", nullable: true },
+      { name: "routineId", type: "String", nullable: true },
+      { name: "approvalId", type: "String", nullable: true },
       { name: "traceRunId", type: "String", nullable: true },
       { name: "durationMs", type: "double", nullable: true },
     ],
@@ -323,8 +332,20 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "checkpointJson", type: "String", nullable: true },
       { name: "errorMessage", type: "String", nullable: true },
       { name: "outcomeId", type: "String", nullable: true },
+      { name: "source", type: "String", defaultExpr: "'task'" },
       { name: "createdAt", type: "String" },
       { name: "updatedAt", type: "String" },
+    ],
+  },
+  {
+    name: "TaskResultModel",
+    fields: [
+      { name: "runId", type: "String" },
+      { name: "conversationId", type: "String" },
+      { name: "messageId", type: "String", nullable: true },
+      { name: "summary", type: "String" },
+      { name: "artifacts", type: "List<ArtifactRef>" },
+      { name: "finishedAt", type: "String" },
     ],
   },
   {
@@ -357,6 +378,19 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "resolutionNote", type: "String", nullable: true },
       { name: "createdAt", type: "String" },
       { name: "resolvedAt", type: "String", nullable: true },
+    ],
+  },
+  {
+    name: "ConversationApprovalModel",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "conversationId", type: "String" },
+      { name: "runId", type: "String" },
+      { name: "toolName", type: "String" },
+      { name: "summary", type: "String" },
+      { name: "commandOrArgs", type: "String" },
+      { name: "interaction", type: "Map<String, dynamic>", nullable: true },
+      { name: "status", type: "String" },
     ],
   },
   {
@@ -449,6 +483,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     fields: [
       { name: "id", type: "String" },
       { name: "ownerId", type: "String" },
+      { name: "agentId", type: "String", nullable: true },
       { name: "title", type: "String" },
       { name: "aim", type: "String" },
       { name: "status", type: "String" },
@@ -460,6 +495,14 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "RoutineScheduleModel",
+    fields: [
+      { name: "kind", type: "String" },
+      { name: "weekday", type: "int", nullable: true },
+      { name: "time", type: "String", nullable: true },
+    ],
+  },
+  {
     name: "RoutineModel",
     fields: [
       { name: "id", type: "String" },
@@ -468,10 +511,18 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "title", type: "String" },
       { name: "prompt", type: "String" },
       { name: "intervalMinutes", type: "int" },
+      { name: "schedule", type: "RoutineScheduleModel", nullable: true },
       { name: "enabled", type: "bool" },
       { name: "lastRunAt", type: "String", nullable: true },
       { name: "nextRunAt", type: "String", nullable: true },
       { name: "createdAt", type: "String" },
+    ],
+  },
+  {
+    name: "RoutineRunModel",
+    fields: [
+      { name: "task", type: "TaskModel" },
+      { name: "result", type: "TaskResultModel", nullable: true },
     ],
   },
   {

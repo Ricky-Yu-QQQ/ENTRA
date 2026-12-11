@@ -52,6 +52,7 @@ export interface TaskFilter {
   agentId?: string;
   conversationId?: string;
   status?: Task["status"];
+  source?: Task["source"];
 }
 
 export interface EventReplayOptions {
@@ -243,15 +244,17 @@ export class EntraDatabase {
   }
 
   upsertConversation(value: Conversation, thread?: { spaceId?: string; kind: ConversationThread["kind"];
-    parentThreadId?: string; branchMessageId?: string }): Conversation {
+    parentThreadId?: string; branchMessageId?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]> }): Conversation {
     if (this.conversationThreads.get(value.id)) return this.conversations.upsert(value);
     return this.transaction(() => {
       const conversation = this.conversations.upsert(value);
       if (!this.conversationThreads.get(value.id)) {
         const main = !thread || thread.kind === "main" ? this.mainThreadForAgent(value.agentId) : undefined;
         const scope = main ? { kind: "side" as const, spaceId: main.spaceId, parentThreadId: main.id } : thread;
+        const workspaceOrigin = scope?.kind === "side" ? thread?.workspaceOrigin ?? "user" : null;
         this.conversationThreads.insert({
           ...scope, id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
+          workspaceOrigin, autoArchive: workspaceOrigin === "bot",
         });
       }
       return conversation;
@@ -269,8 +272,8 @@ export class EntraDatabase {
   getThread = (id: string): ConversationThread | undefined => this.conversationThreads.get(id);
   listThreads = (spaceId?: string): ConversationThread[] =>
     this.conversationThreads.list(spaceId ? eq(schema.conversationThreads.spaceId, spaceId) : undefined);
-  archiveThread = (id: string, archivedAt: string | null): ConversationThread | undefined =>
-    this.conversationThreads.update(eq(schema.conversationThreads.id, id), { archivedAt });
+  archiveThread = (id: string, archivedAt: string | null, autoArchive?: boolean): ConversationThread | undefined =>
+    this.conversationThreads.update(eq(schema.conversationThreads.id, id), { archivedAt, autoArchive });
 
   recordBranchSource(messageId: string, sourceMessageId: string): void {
     this.sqlite.prepare("INSERT INTO thread_branch_messages (message_id, source_message_id) VALUES (?, ?)").run(messageId, sourceMessageId);
@@ -469,7 +472,7 @@ export class EntraDatabase {
           SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
             AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
         )` : sql.empty()}
-        ${taskId === undefined ? sql.empty() : sql`AND ${tasks.id} = ${taskId}`}
+        ${taskId === undefined ? sql`AND ${tasks.source} = 'task' AND ${mail.targetTaskId} IS NULL` : sql`AND ${tasks.id} = ${taskId}`}
       ORDER BY ${tasks.createdAt} DESC, ${tasks.id}
       LIMIT ${limit} OFFSET ${offset}
     `);
@@ -489,19 +492,19 @@ export class EntraDatabase {
       .get(run.conversationId, run.id);
   }
 
-  activeWorkspaceTaskGroup(originId: string, workspaceId: string): string | undefined {
-    const row = this.sqlite.prepare(`
-      SELECT coalesce(mail.target_task_id, task.id) AS group_id
+  singleActiveWorkspaceTask(originId: string, workspaceId: string): string | undefined {
+    const groups = this.sqlite.prepare(`
+      SELECT DISTINCT root.id
       FROM assistant_messages mail
       JOIN tasks task ON task.id = mail.task_id AND task.agent_id = mail.recipient_agent_id
+      JOIN tasks root ON root.id = coalesce(mail.target_task_id, task.id) AND root.source = 'task'
       JOIN task_runs sender ON sender.id = mail.sender_run_id AND sender.agent_id = task.agent_id
       WHERE mail.route = 'task' AND sender.conversation_id = ? AND task.conversation_id = ?
         AND task.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
         AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = sender.conversation_id AND run_id = sender.id AND role = 'user')
-      ORDER BY mail.created_at DESC, mail.id
-      LIMIT 1
-    `).get(originId, workspaceId);
-    return typeof row?.group_id === "string" ? row.group_id : undefined;
+      LIMIT 2
+    `).all(originId, workspaceId);
+    return groups.length === 1 && typeof groups[0].id === "string" ? groups[0].id : undefined;
   }
 
   listWorkspaceTaskRequests(originId: string, workspaceId: string, groupId: string): AssistantMessageRecord[] {
@@ -672,12 +675,23 @@ export class EntraDatabase {
 
   upsertTask = (value: typeof schema.tasks.$inferInsert): Task => this.tasks.upsert(value);
   getTask = (id: string): Task | undefined => this.tasks.get(id);
-  listTasks({ agentId, conversationId, status }: TaskFilter = {}): Task[] {
+  listWorkspaceTaskFollowUps(task: Task): Task[] {
+    if (!task.conversationId) return [];
+    const { tasks, assistantMessages: mail } = schema;
+    return this.tasks.query(sql`
+      SELECT ${tasks}.* FROM ${mail} JOIN ${tasks} ON ${tasks.id} = ${mail.taskId}
+      WHERE ${mail.route} = 'task' AND ${mail.targetTaskId} = ${task.id}
+        AND ${tasks.agentId} = ${task.agentId} AND ${tasks.conversationId} = ${task.conversationId}
+      ORDER BY ${tasks.createdAt}, ${tasks.id}
+    `);
+  }
+  listTasks({ agentId, conversationId, status, source }: TaskFilter = {}): Task[] {
     const { tasks } = schema;
     return this.tasks.list(and(
       agentId === undefined ? undefined : eq(tasks.agentId, agentId),
       conversationId === undefined ? undefined : eq(tasks.conversationId, conversationId),
       status === undefined ? undefined : eq(tasks.status, status),
+      source === undefined ? undefined : eq(tasks.source, source),
     ), [desc(tasks.updatedAt), asc(tasks.id)]);
   }
   deleteTask = (id: string): boolean => this.tasks.deleteById(id);
@@ -863,6 +877,14 @@ export class EntraDatabase {
     agentId === undefined ? undefined : eq(schema.routines.agentId, agentId),
     [asc(schema.routines.createdAt), asc(schema.routines.id)],
   );
+  listRoutineTasks(routineId: string, limit: number): Task[] {
+    const { tasks } = schema;
+    return this.tasks.query(sql`
+      SELECT ${tasks}.* FROM ${tasks} JOIN cognition_routine_tasks claim ON claim.task_id = ${tasks.id}
+      WHERE claim.routine_id = ${routineId}
+      ORDER BY ${tasks.createdAt} DESC, ${tasks.id} LIMIT ${limit}
+    `);
+  }
   listDueRoutines(asOf = new Date().toISOString()): Routine[] {
     const { routines } = schema;
     return this.routines.list(and(eq(routines.enabled, true), lte(routines.nextRunAt, asOf)), [

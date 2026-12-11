@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ConversationThread, Task } from "@entra/contracts";
 import type { EntraDatabase } from "@entra/storage";
 import type { AppendEvent } from "./event-journal.js";
@@ -10,11 +10,34 @@ export function threadEvent(thread: ConversationThread) {
   };
 }
 
+export function workspaceInputMessageId(runId: string): string {
+  return createHash("sha256").update(JSON.stringify(["workspace-user-input", runId])).digest("hex");
+}
+
+export function taskWaitingForWorkspaceInput(database: EntraDatabase, task: Task): boolean {
+  if (task.status !== "RUNNING" && task.status !== "COMPLETED") return false;
+  const run = database.listTaskRuns(task.id).at(-1);
+  return !!run && !!database.getMessage(workspaceInputMessageId(run.id));
+}
+
 export function archiveCompletedThread(database: EntraDatabase, task: Task, append: AppendEvent): void {
   if (!task.conversationId || (task.status !== "COMPLETED" && task.status !== "FAILED" && task.status !== "CANCELLED")) return;
   const thread = database.getThread(task.conversationId);
-  if (thread?.kind !== "task" || thread.archivedAt || database.getConversation(thread.id)?.activeRunId) return;
-  const pending = database.listTasks({ conversationId: thread.id }).some(({ status }) =>
-    status !== "COMPLETED" && status !== "CANCELLED" && status !== "FAILED");
-  if (!pending) append(threadEvent(database.archiveThread(thread.id, task.updatedAt)!));
+  if (!thread || thread.archivedAt || database.getConversation(thread.id)?.activeRunId) return;
+  const botWorkspace = thread.kind === "side" && thread.workspaceOrigin === "bot" && thread.autoArchive;
+  if (botWorkspace) {
+    if (task.status !== "COMPLETED") return;
+    // Wait for a final success notice in the originating chat, including grouped follow-ups.
+    const request = database.findAssistantMessage({ taskId: task.id });
+    const reply = request?.replyMessageId ? database.getMessage(request.replyMessageId)?.assistantInteraction : undefined;
+    if (reply?.workspaceActivity !== "completed" || reply.peerConversationId !== thread.id) return;
+  } else if (thread.kind !== "task") return;
+  const assignments = database.listTasks({ conversationId: thread.id });
+  const pending = assignments.some(({ status }) =>
+    status !== "COMPLETED" && status !== "CANCELLED" && (botWorkspace || status !== "FAILED"));
+  if (pending) return;
+  // An execution can finish while its assignment waits for an answer in the main chat.
+  if (botWorkspace && assignments.some((root) => root.source === "task" && root.status === "COMPLETED" &&
+    taskWaitingForWorkspaceInput(database, database.listWorkspaceTaskFollowUps(root).at(-1) ?? root))) return;
+  append(threadEvent(database.archiveThread(thread.id, task.updatedAt)!));
 }

@@ -34,7 +34,9 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 private val assistantCapabilities = listOf(
-    "任务与自动化" to listOf("tasks", "automations"),
+    "目标" to listOf("outcomes"),
+    "任务" to listOf("tasks"),
+    "自动化" to listOf("automations"),
     "记忆与整理" to listOf("memory", "dream"),
     "技能与指令" to listOf("skills", "instructions"),
 )
@@ -42,15 +44,18 @@ private val assistantCapabilities = listOf(
 @Composable
 internal fun ProfilePage(
     model: Workbench, chat: ChatKey, snackbar: SnackbarHostState, download: (JSONObject) -> Unit,
-    jump: (String) -> Unit, workbenches: () -> Unit, close: () -> Unit,
+    jump: (String) -> Unit, workbenches: () -> Unit, initialSection: String? = null, initialRecord: String? = null, close: () -> Unit,
 ) {
     val navigation = LocalWorkbenchNavigation.current
     val bot = model.bot(chat)
     val group = model.group(chat).takeIf { chat.group }
     val tabs = if (chat.group) navigation.channelTabs else navigation.assistantTabs
     var tab by rememberSaveable { mutableStateOf(tabs.first().id) }
-    var capability by rememberSaveable { mutableStateOf<String?>(null) }
-    var capabilityTab by rememberSaveable { mutableStateOf<String?>(null) }
+    var capability by rememberSaveable(initialSection) {
+        mutableStateOf(initialSection?.let { section -> assistantCapabilities.firstOrNull { section in it.second }?.first })
+    }
+    var capabilityTab by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
+    var pendingRecord by rememberSaveable(initialRecord) { mutableStateOf(initialRecord) }
     var runtime by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -88,8 +93,15 @@ internal fun ProfilePage(
                             text = { Text(if (side.archived) "恢复工作台" else "归档工作台") },
                             enabled = model.connected && !model.isRunning(chat), onClick = {
                                 menu = false
-                                model.setWorkspaceArchived(chat, !side.archived, close)
+                                model.setWorkspaceArchive(chat, archived = !side.archived, applied = close)
                             })
+                        if (side?.workspaceOrigin == "bot") side.autoArchive?.let { enabled ->
+                            DropdownMenuItem(text = { Text(if (enabled) "保留工作台" else "启用自动归档") },
+                                enabled = model.connected, onClick = {
+                                    menu = false
+                                    model.setWorkspaceArchive(chat, autoArchive = !enabled)
+                                })
+                        }
                     }
                 }
             }
@@ -103,11 +115,11 @@ internal fun ProfilePage(
                     val entries = navigation.assistant.filter { it.id in selectedEntries }
                     val selected = entries.find { it.id == capabilityTab } ?: entries.first()
                     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        CompactTabs(entries, selected.id, { capabilityTab = it }, Modifier.padding(vertical = 4.dp))
+                        if (entries.size > 1) CompactTabs(entries, selected.id, { capabilityTab = it }, Modifier.padding(vertical = 4.dp))
                         key(selected.id) {
-                            AssistantResourcePage(model, bot, selected.id) { target ->
+                            AssistantResourcePage(model, bot, selected.id, pendingRecord) { owner, target, messageId ->
                                 capability = null
-                                model.open(model.source(target))
+                                owner.openResult(target, messageId)
                                 close()
                             }
                         }
@@ -122,6 +134,7 @@ internal fun ProfilePage(
                     else AssistantInfo(model, bot, chat, canChangeRuntime, { runtime = true }, workbenches) { label ->
                         focus.clearFocus()
                         capabilityTab = null
+                        pendingRecord = null
                         capability = label
                     }
                 }
@@ -190,12 +203,17 @@ private fun AssistantInfo(
     PhoneSection("工作区与能力") {
         Directories(paths, bot.workspace)
         PanelDivider()
-        PhoneRow(assistantCapabilities[0].first, icon = R.drawable.kubai_list_check,
-            value = taskCount.takeIf { it > 0 }?.toString(), compact = true) { open(assistantCapabilities[0].first) }
-        PanelDivider()
-        PhoneRow(assistantCapabilities[1].first, icon = R.drawable.kubai_database, compact = true) { open(assistantCapabilities[1].first) }
-        PanelDivider()
-        PhoneRow(assistantCapabilities[2].first, icon = R.drawable.kubai_sparkles, compact = true) { open(assistantCapabilities[2].first) }
+        assistantCapabilities.forEach { (label, sections) ->
+            val icon = when (sections.first()) {
+                "outcomes" -> R.drawable.kubai_target
+                "tasks" -> R.drawable.kubai_list_check
+                "automations" -> R.drawable.kubai_calendar_clock
+                "memory" -> R.drawable.kubai_database
+                else -> R.drawable.kubai_sparkles
+            }
+            PhoneRow(label, icon = icon, value = taskCount.takeIf { label == "任务" && it > 0 }?.toString(), compact = true) { open(label) }
+            if (label != assistantCapabilities.last().first) PanelDivider()
+        }
     }
 }
 

@@ -239,6 +239,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     const followUpTurn = Promise.withResolvers<void>();
     const supplementTurn = Promise.withResolvers<void>();
     const maintenanceTurn = Promise.withResolvers<void>();
+    const keptTurn = Promise.withResolvers<void>();
+    const sharedWorkspaceTurn = Promise.withResolvers<void>();
     const summaryPrompt = "All related tasks in this workspace have ended";
     const summaryInputs = () => [...inputs].filter(([, { text }]) => text.includes(summaryPrompt));
     const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
@@ -249,6 +251,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
       if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
       if (input.text.includes("Manage the finished workspaces")) await maintenanceTurn.promise;
+      if (input.text.includes('"body":"Check the checksum"')) await keptTurn.promise;
+      if (input.text.includes('"body":"Verify the installer"')) await sharedWorkspaceTurn.promise;
       if (input.text.includes('"body":"Check only the desktop packages"')) {
         await supplementTurn.promise;
         throw new Error("The fixture could not verify the desktop packages");
@@ -278,7 +282,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       return runId as string;
     }
     const history = async (id: string): Promise<Message[]> => (await api("GET", `/api/conversations/${id}/messages`)).messages;
-    const state = async (id: string) => (await api("GET", "/api/tasks")).tasks.find((task: { id: string }) => task.id === id)?.status;
+    const state = async (id: string) => (await api("GET", "/api/tasks?view=executions")).tasks.find((task: { id: string }) => task.id === id)?.status;
+    const thread = async (id: string) => (await api("GET", "/api/conversations?threads=1")).threads.find((entry: { id: string }) => entry.id === id);
     const waitForIdle = (id: string) => vi.waitFor(async () => {
       const { conversations } = await api("GET", "/api/conversations");
       expect(conversations.find((conversation: { id: string }) => conversation.id === id)?.activeRunId).toBeNull();
@@ -294,6 +299,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const { agent } = await api("POST", "/api/agents", { name: "Release Bot", providerId }, 201);
       const { conversation: main } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
       const { conversation: manual } = await api("POST", `/api/conversations/${main.id}/side-threads`, { title: "Review" }, 201);
+      expect(await thread(manual.id)).toMatchObject({ workspaceOrigin: "user", autoArchive: false });
+      await api("PATCH", `/api/conversations/${manual.id}/archive`, { autoArchive: true }, 409);
       const { agent: other } = await api("POST", "/api/agents", { name: "Other Bot", providerId }, 201);
       const { conversation: foreign } = await api("POST", "/api/conversations", { agentId: other.id, title: "Other main" }, 201);
       const { conversation: foreignSide } = await api("POST", `/api/conversations/${foreign.id}/side-threads`, { title: "Other workspace" }, 201);
@@ -302,6 +309,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(empty).toMatchObject({ threadId: expect.any(String), title: "Future work" });
       expect(await callTool(origin, "create_workspace", { title: "Future work" })).toEqual(empty);
       expect(await history(empty.threadId)).toEqual([]);
+      expect(await thread(empty.threadId)).toMatchObject({ workspaceOrigin: "user", autoArchive: false });
       const brief = { title: "Release verification", description: "Verify the release artifacts" };
       const work = await callTool(origin, "start_task", brief);
       expect(work).toMatchObject({ taskId: expect.any(String), threadId: expect.any(String) });
@@ -312,12 +320,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         return entry!;
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
-      expect((await api("GET", "/api/conversations?threads=1")).threads).toContainEqual(expect.objectContaining({
-        id: work.threadId, kind: "side", parentThreadId: main.id, archivedAt: null,
-      }));
+      expect(await thread(work.threadId)).toMatchObject({
+        kind: "side", parentThreadId: main.id, archivedAt: null, workspaceOrigin: "bot", autoArchive: true,
+      });
       expect(await state(work.taskId)).toBe("RUNNING");
       const started = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "started")!;
-      expect(started.assistantInteraction).toMatchObject({ peerConversationId: work.threadId, workspaceTitle: brief.title });
+      expect(started.assistantInteraction).toMatchObject({
+        peerConversationId: work.threadId, workspaceTitle: brief.title, taskId: work.taskId, taskTitle: brief.title,
+      });
       expect((await history(work.threadId)).find(({ id }) => id === started.assistantInteraction?.peerMessageId)).toMatchObject({
         assistantInteraction: { kind: "received", peerMessageId: started.id },
       });
@@ -351,6 +361,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await vi.waitFor(async () => {
         expect(await state(work.taskId)).toBe("COMPLETED");
         expect(await state(queued.taskId)).toBe("RUNNING");
+        expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
         expect(activities).toHaveLength(3);
         expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
@@ -396,12 +407,106 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await api("PATCH", `/api/conversations/${work.threadId}/archive`, { archived: false });
       await send(work.threadId, "Reopened workspace");
       await waitForIdle(work.threadId);
+
+      const complete = await callTool(maintenance, "start_task", { title: "Signature check", description: "Check the signature" });
+      await vi.waitFor(async () => expect(await thread(complete.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
+      const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
+        assistantInteraction?.peerConversationId === complete.threadId && assistantInteraction?.workspaceActivity === "completed");
+      expect(delivered?.assistantInteraction?.peerMessageId).toBeTruthy();
+      expect((await history(complete.threadId)).some(({ id }) => id === delivered?.assistantInteraction?.peerMessageId)).toBe(true);
+      await api("PATCH", `/api/conversations/${complete.threadId}/archive`, { archived: false });
+      await send(complete.threadId, "Continue after automatic archive");
+      await waitForIdle(complete.threadId);
+      expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
+
+      const kept = await callTool(maintenance, "start_task", { title: "Checksum check", description: "Check the checksum" });
+      await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("RUNNING"));
+      expect(await api("PATCH", `/api/conversations/${kept.threadId}/archive`, { autoArchive: false })).toMatchObject({
+        thread: { archivedAt: null, autoArchive: false },
+      });
+      keptTurn.resolve();
+      await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("COMPLETED"));
+      expect(await thread(kept.threadId)).toMatchObject({ archivedAt: null, autoArchive: false });
+
+      const goalFields = { title: "Release criteria", aim: "Verify both deliverables", needs: ["Signature accepted"] };
+      const { outcome } = await callTool(maintenance, "save_outcome", goalFields);
+      expect(outcome).toMatchObject({ ...goalFields, agentId: agent.id });
+      expect(await callTool(maintenance, "save_outcome", goalFields)).toEqual({ outcome });
+      expect((await api("GET", `/api/outcomes?agentId=${other.id}`)).outcomes).toEqual([]);
+      const { routine } = await callTool(maintenance, "create_automation", {
+        title: "Review release status", prompt: "Review the release", intervalMinutes: 60, enabled: false, outcomeId: outcome.id,
+      });
+      expect(routine).toMatchObject({ agentId: agent.id, outcomeId: outcome.id, enabled: false });
+
+      const first = await callTool(maintenance, "start_task", {
+        threadId: manual.id, title: "Audit installer", description: "Verify the installer", outcomeId: outcome.id,
+      });
+      const second = await callTool(maintenance, "start_task", {
+        threadId: manual.id, title: "Write release notes", description: "Summarize the changes", outcomeId: outcome.id,
+      });
+      expect(first.taskId).not.toBe(second.taskId);
+      const noteForBoth = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "The release date is Friday." });
+      expect(noteForBoth.trackedTaskId).toBeUndefined();
+      const updatePath = `/api/tasks/${first.taskId}/updates`;
+      const userNote = { requestId: randomUUID(), message: "Include the signing identity." };
+      expect(await api("GET", `/api/tasks/${first.taskId}`)).toMatchObject({ canUpdate: true, task: { status: "RUNNING" } });
+      await api("POST", updatePath, { ...userNote, message: "  " }, 400);
+      const userUpdate = await api("POST", updatePath, userNote, 202);
+      expect(userUpdate).toMatchObject({ taskId: first.taskId, updateId: expect.any(String) });
+      expect(await api("POST", updatePath, userNote, 202)).toEqual(userUpdate);
+      await api("POST", updatePath, { ...userNote, message: "Different input with the same request ID" }, 409);
+      await api("POST", `/api/tasks/${userUpdate.updateId}/updates`, { ...userNote, requestId: randomUUID() }, 404);
+      expect(await state(userUpdate.updateId)).toBe("QUEUED");
+      sharedWorkspaceTurn.resolve();
+      await vi.waitFor(async () => expect(await state(first.taskId)).toBe("COMPLETED"));
+      const clarification = await callTool(maintenance, "message_workspace", {
+        threadId: manual.id, taskId: first.taskId, message: "Include the macOS checksum.",
+      });
+      expect(clarification).toMatchObject({ trackedTaskId: first.taskId, threadId: manual.id });
+      expect(await callTool(maintenance, "message_workspace", { threadId: manual.id, taskId: kept.taskId, message: "Wrong workspace" }))
+        .toMatchObject({ isError: true });
+      await vi.waitFor(async () => {
+        const { tasks } = await api("GET", `/api/tasks?agentId=${agent.id}&conversationId=${manual.id}`);
+        expect(tasks).toHaveLength(2);
+        expect(tasks).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: first.taskId, title: "Audit installer", status: "COMPLETED" }),
+          expect.objectContaining({ id: second.taskId, title: "Write release notes", status: "COMPLETED" }),
+        ]));
+        expect(await api("GET", `/api/tasks/${first.taskId}`)).toMatchObject({
+          workspaceTitle: "Review",
+          updates: [
+            { id: userUpdate.updateId, description: userNote.message, status: "COMPLETED" },
+            { id: clarification.taskId, description: "Include the macOS checksum.", status: "COMPLETED" },
+          ],
+          results: [{ messageId: expect.any(String) }, { messageId: expect.any(String) }, { messageId: expect.any(String) }],
+        });
+        expect(await api("GET", `/api/tasks/${second.taskId}`)).toMatchObject({ updates: [], results: [{ messageId: expect.any(String) }] });
+      });
+      const notices = (await history(main.id)).map(({ assistantInteraction }) => assistantInteraction);
+      expect(notices.filter((notice) => notice?.taskUpdateByUser)).toEqual([
+        expect.objectContaining({ workspaceActivity: "updated", taskId: first.taskId, taskTitle: "Audit installer" }),
+      ]);
+      expect([...inputs.values()].find(({ text }) => text.includes(userNote.message))?.text).toContain('"title":"Audit installer"');
+      expect(notices).toEqual(expect.arrayContaining([
+        expect.objectContaining({ outcomeId: outcome.id }),
+        expect.objectContaining({ routineId: routine.id }),
+        expect.objectContaining({ workspaceActivity: "started", taskId: second.taskId, taskTitle: "Write release notes", workspaceTitle: "Review" }),
+        expect.objectContaining({ workspaceActivity: "updated", taskId: first.taskId, taskTitle: "Audit installer", workspaceTitle: "Review" }),
+        expect.objectContaining({ workspaceActivity: "completed", taskId: first.taskId, taskTitle: "Audit installer", workspaceTitle: "Review" }),
+      ]));
+      expect((await api("GET", `/api/outcomes?agentId=${agent.id}`)).outcomes).toEqual([
+        expect.objectContaining({ id: outcome.id, taskIds: [first.taskId, second.taskId], routineIds: [routine.id] }),
+      ]);
+      expect((await api("GET", `/api/tasks?agentId=${agent.id}&conversationId=${main.id}`)).tasks).toEqual([]);
+      expect(await thread(manual.id)).toMatchObject({ archivedAt: null });
     } finally {
       mainTurn.resolve();
       workerTurn.resolve();
       followUpTurn.resolve();
       supplementTurn.resolve();
       maintenanceTurn.resolve();
+      keptTurn.resolve();
+      sharedWorkspaceTurn.resolve();
       await app.close();
       stub.mockRestore();
       mounts.mockRestore();
@@ -571,7 +676,7 @@ it.each([
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   const messages = async (id: string) => (await api("GET", `/api/conversations/${id}/messages`)).messages;
-  const task = async (id: string) => (await api("GET", "/api/tasks")).tasks.find((item: { id: string }) => item.id === id);
+  const task = async (id: string) => (await api("GET", "/api/tasks?view=executions")).tasks.find((item: { id: string }) => item.id === id);
   const waitForIdle = async (id: string) => {
     await vi.waitFor(async () => {
       const { conversations } = await api("GET", "/api/conversations");
@@ -1081,6 +1186,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(firstPrompt).not.toContain("Verify the fixture response.");
       const inventory = await (await mcp(first, "tools/list")).json();
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
+        "list_outcomes", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
         "assistant_search", "send_message", "delegate_task", "start_task", "create_workspace", "message_workspace", "archive_workspace", "list_tasks", "task_status",
       ]);

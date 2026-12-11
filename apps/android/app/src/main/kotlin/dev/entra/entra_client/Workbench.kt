@@ -36,6 +36,7 @@ internal data class Transcript(
     val error: String? = null,
     val canReplyToParts: Boolean = false,
     val editableMessageId: String? = null,
+    val approvals: Map<String, JSONObject> = emptyMap(),
 )
 
 internal data class LiveReply(
@@ -167,6 +168,7 @@ internal class Workbench(
     private val promptTasks = mutableStateMapOf<String, Boolean>()
     val tasks: List<JSONObject> get() = taskSnapshot.filter { promptTasks[it.text("id")] != true }
     val pending = mutableStateMapOf<String, Pending>()
+    private val approvalDecisions = mutableStateMapOf<String, String>()
     private var previews by mutableStateOf(JSONObject())
     private var groupPreviews by mutableStateOf(JSONObject())
     private var replies by mutableStateOf(JSONObject())
@@ -541,6 +543,7 @@ internal class Workbench(
         cursor = JournalCursor()
         runs.clear()
         pending.clear()
+        approvalDecisions.clear()
         drafts.clear()
         pins.clear()
         pinnedMessages.clear()
@@ -608,6 +611,7 @@ internal class Workbench(
 
     private fun resync() {
         pending.clear()
+        approvalDecisions.clear()
         runs.clear()
         promptTasks.clear()
         if (topology == null) {
@@ -622,8 +626,14 @@ internal class Workbench(
         val run = event.runId
         when (event.type) {
             "approval_requested", "human_interrupt" -> Pending.from(event)?.let { pending[it.id] = it }
-            "approval_resolved" -> (data.string("approvalId") ?: data.optJSONObject("approval")?.string("id"))
-                ?.let(pending::remove)
+            "approval_resolved" -> {
+                val approval = data.optJSONObject("approval")
+                (approval?.string("id") ?: data.string("approvalId"))?.let { id ->
+                    pending.remove(id)
+                    if (cursor.caughtUp) recordApprovalDecision(id, approval?.string("status"))
+                }
+                if (cursor.caughtUp) activeChat?.let { load(it) }
+            }
             "run_started" -> if (conversation != null && run != null) runs[conversation] = LiveReply(run)
             "message_delta" -> if (conversation != null && run != null) {
                 val current = runs[conversation]?.takeIf { it.id == run } ?: LiveReply(run)
@@ -656,6 +666,7 @@ internal class Workbench(
                         promptTasks[id] = run != null && task.text("status") == "RUNNING" &&
                             task.optInt("attemptCount") == 1 && task.text("createdAt") == task.text("updatedAt")
                     }
+                    if (cursor.caughtUp) resourceRevision++
                 }
                 refresh()
             }
@@ -805,6 +816,19 @@ internal class Workbench(
 
     fun transcript(chat: ChatKey) = transcripts[chat] ?: Transcript()
 
+    fun approvalStatus(id: String, snapshot: JSONObject?): String? =
+        approvalDecisions[id] ?: snapshot?.string("status") ?: if (id in pending) "pending" else null
+
+    fun pendingApproval(id: String, snapshot: JSONObject?): Pending? =
+        if (approvalStatus(id, snapshot) == "pending") pending[id] ?: snapshot?.let { Pending.from(it) } else null
+
+    private fun recordApprovalDecision(id: String, status: String?) {
+        if (status != "approved" && status != "rejected") return
+        pending.remove(id)
+        approvalDecisions[id] = status
+        if (approvalDecisions.size > 128) approvalDecisions.remove(approvalDecisions.keys.first { it != id })
+    }
+
     fun open(chat: ChatKey, link: ChatMessageLink? = null) {
         parent?.let { owner ->
             if (owner.selectedPeer !== this) owner.selectedWorkbench.leave()
@@ -818,6 +842,11 @@ internal class Workbench(
     }
 
     fun clearMessageLink() { messageLink = null }
+
+    fun openResult(conversationId: String, messageId: String?) {
+        val chat = source(conversationId)
+        open(chat, messageId?.let { ChatMessageLink(chat, it, "", "reply", null) })
+    }
 
     fun leave() { activeChat = null; messageLink = null }
 
@@ -1005,7 +1034,8 @@ internal class Workbench(
                 val retainedEarlier = !earlier && merged.size > messages.size
                 val next = if (retainedEarlier) previous.before else (result.opt("nextBefore") as? Number)?.toLong()
                 val updated = Transcript(merged.distinctBy(Message::rowId), next, loaded = true, working = true,
-                    canReplyToParts = result.optBoolean("canReplyToParts"), editableMessageId = result.string("editableMessageId"))
+                    canReplyToParts = result.optBoolean("canReplyToParts"), editableMessageId = result.string("editableMessageId"),
+                    approvals = result.objects("approvals").associateBy { it.text("id") })
                 transcripts[chat] = updated
                 if (host != null) cache.writeTranscript(host, chat, updated)
             } catch (error: Exception) {
@@ -1089,12 +1119,19 @@ internal class Workbench(
         opened()
     }
 
-    fun setWorkspaceArchived(chat: ChatKey, archived: Boolean, applied: () -> Unit = {}) = mutate(
-        "api/conversations/${chat.id}/archive", json("archived" to archived), method = "PATCH",
-    ) {
+    fun setWorkspaceArchive(chat: ChatKey, archived: Boolean? = null, autoArchive: Boolean? = null, applied: () -> Unit = {}) = mutate(
+        "api/conversations/${chat.id}/archive", JSONObject().apply {
+            archived?.let { put("archived", it) }
+            autoArchive?.let { put("autoArchive", it) }
+        }, method = "PATCH",
+    ) { result ->
         val current = threads.find { it.id == chat.id }
-        threads = threads.map { if (it.id == chat.id) it.copy(archived = archived) else it }
-        if (archived && activeChat == chat) current?.let { main(it.botId) }?.let { open(ChatKey(it.id)) }
+        val updated = result.getJSONObject("thread")
+        threads = threads.map { if (it.id == chat.id) it.copy(
+            archived = updated.string("archivedAt") != null,
+            autoArchive = updated.opt("autoArchive") as? Boolean,
+        ) else it }
+        if (archived == true && activeChat == chat) current?.let { main(it.botId) }?.let { open(ChatKey(it.id)) }
         applied()
     }
 
@@ -1132,7 +1169,7 @@ internal class Workbench(
         mutate("api/approvals/${item.id}/resolve",
             json("approved" to approved, "parameters" to JSONObject(values)),
             onError = result) {
-            if (it.optJSONObject("approval")?.text("status") in setOf("approved", "rejected")) pending.remove(item.id)
+            recordApprovalDecision(item.id, it.optJSONObject("approval")?.string("status"))
             result(null)
         }
 

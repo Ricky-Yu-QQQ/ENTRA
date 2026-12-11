@@ -196,6 +196,8 @@ export const ConversationThreadSchema = z.object({
   parentThreadId: z.string().nullable(),
   branchMessageId: z.string().nullable(),
   archivedAt: z.string().nullable(),
+  workspaceOrigin: z.enum(["user", "bot"]).nullish(),
+  autoArchive: z.boolean().optional(),
 });
 export type ConversationThread = z.infer<typeof ConversationThreadSchema>;
 
@@ -280,6 +282,13 @@ export const AssistantInteractionSchema = z.object({
   peerMessageId: z.string().optional(),
   workspaceTitle: z.string().optional(),
   workspaceActivity: z.enum(["started", "updated", "progress", "completed", "failed", "cancelled"]).optional(),
+  taskId: z.string().optional(),
+  taskTitle: z.string().optional(),
+  taskUpdateByUser: z.boolean().optional(),
+  taskNeedsUserInput: z.boolean().optional(),
+  outcomeId: z.string().optional(),
+  routineId: z.string().optional(),
+  approvalId: z.string().optional(),
   traceRunId: z.string().optional(),
   durationMs: z.number().nonnegative().optional(),
 });
@@ -367,10 +376,21 @@ export const TaskSchema = z.object({
   checkpointJson: z.string().nullable().optional(),
   errorMessage: z.string().nullable().optional(),
   outcomeId: z.string().nullable().optional(),
+  source: z.enum(["task", "chat", "automation"]).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 export type Task = z.infer<typeof TaskSchema>;
+
+export const TaskResultSchema = z.object({
+  runId: z.string(),
+  conversationId: z.string(),
+  messageId: z.string().optional(),
+  summary: z.string(),
+  artifacts: z.array(ArtifactRefSchema),
+  finishedAt: z.string(),
+});
+export type TaskResult = z.infer<typeof TaskResultSchema>;
 
 export const TaskRunSchema = z.object({
   id: z.string(),
@@ -487,6 +507,11 @@ export const ApprovalSchema = z.object({
 });
 export type Approval = z.infer<typeof ApprovalSchema>;
 
+export const ConversationApprovalSchema = ApprovalSchema.pick({
+  id: true, conversationId: true, runId: true, toolName: true, summary: true, commandOrArgs: true, interaction: true, status: true,
+});
+export type ConversationApproval = z.infer<typeof ConversationApprovalSchema>;
+
 export const PairingPayloadSchema = z.object({
   version: z.literal(1),
   tailnetEndpoint: z.string(),
@@ -578,6 +603,7 @@ export type OutcomeStatus = z.infer<typeof OutcomeStatusSchema>;
 export const OutcomeSchema = z.object({
   id: z.string(),
   ownerId: z.string(),
+  agentId: z.string().nullish(),
   title: z.string(),
   aim: z.string(),
   status: OutcomeStatusSchema,
@@ -589,6 +615,13 @@ export const OutcomeSchema = z.object({
 });
 export type Outcome = z.infer<typeof OutcomeSchema>;
 
+export const RoutineScheduleSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("weekly"), weekday: z.number().int().min(0).max(6),
+    time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u) }).strict(),
+  z.object({ kind: z.literal("event") }).strict(),
+]);
+export type RoutineSchedule = z.infer<typeof RoutineScheduleSchema>;
+
 export const RoutineSchema = z.object({
   id: z.string(),
   agentId: z.string(),
@@ -596,12 +629,16 @@ export const RoutineSchema = z.object({
   title: z.string(),
   prompt: z.string(),
   intervalMinutes: z.number().int().positive(),
+  schedule: RoutineScheduleSchema.nullish(),
   enabled: z.boolean(),
   lastRunAt: z.string().nullable().optional(),
   nextRunAt: z.string().nullable().optional(),
   createdAt: z.string(),
 });
 export type Routine = z.infer<typeof RoutineSchema>;
+
+export const RoutineRunSchema = z.object({ task: TaskSchema, result: TaskResultSchema.nullable() });
+export type RoutineRun = z.infer<typeof RoutineRunSchema>;
 
 export const SkillValidationStatusSchema = z.enum(["candidate", "verified", "rejected"]);
 export type SkillValidationStatus = z.infer<typeof SkillValidationStatusSchema>;

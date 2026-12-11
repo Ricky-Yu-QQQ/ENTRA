@@ -184,10 +184,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({
-    messages, queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
-  }: ChatHistory) => setHistoryState(reconcile({ messages, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
+    messages, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
+  const [approvalDecisions, setApprovalDecisions] = createSignal<Record<string, Exclude<Approval["status"], "pending"> | undefined>>({});
+  const storedApprovals = createMemo(() => new Map(historyState.approvals?.map((item) => [item.id, item])));
+  const approvalFor = (id: string) => storedApprovals().get(id) ?? approvals()[id];
   const [error, setError] = createSignal("");
   const [online, setOnline] = createSignal(false);
   const [loaded, setLoaded] = createSignal(false);
@@ -546,6 +549,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const fromAnotherHost = ([key]: [string, unknown]) => parseWorkspaceItemId(key)?.hostId !== id;
     setLive((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
     setApprovals((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
+    setApprovalDecisions((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
   }
   function removeApproval(id: string) {
     setApprovals((records) => {
@@ -554,6 +558,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       delete next[id];
       return next;
     });
+  }
+  function recordApprovalDecision({ id, status }: Approval) {
+    if (status === "pending") return;
+    removeApproval(id);
+    setApprovalDecisions((records) => Object.fromEntries([...Object.entries(records).slice(-127), [id, status]]));
+    queueRefresh();
   }
   function clearLiveRun(conversationId: string, runId: string) {
     setLive((previous) => {
@@ -620,13 +630,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const { type, payload, conversationId, runId } = event;
     if (type === "approval_requested" || type === "human_interrupt" || type === "approval_resolved") {
       const parsed = ApprovalSchema.safeParse(payload.approval);
-      if (parsed.success)
-        setApprovals((previous) => {
-          const next = { ...previous };
-          if (parsed.data.status === "pending") next[parsed.data.id] = parsed.data;
-          else delete next[parsed.data.id];
-          return next;
-        });
+      if (parsed.success) {
+        const approval = parsed.data;
+        if (approval.status === "pending") setApprovals((previous) => ({ ...previous, [approval.id]: approval }));
+        else if (replay) removeApproval(approval.id);
+        else recordApprovalDecision(approval);
+      }
     }
     if (type === "device_updated") setRevision((v) => v + 1);
     if (!replay && ["message_added", "thread_updated", "channel_updated", "task_updated", "outcome_updated", "routine_updated", "skill_updated", "workspace_updated"].includes(type))
@@ -735,6 +744,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           batch(() => {
             setLive({});
             setApprovals({});
+            setApprovalDecisions({});
           });
           queueRefresh();
         },
@@ -758,9 +768,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     addConversation(conversation, thread);
     return conversation.id;
   }
-  async function archiveConversation(id: string, archived: boolean) {
+  async function updateWorkspaceArchive(id: string, changes: { archived?: boolean; autoArchive?: boolean }) {
     const { thread } = await api<{ thread: ConversationThread }>(
-      `conversations/${encodeURIComponent(id)}/archive`, "PATCH", { archived },
+      `conversations/${encodeURIComponent(id)}/archive`, "PATCH", changes,
     );
     setThreads((rows) => ({ ...rows, [thread.id]: thread }));
     await refresh();
@@ -925,7 +935,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     threadFor,
     archivedChats,
     createSideThread,
-    archiveConversation,
+    updateWorkspaceArchive,
     lastChatFor,
     previewFor,
     unread,
@@ -943,7 +953,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     run,
     running,
     approvals,
-    removeApproval,
+    approvalFor,
+    approvalDecision: (id: string) => approvalDecisions()[id] ?? approvalFor(id)?.status,
+    recordApprovalDecision,
     draft,
     draftKey,
     writeDraft,

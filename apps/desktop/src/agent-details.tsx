@@ -7,7 +7,7 @@ import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
 import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Settings, Waypoints, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
-import { AgentRoutines, AgentTasks } from "./planning";
+import { AgentOutcomes, AgentRoutines, AgentTasks } from "./planning";
 import { t } from "./preferences";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
@@ -23,7 +23,9 @@ export const agentDetailsId = "bot-details";
 export type DetailSelection = { section: AgentSection; recordId?: string };
 type ListedArtifact = PreviewArtifact & Pick<ArtifactRef, "sizeBytes"> & { conversationTitle: string };
 const capabilities = [
-  { sections: ["tasks", "automations"], zh: "任务与自动化", en: "Tasks and automation" },
+  { sections: ["outcomes"], zh: "目标", en: "Outcomes" },
+  { sections: ["tasks"], zh: "任务", en: "Tasks" },
+  { sections: ["automations"], zh: "自动化", en: "Automations" },
   { sections: ["memory", "dream"], zh: "记忆与整理", en: "Memory and Dream" },
   { sections: ["skills", "instructions"], zh: "技能与指令", en: "Skills and instructions" },
 ] as const satisfies readonly { sections: readonly AgentSection[]; zh: string; en: string }[];
@@ -246,7 +248,7 @@ function AgentSectionContent(p: {
   agent: Agent;
   view?: DetailSelection;
   open(section: AgentSection, recordId?: string): void;
-  openChat(id: string): void;
+  openChat(id: string, messageId?: string): void;
 }) {
   const actions = createRecordActions(p.w);
   const runningWorkspaces = () => p.w.chatsFor(p.agent.id)
@@ -267,7 +269,7 @@ function AgentSectionContent(p: {
   };
   return (
     <>
-      <Show when={!p.view?.recordId && group()}>{(entry) =>
+      <Show when={!p.view?.recordId && (group()?.sections.length ?? 0) > 1 && group()}>{(entry) =>
         <nav class="context-capability-tabs" aria-label={t(entry().zh, entry().en)}>
           <For each={entry().sections}>{(section) =>
             <button type="button" aria-current={p.view?.section === section ? "page" : undefined} onClick={() => p.open(section)}>
@@ -277,6 +279,7 @@ function AgentSectionContent(p: {
         </nav>
       }</Show>
       <Switch>
+        <Match when={p.view?.section === "outcomes"}><AgentOutcomes {...props} /></Match>
         <Match when={p.view?.section === "tasks"}>
           <Show when={!p.view?.recordId && runningWorkspaces().length}>
             <div class="context-links" role="group" aria-label={t("运行中的工作区", "Running workspaces")}>
@@ -313,7 +316,7 @@ export function AgentDetails(p: {
   close(): void;
   back(): void;
   open(section: AgentSection, recordId?: string): void;
-  openChat(id: string): void;
+  openChat(id: string, messageId?: string): void;
   switchRunner(): void;
 }) {
   let heading!: HTMLHeadingElement, body!: HTMLDivElement;

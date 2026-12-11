@@ -184,10 +184,10 @@ export function PinnedMessages(p: { pins: MessagePin[]; jump(pin: MessagePin): v
   );
 }
 
-export function ReplyPreview(p: { author?: string; content: string; jump?(): void; cancel?(): void }) {
+export function ReplyPreview(p: { author?: string; content: string; plain?: boolean; jump?(): void; cancel?(): void }) {
   const excerpt = () => messageExcerpt(p.content) || t("引用消息", "Quoted message");
   return (
-    <div class="message-reply" classList={{ "message-reply-draft": !!p.cancel }}>
+    <div class="message-reply" classList={{ "message-reply-draft": !!p.cancel, "message-reply-plain": !!p.plain }}>
       <Dynamic component={p.jump ? "button" : "div"} type={p.jump ? "button" : undefined}
         class="message-reply-text" title={p.author ? p.author + " · " + excerpt() : excerpt()} onClick={p.jump}>
         <Show when={p.cancel}><Messages size={14} aria-hidden={true} /></Show>

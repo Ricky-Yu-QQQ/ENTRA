@@ -213,6 +213,7 @@ export class ConversationService {
 
   createConversation(agentId: string, title: string, scope?: {
     kind: ConversationThread["kind"]; id?: string; spaceId?: string; parentThreadId?: string; branchMessageId?: string;
+    workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
   }): Conversation {
     const agent = this.agents.getAgent(agentId);
     const now = new Date().toISOString();
@@ -227,7 +228,9 @@ export class ConversationService {
     });
   }
 
-  createSideThread(parentId: string, title: string, branchMessageId?: string, id?: string) {
+  createSideThread(parentId: string, title: string, branchMessageId?: string, options?: {
+    id?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+  }) {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);
       const parentThread = this.database.getThread(parent.id)!;
@@ -243,12 +246,12 @@ export class ConversationService {
       if (boundary && boundary.seq <= floor) throw new ServiceError(403, "The branch point is outside this thread's available history.");
       const summary = boundary ? this.execution.branchSummary(parent, boundary.seq) : undefined;
       const conversation = this.createConversation(parent.agentId, title, {
-        kind: "side", id, spaceId: parentThread.spaceId, parentThreadId: parentId, branchMessageId,
+        kind: "side", ...options, spaceId: parentThread.spaceId, parentThreadId: parentId, branchMessageId,
       });
       const sources = new Map<string, string>();
       if (boundary) {
         for (const item of this.database.listMessages(parent.id)) {
-          if (item.seq <= floor || item.seq > boundary.seq) continue;
+          if (item.seq <= floor || item.seq > boundary.seq || item.assistantInteraction?.approvalId) continue;
           const id = randomUUID();
           const replyToMessageId = item.replyToMessageId ? sources.get(item.replyToMessageId) : undefined;
           this.database.upsertMessage({
@@ -265,17 +268,22 @@ export class ConversationService {
     });
   }
 
-  setThreadArchived(id: string, archived: boolean): ConversationThread {
+  setThreadArchive(id: string, { archived, autoArchive }: { archived?: boolean; autoArchive?: boolean }): ConversationThread {
     return this.database.transaction(() => {
       const thread = this.database.getThread(this.getConversation(id).id)!;
       if (thread.kind === "channel") throw new ServiceError(409, "Manage channel threads from their channel.");
       if (thread.kind === "main" && archived) throw new ServiceError(409, "Main conversations cannot be archived.");
+      if (autoArchive !== undefined && (thread.kind !== "side" || thread.workspaceOrigin !== "bot")) {
+        throw new ServiceError(409, "Automatic archiving is only available for Bot-created workspaces.");
+      }
       if (archived && (this.database.getConversation(id)?.activeRunId ||
         this.database.listTasks({ conversationId: id }).some(({ status }) =>
           status !== "CREATED" && status !== "COMPLETED" && status !== "FAILED" && status !== "CANCELLED"))) {
         throw new ServiceError(409, "Finish or cancel the queued and active work before archiving.");
       }
-      const updated = this.database.archiveThread(id, archived ? thread.archivedAt ?? new Date().toISOString() : null)!;
+      const archivedAt = archived === undefined ? thread.archivedAt
+        : archived ? thread.archivedAt ?? new Date().toISOString() : null;
+      const updated = this.database.archiveThread(id, archivedAt, autoArchive)!;
       this.journal?.append(threadEvent(updated));
       return updated;
     });
@@ -516,7 +524,7 @@ export class ExecutionCoordinator {
     const now = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), conversationId: conversation.id, agentId: agent.id, title: conversation.title,
-      description: content, status: "RUNNING", priority: "medium", attemptCount: 1, maxAttempts: 3,
+      description: content, status: "RUNNING", priority: "medium", attemptCount: 1, maxAttempts: 3, source: "chat",
       createdAt: now, updatedAt: now,
     };
     const run: TaskRun = {
@@ -528,6 +536,7 @@ export class ExecutionCoordinator {
       // Re-read under the write lock so stale callers cannot start a second run.
       const current = this.database.getConversation(conversation.id);
       if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
+      if (this.database.getThread(current.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
       if (this.database.getTaskRun(run.id)) throw new ServiceError(409, "This run ID has already been used.");
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
@@ -1367,6 +1376,7 @@ export class ExecutionCoordinator {
       this.updateStatus(waiting, now, append);
       execution.run = waiting;
       append(runEvent(run, "approval_requested", { approvalId: approval.id, approval, toolCallId }, now));
+      this.options.assistantMessaging?.publishWorkspaceApproval(append, run, approval);
       return approval;
     });
   }
@@ -1418,12 +1428,12 @@ export class ExecutionCoordinator {
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = outcome.artifacts ?? run.artifacts;
-    const workspaceResult = this.options.assistantMessaging?.workspaceResultForTask(run.taskId);
+    const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
     const replies = [...execution.replies.values()].map(({ chunks, position }) => ({ content: chunks.join(""), position }));
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const last = workspaceResult ? undefined : replies.pop();
-    const finalContent = workspaceResult ? content : last?.content ?? "";
-    const replyPosition = workspaceResult ? replies[0]?.position : last?.position;
+    const last = workspaceNotice ? undefined : replies.pop();
+    const finalContent = workspaceNotice ? content : last?.content ?? "";
+    const replyPosition = workspaceNotice ? replies[0]?.position : last?.position;
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
@@ -1437,7 +1447,7 @@ export class ExecutionCoordinator {
         };
       });
       // The last message anchors run metrics, artifacts and the completed native turn.
-      for (const reply of workspaceResult ? [] : replies) {
+      for (const reply of workspaceNotice ? [] : replies) {
         const message = this.database.upsertMessage({
           id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant",
           content: reply.content, createdAt: reply.position.createdAt,
@@ -1446,7 +1456,7 @@ export class ExecutionCoordinator {
       }
       const message = this.database.upsertMessage({
         id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
-        replyToMessageId: workspaceResult?.id,
+        replyToMessageId: workspaceNotice?.id,
         traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
       });
       const savedTask = this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);

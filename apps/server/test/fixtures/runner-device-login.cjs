@@ -366,13 +366,21 @@ if (grok && process.argv[2] === "--version") {
         };
         const workspaceReport = lines.indexOf("<workspace_results>");
         const results = workspaceReport < 0 ? "" : lines[workspaceReport + 1];
-        if (results.includes("等待安装包验收确认。")) {
-          emitDelta("验收记录已核对。", "workspace-overview");
-          complete("安装包验收结果已汇总。", "workspace-result");
+        if (lines.includes("<workspace_input_request>")) {
+          complete("这次验收用哪张签名证书？");
+          break;
+        }
+        if (results.includes("采用发行签名证书继续核对。")) {
+          complete("已按发行签名证书完成验收。");
           break;
         }
         if (results.includes("复核校验和。")) {
           complete("补充的校验和检查已结束。");
+          break;
+        }
+        if (results.includes("等待安装包验收确认。")) {
+          emitDelta("验收记录已核对。", "workspace-overview");
+          complete("安装包验收结果已汇总。", "workspace-result");
           break;
         }
         const interleavedTask = "交错验收需要等待补充。";
@@ -427,10 +435,41 @@ if (grok && process.argv[2] === "--version") {
             .catch(() => complete("无法启动验收工作区。"));
           break;
         }
+        if (codexMcp && lines.includes("Fixture start a task needing input")) {
+          void call("start_task", { title: "核对签名证书", description: "核对发行签名证书名称。" })
+            .then(({ threadId }) => call("start_task", { threadId, title: "核对安装路径", description: "确认安装路径。" }))
+            .then(() => complete("我先安排核对。"))
+            .catch(() => complete("无法开始核对。"));
+          break;
+        }
+        if (codexMcp && lines.some((line) => line.includes('"body":"核对发行签名证书名称。"'))) {
+          void call("report_workspace_progress", { message: "工作台内部记录：当前缺少签名证书名称。", needsUserInput: true })
+            .then(() => complete("等待证书名称。"))
+            .catch(() => complete("无法上报缺少的信息。"));
+          break;
+        }
+        if (codexMcp && lines.includes("用发行签名证书。")) {
+          void call("list_tasks", { status: "WAITING_USER" }).then(({ tasks }) => {
+            const task = tasks.find(({ title }) => title === "核对签名证书");
+            return call("message_workspace", { threadId: task.threadId, taskId: task.id, message: "采用发行签名证书继续核对。" });
+          }).then(() => complete("我让验收任务继续了。"))
+            .catch(() => complete("无法把补充信息传回任务。"));
+          break;
+        }
+        if (codexMcp && lines.includes("Fixture assign two release tasks")) {
+          void call("history_threads", {}).then(async ({ threads }) => {
+            const threadId = threads.find(({ title }) => title === "桌面发布").id;
+            await call("start_task", { threadId, title: "核对安装包签名", description: "核对 macOS 签名和公证记录。" });
+            await call("start_task", { threadId, title: "撰写发布说明", description: "汇总面向用户的版本变更。" });
+          }).then(() => complete("两项发布任务已派发。"))
+            .catch(() => complete("无法派发发布任务。"));
+          break;
+        }
         if (codexMcp && lines.includes("Fixture update a workspace")) {
-          void call("history_threads", {}).then(({ threads }) => call("message_workspace", {
-            threadId: threads.find(({ title }) => title === "安装包验收").id, message: "复核校验和。",
-          })).then(() => complete("我把补充说明发过去了。"))
+          void call("list_tasks", {}).then(({ tasks }) => {
+            const task = tasks.find(({ title }) => title === "安装包验收");
+            return call("message_workspace", { threadId: task.threadId, taskId: task.id, message: "复核校验和。" });
+          }).then(() => complete("我把补充说明发过去了。"))
             .catch(() => complete("无法更新验收工作区。"));
           break;
         }

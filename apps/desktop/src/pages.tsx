@@ -2,14 +2,14 @@ import { Show, Switch, Match } from "solid-js";
 import {
   Activity, Bot, CalendarClock, Cpu, Download, Grid, Messages, MonitorSmartphone, Palette, Plus, Target,
 } from "./icons";
-import type { Outcome, ProviderProfile } from "@entra/contracts";
+import type { ProviderProfile } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
-import { api, native } from "./api";
+import { native } from "./api";
 import { A2uiCatalog } from "./catalog";
 import { DesktopUpdateSettings, type DesktopUpdates } from "./desktop-updates";
-import { OutcomesPage, RoutinesPage, outcomeText } from "./planning";
+import { OutcomesPage, RoutinesPage, editOutcome } from "./planning";
 import { t } from "./preferences";
-import { EditDialog, options, textField } from "./ui";
+import { EditDialog } from "./ui";
 import { UsagePage } from "./usage";
 import { ProvidersPage, Settings } from "./management";
 import { DevicesPage } from "./devices";
@@ -39,7 +39,6 @@ export function pageLabel(page: Page) {
   const { zh, en } = labels.get(page)!;
   return t(zh, en);
 }
-const enc = encodeURIComponent;
 export function PageView(p: {
   page: Page;
   recordId?: string;
@@ -50,10 +49,6 @@ export function PageView(p: {
 }) {
   const w = p.w;
   const actions = createRecordActions(w);
-  async function write(resource: string, body?: unknown, method = "POST") {
-    await api(resource, method, body);
-    w.changed();
-  }
   const header = (add?: () => void, label?: string) => (
     <div class="page-heading">
       <h1>{pageLabel(p.page)}</h1>
@@ -65,51 +60,6 @@ export function PageView(p: {
       </Show>
     </div>
   );
-  function editOutcome(o?: Outcome) {
-    actions.show({
-      title: o ? t("编辑目标", "Edit outcome") : t("新建目标", "New outcome"),
-      fields: [
-        textField("title", t("名称", "Name"), o?.title),
-        textField("aim", t("目标说明", "Aim"), o?.aim, true),
-        {
-          ...textField("needs", t("所需条件（每行一项）", "Needs (one per line)"), o?.needs.join("\n"), true),
-          optional: true,
-        },
-        {
-          ...textField(
-            "results",
-            t("已记录结果（每行一项）", "Results (one per line)"),
-            o?.results.join("\n"),
-            true,
-          ),
-          optional: true,
-        },
-        ...(o
-          ? [
-              options<Outcome["status"]>(
-                "status",
-                t("状态", "Status"),
-                ["active", "blocked", "completed", "paused"],
-                outcomeText,
-                o.status,
-              ),
-            ]
-          : []),
-      ],
-      submit: (v) => {
-        const lines = (text: string) =>
-          text
-            .split("\n")
-            .map((line) => line.trim())
-            .filter(Boolean);
-        return write(
-          o ? "outcomes/" + enc(o.id) : "outcomes",
-          { ...v, needs: lines(v.needs), results: lines(v.results) },
-          o ? "PATCH" : "POST",
-        );
-      },
-    });
-  }
   const management = {
     w,
     get recordId() {
@@ -134,8 +84,8 @@ export function PageView(p: {
           <A2uiCatalog />
         </Match>
         <Match when={p.page === "outcomes"}>
-          {header(() => editOutcome(), t("新建目标", "New outcome"))}
-          <OutcomesPage w={w} recordId={p.recordId} busy={actions.busy} act={actions.act} edit={editOutcome} />
+          {header(() => editOutcome(management), t("新建目标", "New outcome"))}
+          <OutcomesPage w={w} recordId={p.recordId} busy={actions.busy} act={actions.act} edit={(outcome) => editOutcome(management, outcome)} />
         </Match>
         <Match when={p.page === "routines"}>
           <RoutinesPage {...management} />
