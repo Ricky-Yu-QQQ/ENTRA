@@ -161,7 +161,9 @@ function AgentSummary(p: {
   provider?: ProviderProfile;
   running: boolean;
   open(section: AgentSection): void;
-  switchRunner(): void;
+  runtimeBusy: boolean;
+  switchRunner(trigger: HTMLButtonElement): void;
+  runnerOpen: boolean;
 }) {
   const [tab, setTab] = createSignal("info");
   const [avatarEdit, setAvatarEdit] = createSignal<{ agentId: string; trigger: HTMLButtonElement }>();
@@ -209,8 +211,9 @@ function AgentSummary(p: {
           <div>
             <dt>{t("运行时与模型", "Runtime and model")}</dt>
             <dd>
-              <button type="button" class="context-runtime-button" disabled={p.running}
-                aria-label={t("切换运行时与模型", "Switch runtime and model")} onClick={p.switchRunner}>
+              <button type="button" class="context-runtime-button" disabled={p.runtimeBusy}
+                aria-label={t("切换运行时与模型", "Switch runtime and model")} aria-haspopup="dialog" aria-expanded={p.runnerOpen}
+                onClick={(event) => p.switchRunner(event.currentTarget)}>
                 <RuntimeIcon kind={p.provider?.kind} size={14} />
                 <span class="context-runtime-text">
                   {runtime()}<Show when={model()}>{(name) => <> · {name()}</>}</Show>
@@ -317,7 +320,9 @@ export function AgentDetails(p: {
   back(): void;
   open(section: AgentSection, recordId?: string): void;
   openChat(id: string, messageId?: string): void;
-  switchRunner(): void;
+  runtimeBusy: boolean;
+  switchRunner(trigger: HTMLButtonElement): void;
+  runnerOpen: boolean;
 }) {
   let heading!: HTMLHeadingElement, body!: HTMLDivElement;
   createEffect(on(
@@ -334,8 +339,8 @@ export function AgentDetails(p: {
         <Show when={p.view} fallback={
           <WorkspacePopover class="context-agent-settings" placement="bottom" label={t("助手设置", "Agent settings")}
             trigger={<Settings size={16} />}>
-            {(close) => <nav aria-label={t("助手设置", "Agent settings")}>
-              <button type="button" class="nav-row" disabled={p.running} onClick={() => { close(); p.switchRunner(); }}>
+            {(close, _mode, trigger) => <nav aria-label={t("助手设置", "Agent settings")}>
+              <button type="button" class="nav-row" disabled={p.runtimeBusy} onClick={() => { close(); p.switchRunner(trigger); }}>
                 {t("运行时与模型", "Runtime and model")}
               </button>
               <button type="button" class="nav-row" onClick={() => { close(); p.open("instructions"); }}>
@@ -353,7 +358,7 @@ export function AgentDetails(p: {
       <div ref={body} class="context-scroll" classList={{ "context-section": Boolean(p.view) }}>
         <Show when={p.view && p.agent.id + "/" + p.view.section} keyed fallback={
           <AgentSummary w={p.w} agent={p.agent} provider={p.provider} running={p.running}
-            open={p.open} switchRunner={p.switchRunner} />
+            open={p.open} runtimeBusy={p.runtimeBusy} switchRunner={p.switchRunner} runnerOpen={p.runnerOpen} />
         }>
           {(_key) => <AgentSectionContent w={p.w} agent={p.agent} view={p.view} open={p.open} openChat={p.openChat} />}
         </Show>

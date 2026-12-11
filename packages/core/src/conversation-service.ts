@@ -7,7 +7,7 @@ import {
 import {
   approvalAnswers, forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
   type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
-  type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPartQuote, type ReplyPosition,
+  type ConversationRuntime, type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPartQuote, type ReplyPosition,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
 } from "@entra/contracts";
 import { dockerIsolatedHome, SteerUnavailableError, type AgentProvider, type AgentSessionHandle, type NativeForkPoint, type NativeTurnPosition,
@@ -732,7 +732,7 @@ export class ExecutionCoordinator {
     if (this.stopping) throw new ServiceError(503, "The server is shutting down");
     if (!content.trim()) throw new ServiceError(400, "Prompt content is required");
     if (this.database.getThread(conversation.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
-    const agent = this.agents.getAgent(conversation.agentId);
+    const agent = this.runtimeAgent(conversation);
     if (conversation.projectId && conversation.projectId !== agent.projectId) {
       throw new ServiceError(403, "The agent no longer belongs to this conversation's project");
     }
@@ -742,7 +742,7 @@ export class ExecutionCoordinator {
   }
 
   branchHistoryFloor(conversation: Conversation): number {
-    const agent = this.agents.getAgent(conversation.agentId);
+    const agent = this.runtimeAgent(conversation);
     const workspace = this.agents.getWorkspacePath(agent, conversation.workspacePath);
     const baseline = this.database.sqlite.prepare("SELECT * FROM cognition_prompt_baselines WHERE conversation_id = ?")
       .get(conversation.id) as PromptBaseline | undefined;
@@ -759,38 +759,76 @@ export class ExecutionCoordinator {
         (previous.modelName ?? null) === (model.modelName ?? null) &&
         (previous.reasoningEffort ?? null) === (model.reasoningEffort ?? null)
       ))) return previous;
-      const conversations = this.database.listConversations(agentId);
-      if (conversations.some(({ activeRunId }) => activeRunId)) {
+      const conversations = this.database.listConversations(agentId).filter(({ runtimeOverride }) => !runtimeOverride);
+      if (conversations.some(({ id, activeRunId }) => activeRunId || this.reprocessing.has(id))) {
         throw new ServiceError(409, "Finish the agent's active run before switching providers");
       }
       const updated = this.agents.selectProvider(previous, providerId, model);
-      if (previous.providerId === providerId) {
-        this.database.sqlite.prepare(`UPDATE agent_sessions SET status = 'invalid' WHERE agent_id = ? AND provider_id = ?`)
-          .run(agentId, providerId);
-      }
-      const transfer = this.database.sqlite.prepare(`
-        UPDATE cognition_prompt_baselines SET access_key = ?, session_id = NULL, recall = '[]'
-        WHERE conversation_id = ? AND access_key = ?
-      `);
-      // Carry the transcript across a runner change only if the previous access scope still matches.
-      for (const conversation of conversations) {
-        const path = conversation.workspacePath;
-        const from = this.accessKey(previous, conversation, path);
-        const to = this.accessKey(updated, conversation, path);
-        if (transfer.run(to, conversation.id, from).changes) this.compactions.transfer(conversation.id, from, to);
-      }
+      for (const conversation of conversations) this.transferRuntime(conversation, previous, updated);
+      this.publishRuntimeChange();
       return updated;
     });
   }
 
+  switchConversationRuntime(id: string, selection: ConversationRuntime | null): Conversation {
+    return this.database.transaction(() => {
+      const conversation = this.database.getConversation(id);
+      if (!conversation) throw new ServiceError(404, "Conversation was not found");
+      const thread = this.database.getThread(id);
+      if (!thread || thread.kind === "main" || thread.kind === "channel") {
+        throw new ServiceError(409, "Only private non-main conversations support a runtime override");
+      }
+      if (conversation.activeRunId || this.reprocessing.has(id)) {
+        throw new ServiceError(409, "Finish this conversation's active run before switching runtimes");
+      }
+      if (selection) this.agents.getProvider(selection.providerId);
+      const saved = this.database.upsertConversation({
+        ...conversation, runtimeOverride: selection && { ...selection, reasoningEffort: selection.reasoningEffort ?? null },
+      });
+      this.transferRuntime(conversation, this.runtimeAgent(conversation), this.runtimeAgent(saved));
+      this.publishRuntimeChange(id);
+      return saved;
+    });
+  }
+
+  private runtimeAgent(conversation: Conversation, agent: Agent = this.agents.getAgent(conversation.agentId)): Agent {
+    const runtime = conversation.runtimeOverride;
+    return runtime ? { ...agent, ...runtime, reasoningEffort: runtime.reasoningEffort ?? null } : agent;
+  }
+
+  private transferRuntime(conversation: Conversation, previous: Agent, updated: Agent): void {
+    if (previous.providerId === updated.providerId &&
+        (previous.modelName ?? null) === (updated.modelName ?? null) &&
+        (previous.reasoningEffort ?? null) === (updated.reasoningEffort ?? null)) return;
+
+    this.database.sqlite.prepare(`
+      UPDATE agent_sessions SET status = 'invalid'
+      WHERE provider_id = ? AND id IN (SELECT session_id FROM task_runs WHERE conversation_id = ?)
+    `).run(previous.providerId, conversation.id);
+
+    // Keep the transcript and its access floor when only the runtime changes.
+    const path = conversation.workspacePath;
+    const from = this.accessKey(previous, conversation, path);
+    const to = this.accessKey(updated, conversation, path);
+    const transfer = this.database.sqlite.prepare(`
+      UPDATE cognition_prompt_baselines SET access_key = ?, session_id = NULL, recall = '[]'
+      WHERE conversation_id = ? AND access_key = ?
+    `).run(to, conversation.id, from);
+    if (transfer.changes && from !== to) this.compactions.transfer(conversation.id, from, to);
+  }
+
+  private publishRuntimeChange(conversationId?: string): void {
+    this.journal.append({ id: randomUUID(), type: "workspace_updated", conversationId, payload: {}, createdAt: new Date().toISOString() });
+  }
+
   branchSummary(conversation: Conversation, through: number): ThreadSummary | undefined {
     const floor = this.branchHistoryFloor(conversation);
-    const agent = this.agents.getAgent(conversation.agentId);
+    const agent = this.runtimeAgent(conversation);
     return this.compactions.read(conversation.id, this.accessKey(agent, conversation, conversation.workspacePath), floor, through);
   }
 
   inheritSummary(conversation: Conversation, summary: ThreadSummary, sources: Map<string, string>): void {
-    const agent = this.agents.getAgent(conversation.agentId);
+    const agent = this.runtimeAgent(conversation);
     this.compactions.inherit(conversation.id, this.accessKey(agent, conversation, conversation.workspacePath), summary, sources);
   }
 
@@ -1095,7 +1133,7 @@ export class ExecutionCoordinator {
       }
       const resumed = handle !== undefined;
       const fork = initialBranch && localNative && provider.forkSession
-        ? this.branchForkPoint(thread, execution, accessKey, prefixHash) : undefined;
+        ? this.branchForkPoint(thread, execution, agent, accessKey, prefixHash) : undefined;
       let forked = false;
       if (!handle && fork && provider.forkSession && this.isActive(execution) && !execution.cancellation) {
         try {
@@ -1573,7 +1611,7 @@ export class ExecutionCoordinator {
     void close.catch((error: unknown) => console.error("Could not close provider session", error));
   }
 
-  private branchForkPoint(thread: ConversationThread | undefined, { run, home }: Execution, accessKey: string, prefixHash: string):
+  private branchForkPoint(thread: ConversationThread | undefined, { run, home }: Execution, agent: Agent, accessKey: string, prefixHash: string):
     { point: NativeForkPoint; recall: string } | undefined {
     if (!thread?.parentThreadId || !thread.branchMessageId) return;
     const message = this.database.getMessage(thread.branchMessageId);
@@ -1581,6 +1619,12 @@ export class ExecutionCoordinator {
     if (message?.role !== "assistant" || message.conversationId !== thread.parentThreadId ||
         sourceRun?.status !== "COMPLETED" || sourceRun.conversationId !== message.conversationId ||
         sourceRun.agentId !== run.agentId || sourceRun.providerId !== run.providerId) return;
+    const parentConversation = this.database.getConversation(thread.parentThreadId);
+    if (!parentConversation) return;
+    const parentRuntime = this.runtimeAgent(parentConversation);
+    // The fork may carry the parent's native model settings through the checkpoint.
+    if (parentRuntime.providerId !== agent.providerId || (parentRuntime.modelName ?? null) !== (agent.modelName ?? null) ||
+        (parentRuntime.reasoningEffort ?? null) !== (agent.reasoningEffort ?? null)) return;
     const checkpoint = this.database.getNativeTurn(message.id);
     if (!checkpoint || checkpoint.sessionId !== sourceRun.sessionId || checkpoint.accessKey !== accessKey) return;
     const source = this.database.getAgentSession(checkpoint.sessionId);
@@ -1638,7 +1682,8 @@ export class ExecutionCoordinator {
     const conversation = this.database.getConversation(conversationId);
     if (!agent || conversation?.activeRunId !== id || conversation.agentId !== agentId) return false;
     try {
-      return this.accessKey(agent, conversation, this.agents.getWorkspacePath(agent, conversation.workspacePath)) === accessKey;
+      return this.accessKey(this.runtimeAgent(conversation, agent), conversation,
+        this.agents.getWorkspacePath(agent, conversation.workspacePath)) === accessKey;
     } catch {
       return false;
     }

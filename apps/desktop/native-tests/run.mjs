@@ -57,6 +57,61 @@ async function exitDesktop(win, host, action) {
   }
 }
 
+test("macOS anchors the runtime picker to each button and switches a workspace independently", async (t) => {
+  const host = await workspace(fixture, `${root}/session-model`, "Mac runtime fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "Native Runtime Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await prompt(host, conversation, "Prepare the runtime picker.", "COMPLETED");
+  const { conversation: side } = await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "Runtime workspace" } });
+  const chat = ".chat-header-tools .runner";
+  const detail = ".context-runtime-button";
+  const picker = ".runner-picker-dialog[open]";
+  async function openPicker(trigger) {
+    await win.click(null, { selector: trigger });
+    await waitFor("runtime popup at its trigger", () => win.evaluate((trigger, picker) => {
+      const anchor = document.querySelector(trigger).getBoundingClientRect();
+      const dialog = document.querySelector(picker);
+      if (!dialog) return false;
+      const bounds = dialog.getBoundingClientRect();
+      return Math.abs(bounds.right - anchor.right) < 18 &&
+        (Math.abs(bounds.top - anchor.bottom - 6) < 2 || Math.abs(anchor.top - bounds.bottom - 6) < 2);
+    }, trigger, picker));
+  }
+  async function chooseModel(name) {
+    await win.click("运行时和模型", { root: picker });
+    await win.click(name, { root: picker });
+    await win.click("应用", { root: picker });
+    await waitFor("runtime choice saved", async () => !await win.read(picker, "visible"));
+  }
+  await win.text(".chat-list", agent.name);
+  await openBot(win, agent.name);
+  await openPicker(detail);
+  await win.screenshot("native-chat-runtime-details");
+  await chooseModel("Codex Deep");
+  await win.text(chat, "codex-deep");
+  await openPicker(chat);
+  await win.screenshot("native-chat-runtime-header");
+  await win.key("\u001b", 53);
+  await waitFor("focus restored to the runtime button", () => win.read(chat, "focused"));
+
+  await win.click("切换会话");
+  await win.click("Runtime workspace", { root: ".workspace-popover-panel" });
+  await win.text(chat, "codex-deep");
+  await openPicker(chat);
+  await chooseModel("Codex Fast");
+  await win.text(chat, "codex-fast");
+  await win.text(detail, "codex-deep");
+  const { conversations } = await host.api("conversations");
+  assert.equal(conversations.find(({ id }) => id === side.id).runtimeOverride.modelName, "codex-fast");
+  await openPicker(chat);
+  await win.click("使用 Bot 默认", { root: picker });
+  await win.text(chat, "codex-deep");
+});
+
 test("macOS clicks focus and save Bot profile fields, isolate avatar changes and browse real attachments", async (t) => {
   const host = await workspace(fixture, `${root}/profile`, "Mac profile fixture");
   t.after(host.dispose);

@@ -387,8 +387,11 @@ export class TaskEngine {
       ...task, status: "RUNNING", conversationId: conversation.id, attemptCount: attempt, errorMessage: null,
       leaseOwner, leaseExpiresAt: new Date(Date.parse(now) + leaseDurationMs).toISOString(), updatedAt: now,
     });
-    const run = this.database.upsertTaskRun(resumed ? { ...resumed, status: "RUNNING" } : {
-      id: randomUUID(), taskId: task.id, agentId: agent.id, providerId: agent.providerId,
+    const providerId = conversation.runtimeOverride?.providerId ?? agent.providerId;
+    const run = this.database.upsertTaskRun(resumed ? {
+      ...resumed, status: "RUNNING", providerId, sessionId: resumed.providerId === providerId ? resumed.sessionId : null,
+    } : {
+      id: randomUUID(), taskId: task.id, agentId: agent.id, providerId,
       conversationId: conversation.id, attempt, status: "RUNNING", startedAt: now,
     });
     const linked = this.database.upsertConversation({ ...conversation, activeRunId: run.id, updatedAt: now });

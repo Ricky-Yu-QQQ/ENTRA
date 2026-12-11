@@ -8,7 +8,7 @@ import {
   type MemoryLocation,
 } from "@entra/cognition";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
-  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
+  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import {
@@ -1136,6 +1136,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", (request, reply) => {
       const { title, branchMessageId } = parseBody(z.object({ title: conversationName, branchMessageId: requiredText.optional() }).strict(), request.body);
       return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId));
+    });
+    routes.patch("/api/conversations/:id/runtime", async (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const { runtime } = parseBody(z.object({ runtime: ConversationRuntimeSchema.nullable() }).strict(), request.body);
+      if (runtime) await validateRuntimeModel(agents, runtime);
+      return { conversation: execution!.switchConversationRuntime(id, runtime) };
     });
     routes.patch<{ Params: { id: string } }>("/api/conversations/:id/archive", (request) => {
       const changes = parseBody(z.object({ archived: z.boolean().optional(), autoArchive: z.boolean().optional() }).strict()

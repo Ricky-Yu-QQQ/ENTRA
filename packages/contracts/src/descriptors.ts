@@ -167,6 +167,14 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "ConversationRuntimeModel",
+    fields: [
+      { name: "providerId", type: "String" },
+      { name: "modelName", type: "String" },
+      { name: "reasoningEffort", type: "String", nullable: true },
+    ],
+  },
+  {
     name: "ConversationModel",
     fields: [
       { name: "id", type: "String" },
@@ -175,6 +183,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "projectId", type: "String", nullable: true },
       { name: "workspacePath", type: "String" },
       { name: "compactionEpoch", type: "int" },
+      { name: "runtimeOverride", type: "ConversationRuntimeModel", nullable: true },
       { name: "activeRunId", type: "String", nullable: true },
       { name: "createdAt", type: "String" },
       { name: "updatedAt", type: "String" },

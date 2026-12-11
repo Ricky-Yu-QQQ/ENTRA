@@ -1387,6 +1387,7 @@ describe("Entra server", () => {
           ALTER TABLE outcomes DROP COLUMN agent_id;
           ALTER TABLE tasks DROP COLUMN source;
           ALTER TABLE routines DROP COLUMN schedule;
+          ALTER TABLE conversations DROP COLUMN runtime_override;
           PRAGMA user_version = 12;
         `);
       });

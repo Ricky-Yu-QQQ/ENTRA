@@ -668,6 +668,7 @@ export const migrations: readonly Migration[] = [
         AND json_extract(notice.assistant_interaction, '$.taskId') IS NULL;
     `,
   },
+  { version: 24, sql: `ALTER TABLE conversations ADD COLUMN runtime_override TEXT;` },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

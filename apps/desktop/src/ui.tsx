@@ -113,7 +113,7 @@ export function editorCaretRect(editor: HTMLTextAreaElement, offset = editor.sel
     field.top + editor.clientTop + caret.top - origin.top - editor.scrollTop, caret.width, caret.height);
 }
 
-export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; showHeader?: boolean; open?: boolean }) {
+export function Modal(p: { title: string; close(): void; children: JSX.Element; class?: string; style?: JSX.CSSProperties; showHeader?: boolean; open?: boolean }) {
   let dialog!: HTMLDialogElement;
   onMount(() => createEffect(() => {
     if (p.open === false) {
@@ -125,6 +125,7 @@ export function Modal(p: { title: string; close(): void; children: JSX.Element; 
     <dialog
       ref={dialog}
       class={p.class}
+      style={p.style}
       aria-label={p.title}
       onCancel={(e) => {
         e.preventDefault();

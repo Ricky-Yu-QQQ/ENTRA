@@ -30,7 +30,7 @@ import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } 
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
-import { reasoningLabel, type RuntimeSelection } from "./runtime-model-picker";
+import { reasoningLabel } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, copyText, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
@@ -83,7 +83,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [context, setContext] = createSignal(read("context") === "open");
   const [search, setSearch] = createSignal(false);
   const [chatInitialized, setChatInitialized] = createSignal(false);
-  const [runnerAgentId, setRunnerAgentId] = createSignal<string>();
+  const [runnerTarget, setRunnerTarget] = createSignal<{
+    agentId: string; conversationId?: string; trigger: HTMLButtonElement; source: "chat" | "details";
+  }>();
   const [runnerLogin, setRunnerLogin] = createSignal<ProviderProfile>();
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
   const [creatingChannel, setCreatingChannel] = createSignal(false);
@@ -124,6 +126,18 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
+  const defaultRuntimeBusy = createMemo(() => w.chats().some((chat) =>
+    chat.agentId === w.agent()?.id && !chat.runtimeOverride && w.isRunning(chat)));
+  const runtimeConversation = () => {
+    const thread = w.threadFor(w.id());
+    return thread && (thread.kind === "side" || thread.kind === "task") ? w.chat() : undefined;
+  };
+  const chatRuntime = () => runtimeConversation()?.runtimeOverride ?? w.agent();
+  const chatProvider = () => w.providers().find(({ id }) => id === chatRuntime()?.providerId);
+  const chatRuntimeBusy = () => {
+    const conversation = runtimeConversation();
+    return conversation ? w.isRunning(conversation) : defaultRuntimeBusy();
+  };
   const runningWorkspaces = createMemo(() => w.chatsFor(w.agent()?.id ?? "")
     .filter((chat) => w.threadFor(chat.id)?.kind === "side" && w.isRunning(chat)).length);
   const unreadWorkspaces = createMemo(() => w.chatsFor(w.agent()?.id ?? "").filter((chat) => w.unread(chat.id)).length);
@@ -169,6 +183,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   let routeRequest = 0;
   async function applyRoute() {
     const request = ++routeRequest;
+    setRunnerTarget(undefined);
     const original = location.hash;
     let r = parse();
     const detailLink = r.detail;
@@ -318,19 +333,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     history.replaceState(history.state, "", conversationPath(id));
     void applyRoute();
   }
-  function runner() {
+  function openRunner(trigger: HTMLButtonElement, source: "chat" | "details") {
     const agent = w.agent();
-    if (agent && !currentAgentRunning()) setRunnerAgentId(agent.id);
+    const conversation = source === "chat" ? runtimeConversation() : undefined;
+    if (!agent || (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
+    setRunnerTarget({ agentId: agent.id, conversationId: conversation?.id, trigger, source });
   }
   function connectRunner(runner: ProviderProfile) {
-    setRunnerAgentId(undefined);
+    setRunnerTarget(undefined);
     setRunnerLogin(runner);
-  }
-  async function useRunner(agentId: string, choice: RuntimeSelection) {
-    await api(`agents/${encodeURIComponent(agentId)}/provider`, "PATCH", {
-      providerId: choice.providerId, modelName: choice.modelName, reasoningEffort: choice.reasoningEffort || null,
-    });
-    await w.refresh();
   }
   function keys(e: KeyboardEvent) {
     if (e.key === "Escape" && detailsOpen() && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
@@ -492,10 +503,13 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>
         <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
-          onClick={runner} disabled={currentAgentRunning()} title={t("切换运行时", "Switch runtime")}>
-          <RuntimeIcon kind={provider()?.kind} size={14} />
-          <span>{agent().modelName?.split("/").at(-1) ?? (provider() ? runnerName(provider()!) : t("运行时", "Runtime"))}
-            {agent().reasoningEffort ? " · " + reasoningLabel(agent().reasoningEffort!) : ""}</span>
+          aria-haspopup="dialog" aria-expanded={runnerTarget()?.source === "chat"}
+          onClick={(event) => openRunner(event.currentTarget, "chat")} disabled={chatRuntimeBusy()}
+          title={runtimeConversation() && !runtimeConversation()?.runtimeOverride
+            ? t("切换运行时 · 继承 Bot 默认", "Switch runtime · Inherits Bot default") : t("切换运行时", "Switch runtime")}>
+          <RuntimeIcon kind={chatProvider()?.kind} size={14} />
+          <span>{chatRuntime()?.modelName?.split("/").at(-1) ?? (chatProvider() ? runnerName(chatProvider()!) : t("运行时", "Runtime"))}
+            {chatRuntime()?.reasoningEffort ? " · " + reasoningLabel(chatRuntime()!.reasoningEffort!) : ""}</span>
         </button>
         <IconButton class="chat-share" icon={sharedChat() === w.id() ? Check : Link2}
           label={sharedChat() === w.id() ? t("会话链接已复制", "Chat link copied") : t("分享会话", "Share chat")}
@@ -734,9 +748,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <Show when={detailsOpen() && w.agent()}>
             {(agent) => (
               <AgentDetails w={w} agent={agent()} provider={provider()}
-                running={currentAgentRunning()} view={activeDetail()}
+                running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
                 close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
-                switchRunner={runner} />
+                switchRunner={(trigger) => openRunner(trigger, "details")} runnerOpen={runnerTarget()?.source === "details"} />
             )}
           </Show>
         </div>
@@ -779,20 +793,32 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <IconButton icon={X} label={t("关闭更新提醒", "Dismiss update reminder")} onClick={() => dismissRunnerUpdate(update())} />
         </div>;
       }}</Show>
-      <Show when={w.agents().find((agent) => agent.id === runnerAgentId())}>
-        {(agent) => (
-          <RunnerPicker
-            agent={agent()}
-            runners={w.providers()}
-            catalog={w.runtimeCatalog}
-            close={() => setRunnerAgentId(undefined)}
-            use={(choice) => useRunner(agent().id, choice)}
-            details={(id) => {
-              setRunnerAgentId(undefined);
-              route("providers", id);
-            }}
-          />
-        )}
+      <Show when={runnerTarget()} keyed>
+        {(target) => {
+          const agent = () => w.agents().find(({ id }) => id === target.agentId);
+          const conversation = () => w.chats().find(({ id }) => id === target.conversationId);
+          const hostId = parseWorkspaceItemId(target.agentId)?.hostId;
+          return <Show when={agent()}>
+            <RunnerPicker
+              value={conversation()?.runtimeOverride ?? agent()!}
+              runners={w.providers()}
+              catalog={w.runtimeCatalog}
+              hostId={hostId}
+              source={target.source}
+              trigger={target.trigger}
+              conversation={target.conversationId ? { overridden: !!conversation()?.runtimeOverride } : undefined}
+              close={() => setRunnerTarget((current) => current === target ? undefined : current)}
+              use={async (choice) => {
+                if (target.conversationId) await w.updateConversationRuntime(target.conversationId, choice);
+                else if (choice) await w.updateAgentRuntime(target.agentId, choice);
+              }}
+              details={hostId ? undefined : (id) => {
+                setRunnerTarget(undefined);
+                route("providers", id);
+              }}
+            />
+          </Show>;
+        }}
       </Show>
       <Show when={runnerLogin()} keyed>
         {(login) => (

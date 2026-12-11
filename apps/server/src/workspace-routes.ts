@@ -52,7 +52,7 @@ const postRoutes = [
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,
 ];
-const patchRoutes = [/^conversations\/[\w.-]+\/archive$/u, /^agents\/[\w.-]+(?:\/(?:provider|instructions))?$/u,
+const patchRoutes = [/^conversations\/[\w.-]+\/(?:archive|runtime)$/u, /^agents\/[\w.-]+(?:\/(?:provider|instructions))?$/u,
   /^(?:outcomes|routines)\/[\w.-]+$/u];
 const relay = z.object({
   method: z.enum(["GET", "POST", "PATCH"]),
