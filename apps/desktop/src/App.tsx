@@ -99,6 +99,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const channelId = () => page() === "channels" ? view().id ?? channels().find((channel) => !channel.archivedAt)?.id ?? channels()[0]?.id : undefined;
   const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
   const sidebarVisible = () => !mobile() || mobileList();
+  // Keep each button in place while a workspace refresh replaces the Bot records.
+  const sidebarAgents = createMemo(() => new Map(w.agents().map((agent) => [agent.id, agent])));
   const chatActive = () => page() === "chat" && !creatingChannel() && !mobileList();
   const floatingChat = () => chatActive() && !!w.agent();
   const pendingPeer = () => parseWorkspaceItemId(w.id()) ? w.hostFor(w.id()) : undefined;
@@ -277,8 +279,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       }).catch(w.report),
     };
   }
-  function sidebarChat(agent: Agent) {
-    return w.agent()?.id === agent.id ? w.chat() : w.lastChatFor(agent.id);
+  function sidebarChat(agentId: string) {
+    return w.agent()?.id === agentId ? w.chat() : w.lastChatFor(agentId);
   }
   let chatHost!: HTMLDivElement, detailsTrigger: HTMLButtonElement | undefined;
   let focusComposer: number | undefined;
@@ -488,7 +490,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const searchSections = (): SearchSection[] => [
     { label: "Bot", items: w.agents().map((agent) => ({
       id: `agent/${agent.id}`, label: agent.name, keywords: agent.role,
-      icon: <Avatar agent={agent} size="tiny" />, open: () => openChat(sidebarChat(agent)?.id ?? "", agent.id),
+      icon: <Avatar agent={agent} size="tiny" />, open: () => openChat(sidebarChat(agent.id)?.id ?? "", agent.id),
     })) },
     { label: t("聊天", "Chats"), items: [
       ...channels().map((channel) => ({ id: `channel/${channel.id}`, label: channel.title,
@@ -568,17 +570,18 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   <Show when={w.messageMarks.unread(channel.id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
                 </button>
               )}</For>
-              <For each={w.agents()} fallback={w.loaded() && !channels().length && <p class="empty-list">{t("暂无助手", "No agents")}</p>}>
-                  {(agent) => {
-                    const chosen = () => chatActive() && w.agent()?.id === agent.id;
-                    const host = () => w.hostFor(agent.id);
+              <For each={[...sidebarAgents().keys()]} fallback={w.loaded() && !channels().length && <p class="empty-list">{t("暂无助手", "No agents")}</p>}>
+                  {(agentId) => {
+                    const agent = () => sidebarAgents().get(agentId);
+                    const chosen = () => chatActive() && w.agent()?.id === agentId;
+                    const host = () => w.hostFor(agentId);
                     const hostLabel = () => {
                       const device = host();
                       return device ? `${device.name} · ${hostStatusLabel(device, w.directory()?.hostId)}` : "";
                     };
-                    const running = () => agentRunning(agent.id);
-                    const unread = () => w.chatsFor(agent.id).some((chat) => w.unread(chat.id));
-                    const target = createMemo(() => sidebarChat(agent));
+                    const running = () => agentRunning(agentId);
+                    const unread = () => w.chatsFor(agentId).some((chat) => w.unread(chat.id));
+                    const target = createMemo(() => sidebarChat(agentId));
                     const preview = () => {
                       const latest = w.previewFor(target()?.id || "");
                       const content = latest?.content.replace(/^\s*(?:#{1,6}|>|[-*+])\s+/u, "").replace(/\s+/gu, " ").trim();
@@ -589,16 +592,16 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                     };
                     return (
                       <button type="button" class="nav-row sidebar-agent" classList={{ chosen: chosen() }}
-                        aria-label={agent.name} aria-current={chosen() ? "true" : undefined}
+                        aria-label={agent()?.name} aria-current={chosen() ? "true" : undefined}
                         aria-description={[
                           hostLabel(),
                           preview(),
                           running() ? t("有会话运行中", "Has running chats") : unread() ? t("有未读会话", "Has unread chats") : "",
                         ].filter(Boolean).join(t("。", ". "))}
-                        onClick={() => openChat(target()?.id || "", agent.id)}>
-                        <Avatar agent={agent} size="compact" gaze="row" />
+                        onClick={() => openChat(target()?.id || "", agentId)}>
+                        <Avatar agent={agent()} size="compact" gaze="row" />
                         <span class="sidebar-agent-content">
-                          <span class="sidebar-agent-name">{agent.name}</span>
+                          <span class="sidebar-agent-name">{agent()?.name}</span>
                           <span class="sidebar-agent-summary">
                             <Show when={host()}>{(device) => (
                               <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} title={hostLabel()}>

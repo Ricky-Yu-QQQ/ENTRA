@@ -125,6 +125,43 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   await expect(page.getByRole("tabpanel", { name: agent.name })).toContainText("用量核对完成");
 });
 
+test("keeps all usage columns readable beside long workspace titles", async ({ page, request }, info) => {
+  const { conversation: main } = await seedChat(request, "按主机用量复核", "用量复核对话");
+  const titles = ["跨设备用量".repeat(24), "Unbroken".repeat(15)];
+  const chats = await Promise.all(titles.map(async (title) => {
+    const { conversation } = await post<{ conversation: Conversation }>(request, `conversations/${main.id}/side-threads`, { title });
+    await sendMeteredReply(request, conversation);
+    return conversation;
+  }));
+  await page.route((url) => url.pathname === "/api/usage", async (route) => {
+    const response = await route.fetch();
+    const report = await response.json() as { usage: DailyTokenUsage[] };
+    await route.fulfill({ response, json: { ...report, usage: report.usage.filter((row) =>
+      chats.some(({ id }) => id === row.conversationId)) } });
+  });
+  await page.goto(`/#chat/${main.id}`);
+  const usage = await openUsage(page);
+  await expect(usage.locator(".usage-scope")).toHaveText("统计范围 · 当前主机 · Desktop fixture");
+  const report = usage.locator(".usage-table-wrap");
+  await expect(report.locator("tbody tr")).toHaveCount(2);
+  for (const width of [650, 1200]) {
+    await page.setViewportSize({ width, height: 865 });
+    expect(await report.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    for (const title of titles) {
+      const link = report.getByRole("link", { name: title, exact: true });
+      await expect(link).toHaveAttribute("title", title);
+      const label = link.locator(".usage-row-title");
+      expect(await label.evaluate((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth)).toBe(true);
+      const cells = link.locator("xpath=../..").getByRole("cell");
+      await expect(cells).toHaveText(["240", "60", "80", "320", "25%"]);
+      await expect(cells.last()).toBeInViewport({ ratio: 0.98 });
+    }
+    await page.screenshot({ path: info.outputPath(`long-usage-titles-${width}.png`) });
+  }
+  await report.getByRole("link", { name: titles[0], exact: true }).click();
+  await expect(page.getByRole("tabpanel", { name: titles[0] })).toContainText("用量核对完成");
+});
+
 test("recovers a failed report and groups historical messages without a runtime on older daemons", async ({ page, request }) => {
   const { conversation } = await seedChat(request, "旧版用量助手", "旧版用量对话");
   await sendMeteredReply(request, conversation);

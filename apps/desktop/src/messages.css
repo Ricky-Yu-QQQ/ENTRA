@@ -320,6 +320,15 @@
   pointer-events: none;
 }
 .chat-dock .history-sync { padding: 4px 20px 10px; }
+.chat-dock .history-sync-current {
+  justify-self: center;
+  margin-bottom: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
 .history-sync small { display: block; margin-top: 2px; color: var(--text-secondary); }
 .composer,
 .channel-compose {

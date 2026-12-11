@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ArtifactRefSchema } from "@entra/contracts";
+import { ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
   Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
-  ProviderProfile, Routine, Skill, Task, TaskEvent, TaskRun,
+  ProviderProfile, ReplyPosition, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { and, asc, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { runMigrations } from "./migrations.js";
@@ -369,6 +369,29 @@ export class EntraDatabase {
   listMessages = (conversationId: string): MessageRecord[] => this.messages.list(
     eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
   );
+
+  latestMessageSeq(conversationId: string): number {
+    const row = this.sqlite.prepare("SELECT max(seq) AS seq FROM messages WHERE conversation_id = ?")
+      .get(conversationId) as { seq: number | null };
+    return row.seq ?? 0;
+  }
+
+  listReplyPositions(conversationId: string): Record<string, ReplyPosition> {
+    // The completed reply keeps the anchor from its first delta in the durable journal.
+    const rows = this.sqlite.prepare(`
+      SELECT json_extract(payload, '$.message.id') AS id,
+        json_extract(payload, '$.replyPosition') AS position
+      FROM task_events
+      WHERE conversation_id = ? AND type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
+        AND json_type(payload, '$.replyPosition') = 'object'
+      ORDER BY seq
+    `).all(conversationId);
+    return Object.fromEntries(rows.flatMap(({ id, position }) => {
+      if (typeof id !== "string" || typeof position !== "string") return [];
+      const parsed = ReplyPositionSchema.safeParse(JSON.parse(position));
+      return parsed.success ? [[id, parsed.data]] : [];
+    }));
+  }
 
   listReplyParts(conversationId: string, messageId?: string): Record<string, string[]> {
     // Recover the original message boundaries only when the journal still matches the saved reply.

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { workspaceItemId } from "@entra/contracts";
 import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { fixtureLoginUrl } from "../../server/test/fixtures/workspace-tailnet.js";
-import { expect, test } from "./fixtures.js";
+import { expect, openChatPicker, test } from "./fixtures.js";
 
 type Host = { url: string; token: string; conversationId: string };
 
@@ -92,9 +92,14 @@ test("creates on the selected host and retries a lost confirmation without dupli
     await name.fill("远端创建验收");
     const host = form.getByRole("combobox", { name: "所在主机" });
     await expect(host).toContainText("Mac fixture");
+    const hostArrow = (await host.locator("svg:last-child").boundingBox())!;
+    const runtimeArrow = (await form.locator(".runtime-select-row").first().locator("svg").boundingBox())!;
+    expect(Math.abs(hostArrow.x + hostArrow.width - runtimeArrow.x - runtimeArrow.width)).toBeLessThan(1);
     const selectHost = async (label: string) => {
       await host.click();
-      await tab.getByRole("option", { name: label, exact: true }).click();
+      const option = tab.getByRole("option", { name: label, exact: true });
+      await expect(option).toBeInViewport();
+      await option.click();
     };
     await selectHost("Linux fixture · 离线");
     await expect(form.getByRole("alert")).toContainText("目标主机离线");
@@ -583,9 +588,11 @@ test("keeps saved remote history until that conversation has refreshed", async (
       await expect(current).toBeHidden();
       await remote.click();
       await expect(current).toBeVisible();
+      await expect(current).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await expect(transcript).toContainText("Saved history fixture");
       await expect(transcript).toContainText(missed);
       await tab.screenshot({ path: info.outputPath("refreshed-remote-messages.png") });
+      await expect(current).toHaveCount(0);
     } finally {
       releaseStaleRead.resolve();
       release.resolve();
@@ -667,7 +674,12 @@ test("restores read peer history after reopening while the host is offline", asy
     const joined = await local.context.request.post(linux.url + "/api/workspace/join", { data: (await invite.json()).invite });
     expect(joined.status()).toBe(204);
     const { hostId } = await (await remote.context.request.get(mac.url + "/api/workspace")).json();
-    const savedChat = workspaceItemId(hostId, mac.conversationId);
+    const { hostId: localHostId } = await (await local.context.request.get(linux.url + "/api/workspace?cached=1")).json();
+    const title = "离线历史工作区";
+    const created = await remote.context.request.post(mac.url + `/api/conversations/${mac.conversationId}/side-threads`, { data: { title } });
+    await expect(created).toBeOK();
+    const { conversation: savedWorkspace } = await created.json();
+    const savedChat = workspaceItemId(hostId, savedWorkspace.id);
     let offline = false;
     await local.context.route("**/api/workspace?cached=1", async (route) => {
       const response = await route.fetch();
@@ -680,7 +692,7 @@ test("restores read peer history after reopening while the host is offline", asy
       url.pathname === `/api/workspace/hosts/${hostId}/events`, (route) =>
       offline ? route.fulfill({ status: 503, json: { error: "Fixture host offline" } }) : route.continue());
     const prompt = async (content: string) => {
-      const response = await remote.context.request.post(mac.url + `/api/conversations/${mac.conversationId}/prompt`, { data: { content } });
+      const response = await remote.context.request.post(mac.url + `/api/conversations/${savedWorkspace.id}/prompt`, { data: { content } });
       expect(response.status()).toBe(202);
       const { runId } = await response.json();
       await expect.poll(async () => (await (await remote.context.request.get(mac.url + `/api/runs/${runId}/trace`)).json()).run.status)
@@ -689,20 +701,28 @@ test("restores read peer history after reopening while the host is offline", asy
     const announce = async (name: string) => {
       await expect(await local.context.request.post(linux.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
     };
-    const openBot = async (tab: Page, name: string) => {
-      const bot = tab.getByRole("button", { name, exact: true });
-      await bot.focus();
-      await bot.press("Enter");
-    };
+    const botButton = (tab: Page, name: string) => tab.getByRole("button", { name, exact: true });
     await prompt("Earlier remote history stays readable");
     await local.tab.reload();
     const first = local.tab;
-    await openBot(first, "Mac 开发 Bot");
+    await botButton(first, "Mac 开发 Bot").click();
+    await (await openChatPicker(first)).getByRole("tab", { name: title, exact: true }).click();
     const transcript = (tab: Page) => tab.locator(".transcript");
     const header = (tab: Page) => tab.getByRole("button", { name: "查看助手资料：Mac 开发 Bot", exact: true });
     const latest = "The simulated review is complete. I found one follow-up item and added it to the summary.";
+    const expectCachedPreview = async (tab: Page) => {
+      await expect(botButton(tab, "Mac 开发 Bot").locator(".sidebar-agent-preview")).toContainText(latest);
+      const picker = await openChatPicker(tab);
+      await picker.getByRole("searchbox", { name: "搜索工作区" }).fill("simulated review is complete");
+      const entry = picker.getByRole("tab", { name: title, exact: true });
+      await expect(entry).toBeVisible();
+      await expect(entry).toContainText(latest);
+      await tab.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+    };
     await expect(transcript(first)).toContainText(latest);
     await expect(header(first).locator(".status-dot.online")).toBeVisible();
+    await expectCachedPreview(first);
     offline = true;
     await announce("Offline history transition");
     await expect(first.locator(".sidebar-agent-host").filter({ hasText: "Mac fixture · 离线" })).toBeVisible();
@@ -711,18 +731,32 @@ test("restores read peer history after reopening while the host is offline", asy
 
     const reopened = await local.context.newPage();
     await reopened.goto(linux.url + "/#chat");
-    await expect(reopened).toHaveURL(new RegExp(`${mac.conversationId}$`, "u"));
+    await expect(reopened).toHaveURL(new RegExp(`${savedWorkspace.id}$`, "u"));
     await expect(transcript(reopened)).toContainText("Earlier remote history stays readable");
     await expect(transcript(reopened)).toContainText(latest);
     await expect(header(reopened)).toContainText("离线");
     await expect(header(reopened).locator(".status-dot.online")).toHaveCount(0);
     await expect(reopened.getByRole("status").filter({ hasText: "正在显示已保存的消息" })).toBeVisible();
+    await expectCachedPreview(reopened);
     await reopened.getByRole("textbox", { name: "消息", exact: true }).fill("Keep this remote draft");
     const send = reopened.getByRole("button", { name: "发送", exact: true });
 
-    await openBot(reopened, "Linux 测试 Bot");
+    const linuxBot = botButton(reopened, "Linux 测试 Bot");
+    await linuxBot.hover();
+    await reopened.mouse.down();
+    try {
+      // A background roster refresh can land between pressing and releasing the button.
+      const name = "Linux 刷新验收";
+      const renamed = await local.context.request.patch(linux.url + `/api/workspace/hosts/${localHostId}`, { data: { name } });
+      await expect(renamed).toBeOK();
+      await expect(linuxBot.locator(".sidebar-agent-host")).toHaveText(name);
+    } finally {
+      await reopened.mouse.up();
+    }
+    await expect(reopened).toHaveURL(new RegExp(`${linux.conversationId}$`, "u"));
     await expect(transcript(reopened)).not.toContainText("Earlier remote history stays readable");
-    await openBot(reopened, "Mac 开发 Bot");
+    await botButton(reopened, "Mac 开发 Bot").click();
+    await expect(reopened).toHaveURL(new RegExp(`${savedWorkspace.id}$`, "u"));
     await expect(transcript(reopened)).toContainText("Earlier remote history stays readable");
     await reopened.screenshot({ path: info.outputPath("offline-history-after-reopen.png") });
 
