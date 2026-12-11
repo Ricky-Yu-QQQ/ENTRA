@@ -43,10 +43,11 @@ private fun SheetLink(label: String, detail: String? = null, select: () -> Unit)
 }
 
 @Composable
-internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, open: (String) -> Unit) {
+internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, open: (String, String?) -> Unit) {
     val id = task.getString("id")
     val status = task.text("status")
     val events = rememberResource(model, "api/tasks/$id/events", status)
+    val detail = rememberResource(model, "api/tasks/$id", status)
     var inFlight by remember { mutableStateOf(false) }
     Sheet(task.text("title"), close) {
         StatusLabel(status)
@@ -54,11 +55,35 @@ internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, op
         task.string("errorMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val target = task.string("conversationId")
             ?: events.data?.objects("events")?.lastOrNull { it.string("conversationId") != null }?.string("conversationId")
-        if (target != null) SheetLink("进入任务会话") { open(target) }
+        if (target != null) {
+            SheetLink(if (status == "WAITING_APPROVAL") "处理审批" else "打开工作台", detail.data?.string("workspaceTitle")) {
+                open(target, null)
+            }
+        }
+        val updates = detail.data?.objects("updates").orEmpty()
+        if (updates.isNotEmpty()) {
+            Text("进展记录", style = MaterialTheme.typography.titleMedium)
+            updates.forEach {
+                val suffix = if (it.text("status") == "QUEUED") " · 排队中" else ""
+                Text(it.text("description") + suffix)
+            }
+        }
+        val results = detail.data?.objects("results").orEmpty()
+        if (results.isNotEmpty()) {
+            Text("交付结果", style = MaterialTheme.typography.titleMedium)
+            results.forEach { result ->
+                result.text("summary").takeIf(String::isNotBlank)?.let { Text(it) }
+                result.string("conversationId")?.let { conversation ->
+                    val artifacts = result.objects("artifacts").map { it.text("name") }.filter(String::isNotBlank).joinToString(" · ")
+                    SheetLink("查看结果", artifacts.ifBlank { null }) { open(conversation, result.string("messageId")) }
+                }
+            }
+        }
         val action = when (status) {
             "CREATED" -> "start" to "开始"
             "FAILED" -> "retry" to "重试"
-            "WAITING_USER", "WAITING_EXTERNAL" -> "resume" to "继续"
+            "WAITING_USER" -> if (detail.data?.optBoolean("waitingForWorkspaceInput") == false) "resume" to "继续" else null
+            "WAITING_EXTERNAL" -> "resume" to "继续"
             else -> null
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,12 +278,12 @@ internal data class Resource(
 internal fun rememberResource(
     model: Workbench, path: String?, revision: String = "", query: Map<String, String> = emptyMap(),
 ): Resource {
-    var data by remember(path, query) { mutableStateOf<JSONObject?>(null) }
-    var loading by remember(path, query) { mutableStateOf(path != null) }
-    var error by remember(path, query) { mutableStateOf<String?>(null) }
-    var status by remember(path, query) { mutableStateOf<Int?>(null) }
-    var retry by remember(path, query) { mutableIntStateOf(0) }
-    LaunchedEffect(path, query, revision, retry, model.connected, model.resourceRevision) {
+    var data by remember(model, path, query) { mutableStateOf<JSONObject?>(null) }
+    var loading by remember(model, path, query) { mutableStateOf(path != null) }
+    var error by remember(model, path, query) { mutableStateOf<String?>(null) }
+    var status by remember(model, path, query) { mutableStateOf<Int?>(null) }
+    var retry by remember(model, path, query) { mutableIntStateOf(0) }
+    LaunchedEffect(model, path, query, revision, retry, model.connected, model.resourceRevision) {
         if (path == null) return@LaunchedEffect
         loading = true
         error = null

@@ -51,6 +51,10 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     val pageBack = {
         page = "chat"
     }
+    val openPlanningResult: (Workbench, String, String?) -> Unit = { owner, target, messageId ->
+        owner.openResult(target, messageId)
+        pageBack()
+    }
     val notices = if (selected.notice != null) selected else model
     LaunchedEffect(notices, notices.notice) {
         notices.notice?.let {
@@ -159,8 +163,8 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
                             when (page) {
                                 "chat" -> AssistantList(model, active, search.trim())
                                 "a2ui" -> MobileInterfaceCatalog()
-                                "routines" -> RoutinesPage(model)
-                                "outcomes" -> OutcomesPage(model)
+                                "routines" -> RoutinesPage(model, openChat = openPlanningResult)
+                                "outcomes" -> OutcomesPage(model, openChat = openPlanningResult)
                                 else -> EmptyState("此页面不可用", "")
                             }
                         }

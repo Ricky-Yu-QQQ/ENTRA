@@ -10,7 +10,7 @@ import {
   type JSX,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { CalendarClock, Database, FileText, ListCheck, MoonStar, Search, Sparkles } from "./icons";
+import { CalendarClock, Database, FileText, ListCheck, MoonStar, Search, Sparkles, Target } from "./icons";
 import { ApiError } from "./api";
 import type { Agent } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
@@ -27,6 +27,7 @@ export type WorkbenchProps = {
 type Tab = { id: string; label: string; count: number };
 export const path = (page: string, id: string) => "#" + page + "/" + encodeURIComponent(id);
 export const agentSections = {
+  outcomes: Target,
   tasks: ListCheck,
   automations: CalendarClock,
   memory: Database,
@@ -184,7 +185,7 @@ export type ManagementProps = WorkbenchProps & { show(form: ActionForm): void };
 export type AgentPageProps = ManagementProps & { agent: Agent };
 export type AgentSectionProps = AgentPageProps & {
   open(section: AgentSection, recordId?: string): void;
-  openChat(id: string): void;
+  openChat(id: string, messageId?: string): void;
   isViewing(recordId?: string): boolean;
 };
 

@@ -617,6 +617,8 @@ class ConversationThreadModel {
   final String? parentThreadId;
   final String? branchMessageId;
   final String? archivedAt;
+  final String? workspaceOrigin;
+  final bool autoArchive;
 
   const ConversationThreadModel({
     required this.id,
@@ -625,6 +627,8 @@ class ConversationThreadModel {
     this.parentThreadId,
     this.branchMessageId,
     this.archivedAt,
+    this.workspaceOrigin,
+    this.autoArchive = false,
   });
 
   factory ConversationThreadModel.fromJson(Map<String, dynamic> json) {
@@ -635,6 +639,8 @@ class ConversationThreadModel {
       parentThreadId: json['parentThreadId'] as String?,
       branchMessageId: json['branchMessageId'] as String?,
       archivedAt: json['archivedAt'] as String?,
+      workspaceOrigin: json['workspaceOrigin'] as String?,
+      autoArchive: (json['autoArchive'] as bool?) ?? false,
     );
   }
 
@@ -646,6 +652,8 @@ class ConversationThreadModel {
       'parentThreadId': parentThreadId,
       'branchMessageId': branchMessageId,
       'archivedAt': archivedAt,
+      'workspaceOrigin': workspaceOrigin,
+      'autoArchive': autoArchive,
     };
   }
 }
@@ -760,6 +768,13 @@ class AssistantInteractionModel {
   final String? peerMessageId;
   final String? workspaceTitle;
   final String? workspaceActivity;
+  final String? taskId;
+  final String? taskTitle;
+  final bool? taskUpdateByUser;
+  final bool? taskNeedsUserInput;
+  final String? outcomeId;
+  final String? routineId;
+  final String? approvalId;
   final String? traceRunId;
   final double? durationMs;
 
@@ -773,6 +788,13 @@ class AssistantInteractionModel {
     this.peerMessageId,
     this.workspaceTitle,
     this.workspaceActivity,
+    this.taskId,
+    this.taskTitle,
+    this.taskUpdateByUser,
+    this.taskNeedsUserInput,
+    this.outcomeId,
+    this.routineId,
+    this.approvalId,
     this.traceRunId,
     this.durationMs,
   });
@@ -788,6 +810,13 @@ class AssistantInteractionModel {
       peerMessageId: json['peerMessageId'] as String?,
       workspaceTitle: json['workspaceTitle'] as String?,
       workspaceActivity: json['workspaceActivity'] as String?,
+      taskId: json['taskId'] as String?,
+      taskTitle: json['taskTitle'] as String?,
+      taskUpdateByUser: json['taskUpdateByUser'] as bool?,
+      taskNeedsUserInput: json['taskNeedsUserInput'] as bool?,
+      outcomeId: json['outcomeId'] as String?,
+      routineId: json['routineId'] as String?,
+      approvalId: json['approvalId'] as String?,
       traceRunId: json['traceRunId'] as String?,
       durationMs: (json['durationMs'] as num?)?.toDouble(),
     );
@@ -804,6 +833,13 @@ class AssistantInteractionModel {
       'peerMessageId': peerMessageId,
       'workspaceTitle': workspaceTitle,
       'workspaceActivity': workspaceActivity,
+      'taskId': taskId,
+      'taskTitle': taskTitle,
+      'taskUpdateByUser': taskUpdateByUser,
+      'taskNeedsUserInput': taskNeedsUserInput,
+      'outcomeId': outcomeId,
+      'routineId': routineId,
+      'approvalId': approvalId,
       'traceRunId': traceRunId,
       'durationMs': durationMs,
     };
@@ -1089,6 +1125,7 @@ class TaskModel {
   final String? checkpointJson;
   final String? errorMessage;
   final String? outcomeId;
+  final String source;
   final String createdAt;
   final String updatedAt;
 
@@ -1107,6 +1144,7 @@ class TaskModel {
     this.checkpointJson,
     this.errorMessage,
     this.outcomeId,
+    this.source = 'task',
     required this.createdAt,
     required this.updatedAt,
   });
@@ -1127,6 +1165,7 @@ class TaskModel {
       checkpointJson: json['checkpointJson'] as String?,
       errorMessage: json['errorMessage'] as String?,
       outcomeId: json['outcomeId'] as String?,
+      source: (json['source'] as String?) ?? 'task',
       createdAt: (json['createdAt'] as String?) ?? '',
       updatedAt: (json['updatedAt'] as String?) ?? '',
     );
@@ -1148,8 +1187,49 @@ class TaskModel {
       'checkpointJson': checkpointJson,
       'errorMessage': errorMessage,
       'outcomeId': outcomeId,
+      'source': source,
       'createdAt': createdAt,
       'updatedAt': updatedAt,
+    };
+  }
+}
+
+class TaskResultModel {
+  final String runId;
+  final String conversationId;
+  final String? messageId;
+  final String summary;
+  final List<ArtifactRef> artifacts;
+  final String finishedAt;
+
+  const TaskResultModel({
+    required this.runId,
+    required this.conversationId,
+    this.messageId,
+    required this.summary,
+    required this.artifacts,
+    required this.finishedAt,
+  });
+
+  factory TaskResultModel.fromJson(Map<String, dynamic> json) {
+    return TaskResultModel(
+      runId: (json['runId'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      messageId: json['messageId'] as String?,
+      summary: (json['summary'] as String?) ?? '',
+      artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      finishedAt: (json['finishedAt'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'runId': runId,
+      'conversationId': conversationId,
+      'messageId': messageId,
+      'summary': summary,
+      'artifacts': artifacts.map((e) => e.toJson()).toList(),
+      'finishedAt': finishedAt,
     };
   }
 }
@@ -1270,6 +1350,54 @@ class ApprovalModel {
       'resolutionNote': resolutionNote,
       'createdAt': createdAt,
       'resolvedAt': resolvedAt,
+    };
+  }
+}
+
+class ConversationApprovalModel {
+  final String id;
+  final String conversationId;
+  final String runId;
+  final String toolName;
+  final String summary;
+  final String commandOrArgs;
+  final Map<String, dynamic>? interaction;
+  final String status;
+
+  const ConversationApprovalModel({
+    required this.id,
+    required this.conversationId,
+    required this.runId,
+    required this.toolName,
+    required this.summary,
+    required this.commandOrArgs,
+    this.interaction,
+    required this.status,
+  });
+
+  factory ConversationApprovalModel.fromJson(Map<String, dynamic> json) {
+    return ConversationApprovalModel(
+      id: (json['id'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      runId: (json['runId'] as String?) ?? '',
+      toolName: (json['toolName'] as String?) ?? '',
+      summary: (json['summary'] as String?) ?? '',
+      commandOrArgs: (json['commandOrArgs'] as String?) ?? '',
+      interaction: json['interaction'] is Map<String, dynamic> ? Map<String, dynamic>.from(json['interaction'] as Map) : null,
+      status: (json['status'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'conversationId': conversationId,
+      'runId': runId,
+      'toolName': toolName,
+      'summary': summary,
+      'commandOrArgs': commandOrArgs,
+      'interaction': interaction,
+      'status': status,
     };
   }
 }
@@ -1593,6 +1721,7 @@ class DreamRun {
 class OutcomeModel {
   final String id;
   final String ownerId;
+  final String? agentId;
   final String title;
   final String aim;
   final String status;
@@ -1605,6 +1734,7 @@ class OutcomeModel {
   const OutcomeModel({
     required this.id,
     required this.ownerId,
+    this.agentId,
     required this.title,
     required this.aim,
     required this.status,
@@ -1619,6 +1749,7 @@ class OutcomeModel {
     return OutcomeModel(
       id: (json['id'] as String?) ?? '',
       ownerId: (json['ownerId'] as String?) ?? '',
+      agentId: json['agentId'] as String?,
       title: (json['title'] as String?) ?? '',
       aim: (json['aim'] as String?) ?? '',
       status: (json['status'] as String?) ?? '',
@@ -1634,6 +1765,7 @@ class OutcomeModel {
     return {
       'id': id,
       'ownerId': ownerId,
+      'agentId': agentId,
       'title': title,
       'aim': aim,
       'status': status,
@@ -1646,6 +1778,34 @@ class OutcomeModel {
   }
 }
 
+class RoutineScheduleModel {
+  final String kind;
+  final int? weekday;
+  final String? time;
+
+  const RoutineScheduleModel({
+    required this.kind,
+    this.weekday,
+    this.time,
+  });
+
+  factory RoutineScheduleModel.fromJson(Map<String, dynamic> json) {
+    return RoutineScheduleModel(
+      kind: (json['kind'] as String?) ?? '',
+      weekday: (json['weekday'] as int?),
+      time: json['time'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'kind': kind,
+      'weekday': weekday,
+      'time': time,
+    };
+  }
+}
+
 class RoutineModel {
   final String id;
   final String agentId;
@@ -1653,6 +1813,7 @@ class RoutineModel {
   final String title;
   final String prompt;
   final int intervalMinutes;
+  final RoutineScheduleModel? schedule;
   final bool enabled;
   final String? lastRunAt;
   final String? nextRunAt;
@@ -1665,6 +1826,7 @@ class RoutineModel {
     required this.title,
     required this.prompt,
     required this.intervalMinutes,
+    this.schedule,
     required this.enabled,
     this.lastRunAt,
     this.nextRunAt,
@@ -1679,6 +1841,7 @@ class RoutineModel {
       title: (json['title'] as String?) ?? '',
       prompt: (json['prompt'] as String?) ?? '',
       intervalMinutes: (json['intervalMinutes'] as int?) ?? 0,
+      schedule: json['schedule'] is Map ? RoutineScheduleModel.fromJson(Map<String, dynamic>.from(json['schedule'] as Map)) : null,
       enabled: (json['enabled'] as bool?) ?? false,
       lastRunAt: json['lastRunAt'] as String?,
       nextRunAt: json['nextRunAt'] as String?,
@@ -1694,10 +1857,35 @@ class RoutineModel {
       'title': title,
       'prompt': prompt,
       'intervalMinutes': intervalMinutes,
+      'schedule': schedule?.toJson(),
       'enabled': enabled,
       'lastRunAt': lastRunAt,
       'nextRunAt': nextRunAt,
       'createdAt': createdAt,
+    };
+  }
+}
+
+class RoutineRunModel {
+  final TaskModel task;
+  final TaskResultModel? result;
+
+  const RoutineRunModel({
+    required this.task,
+    this.result,
+  });
+
+  factory RoutineRunModel.fromJson(Map<String, dynamic> json) {
+    return RoutineRunModel(
+      task: TaskModel.fromJson(json['task'] is Map ? Map<String, dynamic>.from(json['task'] as Map) : const <String, dynamic>{}),
+      result: json['result'] is Map ? TaskResultModel.fromJson(Map<String, dynamic>.from(json['result'] as Map)) : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'task': task.toJson(),
+      'result': result?.toJson(),
     };
   }
 }

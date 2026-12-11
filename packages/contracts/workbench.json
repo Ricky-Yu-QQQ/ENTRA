@@ -5,7 +5,7 @@
   ],
   "workspace": [
     { "id": "outcomes", "zh": "目标", "en": "Outcomes" },
-    { "id": "routines", "zh": "例程", "en": "Routines" }
+    { "id": "routines", "zh": "自动化", "en": "Automations" }
   ],
   "settings": [
     { "id": "settings", "zh": "外观", "en": "Appearance" },
@@ -15,8 +15,9 @@
     { "id": "a2ui", "zh": "A2UI 组件图鉴", "en": "A2UI component catalog" }
   ],
   "assistant": [
+    { "id": "outcomes", "zh": "目标", "en": "Outcomes" },
     { "id": "tasks", "zh": "任务", "en": "Tasks" },
-    { "id": "automations", "zh": "自动化任务", "en": "Automations" },
+    { "id": "automations", "zh": "自动化", "en": "Automations" },
     { "id": "memory", "zh": "记忆", "en": "Memory" },
     { "id": "dream", "zh": "记忆整理", "en": "Memory consolidation" },
     { "id": "skills", "zh": "技能", "en": "Skills" },

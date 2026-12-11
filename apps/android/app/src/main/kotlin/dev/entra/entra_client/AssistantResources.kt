@@ -14,10 +14,11 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 @Composable
-internal fun AssistantResourcePage(model: Workbench, bot: Bot, section: String, openChat: (String) -> Unit) {
+internal fun AssistantResourcePage(model: Workbench, bot: Bot, section: String, recordId: String? = null, openChat: (Workbench, String, String?) -> Unit) {
     when (section) {
-        "tasks" -> AssistantTasks(model, bot, openChat)
-        "automations" -> RoutinesPage(model, bot)
+        "outcomes" -> OutcomesPage(model, bot, recordId, openChat)
+        "tasks" -> AssistantTasks(model, bot, recordId) { target, messageId -> openChat(model, target, messageId) }
+        "automations" -> RoutinesPage(model, bot, recordId, openChat)
         "memory" -> AssistantMemory(model, bot)
         "dream" -> MemoryConsolidation(model, bot)
         "skills" -> AssistantSkills(model, bot)
@@ -32,12 +33,14 @@ internal fun RecordList(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun AssistantTasks(model: Workbench, bot: Bot, openChat: (String) -> Unit) {
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, openChat: (String, String?) -> Unit) {
+    var selected by rememberSaveable(recordId) { mutableStateOf(recordId) }
     var creating by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf("全部") }
     val finished = setOf("COMPLETED", "FAILED", "CANCELLED")
-    val records = model.tasks.filter { it.text("agentId") == bot.id }.filter {
+    val tasks = rememberResource(model, "api/tasks", query = mapOf("agentId" to bot.id))
+    val allTasks = tasks.data?.objects("tasks") ?: model.tasks.filter { it.text("agentId") == bot.id }
+    val records = allTasks.filter {
         when (filter) {
             "进行中" -> it.text("status") !in finished
             "已结束" -> it.text("status") in finished
@@ -47,6 +50,7 @@ private fun AssistantTasks(model: Workbench, bot: Bot, openChat: (String) -> Uni
     RecordList {
         Button({ creating = true }, enabled = model.connected) { Text("新建任务") }
         CompactTabs(listOf("全部", "进行中", "已结束").map { WorkbenchEntry(it, it) }, filter, { filter = it })
+        ResourceFeedback(tasks)
         if (records.isEmpty()) EmptyState("暂无任务", "")
         else Panel {
             for ((index, task) in records.withIndex()) {
@@ -56,63 +60,114 @@ private fun AssistantTasks(model: Workbench, bot: Bot, openChat: (String) -> Uni
         }
     }
     if (creating) CreateTaskSheet(model, bot) { creating = false }
-    model.tasks.find { it.text("id") == selected }?.let { task ->
-        TaskSheet(model, task, { selected = null }) {
+    allTasks.find { it.text("id") == selected }?.let { task ->
+        TaskSheet(model, task, { selected = null }) { target, messageId ->
             selected = null
-            openChat(it)
+            openChat(target, messageId)
         }
     }
 }
 
 @Composable
-internal fun RoutinesPage(model: Workbench, bot: Bot? = null) {
-    val routines = rememberResource(model, "api/routines", query = bot?.let { mapOf("agentId" to it.id) }.orEmpty())
-    var edit by rememberSaveable { mutableStateOf<String?>(null) }
-    val records = routines.data?.objects("routines").orEmpty()
+internal fun planningResources(model: Workbench, bot: Bot?, path: String): List<Pair<Workbench, Resource>> {
+    val hosts = if (bot == null) model.chatWorkbenches else listOf(model)
+    val query = bot?.let { mapOf("agentId" to it.id) }.orEmpty()
+    return hosts.map { owner -> key(owner.hostKey) { owner to rememberResource(owner, path, query = query) } }
+}
+
+@Composable
+internal fun RoutinesPage(model: Workbench, bot: Bot? = null, recordId: String? = null, openChat: (Workbench, String, String?) -> Unit) {
+    val resources = planningResources(model, bot, "api/routines")
+    var edit by rememberSaveable(recordId) { mutableStateOf(recordId) }
+    var editHost by rememberSaveable(recordId) { mutableStateOf(if (bot == null) null else model.hostKey) }
+    val records = resources.flatMap { (owner, resource) -> resource.data?.objects("routines").orEmpty().map { owner to it } }
+        .sortedBy { (_, rule) -> rule.string("nextRunAt") ?: rule.text("title") }
+    val hosts = resources.map { it.first }.filter { it.connected }
     RecordList {
-        Button({ edit = "new" }, enabled = model.bots.isNotEmpty() && model.connected) {
-            Text(if (bot == null) "新建例程" else "新建自动化任务")
+        Button({ edit = "new" }, enabled = hosts.any { it.bots.isNotEmpty() }) {
+            Text("新建自动化")
         }
-        ResourceFeedback(routines)
-        if (routines.data != null && records.isEmpty()) EmptyState(if (bot == null) "暂无例程" else "暂无自动化任务", "")
+        resources.forEach { (_, resource) -> ResourceFeedback(resource) }
+        if (resources.all { !it.second.loading } && records.isEmpty()) EmptyState("暂无自动化", "")
         if (records.isNotEmpty()) Panel {
-            for ((index, routine) in records.withIndex()) {
+            for ((index, entry) in records.withIndex()) {
+                val (owner, routine) = entry
                 if (index > 0) PanelDivider()
                 val details = listOfNotNull(
-                    model.bots.find { bot == null && it.id == routine.text("agentId") }?.name,
-                    "每 ${routine.optLong("intervalMinutes")} 分钟",
-                    if (routine.optBoolean("enabled")) "已启用" else "已暂停",
+                    owner.bots.find { bot == null && it.id == routine.text("agentId") }?.name,
+                    scheduleLabel(routine),
+                    if (routine.optBoolean("enabled")) routine.string("nextRunAt")?.let(::shortTime) ?: "等待事件" else "已暂停",
                 ).joinToString(" · ")
-                DetailRow(routine.text("title"), details) { edit = routine.text("id") }
+                DetailRow(routine.text("title"), details) { editHost = owner.hostKey; edit = routine.text("id") }
             }
         }
     }
-    val routine = records.find { it.text("id") == edit }
-    if (edit == "new" || routine != null) RoutineSheet(model, bot, routine) { edit = null }
+    val selected = records.find { (owner, rule) -> owner.hostKey == editHost && rule.text("id") == edit }
+    if (edit == "new" || selected != null) {
+        val (owner, rule) = selected ?: (model to null)
+        RoutineSheet(owner, bot, rule, { target, messageId -> edit = null; openChat(owner, target, messageId) }, hosts) { edit = null }
+    }
+}
+
+private val weekdays = listOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
+
+private fun scheduleLabel(routine: JSONObject): String {
+    val schedule = routine.optJSONObject("schedule")
+    return when (schedule?.string("kind")) {
+        "weekly" -> "每${weekdays.getOrNull(schedule.optInt("weekday")) ?: "周"} ${schedule.text("time") }"
+        "event" -> "事件触发"
+        else -> "每 ${routine.optLong("intervalMinutes")} 分钟"
+    }
 }
 
 @Composable
-private fun RoutineSheet(model: Workbench, bot: Bot?, routine: JSONObject?, close: () -> Unit) {
+internal fun RoutineSheet(model: Workbench, bot: Bot?, routine: JSONObject?, openChat: (String, String?) -> Unit,
+    hosts: List<Workbench> = listOf(model), close: () -> Unit) {
     val id = routine?.text("id")
-    var owner by rememberSaveable(id) { mutableStateOf(bot?.id ?: routine?.text("agentId") ?: model.bots.firstOrNull()?.id.orEmpty()) }
+    val agents = hosts.flatMap { host -> host.bots.map { Triple("${host.hostKey}~${it.id}", host, it) } }
+    var owner by rememberSaveable(id) { mutableStateOf(agents.firstOrNull()?.first.orEmpty()) }
+    val selected = agents.find { it.first == owner } ?: agents.firstOrNull()
+    val host = if (id == null && bot == null) selected?.second ?: model else model
+    val agentId = bot?.id ?: routine?.string("agentId") ?: selected?.third?.id
+    val outcomes = rememberResource(host, if (id == null) "api/outcomes" else null)
+    val choices = outcomes.data?.objects("outcomes").orEmpty().filter { it.string("agentId")?.let { it == agentId } ?: true }
+    var outcome by rememberSaveable(agentId) { mutableStateOf("") }
     var title by rememberSaveable(id) { mutableStateOf(routine?.text("title").orEmpty()) }
     var prompt by rememberSaveable(id) { mutableStateOf(routine?.text("prompt").orEmpty()) }
     var interval by rememberSaveable(id) { mutableStateOf(routine?.optLong("intervalMinutes")?.toString() ?: "60") }
+    val schedule = routine?.optJSONObject("schedule")
+    var kind by rememberSaveable(id) { mutableStateOf(schedule?.string("kind") ?: "interval") }
+    var weekday by rememberSaveable(id) { mutableStateOf(schedule?.optInt("weekday")?.toString() ?: "5") }
+    var time by rememberSaveable(id) { mutableStateOf(schedule?.string("time") ?: "18:00") }
     var enabled by rememberSaveable(id) { mutableStateOf(routine?.optBoolean("enabled") ?: true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val minutes = interval.toIntOrNull()
     val path = if (id == null) "api/routines" else "api/routines/$id"
-    Sheet(if (id != null) "编辑自动化任务" else if (bot != null) "新建自动化任务" else "新建例程",
+    val runs = rememberResource(model, id?.let { "$path/runs" })
+    Sheet(if (id != null) "编辑自动化" else "新建自动化",
         { if (!busy) close() }) {
         if (id == null && bot == null) {
             Text("执行助手")
-            Choice("执行助手", model.bots.map { it.id to it.name }, owner) { owner = it }
+            Choice("执行助手", agents.map { (id, host, agent) ->
+                id to listOfNotNull(agent.name, host.hostLabel).joinToString(" · ")
+            }, selected?.first.orEmpty()) { owner = it }
+        }
+        if (id == null && choices.isNotEmpty()) {
+            Choice("关联目标", listOf("" to "无") + choices.map { it.text("id") to it.text("title") }, outcome) { outcome = it }
         }
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, singleLine = true)
         OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), label = { Text("任务指令") })
-        OutlinedTextField(interval, { interval = it.filter(Char::isDigit).take(9) }, Modifier.fillMaxWidth(),
-            label = { Text("执行间隔（分钟）") }, singleLine = true)
+        Choice("触发方式", listOf("interval" to "按间隔", "weekly" to "每周定时", "event" to "事件触发"), kind) { kind = it }
+        when (kind) {
+            "interval" -> OutlinedTextField(interval, { interval = it.filter(Char::isDigit).take(9) }, Modifier.fillMaxWidth(),
+                label = { Text("执行间隔（分钟）") }, singleLine = true)
+            "weekly" -> {
+                Choice("星期", weekdays.mapIndexed { index, label -> index.toString() to label }, weekday) { weekday = it }
+                OutlinedTextField(time, { time = it.take(5) }, Modifier.fillMaxWidth(), label = { Text("主机时间（HH:mm）") }, singleLine = true)
+            }
+            "event" -> Text("由主机的边缘中继事件映射触发。")
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Switch(enabled, { enabled = it }, enabled = !busy)
             Text("启用")
@@ -120,23 +175,53 @@ private fun RoutineSheet(model: Workbench, bot: Bot?, routine: JSONObject?, clos
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button({
-                val body = json("title" to title.trim(), "prompt" to prompt.trim(), "intervalMinutes" to minutes, "enabled" to enabled)
-                if (id == null) body.put("agentId", owner)
+                val selectedSchedule = when (kind) {
+                    "weekly" -> json("kind" to kind, "weekday" to weekday.toInt(), "time" to time)
+                    "event" -> json("kind" to kind)
+                    else -> JSONObject.NULL
+                }
+                val body = json("title" to title.trim(), "prompt" to prompt.trim(), "intervalMinutes" to (minutes ?: 60),
+                    "enabled" to enabled, "schedule" to selectedSchedule)
+                if (id == null) {
+                    body.put("agentId", agentId)
+                    if (outcome.isNotBlank()) body.put("outcomeId", outcome)
+                }
                 busy = true
                 error = null
-                model.mutate(path, body, if (id == null) "POST" else "PATCH", done = { busy = false },
+                host.mutate(path, body, if (id == null) "POST" else "PATCH", done = { busy = false },
                     onError = { error = it }) { close() }
-            }, enabled = !busy && owner.isNotBlank() && title.isNotBlank() && prompt.isNotBlank() && minutes != null && minutes > 0) {
+            }, enabled = !busy && !agentId.isNullOrBlank() && title.isNotBlank() && prompt.isNotBlank() &&
+                (kind != "interval" || (minutes ?: 0) > 0) &&
+                (kind != "weekly" || Regex("(?:[01]\\d|2[0-3]):[0-5]\\d").matches(time))) {
                 Text("保存")
             }
             if (id != null) OutlinedButton({
                 busy = true
                 error = null
                 model.mutate("$path/trigger", JSONObject(), done = { busy = false }, onError = { error = it }) {
-                    model.report("已触发自动化任务")
-                    close()
+                    model.report("已启动自动化")
+                    runs.retry()
                 }
             }, enabled = !busy) { Text("立即运行") }
+        }
+        if (id != null) {
+            Text("运行历史", style = MaterialTheme.typography.titleMedium)
+            if (runs.status != 404) ResourceFeedback(runs)
+            val history = runs.data?.objects("runs").orEmpty()
+            if (runs.data != null && history.isEmpty()) Text("尚未运行")
+            history.forEach { run ->
+                HorizontalDivider()
+                val task = run.optJSONObject("task")
+                val result = run.optJSONObject("result")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatusLabel(task?.text("status").orEmpty())
+                    Text(shortTime(task?.text("createdAt").orEmpty()))
+                }
+                (result?.string("summary")?.takeIf(String::isNotBlank) ?: task?.string("errorMessage"))?.let { Text(it) }
+                (result?.string("conversationId") ?: task?.string("conversationId"))?.let { target ->
+                    TextButton({ openChat(target, result?.string("messageId")) }) { Text(if (result == null) "打开运行会话" else "查看结果") }
+                }
+            }
         }
     }
 }

@@ -21,11 +21,11 @@ export function workspaceAddress(hostId: string, id: string) {
 const bodyRoutes = new Set(["agentId", "conversationId"]);
 const referenceFields = new Set([
   "agentId", "authorAgentId", "leadAgentId", "peerAgentId", "conversationId", "peerConversationId", "peerMessageId",
-  "runId", "expectedRunId", "activeRunId", "traceRunId", "taskId", "approvalId", "outcomeId", "channelId",
+  "runId", "expectedRunId", "activeRunId", "traceRunId", "taskId", "approvalId", "outcomeId", "routineId", "channelId",
   "spaceId", "parentThreadId", "branchMessageId", "replyToMessageId", "targetMessageId",
   "targetRunId", "messageId", "editableMessageId", "focusMessageId",
 ]);
-const referenceLists = new Set(["memberIds", "targetAgentIds", "artifactIds"]);
+const referenceLists = new Set(["memberIds", "targetAgentIds", "artifactIds", "taskIds", "routineIds"]);
 const idMaps = new Set(["previews", "replySeqs", "replyParts", "replyPositions"]);
 const opaqueFields = new Set([
   "a2uiSurfaces", "surface", "args", "output", "parameters", "interaction", "availableDecisions", "traceSteps", "avatarDesign",
@@ -64,7 +64,7 @@ export function addressWorkspaceData<T>(hostId: string, value: T): T {
     const recordId = "agentId" in fields || "authorAgentId" in fields || "conversationId" in fields || "mimeType" in fields || "spaceId" in fields ||
       "workspacePath" in fields || "leadAgentId" in fields || "taskId" in fields || "runId" in fields ||
       "seq" in fields && ("type" in fields || "role" in fields) ||
-      parent === "participants" || parent === "sender" || parent === "recipient";
+      parent === "participants" || parent === "sender" || parent === "recipient" || parent === "outcomes";
     return Object.fromEntries(Object.entries(fields).map(([key, item]) => {
       if (key === "id" && recordId && !("cancellationPending" in fields) || referenceFields.has(key)) return [key, qualify(item)];
       if (referenceLists.has(key) && Array.isArray(item)) return [key, item.map(qualify)];

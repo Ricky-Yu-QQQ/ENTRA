@@ -151,10 +151,13 @@ export function Modal(p: { title: string; close(): void; children: JSX.Element; 
 export type Field = {
   key: string;
   label: string;
-  type?: "select" | "area" | "number" | "text";
+  type?: "select" | "area" | "number" | "text" | "time";
   choices?: { value: string; label: string }[];
   initial?: string;
+  value?: string;
   optional?: boolean;
+  visible?(): boolean;
+  change?(value: string): void;
 };
 export type ActionForm = {
   title: string;
@@ -183,8 +186,8 @@ export function EditField(p: { field: Field }) {
     }>
       <div class="field">
         <span>{field().label}</span>
-        <Select label={field().label} name={field().key} initial={field().initial}
-          options={field().choices ?? []} required={!field().optional} />
+        <Select label={field().label} name={field().key} initial={field().initial} value={field().value}
+          options={field().choices ?? []} required={!field().optional} change={field().change} />
       </div>
     </Show>
   );
@@ -200,7 +203,7 @@ export function EditDialog(p: { form: ActionForm; close(): void }) {
       string,
       string
     >;
-    const missing = p.form.fields.find((field) => field.type === "select" && !field.optional && !data[field.key]);
+    const missing = p.form.fields.find((field) => (field.visible?.() ?? true) && field.type === "select" && !field.optional && !data[field.key]);
     if (missing) {
       setError(t(`请选择${missing.label}`, `Select ${missing.label}`));
       return;
@@ -225,7 +228,7 @@ export function EditDialog(p: { form: ActionForm; close(): void }) {
     >
       <form onSubmit={submit}>
         <For each={p.form.fields}>
-          {(f) => <EditField field={f} />}
+          {(f) => <Show when={f.visible?.() ?? true}><EditField field={f} /></Show>}
         </For>
         <Show when={error()}>
           <p class="error" role="alert">

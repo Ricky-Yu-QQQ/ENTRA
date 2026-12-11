@@ -59,6 +59,51 @@ async function startPairedWorkspaceFixture(...args: string[]) {
   }
 }
 
+test("shows a remote Bot’s automation and its run in both workspace and Bot views", async ({ browser }) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invitation = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invitation).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invitation.json()).invite })).status()).toBe(204);
+    const { agents: [agent] } = await (await peer.context.request.get(linux.url + "/api/agents")).json();
+    const goal = await peer.context.request.post(linux.url + "/api/outcomes", { data: {
+      agentId: agent.id, title: "发行包可安装", aim: "核对安装和签名",
+    } });
+    await expect(goal).toBeOK();
+    const tab = owner.tab;
+    await tab.goto(mac.url + "/#routines");
+    await expect(tab.getByRole("button", { name: agent.name, exact: true })).toBeVisible();
+    await tab.getByRole("button", { name: "新建自动化", exact: true }).click();
+    const form = tab.getByRole("dialog", { name: "新建自动化" });
+    await form.getByRole("combobox", { name: "助手", exact: true }).click();
+    await tab.getByRole("option", { name: agent.name, exact: true }).click();
+    await form.getByRole("combobox", { name: "目标", exact: true }).click();
+    await tab.getByRole("option", { name: "发行包可安装", exact: true }).click();
+    await form.getByRole("textbox", { name: "名称", exact: true }).fill("远端签名复核");
+    await form.getByRole("textbox", { name: "执行指令", exact: true }).fill("Review the installer signature.");
+    await form.getByRole("button", { name: "保存", exact: true }).click();
+    await tab.getByRole("link", { name: /远端签名复核/u }).click();
+    const rule = tab.getByRole("dialog", { name: "远端签名复核", exact: true });
+    await rule.getByRole("button", { name: "立即运行", exact: true }).click();
+    await expect(rule.locator(".work-result")).toContainText("已完成");
+    await rule.getByRole("link", { name: "查看目标", exact: true }).click();
+    await expect(tab.getByRole("dialog", { name: "发行包可安装", exact: true })).toContainText("远端签名复核");
+
+    await tab.getByRole("dialog", { name: "发行包可安装", exact: true }).getByRole("button", { name: "关闭", exact: true }).click();
+    await tab.getByRole("button", { name: agent.name, exact: true }).click();
+    await tab.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
+    const detail = tab.getByRole("complementary", { name: "助手资料", exact: true });
+    await detail.getByRole("button", { name: "自动化", exact: true }).click();
+    await detail.getByRole("button", { name: /远端签名复核/u }).click();
+    await expect(detail.locator(".work-result")).toContainText("已完成");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
 test("creates on the selected host and retries a lost confirmation without duplicating the Bot", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
   const owner = await openHost(browser, mac);

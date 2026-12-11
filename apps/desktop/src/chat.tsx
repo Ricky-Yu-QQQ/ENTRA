@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ChevronRight,
   ChevronDown,
+  ListChecks,
   LoaderCircle,
   Plus,
   Square,
@@ -35,15 +36,16 @@ export type MessageFocus = {
   conversationId: string; messageId?: string; requestId: string; kind: "sent" | "received" | "reply"; runId?: string;
 };
 
-function workspaceStatus(activity: AssistantInteraction["workspaceActivity"]) {
-  switch (activity) {
-    case "started": return t("已下发任务 · 处理中", "Task sent · In progress");
-    case "updated": return t("已更新任务 · 处理中", "Task updated · In progress");
-    case "progress": return t("收到任务更新 · 仍在处理", "Task update · Still in progress");
-    case "completed": return t("任务已完成", "Task completed");
+function taskActivityLabel(interaction: AssistantInteraction) {
+  if (interaction.taskUpdateByUser) return t("已补充任务信息", "Task information added");
+  switch (interaction.workspaceActivity) {
+    case "started": return t("派发任务", "Task assigned");
+    case "updated": return t("更新任务", "Task updated");
+    case "progress": return t("收到任务更新", "Task update received");
+    case "completed": return t("完成任务", "Task completed");
     case "failed": return t("任务失败", "Task failed");
     case "cancelled": return t("任务已取消", "Task cancelled");
-    default: return t("收到工作区回复", "Received a workspace reply");
+    default: return t("查看任务", "View task");
   }
 }
 
@@ -69,7 +71,7 @@ export function Chat(p: {
   w: Workspace;
   active: boolean;
   identity: JSX.Element;
-  go(section: "memory" | "tasks", recordId?: string): void;
+  go(section: "memory" | "tasks" | "outcomes" | "automations", recordId?: string): void;
   chatStarted(id: string): void;
   focus?: MessageFocus;
   clearFocus(): void;
@@ -108,7 +110,7 @@ export function Chat(p: {
         return {
           chatId,
           memories: memories.memories,
-          tasks: tasks.tasks.filter((task) => task.conversationId === chatId),
+          tasks: tasks.tasks,
         };
       } catch (error) {
         w.report(error);
@@ -131,6 +133,7 @@ export function Chat(p: {
         }
       // Prompt runs create their own task. Show separately scheduled work on its nearest message.
       for (const task of data.tasks) {
+        if (task.conversationId !== data.chatId) continue;
         if (
           messages.some((m) => (m.role === "user" || m.assistantInteraction?.kind === "received") &&
             m.createdAt === task.createdAt && messageText(m) === task.description)
@@ -188,6 +191,7 @@ export function Chat(p: {
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
   const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
+  const approvalMessageIds = createMemo(() => new Set(w.messages().flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? [])));
   const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
   const timeline = createMemo(() => {
     const liveParts = new Map<string, string>();
@@ -520,6 +524,7 @@ export function Chat(p: {
                 const workspaceResult = () => {
                   const interaction = original()?.assistantInteraction;
                   return m.role === "assistant" && interaction?.kind === "reply" && interaction.workspaceTitle &&
+                    !interaction.taskNeedsUserInput &&
                     interaction.peerAgentId === w.agent()?.id ? interaction : undefined;
                 };
                 const hasTrace = () => m.traceSteps?.length > 0 || !!m.traceMetrics;
@@ -560,13 +565,15 @@ export function Chat(p: {
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
                       <div class="message-line">
                         <div class="message-content">
-                          <Show when={m.replyToMessageId}>
-                            <ReplyPreview author={original() ? author(original()!) : undefined}
-                              content={workspaceResult() ? t("查看工作区结果", "View workspace result")
+                          <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput}>
+                            <ReplyPreview plain={!!workspaceResult()?.taskId} author={original() ? author(original()!) : undefined}
+                              content={workspaceResult()?.taskId ? t("查看任务结果", "View task result")
+                                : workspaceResult() ? t("查看工作台回复", "View workspace reply")
                                 : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
                               jump={original() ? () => {
                                 const result = workspaceResult();
-                                if (result) openLinkedInteraction(result);
+                                if (result?.taskId) p.go("tasks", result.taskId);
+                                else if (result) openLinkedInteraction(result);
                                 else jump(m.replyToMessageId!, m.replyToPart?.index);
                               } : undefined} />
                           </Show>
@@ -631,6 +638,31 @@ export function Chat(p: {
                     </>
                   }>{(interaction) => (
                     <Switch fallback={row()}>
+                      <Match when={interaction().approvalId}>{(approvalId) => {
+                        const result = () => w.approvalDecision(approvalId());
+                        const record = () => w.approvalFor(approvalId());
+                        return <article class="turn message-turn assistant task-approval-notice" data-message-id={m.id}
+                          data-approval-id={approvalId()} tabIndex={-1}>
+                          <div class="task-approval-context">{interaction().taskTitle || interaction().workspaceTitle}</div>
+                          <Show when={result() === "pending" && record()} fallback={
+                            <div class="structured-message chat-approval" role="status" data-approval-status={result()}>
+                              <strong>{result() === "approved" ? t("已批准", "Approved")
+                                : result() === "rejected" ? t("已拒绝", "Rejected") : t("审批请求", "Approval request")}</strong>
+                              <p>{body()}</p>
+                            </div>
+                          }>
+                            {(approval) => <ApprovalCard approval={approval()} disabled={!!offlineHost()} resolved={w.recordApprovalDecision} />}
+                          </Show>
+                        </article>;
+                      }}</Match>
+                      <Match when={own() && interaction().outcomeId}>{(id) =>
+                        activity(<><span>{t("目标更新", "Outcome updated")}</span><strong class="timeline-name">{body()}</strong></>,
+                          () => p.go("outcomes", id()))
+                      }</Match>
+                      <Match when={own() && interaction().routineId}>{(id) =>
+                        activity(<><span>{t("已创建自动化", "Automation created")}</span><strong class="timeline-name">{body()}</strong></>,
+                          () => p.go("automations", id()))
+                      }</Match>
                       <Match when={!own()}>
                         {activity(<>
                           <span>{interaction().kind !== "sent" ? t("消息来自", "Message from")
@@ -644,19 +676,28 @@ export function Chat(p: {
                         </Show>
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "received"}>
-                        {activity(<span>{t("查看发起消息", "View originating message")}</span>, openLinkedMessage, undefined, true)}
+                        {activity(<span>{interaction().taskUpdateByUser ? t("查看用户补充", "View user update")
+                          : t("查看发起消息", "View originating message")}</span>, openLinkedMessage, undefined, true)}
                         {row(body, undefined, "origin")}
                       </Match>
-                      <Match when={linkedThread() && interaction().kind === "reply" && w.threadFor(w.id())?.kind === "side"}>
+                      <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
                         {activity(<span>{interaction().workspaceActivity === "progress"
                           ? t("已向主聊天更新", "Updated the main chat")
                           : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
                         <Show when={body()}>{row(body, undefined, "reply")}</Show>
                       </Match>
+                      <Match when={interaction().taskId}>{(id) =>
+                        activity(<>
+                          <ListChecks size={14} aria-hidden="true" />
+                          <span>{taskActivityLabel(interaction())}</span>
+                          <strong class="timeline-name timeline-task-name" title={interaction().taskTitle}>{interaction().taskTitle}</strong>
+                        </>, () => p.go("tasks", id()))
+                      }</Match>
                       <Match when={linkedThread()}>
                         {activity(<>
                           <Waypoints size={14} aria-hidden="true" />
-                          <span>{workspaceStatus(interaction().workspaceActivity ?? (interaction().kind === "sent" ? "started" : undefined))}</span>
+                          <span>{interaction().kind === "sent" ? t("已给工作台发消息", "Message sent to workspace")
+                            : t("收到工作台回复", "Workspace reply received")}</span>
                           <span class="timeline-name" title={linkedName()}>{linkedName()}</span>
                         </>, openLinkedMessage)}
                       </Match>
@@ -706,10 +747,10 @@ export function Chat(p: {
                 </>
               )}
             </Show>
-            <For each={approvals()}>
+            <For each={approvals().filter(({ id }) => !approvalMessageIds().has(id))}>
               {(a) => (
                 <div class="turn message-turn assistant">
-                  <ApprovalCard approval={a} disabled={!!offlineHost()} resolved={() => w.removeApproval(a.id)} />
+                  <ApprovalCard approval={a} disabled={!!offlineHost()} resolved={w.recordApprovalDecision} />
                 </div>
               )}
             </For>
@@ -761,7 +802,7 @@ export function Chat(p: {
           <div class="thread-readonly composer-archived">
             <Archive size={16} aria-hidden="true" />
             <span>{t("恢复工作区后可以继续发消息。", "Reopen the workspace to continue.")}</span>
-            <button type="button" onClick={() => void w.archiveConversation(w.id(), false).catch(w.report)}>
+            <button type="button" onClick={() => void w.updateWorkspaceArchive(w.id(), { archived: false }).catch(w.report)}>
               {t("恢复工作区", "Reopen workspace")}
             </button>
           </div>

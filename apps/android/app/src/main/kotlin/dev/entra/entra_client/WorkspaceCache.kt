@@ -144,6 +144,7 @@ private fun Message.cacheRow() = json(
     "artifacts" to JSONArray(artifacts), "a2uiSurfaces" to JSONArray(surfaces),
     "partIndex" to partIndex, "replyToMessageId" to quote?.target?.id,
     "replyToPart" to quote?.target?.partIndex?.let { index -> json("index" to index, "content" to quote.content) },
+    "assistantInteraction" to assistantInteraction?.takeIf { it.string("approvalId") != null },
 )
 
 internal fun JSONObject.cachedTranscript(group: Boolean) = Transcript(

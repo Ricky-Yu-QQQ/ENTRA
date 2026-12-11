@@ -6,7 +6,7 @@ import { t } from "./preferences";
 
 type CardApproval = Pick<Approval, "id" | "toolName" | "summary" | "commandOrArgs" | "interaction">;
 
-export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disabled?: boolean; resolved(): void }) {
+export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disabled?: boolean; resolved(approval: Approval): void }) {
   const resource = () => `approvals/${encodeURIComponent(p.approval.id)}`;
   const forgetMemory = () => p.approval.toolName === forgetMemoryApprovalTool;
   const interaction = () => p.approval.interaction;
@@ -38,7 +38,7 @@ export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disab
       const { approval } = await request<{ approval: Approval }>(`${resource()}/resolve`, "POST", { approved, parameters });
       if (approval.status !== "pending") {
         setDone(true);
-        p.resolved();
+        p.resolved(approval);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

@@ -209,7 +209,7 @@ test("recovers a failed report and groups historical messages without a runtime 
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("links outcomes, scheduled routines and executed tasks through their visible controls", async ({ page, request }, info) => {
+test("links outcomes and automations and keeps scheduled results in their run history", async ({ page, request }, info) => {
   const { agent, conversation } = await seedChat(request, "发布验收助手", "发布检查对话");
   await page.goto(`/#chat/${conversation.id}`);
   await openWorkspacePage(page, "目标");
@@ -217,8 +217,8 @@ test("links outcomes, scheduled routines and executed tasks through their visibl
   const outcomeForm = page.getByRole("dialog", { name: "新建目标", exact: true });
   await outcomeForm.getByRole("textbox", { name: "名称", exact: true }).fill("发布验收目标");
   await outcomeForm.getByRole("textbox", { name: "目标说明" }).fill("确认发行包可安装。");
-  await outcomeForm.getByRole("textbox", { name: /所需条件/u }).fill("签名通过\n\n覆盖率通过");
-  await outcomeForm.getByRole("textbox", { name: /已记录结果/u }).fill("首次安装正常");
+  await outcomeForm.getByRole("textbox", { name: /达成条件/u }).fill("签名通过\n\n覆盖率通过");
+  await outcomeForm.getByRole("textbox", { name: /已记录成果/u }).fill("首次安装正常");
   await outcomeForm.getByRole("button", { name: "保存", exact: true }).click();
   const outcomeLink = page.getByRole("link", { name: /发布验收目标/u });
   await expect(outcomeLink).toBeVisible();
@@ -232,7 +232,7 @@ test("links outcomes, scheduled routines and executed tasks through their visibl
   await outcomeLink.click();
   const outcomeDetails = page.getByRole("dialog", { name: "发布验收目标", exact: true });
   await expect(outcomeDetails).toContainText("暂无关联任务");
-  await expect(outcomeDetails).toContainText("暂无关联例程");
+  await expect(outcomeDetails).toContainText("暂无关联自动化");
   await outcomeDetails.getByRole("button", { name: "编辑目标", exact: true }).click();
   const edit = page.getByRole("dialog", { name: "编辑目标", exact: true });
   await choose(edit, "状态", "受阻");
@@ -242,9 +242,9 @@ test("links outcomes, scheduled routines and executed tasks through their visibl
   await page.getByRole("button", { name: /受阻\s+1/u }).click();
   await expect(outcomeLink).toBeVisible();
 
-  await openWorkspacePage(page, "例程");
-  await page.getByRole("button", { name: "新建例程", exact: true }).click();
-  const routineForm = page.getByRole("dialog", { name: "新建例程", exact: true });
+  await openWorkspacePage(page, "自动化");
+  await page.getByRole("button", { name: "新建自动化", exact: true }).click();
+  const routineForm = page.getByRole("dialog", { name: "新建自动化", exact: true });
   await choose(routineForm, "助手", agent.name);
   await choose(routineForm, "目标", outcome.title);
   await routineForm.getByRole("textbox", { name: "名称", exact: true }).fill("发布包校验例程");
@@ -263,27 +263,37 @@ test("links outcomes, scheduled routines and executed tasks through their visibl
   await expect(routineDetails).toContainText("尚未运行");
   await expect(routineDetails.getByRole("link", { name: "查看目标" })).toHaveAttribute("href", `#outcomes/${outcome.id}`);
   await routineDetails.getByRole("button", { name: "编辑", exact: true }).click();
-  const editRoutine = page.getByRole("dialog", { name: "编辑例程", exact: true });
-  await editRoutine.getByRole("spinbutton", { name: "间隔（分钟）" }).fill("10080");
+  const editRoutine = page.getByRole("dialog", { name: "编辑自动化", exact: true });
+  await choose(editRoutine, "触发方式", "每周定时");
+  await editRoutine.getByLabel("主机时间", { exact: true }).fill("16:30");
   await editRoutine.getByRole("button", { name: "保存", exact: true }).click();
-  await expect(routineDetails).toContainText("每周");
+  await expect(routineDetails).toContainText("每周五 16:30");
   await routineDetails.getByRole("button", { name: "启用", exact: true }).click();
   await expect(routineDetails.getByRole("button", { name: "暂停", exact: true })).toBeEnabled();
   await routineDetails.getByRole("button", { name: "立即运行", exact: true }).click();
 
-  const details = page.getByRole("complementary", { name: "助手资料", exact: true });
-  const task = details.locator(".context-record");
-  await expect(task.getByRole("heading", { name: "发布包校验例程", exact: true })).toBeVisible();
-  await expect(task.locator(".task-state")).toHaveText("已完成");
-  const timeline = task.locator(".task-timeline");
-  await expect(timeline).toContainText("运行完成");
-  await expect(timeline.getByText("run_finished", { exact: true })).toBeHidden();
-  await timeline.getByRole("checkbox", { name: "全部事件" }).check();
-  await expect(timeline.getByText("run_finished", { exact: true })).toBeVisible();
-  await task.getByRole("link", { name: "查看目标", exact: true }).click();
-  await expect(outcomeDetails.getByRole("link", { name: /发布包校验例程.*已完成/u })).toBeVisible();
-  await expect(outcomeDetails.getByRole("link", { name: "发布包校验例程", exact: true })).toBeVisible();
+  const run = routineDetails.locator(".work-result");
+  await expect(run.locator(".task-state")).toHaveText("已完成");
+  await expect(run).toContainText("校验完成");
+  await expect(run.getByRole("link", { name: "查看结果", exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("automation-run-history.png"), animations: "disabled" });
+  await routineDetails.getByRole("link", { name: "查看目标", exact: true }).click();
+  await expect(outcomeDetails).toContainText("暂无关联任务");
+  const linked = outcomeDetails.getByRole("link", { name: "发布包校验例程", exact: true });
+  await expect(linked).toBeVisible();
   await page.screenshot({ path: info.outputPath("linked-outcome-with-results.png"), animations: "disabled" });
+
+  await linked.click();
+  await routineDetails.getByRole("button", { name: "编辑", exact: true }).click();
+  await editRoutine.getByRole("textbox", { name: "执行指令", exact: true }).fill("Fixture approval: 确认自动化交付");
+  await editRoutine.getByRole("button", { name: "保存", exact: true }).click();
+  await routineDetails.getByRole("button", { name: "立即运行", exact: true }).click();
+  const pending = routineDetails.locator(".work-result").filter({ hasText: "等待审批" });
+  await pending.getByRole("link", { name: "打开运行会话", exact: true }).click();
+  const approval = page.locator(".chat-approval");
+  await expect(approval).toContainText("确认自动化交付");
+  await approval.getByRole("button", { name: "批准", exact: true }).click();
+  await expect(page.locator(".transcript")).toContainText("测试操作已批准。");
 });
 
 test("starts, filters and cancels an approval task and retries it from its activity panel", async ({ page, request }) => {
@@ -294,7 +304,7 @@ test("starts, filters and cancels an approval task and retries it from its activ
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
   const details = page.getByRole("complementary", { name: "助手资料", exact: true });
-  await details.getByRole("button", { name: "任务与自动化", exact: true }).click();
+  await details.getByRole("button", { name: "任务", exact: true }).click();
   const search = details.getByRole("searchbox", { name: "搜索任务", exact: true });
   await search.fill("不匹配的任务");
   await expect(details.getByRole("button", { name: /等待审批的验收/u })).toHaveCount(0);

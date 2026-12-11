@@ -50,12 +50,13 @@ ENTRA 守护进程在各主机本地运行。随桌面启动的守护进程随�
 | `agents` | Agent 长期逻辑身份、角色、绑定 Provider、记忆/Skill 作用域、工具权限 |
 | `conversations` | 用户与 Agent 的连续对话线程、所属 Workspace、当前 `compactionEpoch` |
 | `messages` | 对话消息、结构化组件载荷、附件引用与顺序号 |
-| `tasks` | 业务任务、持久化状态机（`CREATED` → `QUEUED` → `RUNNING` / `WAITING_*` → `COMPLETED` / `FAILED` / `CANCELLED`） |
+| `tasks` | 显式任务、聊天与自动化的执行记录，按 `source` 识别用途，共用持久化状态机（`CREATED` → `QUEUED` → `RUNNING` / `WAITING_*` → `COMPLETED` / `FAILED` / `CANCELLED`） |
 | `task_runs` | 单次 Run 与 Attempt 记录、关联 `agent_sessions`、Trace 汇总指标（TTFT / 速度 / Cache 命中率）、产物清单 |
 | `agent_sessions` | CLI 原生 Session ID、断点恢复能力、隔离 Home 路径与 Worktree 绑定 |
 | `task_events` | 按 `seq` 单调递增的事件日志，支持断线补拉与全链路审计 |
 | `memories` | `user.public` / `project.shared` / `agent.private` 三层记忆（含版本与 `memory_sources` 证据溯源） |
-| `outcomes` | 长期目标（`active` / `blocked` / `completed` / `paused`）、关联 Routines 与 Tasks |
+| `outcomes` | 工作区或单个 Bot 的目标（`active` / `blocked` / `completed` / `paused`），记录达成条件、成果和关联任务及自动化 |
+| `routines` | 自动化规则，记录执行 Bot、指令、触发方式和调度时间，运行历史关联到任务执行与结果 |
 | `skills` | 技能元数据、作用域、`skill_versions` 版本历史、验证状态与使用观测指标 |
 | `approvals` | 人工审批与参数确认记录（关联 Task / Run / 外部动作幂等键） |
 
@@ -63,7 +64,8 @@ ENTRA 守护进程在各主机本地运行。随桌面启动的守护进程随�
 
 - 每个 Bot 的第一条私聊建立主聊天和私聊空间。Bot 工作区沿用 `side` 类型和 `conversations.id`，人可以新建或从消息 Fork，Bot 可以从主聊天调用 `start_task` 为实际工作开独立会话。两处分别维护运行状态和历史。旧的同一 Bot 自派任务保留会话 ID 与归档状态，并显示在工作区列表。
 - Fork 在选中消息处复制授权历史的快照和附件引用。源位置已有有效续接摘要时，分支重映射摘要内的消息 ID。选中消息对应同一权限范围内已完成的 Codex 或 Grok 原生回合时，分支优先创建并验证原生子会话。原生边界无法验证时，从快照恢复。
-- 主聊天发起独立工作后，用一句话说明正在做什么，再结束本轮。`message_workspace` 将补充投进同一个 Bot 的目标工作区，运行中等待下一轮。工作区可用 `report_workspace_progress` 回报进度。进度和结果送回发起会话，记录可跳到对应消息。用户和 Bot 可以归档空闲工作区，恢复后可继续发送消息。
+- 一项独立交付对应一个任务。主聊天调用 `start_task` 时可传已有工作区，多个任务能共用其上下文。工作区用 `report_workspace_progress` 回报进度，需要用户信息时由主 Bot 在主聊天提问，再用 `message_workspace` 把答复投回原任务 ID。工作区的审批会同步到同一 Bot 的主聊天，两张卡引用同一条服务端审批记录。
+- Bot 自开的工作区在成功结果送回且其他工作已结束时自动归档。用户可选择保留。手动新建、Fork 和用户请 Bot 代建的工作区由用户决定归档。归档保留原会话，恢复后可继续发送消息。
 - `assistant_search` 查找其他 Bot。`send_message` 和 `delegate_task` 都投递到收件 Bot 的主聊天。收件 Bot 可以直接回答，也可以在自己的工作区执行独立任务。由收件 Bot 新建或更新工作区后，发件方的委派结果由工作区的执行状态决定。带 `taskId` 的 `send_message` 沿原委派补充说明。群成员线程保留自己的类型，任务清单显示显式任务。
 - 群聊由 `channels`、成员关系和有序的 `channel_messages` 持久化。每个成员在一个群里持有独立执行线程。点名、回复、明确指定成员和广播决定谁执行，未指定时交给负责人。多人分工完成后由负责人汇总。归档保留消息，仍有在途工作时等待完成或取消。
 - 线程后台摘要在上下文压力或历史累积后生成。写入前复核来源的哈希与授权边界，并按摘要覆盖的最后一条消息保存版本。分支选择所选位置以前最近的有效版本。启用现有 Dream 模型端点时使用该端点做带来源的摘要，默认从本地历史选择原话。冷恢复携带已验证摘要与后续历史。
@@ -277,8 +279,9 @@ ENTRA 为 Codex 会话设置 `project_doc_max_bytes: 0`，为 Grok ACP 会话设
 - **强制闭环**：`收集近期 Transcript` → `检索现有记忆` → `生成变更提案` → **`证据复核`（每条增删改必须附来源 Transcript 引用）** → `乐观锁/版本并发检查` → `写入并记录变更审计`。
 - **安全边界**：复核不通过不写入；人工编辑绝对优先于自动整理；禁止根据时间推测计划已完成；禁止将 `agent.private` 自动升格为 `user.public` 或 `project.shared`。
 
-### 7.4 Outcomes 与 Skill Engine
-- **Outcomes & Routines**：管理持续性长期目标（`aim`、`needs`、`results`、关联 `routineIds` 与 `taskIds`）；Dream Agent 可更新进展引用，但不能无依据标记为 `completed`。
+### 7.4 目标、自动化与 Skill Engine
+- 目标登记要达成的结果和验证条件，并关联任务或自动化。Bot 可以在用户聊天中按要求登记和更新目标。
+- 工作区和 Bot 的自动化页面显示同一批规则。规则支持按分钟间隔、按运行主机本地时间每周执行，以及通过主机 Edge Relay 映射触发。暂停会停止调度，仍可手动运行。每次执行的状态、回复与产物从规则运行历史读取。
 - **Skill 生命周期**：`经验识别` → `生成候选 SKILL.md` → `去重与作用域判定 (User/Project/Agent)` → `版本化保存` → `样例验证` → `按需加载与使用观测（检索/加载/实际使用/成败）`。未通过验证或用户确认的候选 Skill 不自动推广为全局/项目共享技能。
 
 ---

@@ -616,6 +616,58 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 22,
+    sql: `
+      ALTER TABLE conversation_threads ADD COLUMN workspace_origin TEXT CHECK (workspace_origin IN ('user', 'bot'));
+      ALTER TABLE conversation_threads ADD COLUMN auto_archive INTEGER NOT NULL DEFAULT 0 CHECK (auto_archive IN (0, 1));
+      UPDATE conversation_threads SET workspace_origin = 'bot', auto_archive = 1
+      WHERE kind = 'side' AND id IN (
+        SELECT work.conversation_id FROM messages notice
+        JOIN assistant_messages request ON request.id = json_extract(notice.assistant_interaction, '$.requestId')
+        JOIN tasks work ON work.id = request.task_id AND work.agent_id = request.recipient_agent_id
+        JOIN task_runs sender ON sender.id = request.sender_run_id AND sender.agent_id = work.agent_id
+        WHERE request.route = 'task' AND notice.conversation_id = sender.conversation_id
+          AND json_extract(notice.assistant_interaction, '$.kind') = 'sent'
+          AND json_extract(notice.assistant_interaction, '$.workspaceActivity') = 'started'
+          AND json_extract(notice.assistant_interaction, '$.peerConversationId') = work.conversation_id
+      );
+    `,
+  },
+  {
+    version: 23,
+    sql: `
+      ALTER TABLE outcomes ADD COLUMN agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL;
+      ALTER TABLE tasks ADD COLUMN source TEXT NOT NULL DEFAULT 'task' CHECK (source IN ('task', 'chat', 'automation'));
+      ALTER TABLE routines ADD COLUMN schedule TEXT;
+      CREATE INDEX IF NOT EXISTS assistant_messages_target_task_idx ON assistant_messages(target_task_id) WHERE target_task_id IS NOT NULL;
+      UPDATE tasks SET source = 'chat'
+      WHERE CASE WHEN json_valid(checkpoint_json) THEN json_extract(checkpoint_json, '$.type') = 'chat-prompt' END
+      OR EXISTS (
+        SELECT 1 FROM task_runs r WHERE r.task_id = tasks.id AND (
+          SELECT e.type FROM task_events e
+          WHERE e.run_id = r.id AND e.type IN ('run_started', 'task_updated')
+          ORDER BY e.seq LIMIT 1
+        ) = 'run_started'
+      ) OR id IN (
+        SELECT mail.task_id FROM messages note
+        JOIN assistant_messages mail ON mail.id = json_extract(note.assistant_interaction, '$.requestId')
+        JOIN task_runs sender ON sender.id = mail.sender_run_id AND sender.conversation_id = note.conversation_id
+        WHERE mail.route = 'task' AND sender.agent_id = mail.recipient_agent_id
+          AND json_extract(note.assistant_interaction, '$.kind') = 'sent'
+          AND json_extract(note.assistant_interaction, '$.workspaceActivity') = 'updated'
+      );
+      UPDATE messages AS notice
+      SET assistant_interaction = json_set(notice.assistant_interaction, '$.taskId', root.id, '$.taskTitle', root.title)
+      FROM assistant_messages AS request
+      JOIN tasks AS root ON root.id = coalesce(request.target_task_id, request.task_id) AND root.source = 'task'
+      WHERE request.route = 'task' AND request.recipient_agent_id = root.agent_id
+        AND json_extract(notice.assistant_interaction, '$.requestId') = request.id
+        AND json_extract(notice.assistant_interaction, '$.peerAgentId') = root.agent_id
+        AND json_extract(notice.assistant_interaction, '$.workspaceActivity') IS NOT NULL
+        AND json_extract(notice.assistant_interaction, '$.taskId') IS NULL;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

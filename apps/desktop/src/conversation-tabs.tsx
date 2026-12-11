@@ -24,8 +24,11 @@ export function ConversationTabs(p: {
   open(id: string): void;
   unread(id: string): boolean;
   running(chat: Conversation): boolean;
-  archiveAction(id: string): { archived: boolean; disabled: boolean; run(): void } | undefined;
+  archiveAction(id: string): {
+    archived: boolean; disabled: boolean; run(): void; autoArchive?: { enabled: boolean; toggle(): void };
+  } | undefined;
   archivedAt(id: string): string | undefined;
+  originLabel(id: string): string | undefined;
   preview(id: string): string | undefined;
   pin(id: string): void;
   create(): void;
@@ -116,13 +119,15 @@ export function ConversationTabs(p: {
     const identity = () => id === (p.mainId ?? "");
     const current = () => selected() === id;
     const action = () => p.archiveAction(id);
+    const origin = () => p.originLabel(id);
     const unread = () => id && p.unread(id);
     return <Show when={byId().get(id)}>{(entry) => <div class="conversation-option-row" classList={{ chosen: current(), archived: !!entry().archivedAt }}>
       <button type="button" class="conversation-tab" role="tab" id={conversationTabId(id)}
         aria-controls="active-conversation" aria-selected={current()} tabIndex={current() ? 0 : -1}
         data-popover-initial-focus={current() ? "" : undefined}
         aria-label={entry().title} aria-haspopup={action() ? "menu" : undefined}
-        aria-description={entry().running ? t("运行中", "Running") : unread() ? t("未读", "Unread") : undefined}
+        aria-description={[origin(), entry().running ? t("运行中", "Running") : unread() ? t("未读", "Unread") : undefined]
+          .filter(Boolean).join(" · ") || undefined}
         title={entry().title} onClick={() => p.open(id)} onContextMenu={(event) => {
           if (openActions(id)) event.preventDefault();
         }} onKeyDown={(event) => {
@@ -135,11 +140,11 @@ export function ConversationTabs(p: {
           <Archive class="side-thread-icon" size={18} aria-hidden="true" />
         </Show>}><Avatar agent={p.agent} size="tiny" /></Show>
         <span class="conversation-entry-text"><strong>{entry().title}</strong>
-          <Show when={!p.compact && (entry().archivedAt || entry().preview)}>
+          <Show when={!p.compact && (entry().archivedAt || entry().preview || origin())}>
             <span><Show when={entry().archivedAt}>{(date) => <>
               {new Date(date()).toLocaleDateString(language(), { month: "short", day: "numeric" })}
-              {t("归档", " archived")}{entry().preview && " · "}
-            </>}</Show>{entry().preview}</span>
+              {t("归档", " archived")}{(origin() || entry().preview) && " · "}
+            </>}</Show><Show when={origin()}>{(label) => <>{label()}{entry().preview && " · "}</>}</Show>{entry().preview}</span>
           </Show>
           <Show when={p.compact && id === p.mainId}><small> · {t("主聊天", "Main chat")}</small></Show>
         </span>
@@ -169,14 +174,28 @@ export function ConversationTabs(p: {
       <Show when={current()}><Check class="conversation-current" size={16} aria-hidden="true" /></Show>
       <Show when={actions() === id && action()}>{(available) =>
         <div class="conversation-actions" role="menu" aria-label={t("会话操作", "Chat actions")} onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            closeActions(id);
+            return;
+          }
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
           event.preventDefault();
-          closeActions(id);
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+          const index = items.indexOf(document.activeElement as HTMLButtonElement);
+          const direction = event.key === "ArrowDown" ? 1 : -1;
+          items[(index + direction + items.length) % items.length]?.focus();
         }}>
           <button type="button" class="nav-row" role="menuitem" disabled={available().disabled} onClick={() => {
             available().run();
             closeActions(id);
           }}>{available().archived ? t("恢复工作区", "Reopen workspace") : t("归档工作区", "Archive workspace")}</button>
+          <Show when={available().autoArchive}>{(policy) =>
+            <button type="button" class="nav-row" role="menuitem" onClick={() => {
+              policy().toggle();
+              closeActions(id);
+            }}>{policy().enabled ? t("保留工作区", "Keep workspace open") : t("启用自动归档", "Enable auto-archive")}</button>
+          }</Show>
         </div>
       }</Show>
     </div>}</Show>;

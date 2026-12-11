@@ -113,6 +113,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val away by remember { derivedStateOf { lazy.firstVisibleItemIndex > 0 || lazy.firstVisibleItemScrollOffset > 96 } }
     var input by remember { mutableStateOf(TextFieldValue(model.draft(chat))) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var planningSection by rememberSaveable { mutableStateOf<String?>(null) }
+    var planningRecord by rememberSaveable { mutableStateOf<String?>(null) }
     var attachment by remember { mutableStateOf(model.attachment(chat)) }
     var replyId by rememberSaveable { mutableStateOf<String?>(null) }
     var branchId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -158,7 +160,11 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         ProfilePage(model, chat, snackbar, openArtifact, jump = {
             jumpTarget = it
             sheet = null
-        }, workbenches = { sheet = "profile-workbenches" }) { sheet = null }
+        }, workbenches = { sheet = "profile-workbenches" }, initialSection = planningSection, initialRecord = planningRecord) {
+            sheet = null
+            planningSection = null
+            planningRecord = null
+        }
         return
     }
 
@@ -182,6 +188,11 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     }
 
     val link = model.messageLink?.takeIf { it.conversation == chat }
+    val openPlanningRecord: (String, String) -> Unit = { section, id ->
+        planningSection = section
+        planningRecord = id
+        sheet = "profile"
+    }
     LaunchedEffect(jumpTarget, link, rows, liveCount, transcript.before, transcript.working, transcript.error, model.connected) {
         val target = jumpTarget ?: link?.messageId
         if (target == null && link == null) return@LaunchedEffect
@@ -231,7 +242,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val headerHeight = statusInset + if (workspace == null) 64.dp else 90.dp
     val firstMessageInset = statusInset + if (workspace == null) 56.dp else 80.dp
     val showConnection = model.workspaceConnection != WorkspaceConnection.Connected || transcript.error != null
-    val requests = model.pending.values.filter { model.source(it.conversationId) == chat }
+    val approvalIds = remember(rows) { rows.mapNotNull { it.assistantInteraction?.string("approvalId") }.toSet() }
+    val requests = model.pending.values.filter { model.source(it.conversationId) == chat && it.id !in approvalIds }
     val sending = model.sending(chat)
     val replyReady = replyId == null || (reply != null && (reply.partIndex == null || transcript.canReplyToParts))
     val sendEnabled = model.connected && !archived && (input.text.isNotBlank() || attachment != null) &&
@@ -267,7 +279,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("此工作台已归档", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                TextButton({ model.setWorkspaceArchived(chat, false) }, enabled = model.connected) { Text("恢复工作台") }
+                                TextButton({ model.setWorkspaceArchive(chat, archived = false) }, enabled = model.connected) { Text("恢复工作台") }
                             }
                         } else {
                             if (requests.isNotEmpty()) {
@@ -417,21 +429,33 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                             }
                                         }
                                         row.quote?.let { quote ->
-                                            val quoted = quote.content ?: rowsById[quote.target.rowId]?.content
-                                                ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }?.content
+                                            val original = rowsById[quote.target.rowId] ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }
+                                            if (original?.assistantInteraction?.optBoolean("taskNeedsUserInput") == true) return@let
+                                            val resultTask = original?.assistantInteraction?.takeIf { it.text("kind") == "reply" }?.string("taskId")
+                                            val quoted = quote.content ?: original?.content
                                             Row(Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
-                                                Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
-                                                    Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) { jumpTarget = quote.target.rowId }
+                                                Text(if (resultTask != null) "查看任务结果" else "引用 · " + quoted.orEmpty().ifBlank { "消息" },
+                                                    Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) {
+                                                        if (resultTask != null) openPlanningRecord("tasks", resultTask) else jumpTarget = quote.target.rowId
+                                                    }
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                             }
                                         }
-                                        MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
+                                        val approvalId = row.assistantInteraction?.string("approvalId")
+                                        if (approvalId != null) {
+                                            val snapshot = transcript.approvals[approvalId]
+                                            ApprovalMessage(row, model.approvalStatus(approvalId, snapshot),
+                                                model.connected && model.pendingApproval(approvalId, snapshot) != null) {
+                                                selectedPending = approvalId
+                                            }
+                                        } else MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
                                             continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
                                             memberColors = memberColors,
                                             openExchange = { exchange = row.id },
+                                            openPlanning = openPlanningRecord,
                                             select = { selectedRowId = row.rowId },
                                             reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
                                                 { replyId = row.rowId }
@@ -515,7 +539,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     ChatMenuItem(if (archived) "恢复工作台" else "归档当前工作台", R.drawable.kubai_archive,
                         tint = colors.onSurfaceVariant, enabled = workspace != null && model.connected && !running && !workspaceBusy) {
                         moreMenu = false
-                        model.setWorkspaceArchived(chat, !archived)
+                        model.setWorkspaceArchive(chat, archived = !archived)
                     }
                 }
             }
@@ -567,7 +591,11 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     enabled = model.connected && name.isNotBlank()) { Text("创建工作区") }
             })
     }
-    selectedPending?.let(model.pending::get)?.let { item ->
+    val selectedApproval = selectedPending?.let { model.pendingApproval(it, transcript.approvals[it]) }
+    LaunchedEffect(selectedPending, selectedApproval) {
+        if (selectedApproval == null) selectedPending = null
+    }
+    selectedApproval?.let { item ->
         ApprovalSheet(model, item, close = { selectedPending = null })
     }
 }
@@ -622,6 +650,10 @@ private fun ChatHeader(
             Text(workspace.title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (running) WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
+            if (!workspace.archived && !menuOpen) HeaderButton("归档工作台", { model.setWorkspaceArchive(chat, archived = true) },
+                filled = false, enabled = model.connected && !running && !model.sending(chat)) {
+                MobileIcon(R.drawable.kubai_archive, 16.dp, colors.onSurfaceVariant)
+            }
         }
     }
 }
@@ -790,6 +822,7 @@ private fun MessageBubble(
     branch: (() -> Unit)? = null,
     edit: (() -> Unit)? = null,
     openExchange: (() -> Unit)? = null,
+    openPlanning: ((String, String) -> Unit)? = null,
     memberColors: Map<String, Color> = emptyMap(),
 ) {
     val colors = MaterialTheme.colorScheme
@@ -807,6 +840,16 @@ private fun MessageBubble(
                 when (kind) { "received" -> "sent"; "sent" -> "received"; else -> "reply" }, interaction.string("traceRunId")))
         }
     }
+    if (own && openPlanning != null) {
+        interaction.string("outcomeId")?.let { id ->
+            ChatActivity({ openPlanning("outcomes", id) }) { Text("目标更新"); Text(content, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            return
+        }
+        interaction.string("routineId")?.let { id ->
+            ChatActivity({ openPlanning("automations", id) }) { Text("已创建自动化"); Text(content, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            return
+        }
+    }
     if (interaction != null && !own && openExchange != null) {
         ChatActivity(openExchange) {
             Text(if (kind == "sent") "已发消息给" else "消息来自")
@@ -814,21 +857,40 @@ private fun MessageBubble(
         }
         return
     }
-    if (linkedThread != null) {
-        if (kind == "received") {
-            ChatActivity(openLinked) { Text("查看发起消息") }
-        } else {
-            val title = interaction.string("workspaceTitle") ?: model.threads.find { it.id == linkedThread }?.title.orEmpty()
-            val label = when (interaction.string("workspaceActivity")) {
-                "updated" -> "已更新任务"
+    val taskId = interaction?.string("taskId")
+    if (own && taskId != null && openPlanning != null && kind != "received") {
+        val activity = interaction.string("workspaceActivity")
+        val label = when {
+            interaction.optBoolean("taskUpdateByUser") -> "已补充任务信息"
+            else -> when (activity) {
+                "started" -> "派发任务"
+                "updated" -> "更新任务"
                 "progress" -> "收到任务更新"
-                "completed" -> "任务已完成"
+                "completed" -> "完成任务"
                 "failed" -> "任务失败"
                 "cancelled" -> "任务已取消"
-                else -> if (kind == "sent") "已下发任务" else "任务回复"
+                else -> "查看任务"
             }
-            ChatActivity(openLinked) {
+        }
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            ChatActivity({ openPlanning("tasks", taskId) }, plain = true) {
+                MobileIcon(R.drawable.kubai_list_check, 15.dp)
                 Text(label)
+                interaction.string("taskTitle")?.let { title ->
+                    Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        return
+    }
+    if (linkedThread != null) {
+        if (kind == "received") {
+            ChatActivity(openLinked) { Text(if (interaction.optBoolean("taskUpdateByUser")) "查看用户补充" else "查看发起消息") }
+        } else {
+            val title = interaction.string("workspaceTitle")
+                ?: model.threads.find { it.id == linkedThread }?.title.orEmpty()
+            ChatActivity(openLinked) {
+                Text(if (kind == "sent") "已给工作台发消息" else "收到工作台回复")
                 MobileIcon(R.drawable.kubai_waypoints, 15.dp)
                 if (title.isNotEmpty()) Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -895,11 +957,32 @@ private fun MessageBubble(
 }
 
 @Composable
-private fun ChatActivity(open: () -> Unit, content: @Composable RowScope.() -> Unit) {
+private fun ApprovalMessage(message: Message, status: String?, canReview: Boolean, review: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val link = message.assistantInteraction ?: return
+    val summary = message.content.removePrefix("← ${link.text("peerName")}\n")
+    val title = link.string("taskTitle") ?: link.string("workspaceTitle")
+    Column(Modifier.widthIn(max = 460.dp).fillMaxWidth()
+        .border(1.dp, colors.outlineVariant, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        title?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant) }
+        Text(when (status) {
+            "approved" -> "已批准"
+            "rejected" -> "已拒绝"
+            "pending" -> "需要确认"
+            else -> "审批请求"
+        }, style = MaterialTheme.typography.titleSmall)
+        Text(summary, style = MaterialTheme.typography.bodySmall)
+        if (status == "pending") TextButton(review, enabled = canReview) { Text("处理审批") }
+    }
+}
+
+@Composable
+private fun ChatActivity(open: () -> Unit, plain: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val decoration = if (plain) Modifier else Modifier.background(colors.surfaceContainerLow).border(1.dp, colors.outlineVariant, CircleShape)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Row(Modifier.clip(CircleShape).background(colors.surfaceContainerLow)
-            .border(1.dp, colors.outlineVariant, CircleShape).clickable(role = Role.Button, onClick = open)
+        Row(Modifier.clip(CircleShape).then(decoration).clickable(role = Role.Button, onClick = open)
             .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             CompositionLocalProvider(LocalContentColor provides colors.onSurfaceVariant) {

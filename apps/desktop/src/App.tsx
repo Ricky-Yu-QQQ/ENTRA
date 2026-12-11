@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createResource, createSignal, onCl
 import { Dynamic } from "solid-js/web";
 import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
+  Archive,
   ArrowLeft,
   Check,
   ChevronRight,
@@ -178,8 +179,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       if (!r.agentId && detailLink?.recordId) {
         try {
           if (detailLink.section === "tasks") {
-            const { tasks } = await api<{ tasks: Task[] }>("tasks");
-            owner = tasks.find(({ id }) => id === detailLink.recordId)?.agentId ?? owner;
+            const record = await api<{ task: Task }>(`tasks/${encodeURIComponent(detailLink.recordId)}`).catch(async (error) => {
+              if (!(error instanceof ApiError && error.status === 404)) throw error;
+              const { tasks } = await api<{ tasks: Task[] }>("tasks");
+              return { task: tasks.find(({ id }) => id === detailLink.recordId) };
+            });
+            owner = record.task?.agentId ?? owner;
           } else {
             const match = await api<{ agentId: string }>(
               `agent-links/${detailLink.section}/${encodeURIComponent(detailLink.recordId)}` +
@@ -253,6 +258,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const mainChat = () => w.mainChatFor(w.agent()?.id ?? "");
   const sideChat = () => w.threadFor(w.id())?.kind === "side";
+  function workspaceOriginLabel(id: string) {
+    const origin = w.threadFor(id)?.workspaceOrigin;
+    return origin === "bot" ? t("Bot 发起", "Started by Bot") : origin === "user" ? t("用户发起", "Started by user") : undefined;
+  }
   function addSideThread(branchMessageId?: string) {
     const parent = branchMessageId ? w.chat() : mainChat();
     if (!parent) return;
@@ -268,15 +277,20 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   function archiveAction(id: string) {
     const thread = w.threadFor(id);
     if (!thread || thread.kind === "channel" || (thread.kind === "main" && !thread.archivedAt)) return;
+    const autoArchive = thread.workspaceOrigin === "bot" ? thread.autoArchive : undefined;
     return {
       archived: !!thread.archivedAt,
       disabled: w.chats().some((chat) => chat.id === id && w.isRunning(chat)),
-      run: () => void w.archiveConversation(id, !thread.archivedAt).then(() => {
+      run: () => void w.updateWorkspaceArchive(id, { archived: !thread.archivedAt }).then(() => {
         if (!thread.archivedAt && w.id() === id) {
           const main = mainChat();
           if (main) openChat(main.id);
         }
       }).catch(w.report),
+      autoArchive: autoArchive === undefined ? undefined : {
+        enabled: autoArchive,
+        toggle: () => void w.updateWorkspaceArchive(id, { autoArchive: !autoArchive }).catch(w.report),
+      },
     };
   }
   function sidebarChat(agentId: string) {
@@ -393,9 +407,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     if (view?.recordId) openDetail(view.section);
     else setDetail(undefined);
   }
-  function openChatFromDetails(id: string) {
+  function openChatFromDetails(id: string, messageId?: string) {
     if (innerWidth <= 880) closeDetails(false);
-    openChat(id);
+    if (messageId) openMessage({ conversationId: id, messageId, requestId: messageId, kind: "reply" });
+    else openChat(id);
   }
   function toggleDetails() {
     if (detailsOpen()) return closeDetails();
@@ -438,7 +453,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")} onClick={() => route("chat")} />
         </Show>
         <Show when={sideChat() && w.chat()?.title}>{(title) =>
-          <span class="chat-workspace-title" title={title()}>{title()}</span>
+          <span class="chat-workspace-title" title={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
+        }</Show>
+        <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
+          <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
+            disabled={action().disabled} onClick={() => action().run()} />
         }</Show>
         <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
           label={t("切换会话", "Switch chat")} trigger={<>
@@ -451,7 +470,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           chats={[...w.chatsFor(agent().id).filter(({ id }) => !w.threadFor(id)?.archivedAt), ...w.archivedChats()]}
           selected={w.id()} pinned={pinned()} unread={w.unread}
           running={w.isRunning} open={(id) => { close(true); openChat(id); }} archiveAction={archiveAction}
-          archivedAt={(id) => w.threadFor(id)?.archivedAt ?? undefined} preview={(id) => w.previewFor(id)?.content}
+          archivedAt={(id) => w.threadFor(id)?.archivedAt ?? undefined} originLabel={workspaceOriginLabel}
+          preview={(id) => w.previewFor(id)?.content}
           pin={togglePin} create={() => { close(true); newChat(); }} />}
         </WorkspacePopover>
       </div>
@@ -460,7 +480,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined}
         onClick={toggleDetails}>
         <Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />
-        <span>{agent().name}</span>
+        <span class="chat-bot-title">{agent().name}</span>
+        <Show when={sideChat() && w.chat()?.title}>{(title) =>
+          <span class="chat-compact-workspace-title" title={title()}>{title()}</span>
+        }</Show>
         <Show when={w.hostFor(agent().id)} fallback={w.online() && <i class="status-dot online" aria-label={t("在线", "Online")} />}>
           {(host) => <Show when={host().online} fallback={<small class="chat-host-status">{hostConnectionLabel(host())}</small>}>
             <i class="status-dot online" aria-label={currentAgentRunning() ? t("运行中", "Running") : t("在线", "Online")} />

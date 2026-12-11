@@ -305,7 +305,7 @@ export class WorkspaceDelegations {
             for (const item of work) {
               if (!["FAILED", "CANCELLED"].includes(item.status) || item.attemptCount >= item.maxAttempts) continue;
               if (item.conversationId && this.database.getThread(item.conversationId)?.archivedAt) {
-                this.conversations.setThreadArchived(item.conversationId, false);
+                this.conversations.setThreadArchive(item.conversationId, { archived: false });
               }
               this.tasks.retryTask(item.id);
             }
@@ -357,7 +357,7 @@ export class WorkspaceDelegations {
       const row = this.database.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id = ?").get(original.id);
       const request = JSON.parse(String(row?.request)) as Incoming;
       const thread = this.database.getThread(original.conversationId);
-      if (thread?.kind === "task" && thread.archivedAt) this.conversations.setThreadArchived(original.conversationId, false);
+      if (thread?.kind === "task" && thread.archivedAt) this.conversations.setThreadArchive(original.conversationId, { archived: false });
       const task = this.tasks.createTask({
         agentId: original.agentId, conversationId: original.conversationId, title: original.title,
         description: input.message, autoStart: true,

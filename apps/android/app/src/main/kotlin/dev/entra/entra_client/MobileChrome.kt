@@ -73,6 +73,7 @@ internal fun HeaderButton(
     modifier: Modifier = Modifier,
     filled: Boolean = true,
     accent: Boolean = false,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -81,7 +82,7 @@ internal fun HeaderButton(
         filled -> colors.surfaceContainer
         else -> Color.Transparent
     }
-    Surface(onClick = onClick, modifier = modifier.size(40.dp).semantics { contentDescription = label },
+    Surface(onClick = onClick, enabled = enabled, modifier = modifier.size(40.dp).semantics { contentDescription = label },
         shape = CircleShape, color = background, contentColor = if (accent) colors.inverseOnSurface else colors.onSurface,
         border = if (filled && !accent) BorderStroke(1.dp, colors.outlineVariant) else null) {
         Box(contentAlignment = Alignment.Center) { content() }

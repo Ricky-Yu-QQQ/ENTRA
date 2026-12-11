@@ -493,6 +493,16 @@
   border-color: var(--line);
   background: var(--hover);
 }
+.timeline-summary:has(> .timeline-task-name) {
+  color: var(--text-secondary);
+  font-size: max(var(--chat-meta-size), 13px);
+}
+.timeline-summary:has(> .timeline-task-name):hover,
+.timeline-summary:has(> .timeline-task-name):focus-visible {
+  background: transparent;
+  border-color: var(--border-active);
+}
+.timeline-task-name { color: var(--text-primary); font-weight: 600; }
 .timeline-link {
   max-width: min(100%, 520px);
   padding: 0 5px;
@@ -700,6 +710,7 @@
   border-radius: inherit;
 }
 .message-reply-text:is(button):hover { color: var(--text-primary); background: transparent; }
+.message-reply-plain { background: transparent; }
 .message-reply-draft {
   width: fit-content;
   max-width: min(384px, 100%);
@@ -887,7 +898,8 @@ details[open].timeline-tasks > .timeline-link {
   gap: 7px;
 }
 .structured-actions { justify-content: flex-end; }
-.chat-approval { border-radius: 16px; border-color: var(--border-subtle); }
+.chat-approval { border-radius: 16px; border-color: var(--border-subtle); background: transparent; }
+.task-approval-context { margin: 0 0 5px 12px; color: var(--text-secondary); font-size: var(--chat-meta-size); }
 .chat-approval .structured-actions > button { border-radius: 999px; }
 .chat-approval .structured-actions > .primary { background: var(--inverse); color: var(--on-inverse); }
 .chat-approval .structured-field select {

@@ -236,7 +236,16 @@ describe("EntraDatabase", () => {
     }
     legacy.sqlite.prepare(`INSERT INTO memory_forget_markers (scope, owner_id, kind, value)
       VALUES ('agent.private', ?, 'content', 'fixture-fingerprint')`).run(agent.id);
-    legacy.sqlite.exec("DROP TABLE workspace_agent_creations; ALTER TABLE approvals DROP COLUMN interaction; PRAGMA user_version = 18");
+    legacy.sqlite.exec(`
+      DROP TABLE workspace_agent_creations;
+      ALTER TABLE approvals DROP COLUMN interaction;
+      ALTER TABLE conversation_threads DROP COLUMN workspace_origin;
+      ALTER TABLE conversation_threads DROP COLUMN auto_archive;
+      ALTER TABLE outcomes DROP COLUMN agent_id;
+      ALTER TABLE tasks DROP COLUMN source;
+      ALTER TABLE routines DROP COLUMN schedule;
+      PRAGMA user_version = 18;
+    `);
     legacy.close();
 
     const upgraded = new EntraDatabase(legacyPath);
@@ -248,6 +257,56 @@ describe("EntraDatabase", () => {
       expect(upgraded.findAssistantMessage({ taskId: "own-open" })).toMatchObject({ senderRunId: run.id, route: "task" });
       expect(upgraded.sqlite.prepare("SELECT value FROM memory_forget_markers WHERE owner_id = ?").all(agent.id))
         .toEqual([{ value: "fixture-fingerprint" }]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it("preserves task assignments and classifies old chat runs and workspaces on upgrade", () => {
+    const path = join(directory, "version-twenty-one.db");
+    const legacy = new EntraDatabase(path);
+    const { conversation, agent, run, task } = seedRun(legacy);
+    legacy.appendEvent({ id: "chat-start", taskId: task.id, runId: run.id, conversationId: conversation.id,
+      type: "run_started", payload: {}, createdAt: now });
+    legacy.upsertTask({ ...task, id: "queued-chat", status: "QUEUED", attemptCount: 0,
+      checkpointJson: '{"type":"chat-prompt","artifacts":[]}' });
+    for (const [id, workspaceActivity, archivedAt] of [
+      ["bot-work", "started", later], ["user-review", "updated", null],
+    ] as const) {
+      legacy.upsertConversation({ ...conversation, id }, {
+        kind: "side", spaceId: legacy.getThread(conversation.id)!.spaceId, parentThreadId: conversation.id,
+      });
+      legacy.archiveThread(id, archivedAt);
+      legacy.upsertTask({
+        id, conversationId: id, agentId: agent.id, title: id, description: "Review",
+        status: "COMPLETED", attemptCount: 1, createdAt: now, updatedAt: later,
+      });
+      legacy.createAssistantMessage({ id, dedupeKey: id, senderRunId: run.id, recipientAgentId: agent.id,
+        recipientWorkspacePath: agent.workspacePath, body: "Review", taskId: id, route: "task", createdAt: now });
+      legacy.upsertMessage({
+        id, conversationId: conversation.id, role: "system", content: "Review", createdAt: now,
+        assistantInteraction: { requestId: id, kind: "sent", peerAgentId: agent.id, peerName: agent.name,
+          peerConversationId: id, workspaceActivity },
+      });
+    }
+    legacy.sqlite.exec(`
+      ALTER TABLE conversation_threads DROP COLUMN workspace_origin;
+      ALTER TABLE conversation_threads DROP COLUMN auto_archive;
+      ALTER TABLE outcomes DROP COLUMN agent_id;
+      ALTER TABLE tasks DROP COLUMN source;
+      ALTER TABLE routines DROP COLUMN schedule;
+      PRAGMA user_version = 21;
+    `);
+    legacy.close();
+
+    const upgraded = new EntraDatabase(path);
+    try {
+      expect(upgraded.getThread("bot-work")).toMatchObject({ workspaceOrigin: "bot", autoArchive: true, archivedAt: later });
+      expect(upgraded.getThread("user-review")).toMatchObject({ workspaceOrigin: null, autoArchive: false, archivedAt: null });
+      expect(upgraded.getTask("bot-work")?.source).toBe("task");
+      expect(upgraded.getTask("user-review")?.source).toBe("chat");
+      expect(upgraded.getTask(task.id)?.source).toBe("chat");
+      expect(upgraded.getTask("queued-chat")).toMatchObject({ status: "QUEUED", source: "chat" });
     } finally {
       upgraded.close();
     }

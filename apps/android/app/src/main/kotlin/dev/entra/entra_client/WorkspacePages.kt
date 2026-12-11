@@ -11,52 +11,80 @@ import java.util.Locale
 import org.json.JSONObject
 
 @Composable
-internal fun OutcomesPage(model: Workbench) {
-    val data = rememberResource(model, "api/outcomes")
-    val records = data.data?.objects("outcomes").orEmpty()
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+internal fun OutcomesPage(model: Workbench, bot: Bot? = null, recordId: String? = null,
+    openChat: (Workbench, String, String?) -> Unit) {
+    val resources = planningResources(model, bot, "api/outcomes")
+    val records = resources.flatMap { (owner, resource) -> resource.data?.objects("outcomes").orEmpty().map { owner to it } }
+        .sortedByDescending { (_, goal) -> goal.text("updatedAt") }
+    val creator = if (bot == null) model.creationWorkbench else model
+    var selected by rememberSaveable(recordId) { mutableStateOf(recordId) }
+    var selectedHost by rememberSaveable(recordId) { mutableStateOf(if (bot == null) null else model.hostKey) }
     RecordList {
-        Button({ selected = "new" }, enabled = model.connected) { Text("新建目标") }
-        ResourceFeedback(data)
-        if (data.data != null && records.isEmpty()) EmptyState("暂无目标", "")
+        Button({ selected = "new" }, enabled = creator.connected) { Text("新建目标") }
+        resources.forEach { (_, resource) -> ResourceFeedback(resource) }
+        if (resources.all { !it.second.loading } && records.isEmpty()) EmptyState("暂无目标", "")
         if (records.isNotEmpty()) Panel {
-            for ((index, goal) in records.withIndex()) {
+            for ((index, entry) in records.withIndex()) {
+                val (owner, goal) = entry
                 if (index > 0) PanelDivider()
-                DetailRow(goal.text("title"), goal.text("aim")) { selected = goal.text("id") }
+                DetailRow(goal.text("title"), goal.text("aim")) { selectedHost = owner.hostKey; selected = goal.text("id") }
             }
         }
     }
-    val goal = records.find { it.text("id") == selected }
-    if (selected == "new" || goal != null) OutcomeSheet(model, goal) { selected = null }
+    val entry = records.find { (owner, goal) -> owner.hostKey == selectedHost && goal.text("id") == selected }
+    if (selected == "new" || entry != null) {
+        val (owner, goal) = entry ?: (creator to null)
+        OutcomeSheet(owner, bot, goal, { target, messageId -> selected = null; openChat(owner, target, messageId) }) { selected = null }
+    }
 }
 
 @Composable
-private fun OutcomeSheet(model: Workbench, goal: JSONObject?, close: () -> Unit) {
+private fun OutcomeSheet(model: Workbench, bot: Bot?, goal: JSONObject?, openChat: (String, String?) -> Unit, close: () -> Unit) {
     val id = goal?.text("id")
     var title by rememberSaveable(id) { mutableStateOf(goal?.text("title").orEmpty()) }
     var aim by rememberSaveable(id) { mutableStateOf(goal?.text("aim").orEmpty()) }
+    var needs by rememberSaveable(id) { mutableStateOf(goal?.strings("needs")?.joinToString("\n").orEmpty()) }
+    var results by rememberSaveable(id) { mutableStateOf(goal?.strings("results")?.joinToString("\n").orEmpty()) }
     var status by rememberSaveable(id) { mutableStateOf(goal?.text("status") ?: "active") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var linkedTask by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var linkedRule by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val tasks = rememberResource(model, id?.let { "api/tasks" }).data?.objects("tasks").orEmpty()
+        .filter { it.string("outcomeId") == id || it.text("id") in goal?.strings("taskIds").orEmpty() }
+    val routines = rememberResource(model, id?.let { "api/routines" }).data?.objects("routines").orEmpty()
+        .filter { it.string("outcomeId") == id || it.text("id") in goal?.strings("routineIds").orEmpty() }
+    tasks.find { it.text("id") == linkedTask }?.let { task ->
+        TaskSheet(model, task, { linkedTask = null }, openChat)
+        return
+    }
+    routines.find { it.text("id") == linkedRule }?.let { routine ->
+        RoutineSheet(model, bot, routine, openChat) { linkedRule = null }
+        return
+    }
     Sheet(if (id == null) "新建目标" else "编辑目标", { if (!busy) close() }) {
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("名称") }, singleLine = true)
         OutlinedTextField(aim, { aim = it }, Modifier.fillMaxWidth(), label = { Text("目标说明") })
+        OutlinedTextField(needs, { needs = it }, Modifier.fillMaxWidth(), label = { Text("达成条件，每行一项") })
+        OutlinedTextField(results, { results = it }, Modifier.fillMaxWidth(), label = { Text("已记录成果，每行一项") })
         if (id != null) {
             Choice("状态", listOf("active" to "进行中", "blocked" to "受阻", "completed" to "已完成", "paused" to "暂停"),
                 status) { status = it }
-            for ((label, entries) in listOf("所需条件" to goal.strings("needs"), "已记录结果" to goal.strings("results"))) {
-                if (entries.isNotEmpty()) {
-                    Text(label, style = MaterialTheme.typography.labelLarge)
-                    Text(entries.joinToString("\n"))
-                }
+            if (tasks.isNotEmpty() || routines.isNotEmpty()) {
+                Text("关联工作", style = MaterialTheme.typography.titleMedium)
+                tasks.forEach { task -> DetailRow(task.text("title"), statusText(task.text("status"))) { linkedTask = task.text("id") } }
+                routines.forEach { rule -> DetailRow(rule.text("title"), "自动化") { linkedRule = rule.text("id") } }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button({
             busy = true
             error = null
-            val body = json("title" to title.trim(), "aim" to aim.trim())
+            val body = json("title" to title.trim(), "aim" to aim.trim(),
+                "needs" to org.json.JSONArray(needs.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()),
+                "results" to org.json.JSONArray(results.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()))
             if (id != null) body.put("status", status)
+            else bot?.let { body.put("agentId", it.id) }
             model.mutate(if (id == null) "api/outcomes" else "api/outcomes/$id", body,
                 if (id == null) "POST" else "PATCH", done = { busy = false }, onError = { error = it }) { close() }
         }, enabled = !busy && title.isNotBlank() && aim.isNotBlank()) { Text("保存") }

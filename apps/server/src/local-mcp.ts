@@ -6,9 +6,10 @@ import type { EntraDatabase } from "@entra/storage";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import Fastify, { type FastifyRequest } from "fastify";
 import { createRunToolServer } from "./local-run-tools.js";
+import type { PlanningRunTools } from "./local-planning-tools.js";
 import type { WorkspaceDelegations } from "./workspace-delegations.js";
 
-export type LocalRunMcpContext = RunMcpContext & { workspace?: WorkspaceDelegations };
+export type LocalRunMcpContext = RunMcpContext & { workspace?: WorkspaceDelegations; planning?: PlanningRunTools };
 
 export class LocalRunMcp {
   private readonly listener = Fastify({ bodyLimit: 32 * 1024, requestTimeout: 15_000, forceCloseConnections: true });
