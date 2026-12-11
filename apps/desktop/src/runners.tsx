@@ -1,13 +1,13 @@
-import { Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
+import { Match, Show, Switch, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Check, Copy, ExternalLink, RotateCcw } from "./icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { RunnerLoginSchema, type Agent, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
-import { ApiError, api, native, pickRunnerExecutable } from "./api";
+import { RunnerLoginSchema, type Agent, type ConversationRuntime, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
+import { ApiError, api, apiAt, native, pickRunnerExecutable } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
 import { reasoningLabel, RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
-import type { RuntimeCatalog } from "./runtime-catalog";
+import { createRuntimeCatalog, type RuntimeCatalog } from "./runtime-catalog";
 import { runnerName } from "./runtime-display";
 
 export const connectLabel = (runner: ProviderProfile) => t(`连接 ${runnerName(runner)}`, `Connect ${runnerName(runner)}`);
@@ -95,44 +95,95 @@ function connectionError(error: unknown) {
 }
 
 export function RunnerPicker(p: {
-  agent: Agent;
+  value: Pick<Agent, "providerId" | "modelName" | "reasoningEffort">;
   runners: readonly ProviderProfile[];
   catalog: RuntimeCatalog;
+  hostId?: string;
+  trigger: HTMLButtonElement;
+  source: "chat" | "details";
+  conversation?: { overridden: boolean };
   close(): void;
-  use(choice: RuntimeSelection): Promise<void>;
-  details(id?: string): void;
+  use(choice: ConversationRuntime | null): Promise<void>;
+  details?(id?: string): void;
 }) {
   const [choice, setChoice] = createSignal<RuntimeSelection>({
-    providerId: p.agent.providerId,
-    modelName: p.agent.modelName ?? "",
-    reasoningEffort: p.agent.reasoningEffort ?? "",
+    providerId: p.value.providerId,
+    modelName: p.value.modelName ?? "",
+    reasoningEffort: p.value.reasoningEffort ?? "",
   });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const model = () => p.catalog.entries[choice().providerId]?.models?.find(({ id }) => id === choice().modelName);
+  const [remoteRunners, { refetch }] = createResource(() => p.hostId, async (hostId) => {
+    try { return (await apiAt<{ providers: ProviderProfile[] }>(hostId, "providers")).providers; }
+    catch { return null; }
+  });
+  const remoteCatalog = p.hostId && createRuntimeCatalog(() => remoteRunners() ?? [],
+    (id) => apiAt<{ models: unknown }>(p.hostId!, `providers/${encodeURIComponent(id)}/models`));
+  const catalog = remoteCatalog || p.catalog;
+  const [bounds, setBounds] = createSignal(p.trigger.getBoundingClientRect());
+  const [viewport, setViewport] = createSignal([window.innerWidth, window.innerHeight]);
+  onMount(() => {
+    const resize = () => {
+      setBounds(p.trigger.getBoundingClientRect());
+      setViewport([window.innerWidth, window.innerHeight]);
+    };
+    window.addEventListener("resize", resize);
+    onCleanup(() => window.removeEventListener("resize", resize));
+  });
+  onCleanup(() => {
+    const trigger = p.trigger;
+    queueMicrotask(() => { if (trigger.isConnected) trigger.focus({ preventScroll: true }); });
+  });
+  const anchor = () => {
+    const [width, height] = viewport();
+    const { right, top, bottom } = bounds();
+    const above = top - 16, below = height - bottom - 16;
+    const upward = below < Math.min(380, above);
+    return {
+      right: `${Math.max(16, width - Math.max(right, Math.min(384, width - 16)))}px`,
+      top: upward ? "auto" : `${bottom + 6}px`,
+      bottom: upward ? `${height - top + 6}px` : "auto",
+      "max-height": `${Math.max(0, upward ? above : below)}px`,
+    };
+  };
+  const model = () => catalog.entries[choice().providerId]?.models?.find(({ id }) => id === choice().modelName);
   const levels = () => model()?.reasoningEfforts ?? [];
   const effortIndex = () => Math.max(0, levels().findIndex((value) => value === (choice().reasoningEffort || model()?.defaultReasoningEffort)));
   const changed = () => Boolean(choice().modelName) && (
-    choice().providerId !== p.agent.providerId || choice().modelName !== p.agent.modelName ||
-    choice().reasoningEffort !== (p.agent.reasoningEffort ?? "")
+    choice().providerId !== p.value.providerId || choice().modelName !== p.value.modelName ||
+    choice().reasoningEffort !== (p.value.reasoningEffort ?? "") || (p.conversation && !p.conversation.overridden && !!model())
   );
-  async function use() {
-    if (!changed() || busy()) return;
+  async function use(selection: ConversationRuntime | null) {
+    if (busy()) return;
     setBusy(true);
     setError("");
     try {
-      await p.use(choice());
+      await p.use(selection);
       p.close();
     } catch (err) {
-      setError(connectionError(err).message);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
   return (
-    <Modal class="runner-picker-dialog" title={t("切换运行时", "Switch runtime")} showHeader={false} close={() => !busy() && p.close()}>
-      <RuntimeModelPicker runtimes={p.runners} catalog={p.catalog} value={choice()} change={setChoice} manage={p.details}
-        capsule disabled={busy()} />
+    <Modal class={`runner-picker-dialog runner-picker-${p.source}`} style={anchor()}
+      title={t("切换运行时", "Switch runtime")} showHeader={false} close={() => !busy() && p.close()}>
+      <Switch>
+        <Match when={remoteRunners.loading}>
+          <p class="runtime-picker-empty" role="status">{t("正在读取主机运行时…", "Loading host runtimes…")}</p>
+        </Match>
+        <Match when={remoteRunners() === null}>
+          <div class="runtime-picker-empty runtime-catalog-error" role="status">
+            <span>{t("读取主机运行时失败。", "Could not load host runtimes.")}</span>
+            <button type="button" onClick={() => void refetch()}>{t("重试", "Retry")}</button>
+          </div>
+        </Match>
+        <Match when={!p.hostId || remoteRunners()}>
+          <RuntimeModelPicker runtimes={remoteRunners() ?? p.runners} catalog={catalog} value={choice()} change={setChoice} manage={p.details}
+            capsule disabled={busy()} />
+        </Match>
+      </Switch>
       <Show when={levels().length > 1}>
         <div class="runner-effort-slider">
           <input type="range" min="0" max={levels().length - 1} step="1" value={effortIndex()} disabled={busy()}
@@ -145,8 +196,12 @@ export function RunnerPicker(p: {
       </Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
       <footer>
+        <Show when={p.conversation?.overridden}>
+          <button type="button" disabled={busy()} onClick={() => void use(null)}>{t("使用 Bot 默认", "Use Bot default")}</button>
+        </Show>
         <button type="button" onClick={p.close} disabled={busy()}>{t("取消", "Cancel")}</button>
-        <button class="primary" type="button" disabled={!changed() || busy()} onClick={() => void use()}>
+        <button class="primary" type="button" disabled={!changed() || busy()}
+          onClick={() => void use({ ...choice(), reasoningEffort: choice().reasoningEffort || null })}>
           {t("应用", "Apply")}
         </button>
       </footer>

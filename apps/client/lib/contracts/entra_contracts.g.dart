@@ -558,6 +558,34 @@ class A2uiSurface {
   }
 }
 
+class ConversationRuntimeModel {
+  final String providerId;
+  final String modelName;
+  final String? reasoningEffort;
+
+  const ConversationRuntimeModel({
+    required this.providerId,
+    required this.modelName,
+    this.reasoningEffort,
+  });
+
+  factory ConversationRuntimeModel.fromJson(Map<String, dynamic> json) {
+    return ConversationRuntimeModel(
+      providerId: (json['providerId'] as String?) ?? '',
+      modelName: (json['modelName'] as String?) ?? '',
+      reasoningEffort: json['reasoningEffort'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'providerId': providerId,
+      'modelName': modelName,
+      'reasoningEffort': reasoningEffort,
+    };
+  }
+}
+
 class ConversationModel {
   final String id;
   final String title;
@@ -565,6 +593,7 @@ class ConversationModel {
   final String? projectId;
   final String workspacePath;
   final int compactionEpoch;
+  final ConversationRuntimeModel? runtimeOverride;
   final String? activeRunId;
   final String createdAt;
   final String updatedAt;
@@ -576,6 +605,7 @@ class ConversationModel {
     this.projectId,
     required this.workspacePath,
     required this.compactionEpoch,
+    this.runtimeOverride,
     this.activeRunId,
     required this.createdAt,
     required this.updatedAt,
@@ -589,6 +619,7 @@ class ConversationModel {
       projectId: json['projectId'] as String?,
       workspacePath: (json['workspacePath'] as String?) ?? '',
       compactionEpoch: (json['compactionEpoch'] as int?) ?? 0,
+      runtimeOverride: json['runtimeOverride'] is Map ? ConversationRuntimeModel.fromJson(Map<String, dynamic>.from(json['runtimeOverride'] as Map)) : null,
       activeRunId: json['activeRunId'] as String?,
       createdAt: (json['createdAt'] as String?) ?? '',
       updatedAt: (json['updatedAt'] as String?) ?? '',
@@ -603,6 +634,7 @@ class ConversationModel {
       'projectId': projectId,
       'workspacePath': workspacePath,
       'compactionEpoch': compactionEpoch,
+      'runtimeOverride': runtimeOverride?.toJson(),
       'activeRunId': activeRunId,
       'createdAt': createdAt,
       'updatedAt': updatedAt,

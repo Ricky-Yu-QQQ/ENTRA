@@ -226,6 +226,119 @@ async function nativeRunnerFixture(root: string, { supportsForks = false, isolat
   return { dataDir, drivers, install, options };
 }
 
+it("uses persisted workspace models for concurrent prompts and scheduled turns", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-workspace-runtime-"));
+  const fixture = await nativeRunnerFixture(root, { supportsForks: true });
+  const providerId = "codex-app-server";
+  const held = Promise.withResolvers<void>();
+  const driver = CodexAppServerDriver.prototype;
+  const prompt = driver.prompt;
+  const prompts = vi.spyOn(driver, "prompt").mockImplementation(async function (session, input) {
+    if (input.text.includes("Hold this independent turn")) await held.promise;
+    await prompt.call(this, session, input);
+  });
+  const wire = vi.spyOn(StdioRpc.prototype, "request");
+  let app = createEntraServer(fixture.options);
+  async function api(method: "GET" | "POST" | "PATCH", path: string, status = 200, payload?: object) {
+    const result = await app.inject({ method, url: `/api/${path}`, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(result.statusCode, result.body).toBe(status);
+    return result.json();
+  }
+  const start = async (id: string, content: string) => (await api("POST", `conversations/${id}/prompt`, 202, { content })).runId;
+  const finish = (id: string) => vi.waitFor(async () => {
+    const { run } = await api("GET", `runs/${id}/trace`);
+    expect(run.status, JSON.stringify(run)).toBe("COMPLETED");
+    return run;
+  }, { timeout: 4000 });
+  const change = (id: string, runtime: object | null, status = 200) =>
+    api("PATCH", `conversations/${id}/runtime`, status, { runtime });
+  const deep = { providerId, modelName: "codex-deep" };
+  const fast = { providerId, modelName: "codex-fast" };
+  try {
+    await fixture.install("codex");
+    await fixture.install("grok");
+    const profile = join(fixture.dataDir, "homes", providerId, ".profile");
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    const grokProfile = join(fixture.dataDir, "homes", "grok-acp", ".profile");
+    await mkdir(grokProfile, { recursive: true });
+    await writeFile(join(grokProfile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+    const { agent, conversation: main } = await api("POST", "agents", 201, {
+      name: "Runtime tester", ...deep, reasoningEffort: "high", greetingLanguage: "en",
+    });
+    const workspace = async (title: string) => (await api("POST", `conversations/${main.id}/side-threads`, 201, { title })).conversation;
+    const independent = await workspace("Independent");
+    const inherited = await workspace("Inherited");
+    expect(inherited.runtimeOverride ?? null).toBeNull();
+    await change(main.id, deep, 409);
+    await change(independent.id, { ...fast, reasoningEffort: "high" }, 400);
+    const first = await finish(await start(independent.id, "Keep the independent ledger green."));
+    expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBe("high");
+    await change(independent.id, fast);
+    const second = await finish(await start(independent.id, "Read the independent ledger again."));
+    expect(wire.mock.calls.filter(([method]) => method === "thread/start").at(-1)?.[1]?.model).toBe("codex-fast");
+    expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBeUndefined();
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(prompts.mock.lastCall?.[1].text).toContain("Keep the independent ledger green.");
+
+    const active = await start(independent.id, "Hold this independent turn");
+    await vi.waitFor(() => expect(prompts.mock.lastCall?.[1].runId).toBe(active));
+    await change(independent.id, null, 409);
+    const inheritedRun = await finish(await start(inherited.id, "Keep the inherited ledger blue."));
+    expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBe("high");
+    expect(inheritedRun.sessionId).not.toBe(second.sessionId);
+    expect(prompts.mock.lastCall?.[1].text).not.toContain("independent ledger");
+    await api("PATCH", `agents/${agent.id}/provider`, 200, { ...deep, reasoningEffort: "medium" });
+    held.resolve();
+    expect((await finish(active)).sessionId).toBe(second.sessionId);
+    expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBeUndefined();
+    expect((await finish(await start(inherited.id, "Continue the inherited ledger."))).sessionId).not.toBe(inheritedRun.sessionId);
+    expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBe("medium");
+
+    await app.close();
+    app = createEntraServer(fixture.options);
+    await app.ready();
+    expect((await api("GET", "conversations")).conversations).toContainEqual(expect.objectContaining({
+      id: independent.id, runtimeOverride: expect.objectContaining(fast),
+    }));
+    expect((await finish(await start(independent.id, "Resume the saved independent ledger."))).sessionId).toBe(second.sessionId);
+    const { messages } = await api("GET", `conversations/${independent.id}/messages`);
+    const { conversation: branch } = await api("POST", `conversations/${independent.id}/side-threads`, 201, {
+      title: "Inherited branch", branchMessageId: messages.at(-1).id,
+    });
+    const priorForks = wire.mock.calls.filter(([method]) => method === "thread/fork").length;
+    await finish(await start(branch.id, "Read the ledger in this new branch."));
+    expect(wire.mock.calls.filter(([method]) => method === "thread/fork")).toHaveLength(priorForks);
+    expect(wire.mock.calls.filter(([method]) => method === "thread/start").at(-1)?.[1]?.model).toBe("codex-deep");
+    expect(prompts.mock.lastCall?.[1].text).toContain("Keep the independent ledger green.");
+
+    await change(independent.id, { providerId: "grok-acp", modelName: "grok-deep", reasoningEffort: "high" });
+    const { task } = await api("POST", "tasks", 201, {
+      agentId: agent.id, conversationId: independent.id, title: "Ledger audit", description: "Check the saved ledger.", autoStart: true,
+    });
+    await vi.waitFor(async () => expect((await api("GET", `tasks/${task.id}`)).task.status).toBe("COMPLETED"), { timeout: 4000 });
+    const { events }: { events: TaskEvent[] } = await api("GET", `tasks/${task.id}/events`);
+    const scheduledRun = await finish(events.find(({ type }) => type === "run_started")!.runId!);
+    expect(scheduledRun).toMatchObject({ conversationId: independent.id, providerId: "grok-acp" });
+    expect(wire.mock.calls).toContainEqual(["session/set_config_option", expect.objectContaining({ configId: "model", value: "grok-deep" })]);
+    expect(wire.mock.calls).toContainEqual(["session/set_config_option", expect.objectContaining({ configId: "reasoning_effort", value: "high" })]);
+    expect((await change(independent.id, null)).conversation.runtimeOverride).toBeNull();
+    expect((await finish(await start(independent.id, "Continue using the Bot default."))).sessionId).not.toBe(second.sessionId);
+    expect(wire.mock.calls.filter(([method]) => method === "thread/start").at(-1)?.[1]?.model).toBe("codex-deep");
+    expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBe("medium");
+    expect(prompts.mock.lastCall?.[1].text).toContain("Keep the independent ledger green.");
+    expect(prompts.mock.lastCall?.[1].text).not.toContain("inherited ledger blue");
+  } finally {
+    held.resolve();
+    await app.close();
+    prompts.mockRestore();
+    wire.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
 it.each(["codex-app-server", "grok-acp"] as const)(
   "keeps the main %s chat available while the same Bot works in a private workspace",
   async (providerId) => {

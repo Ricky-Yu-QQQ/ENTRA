@@ -16,6 +16,7 @@ import {
   type Agent,
   type Approval,
   type Conversation,
+  type ConversationRuntime,
   type ConversationThread,
   type Message,
   type ProviderProfile,
@@ -401,6 +402,37 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     } finally {
       if (profileWrites.get(id) === pending) profileWrites.delete(id);
     }
+  }
+  async function updateAgentRuntime(id: string, runtime: ConversationRuntime) {
+    const { agent: updated } = await api<{ agent: Agent }>(`agents/${encodeURIComponent(id)}/provider`, "PATCH", runtime);
+    if (disposed) return;
+    setAgents((rows) => rows.map((agent) => agent.id === updated.id && agent.updatedAt <= updated.updatedAt ? updated : agent));
+    void refresh().catch(report);
+  }
+  async function updateConversationRuntime(id: string, runtime: ConversationRuntime | null) {
+    const hostId = parseWorkspaceItemId(id)?.hostId;
+    const { conversation } = await api<{ conversation: Conversation }>(
+      `conversations/${encodeURIComponent(id)}/runtime`, "PATCH", { runtime },
+    ).catch((error) => {
+      // Older peers reject the route at the relay, and older local daemons have no handler.
+      if (error instanceof ApiError && (
+        error.status === 404 && /^Route PATCH[ :]\/api\/conversations\/[^/]+\/runtime not found$/u.test(error.message) ||
+        hostId && error.status === 403 && error.message === "This operation is outside the workspace connection"
+      )) throw new Error(t("请升级工作区守护进程后再设置会话模型。", "Update the workspace daemon to set the conversation model."));
+      throw error;
+    });
+    if (disposed) return;
+    const update = (rows: Conversation[]) => rows.map((row) => row.id === id
+      ? { ...row, runtimeOverride: conversation.runtimeOverride } : row);
+    const index = hostId && remoteIndexes().get(hostId);
+    if (hostId) {
+      remoteReads.delete(hostId);
+      if (index) setRemoteIndexes((previous) => new Map(previous).set(hostId, {
+        ...index, conversations: update(index.conversations),
+      }));
+    }
+    setChats(update);
+    void refresh().catch(report);
   }
   async function refresh(withCursor = false) {
     const request = ++indexRequest;
@@ -977,6 +1009,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     select,
     selectNewAgent,
     updateAgentProfile,
+    updateAgentRuntime,
+    updateConversationRuntime,
     send,
     reprocess,
     cancel,

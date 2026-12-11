@@ -244,6 +244,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE outcomes DROP COLUMN agent_id;
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
+      ALTER TABLE conversations DROP COLUMN runtime_override;
       PRAGMA user_version = 18;
     `);
     legacy.close();
@@ -295,6 +296,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE outcomes DROP COLUMN agent_id;
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
+      ALTER TABLE conversations DROP COLUMN runtime_override;
       PRAGMA user_version = 21;
     `);
     legacy.close();

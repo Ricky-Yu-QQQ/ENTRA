@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentSession, Approval, ConversationThread, Device, MemoryItem, Message, Outcome,
+  Agent, AgentSession, Approval, ConversationRuntime, ConversationThread, Device, MemoryItem, Message, Outcome,
   ProviderProfile, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { sql } from "drizzle-orm";
@@ -69,6 +69,7 @@ export const conversations = sqliteTable("conversations", {
   activeRunId: text("active_run_id").references((): AnySQLiteColumn => taskRuns.id, { onDelete: "set null" }),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  runtimeOverride: text("runtime_override", { mode: "json" }).$type<ConversationRuntime>(),
 }, (t) => [index("conversations_agent_idx").on(t.agentId, t.updatedAt)]);
 
 export const conversationSpaces = sqliteTable("conversation_spaces", {

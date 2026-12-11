@@ -1641,6 +1641,77 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await screenshot(page, info, "bot-agents-md-narrow-light");
 });
 
+test("anchors both runtime menus and keeps workbench overrides across reloads", async ({ page, request }, info) => {
+  const added = await request.post("/api/agents", { data: {
+    name: "会话模型验收", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await expect(added).toBeOK();
+  const { conversation } = await added.json();
+  const created = await request.post(`/api/conversations/${conversation.id}/side-threads`, { data: { title: "模型工作区" } });
+  await expect(created).toBeOK();
+  const { conversation: workspace } = await created.json();
+  const chat = page.getByRole("button", { name: "切换运行时", exact: true });
+  const details = page.getByRole("button", { name: "切换运行时与模型", exact: true });
+  const picker = page.getByRole("dialog", { name: "切换运行时" });
+  const expand = picker.getByRole("button", { name: "运行时和模型", exact: true });
+  const choose = async (model: string) => {
+    await expand.click();
+    await picker.getByRole("button", { name: model, exact: true }).click();
+    await picker.getByRole("button", { name: "应用", exact: true }).click();
+    await expect(picker).toBeHidden();
+  };
+  const anchor = async (trigger: Locator) => {
+    const button = (await trigger.boundingBox())!;
+    const dialog = (await picker.boundingBox())!;
+    expect(dialog.y - (button.y + button.height)).toBeCloseTo(6, 0);
+    expect(Math.abs(dialog.x + dialog.width - (button.x + button.width))).toBeLessThan(18);
+    expect(await picker.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  };
+  const go = (id: string) => page.evaluate((hash) => { location.hash = hash; }, `#chat/${id}`);
+
+  await page.goto(`/#chat/${conversation.id}`);
+  if (!await details.isVisible()) await detailsButton(page).click();
+  await expect(details).toContainText("codex-fast");
+  await details.press("Enter");
+  await anchor(details);
+  await screenshot(page, info, "session-runtime-details-anchor");
+  await choose("Codex Deep");
+  await expect(details).toBeFocused();
+  await expect(chat).toContainText("codex-deep");
+  await chat.press("Enter");
+  await anchor(chat);
+  await screenshot(page, info, "session-runtime-chat-anchor");
+  await page.keyboard.press("Escape");
+  await expect(chat).toBeFocused();
+  await expect(details).toBeVisible();
+  await chat.click();
+  await choose("Codex Fast");
+  await expect(details).toContainText("codex-fast");
+
+  await go(workspace.id);
+  await expect(chat).toHaveAttribute("title", /继承 Bot 默认/u);
+  await chat.click();
+  await expand.click();
+  await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
+  await picker.getByRole("slider", { name: "推理强度" }).press("End");
+  await picker.getByRole("button", { name: "应用", exact: true }).click();
+  await expect(chat).toContainText("codex-deep");
+  await expect(details).toContainText("codex-fast");
+  await page.reload();
+  await expect(chat).toContainText("codex-deep");
+  await chat.click();
+  await expect(picker.getByRole("slider")).toHaveValue("1");
+  await picker.getByRole("button", { name: "使用 Bot 默认" }).click();
+  await expect(chat).toContainText("codex-fast");
+  await expect(chat).toHaveAttribute("title", /继承 Bot 默认/u);
+
+  await chat.click();
+  await expect(picker).toBeVisible();
+  await go(conversation.id);
+  await expect(chat).not.toHaveAttribute("title", /继承 Bot 默认/u);
+  await expect(picker).toBeHidden();
+});
+
 test("keeps cached model choices available during background refresh and retries failures", async ({ page }) => {
   let reads = 0;
   const finishRefresh = Promise.withResolvers<void>();

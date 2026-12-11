@@ -104,6 +104,83 @@ test("shows a remote Bot’s automation and its run in both workspace and Bot vi
   }
 });
 
+test("sets and runs a remote workspace model through the owning daemon", async ({ browser, request }) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const { agents: [agent] } = await (await peer.context.request.get(linux.url + "/api/agents")).json();
+    const codex = { providerId: "codex-app-server" };
+    await expect(await peer.context.request.patch(linux.url + `/api/agents/${agent.id}/provider`, {
+      data: { ...codex, modelName: "codex-fast" },
+    })).toBeOK();
+    const created = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/side-threads`, {
+      data: { title: "远端模型工作区" },
+    });
+    await expect(created).toBeOK();
+    const { conversation } = await created.json();
+    const resource = `conversations/${conversation.id}/runtime`;
+    const relay = mac.url + `/api/workspace/hosts/${hostId}/relay`;
+    const selection = { runtime: { ...codex, modelName: "codex-deep", reasoningEffort: "high" } };
+    const patch = (resource: string) => ({ method: "PATCH", resource, body: selection });
+    expect((await request.post(relay, { data: patch(resource) })).status()).toBe(401);
+    expect((await request.patch(linux.url + "/api/" + resource, { data: selection })).status()).toBe(401);
+    await expect.poll(async () => (await owner.context.request.post(relay, {
+      data: patch(`conversations/${mac.conversationId}/runtime`),
+    })).status()).toBe(404);
+    expect((await owner.context.request.post(relay, {
+      data: patch(`conversations/${linux.conversationId}/runtime`),
+    })).status()).toBe(409);
+
+    const tab = owner.tab;
+    const chat = tab.getByRole("button", { name: "切换运行时", exact: true });
+    const picker = tab.getByRole("dialog", { name: "切换运行时" });
+    await tab.getByRole("button", { name: agent.name, exact: true }).click();
+    await (await openChatPicker(tab)).getByRole("tab", { name: "远端模型工作区", exact: true }).click();
+    await expect(chat).toContainText("codex-fast");
+    await chat.click();
+    await picker.getByRole("button", { name: "运行时和模型", exact: true }).click();
+    await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
+    await picker.getByRole("slider", { name: "推理强度" }).press("End");
+    const apply = picker.getByRole("button", { name: "应用", exact: true });
+    const legacy = [
+      { status: 403, message: "This operation is outside the workspace connection" },
+      { status: 404, message: `Route PATCH /api/${resource} not found` },
+    ];
+    await tab.route(relay, (route) => {
+      const sent = route.request().postDataJSON();
+      if (sent.method !== "PATCH" || sent.resource !== resource) return route.continue();
+      expect(sent).toEqual(patch(resource));
+      const failure = legacy.shift();
+      return failure ? route.fulfill({ status: failure.status, json: { message: failure.message } }) : route.continue();
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = tab.waitForResponse((entry) => entry.url() === relay && entry.request().postDataJSON().resource === resource);
+      await apply.click();
+      expect((await response).status()).toBe(attempt === 0 ? 403 : 404);
+      await expect(picker.getByRole("alert")).toContainText("升级工作区守护进程");
+      await expect(apply).toBeEnabled();
+    }
+    await apply.click();
+    await expect(chat).toContainText("codex-deep");
+    const composer = tab.locator(".composer textarea");
+    await composer.fill("Report your workspace model.");
+    await composer.press("Enter");
+    await expect(tab.locator(".transcript")).toContainText("codex-deep:high");
+    const { conversations } = await (await peer.context.request.get(linux.url + "/api/conversations")).json();
+    expect(conversations).toContainEqual(expect.objectContaining({ id: conversation.id, runtimeOverride: selection.runtime }));
+    const local = await (await owner.context.request.get(mac.url + "/api/conversations")).json();
+    expect(local.conversations).not.toContainEqual(expect.objectContaining({ id: conversation.id }));
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
 test("creates on the selected host and retries a lost confirmation without duplicating the Bot", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
   const owner = await openHost(browser, mac);

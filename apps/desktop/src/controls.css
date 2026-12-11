@@ -461,9 +461,9 @@ dialog.agent-create-modal {
 .runtime-catalog-error button { padding: 3px 8px; }
 .runtime-configure { align-self: flex-start; margin: 2px 11px 10px; }
 .runner-picker-dialog {
-  inset: 61px 16px auto auto;
+  position: fixed;
+  left: auto;
   width: min(256px, calc(100vw - 32px));
-  max-height: calc(100dvh - 80px);
   margin: 0;
   padding: 12px;
   border: 1px solid var(--border-active);
@@ -472,9 +472,6 @@ dialog.agent-create-modal {
   box-shadow: 0 10px 26px var(--popup-shadow);
 }
 .runner-picker-dialog:has(.runtime-picker-panel) { width: min(368px, calc(100vw - 32px)); }
-@media (min-width: 881px) {
-  .with-context .runner-picker-dialog { right: calc(var(--context) + 16px); }
-}
 .runner-picker-dialog::backdrop { background: transparent; }
 .runner-picker-dialog .runtime-reasoning { display: none; }
 .runtime-picker-capsule .runtime-picker-trigger {

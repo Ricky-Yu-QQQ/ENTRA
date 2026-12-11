@@ -176,6 +176,13 @@ export const TraceStepSchema = z.object({
 });
 export type TraceStep = z.infer<typeof TraceStepSchema>;
 
+export const ConversationRuntimeSchema = z.object({
+  providerId: z.string().min(1),
+  modelName: ModelNameSchema,
+  reasoningEffort: ReasoningEffortSchema.nullish(),
+}).strict();
+export type ConversationRuntime = z.infer<typeof ConversationRuntimeSchema>;
+
 export const ConversationSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -183,6 +190,7 @@ export const ConversationSchema = z.object({
   projectId: z.string().nullable().optional(),
   workspacePath: z.string(),
   compactionEpoch: z.number().int().nonnegative(),
+  runtimeOverride: ConversationRuntimeSchema.nullish(),
   activeRunId: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),

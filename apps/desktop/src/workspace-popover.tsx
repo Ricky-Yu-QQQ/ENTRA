@@ -8,7 +8,7 @@ export function WorkspacePopover(p: {
   trigger: JSX.Element;
   class?: string;
   hover?: boolean;
-  children(close: (restoreFocus?: boolean) => void, mode: Accessor<OpenMode | undefined>): JSX.Element;
+  children(close: (restoreFocus?: boolean) => void, mode: Accessor<OpenMode | undefined>, trigger: HTMLButtonElement): JSX.Element;
 }) {
   const [mode, setMode] = createSignal<OpenMode>();
   const id = createUniqueId();
@@ -57,7 +57,7 @@ export function WorkspacePopover(p: {
     }}>
     {trigger}
     <Show when={mode()}><div id={id} class="workspace-popover-panel" ref={popup}>
-      {p.children(close, mode)}
+      {p.children(close, mode, button)}
     </div></Show>
   </div>;
 }
