@@ -478,6 +478,11 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await callTool(worker[0], "report_workspace_progress", { message: "The package inventory is ready." })).toEqual({ reported: true });
       const update = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")!;
       expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
+      expect(await api("GET", `/api/tasks/${work.taskId}`)).toMatchObject({
+        input: { conversationId: main.id, messageId: started.id },
+        reports: [{ conversationId: work.threadId, messageId: update.assistantInteraction?.peerMessageId,
+          description: "The package inventory is ready." }],
+      });
       mainTurn.resolve();
       await waitForIdle(main.id);
 
@@ -619,8 +624,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await api("GET", `/api/tasks/${first.taskId}`)).toMatchObject({
           workspaceTitle: "Review",
           updates: [
-            { id: userUpdate.updateId, description: userNote.message, kind: "supplement", status: "COMPLETED" },
-            { id: clarification.taskId, description: "Replace the checksum with SHA256.", kind: "change", status: "COMPLETED" },
+            { id: userUpdate.updateId, description: userNote.message, kind: "supplement", status: "COMPLETED",
+              conversationId: manual.id, messageId: expect.any(String) },
+            { id: clarification.taskId, description: "Replace the checksum with SHA256.", kind: "change", status: "COMPLETED",
+              conversationId: manual.id, messageId: expect.any(String) },
           ],
           results: [{ messageId: expect.any(String) }, { messageId: expect.any(String) }, { messageId: expect.any(String) }],
         });

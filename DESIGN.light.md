@@ -1,6 +1,6 @@
 ---
 name: "ENTRA — Light Mode Workspace"
-description: "A crisp daylight counterpart to ENTRA's obsidian workspace, pairing clean #FFFFFF and #F7F7F8 surfaces with white-eyed bot avatars, an inverted black monochrome bot, and high-contrast #F2F2F4 reply bubbles."
+description: "A crisp daylight counterpart to ENTRA's obsidian workspace, pairing clean #FFFFFF and #F7F7F8 surfaces with white-eyed bot avatars, an inverted black monochrome bot, and optional #F2F2F4 reply bubbles."
 ---
 
 ## Overview
@@ -9,10 +9,10 @@ ENTRA Light Mode brings the calm, single-header multi-agent workspace into brigh
 
 ## Colors
 
-- **Light Surfaces:** Soft `#F7F7F8` sidebar, `#FFFFFF` main chat canvas and elevated cards, `#F2F2F4` bot reply bubbles, `#E5E5EA` active sidebar rows, and `#EBEBEF` hover states.
+- **Light Surfaces:** Soft `#F7F7F8` sidebar, `#FFFFFF` main chat canvas and elevated cards, optional `#F2F2F4` bot reply bubbles, `#E5E5EA` active sidebar rows, and `#EBEBEF` hover states.
 - **Dual-Role Primary & Brand Gradient:** Functional `primary` remains Electric Blue (`#1D8CFF`) for focus rings, toggles, and active accents, paired with `brand-accent` (`#FF6B1A`) and the Blue-to-Orange brand gradient for hero moments.
 - **Bot Avatar Inversion & White Eyes Rule:** In Light Mode, **every** bot avatar uses **pure white (`#FFFFFF`) eyes**. The monochrome flagship bot (white in Dark Mode) inverts to a **pure black (`#111112`)** avatar with white eyes in Light Mode (`bot-mono`).
-- **Bubble Contrast Guarantee:** Bot reply bubbles always use `surface-bot-reply` (`#F2F2F4`) with dark `on-surface-bot-reply` (`#141416`) text—never the bot's monochrome avatar color—preventing text/background contrast collisions for both the white bot in Dark Mode and the black bot in Light Mode. User message pills use high-contrast dark charcoal (`#1C1C1E`) with crisp `#FFFFFF` text.
+- **Bubble Contrast Guarantee:** Bot replies sit directly on the chat canvas by default. When enabled, reply bubbles use `surface-bot-reply` (`#F2F2F4`) with dark `on-surface-bot-reply` (`#141416`) text—never the bot's monochrome avatar color—preventing text/background contrast collisions for both the white bot in Dark Mode and the black bot in Light Mode. User message pills use high-contrast dark charcoal (`#1C1C1E`) with crisp `#FFFFFF` text.
 
 ```yaml
 colors:

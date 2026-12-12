@@ -20,7 +20,7 @@ export function IconButton(p: {
       type="button"
       class={`icon-button ${p.class || ""}`}
       classList={{ active: p.active || p.current }}
-      title={p.label}
+      data-hint={p.label}
       aria-label={p.label}
       aria-current={p.current ? "page" : undefined}
       disabled={p.disabled}

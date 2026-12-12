@@ -113,6 +113,15 @@ internal class Workbench(
         appearance = theme
         local.edit { putString("appearance.theme", theme.name) }
     }
+    private var showReplyBackground by mutableStateOf(local.getBoolean("appearance.replyBackground", false))
+    val replyBackground: Boolean get() = parent?.replyBackground ?: showReplyBackground
+
+    fun chooseReplyBackground(enabled: Boolean) {
+        if (parent != null) return parent.chooseReplyBackground(enabled)
+        showReplyBackground = enabled
+        local.edit { putBoolean("appearance.replyBackground", enabled) }
+    }
+
     var reduceMotion by mutableStateOf(local.getBoolean("appearance.reduceMotion", false))
         private set
 
@@ -1196,14 +1205,21 @@ internal class Workbench(
         }
     }
 
+    private fun artifactConnection(id: String): Connection? =
+        if ('~' in id) (parent ?: this).peers[id.substringBefore('~')]?.connection else connection
+
+    suspend fun readImage(id: String, maxSide: Int): androidx.compose.ui.graphics.ImageBitmap? {
+        val route = artifactConnection(id) ?: return null
+        val result = withContext(Dispatchers.IO) { route.readImage(id.substringAfter('~'), maxSide) }
+        return result.takeIf { route === artifactConnection(id) }
+    }
+
     fun saveArtifact(id: String, uri: Uri) {
-        val address = id.split('~', limit = 2)
-        val route = if (address.size == 1) connection else (parent ?: this).peers[address[0]]?.connection
-        if (route == null) return
+        val route = artifactConnection(id) ?: return
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    app.contentResolver.openOutputStream(uri)?.use { route.artifact(address.last(), it) }
+                    app.contentResolver.openOutputStream(uri)?.use { route.artifact(id.substringAfter('~'), it) }
                         ?: throw IOException("无法写入文件")
                 }
                 notice = "已保存附件"

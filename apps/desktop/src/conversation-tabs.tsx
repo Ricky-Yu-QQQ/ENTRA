@@ -18,6 +18,7 @@ type Filter = typeof filters[number][0];
 export function ConversationTabs(p: {
   agent: Agent;
   compact?: boolean;
+  summary?: string;
   mainId?: string;
   chats: readonly Conversation[];
   selected: string;
@@ -127,7 +128,7 @@ export function ConversationTabs(p: {
         aria-label={entry().title} aria-haspopup={action() ? "menu" : undefined}
         aria-description={[origin(), activityLabel(entry().activity)]
           .filter(Boolean).join(" · ") || undefined}
-        title={entry().title} onClick={() => p.open(id)} onContextMenu={(event) => {
+        data-hint={entry().title} onClick={() => p.open(id)} onContextMenu={(event) => {
           if (openActions(id)) event.preventDefault();
         }} onKeyDown={(event) => {
           if ((event.key === "ContextMenu" || event.shiftKey && event.key === "F10") && openActions(id)) {
@@ -235,6 +236,7 @@ export function ConversationTabs(p: {
           <For each={activeEntries().map(({ id }) => id)}>{row}</For>
         </Show>
       }>
+        <Show when={p.summary}><div class="conversation-compact-heading">{p.summary}</div></Show>
         <For each={mainEntries().map(({ id }) => id)}>{row}</For>
         <div class="conversation-compact-heading">
           <Waypoints size={14} aria-hidden="true" />

@@ -12,7 +12,7 @@ import {
 } from "./icons";
 import type { ProviderCapabilities, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
-import { language, reduceMotion, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
+import { language, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
 import { DownloadProgress, IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
 import { runnerUpdateBusy } from "./runner-updates";
@@ -324,6 +324,11 @@ export function Settings() {
       </fieldset>
       <h3>{t("显示与语言", "Display and language")}</h3>
       <div class="settings-group">
+        <label class="setting">
+          <span><strong>{t("Bot 回复底色", "Bot reply background")}</strong></span>
+          <input type="checkbox" role="switch" checked={replyBackground()}
+            onChange={(event) => setReplyBackground(event.currentTarget.checked)} />
+        </label>
         <label class="setting">
           <span>
             <strong>{t("减少动态效果", "Reduce motion")}</strong>

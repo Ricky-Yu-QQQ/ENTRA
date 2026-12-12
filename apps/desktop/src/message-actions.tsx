@@ -140,7 +140,7 @@ export function MessageActions(p: {
       <div class="message-actions">
         <button type="button" ref={trigger} class="icon-button message-menu-trigger" aria-haspopup="menu"
           classList={{ copied: copied() }}
-          aria-expanded={open()} aria-label={label()} title={label()}
+          aria-expanded={open()} aria-label={label()} data-hint={label()}
           onClick={() => open() ? close(true) : show()} onKeyDown={(e) => {
             if (e.key === "ArrowDown") { e.preventDefault(); show(); }
           }}>
@@ -184,12 +184,12 @@ export function PinnedMessages(p: { pins: MessagePin[]; jump(pin: MessagePin): v
   );
 }
 
-export function ReplyPreview(p: { author?: string; content: string; plain?: boolean; jump?(): void; cancel?(): void }) {
+export function ReplyPreview(p: { author?: string; content: string; jump?(): void; cancel?(): void }) {
   const excerpt = () => messageExcerpt(p.content) || t("引用消息", "Quoted message");
   return (
-    <div class="message-reply" classList={{ "message-reply-draft": !!p.cancel, "message-reply-plain": !!p.plain }}>
+    <div class="message-reply" classList={{ "message-reply-draft": !!p.cancel }}>
       <Dynamic component={p.jump ? "button" : "div"} type={p.jump ? "button" : undefined}
-        class="message-reply-text" title={p.author ? p.author + " · " + excerpt() : excerpt()} onClick={p.jump}>
+        class="message-reply-text" data-hint={p.author ? p.author + " · " + excerpt() : excerpt()} onClick={p.jump}>
         <Show when={p.cancel}><Messages size={14} aria-hidden={true} /></Show>
         <span>{p.cancel ? "“" + excerpt() + "”" : excerpt()}</span>
       </Dynamic>

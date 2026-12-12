@@ -6,7 +6,7 @@ import { Markdown } from "./markdown";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
-export type PreviewArtifact = Pick<ArtifactRef, "id" | "name" | "mimeType">;
+export type PreviewArtifact = Pick<ArtifactRef, "id" | "name" | "mimeType"> & { displayName?: string };
 
 const mimeType = (type: string) => type.split(";", 1)[0].toLowerCase();
 const imageType = (type: string) => /^image\/(?:png|jpeg|gif|webp|avif)$/u.test(type);
@@ -22,15 +22,19 @@ function attachmentSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function ArtifactTile(p: { item: ArtifactRef; compact?: boolean; open(): void }) {
-  const mime = () => mimeType(p.item.mimeType);
-  const visual = () => imageType(mime()) || videoType(mime());
+function createThumbnail(item: () => PreviewArtifact & { sizeBytes: number }) {
   const [visible, setVisible] = createSignal(false);
-  const [data] = createResource(() => visible() && visual() && p.item.sizeBytes <= 4 * 1024 * 1024 && p.item.id,
-    (id) => requestArtifact(id).catch(() => undefined));
-  let tile!: HTMLButtonElement;
-  onMount(() => {
-    if (!visual()) return;
+  const [source] = createResource(() => visible() && item().sizeBytes <= 4 * 1024 * 1024 && item().id, async (id) => {
+    const mime = mimeType(item().mimeType);
+    try {
+      return asDataUrl(mime, (await requestArtifact(id)).content);
+    } catch {
+      return undefined;
+    }
+  });
+  const observe = (tile: HTMLElement) => {
+    const mime = mimeType(item().mimeType);
+    if (!imageType(mime) && !videoType(mime)) return;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) {
         setVisible(true);
@@ -39,15 +43,32 @@ export function ArtifactTile(p: { item: ArtifactRef; compact?: boolean; open(): 
     });
     observer.observe(tile);
     onCleanup(() => observer.disconnect());
-  });
+  };
+  return { source, observe };
+}
+
+export function AttachmentIcon(p: { item: PreviewArtifact & { sizeBytes: number } }) {
+  const { source, observe } = createThumbnail(() => p.item);
+  const [broken, setBroken] = createSignal(false);
+  return <span class="context-file-icon" ref={el => { if (isPreviewImage(p.item.mimeType)) observe(el); }}>
+    <Show when={!broken() && source()} fallback={<FileText size={17} aria-hidden="true" />}>
+      {url => <img src={url()} alt="" draggable={false} onError={() => setBroken(true)} />}
+    </Show>
+  </span>;
+}
+
+export function ArtifactTile(p: { item: ArtifactRef; compact?: boolean; open(): void }) {
+  const mime = () => mimeType(p.item.mimeType);
+  const visual = () => imageType(mime()) || videoType(mime());
+  const { source, observe } = createThumbnail(() => p.item);
   return <button type="button" class="artifact message-file-tile" classList={{
     "message-media-tile": visual(), "message-inline-image": p.compact,
   }}
-    ref={tile} aria-label={p.item.name} title={p.item.name} onClick={p.open}>
-    <Show when={data()}>{(asset) => <Show when={imageType(mime())} fallback={
-      <video src={asDataUrl(mime(), asset().content)} muted preload="metadata" tabindex={-1} aria-hidden="true" />
-    }><img src={asDataUrl(mime(), asset().content)} alt="" draggable={false} /></Show>}</Show>
-    <Show when={visual() && (videoType(mime()) || !data())}><span class="media-tile-icon" aria-hidden="true">
+    ref={observe} aria-label={p.item.name} data-hint={p.item.name} onClick={p.open}>
+    <Show when={source()}>{(url) => <Show when={imageType(mime())} fallback={
+      <video src={url()} muted preload="metadata" tabindex={-1} aria-hidden="true" />
+    }><img src={url()} alt="" draggable={false} /></Show>}</Show>
+    <Show when={visual() && (videoType(mime()) || !source())}><span class="media-tile-icon" aria-hidden="true">
       <Show when={videoType(mime())} fallback={<FileText size={17} />}><Play size={16} /></Show>
     </span></Show>
     <Show when={!visual()}><span class="file-tile-icon" aria-hidden="true">
@@ -94,11 +115,15 @@ export function ArtifactPreview(p: { item: PreviewArtifact; items?: PreviewArtif
 
 function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void; inline?: boolean }) {
   const [index, setIndex] = createSignal(Math.max(0, p.initial));
-  const [zoom, setZoom] = createSignal(false);
+  const [zoom, setZoom] = createSignal(1);
   const [frameSize, setFrameSize] = createSignal({ width: 0, height: 0 });
   const [size, setSize] = createSignal<{ width: number; height: number }>();
   const [broken, setBroken] = createSignal(false);
   const item = () => p.images[index()];
+  const name = () => {
+    const file = item();
+    return file instanceof File ? file.name : file.displayName || file.name;
+  };
   const [source] = createResource(item, async (image) => {
     try {
       const url = image instanceof File ? await readDraftImage(image)
@@ -110,7 +135,7 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
   });
   const scale = () => {
     const image = size(), frame = frameSize();
-    return image && Math.min(1, frame.width / image.width, frame.height / image.height) * (zoom() ? 2 : 1);
+    return image && Math.min(1, frame.width / image.width, frame.height / image.height) * zoom();
   };
   let viewport!: HTMLDivElement;
   onMount(() => {
@@ -119,25 +144,85 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
     onCleanup(() => observer.disconnect());
   });
   function move(direction: number) {
-    setZoom(false);
+    setZoom(1);
     setSize(undefined);
     setBroken(false);
     setIndex((value) => value + direction);
     viewport.scrollTo(0, 0);
   }
-  function toggleZoom() {
-    setZoom((value) => !value);
-    viewport.scrollTo((viewport.scrollWidth - viewport.clientWidth) / 2, (viewport.scrollHeight - viewport.clientHeight) / 2);
+  function zoomTo(value: number, pointer?: { clientX: number; clientY: number }) {
+    if (!size() || broken()) return;
+    const next = Math.max(0.25, Math.min(12, value));
+    const image = viewport.querySelector("img");
+    if (!image || next === zoom()) return;
+    const before = image.getBoundingClientRect();
+    const bounds = viewport.getBoundingClientRect();
+    const x = pointer?.clientX ?? bounds.left + bounds.width / 2;
+    const y = pointer?.clientY ?? bounds.top + bounds.height / 2;
+    const ratio = next / zoom();
+    setZoom(next);
+    // Keep the pixel under the pointer fixed even as the auto margins disappear.
+    const after = image.getBoundingClientRect();
+    viewport.scrollBy(after.left - x + (x - before.left) * ratio, after.top - y + (y - before.top) * ratio);
   }
+
+  onMount(() => {
+    let gestureScale: number | undefined;
+    function wheel(event: WheelEvent) {
+      if (!size() || broken() || event.deltaY === 0) return;
+      event.preventDefault();
+      if (gestureScale !== undefined) return;
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+      zoomTo(zoom() * Math.exp(-Math.max(-1, Math.min(1, delta * (event.ctrlKey ? 0.01 : 0.0025)))), event);
+    }
+    // WKWebView reports trackpad pinches as GestureEvents instead of Ctrl+wheel.
+    function gesture(event: Event) {
+      event.preventDefault();
+      if (event.type === "gestureend") { gestureScale = undefined; return; }
+      if (event.type === "gesturestart") gestureScale = zoom();
+      const pinch = event as MouseEvent & { scale: number };
+      if (gestureScale && Number.isFinite(pinch.scale)) zoomTo(gestureScale * pinch.scale, pinch);
+    }
+    function keys(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || !viewport.getClientRects().length ||
+        (event.target instanceof Element && event.target.closest("textarea,input,[contenteditable=true]")) ||
+        (p.inline && document.querySelector("dialog[open]"))) return;
+      if (!(event.ctrlKey || event.metaKey || viewport.parentElement?.contains(event.target as Node))) return;
+      if (!["+", "=", "-", "0"].includes(event.key)) return;
+      event.preventDefault();
+      zoomTo(event.key === "0" ? 1 : zoom() * (event.key === "-" ? 0.8 : 1.25));
+    }
+    viewport.addEventListener("wheel", wheel, { passive: false });
+    const gestures = ["gesturestart", "gesturechange", "gestureend"];
+    for (const type of gestures) viewport.addEventListener(type, gesture, { passive: false });
+    document.addEventListener("keydown", keys);
+    onCleanup(() => {
+      viewport.removeEventListener("wheel", wheel);
+      for (const type of gestures) viewport.removeEventListener(type, gesture);
+      document.removeEventListener("keydown", keys);
+    });
+  });
+  let drag: { x: number; y: number; left: number; top: number } | undefined;
   const content = () => <>
-    <div class="image-viewport" ref={viewport} tabindex={zoom() ? 0 : undefined}
-      aria-label={t("图片预览", "Image preview")}>
+    <div class="image-viewport" ref={viewport} tabindex={0} classList={{ "image-zoomed": zoom() > 1 }}
+      aria-label={t("图片预览", "Image preview")}
+      onDblClick={event => zoomTo(zoom() === 1 ? 2 : 1, event)}
+      onPointerDown={event => {
+        if (event.button || zoom() <= 1 || event.pointerType === "touch") return;
+        drag = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+        viewport.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        if (drag && viewport.hasPointerCapture(event.pointerId))
+          viewport.scrollTo(drag.left + drag.x - event.clientX, drag.top + drag.y - event.clientY);
+      }}
+      onLostPointerCapture={() => { drag = undefined; }}>
       <Show when={!source.loading} fallback={<p role="status">{t("正在读取文件…", "Opening file…")}</p>}>
         <Show when={source()} keyed>{(result) =>
           <Show when={!broken() && result.url} fallback={<p class="error" role="alert">
             {result.error ?? t("无法显示图片", "Could not display image")}
           </p>}>{(url) =>
-            <img src={url()} alt={item().name} draggable={false}
+            <img src={url()} alt={name()} draggable={false}
               onLoad={(event) => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
               onError={() => setBroken(true)}
               style={{ width: `${(size()?.width ?? 0) * (scale() || 0)}px` }}
@@ -155,22 +240,27 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
         </div>
       </Show>
       <div class="image-viewer-actions">
-        <button type="button" disabled={!size() || broken()} onClick={toggleZoom}>
-          {zoom() ? t("适应窗口", "Fit to window") : t("放大", "Zoom in")}
-        </button>
+        <div class="image-zoom-controls">
+          <button type="button" disabled={!size() || broken() || zoom() <= 0.25} onClick={() => zoomTo(zoom() / 1.25)}
+            aria-label={t("缩小", "Zoom out")}>−</button>
+          <button type="button" class="image-zoom-reset" disabled={!size() || broken()} onClick={() => zoomTo(1)}
+            data-hint={t("适应窗口", "Fit to window")} aria-label={t("适应窗口", "Fit to window")}>{Math.round(zoom() * 100)}%</button>
+          <button type="button" disabled={!size() || broken() || zoom() >= 12} onClick={() => zoomTo(zoom() * 1.25)}
+            aria-label={t("放大", "Zoom in")}>+</button>
+        </div>
         <Show when={!source.loading && source()?.url}>{(url) =>
           <Show when={item()} keyed>{(image) => <ArtifactDownload item={image} url={url()} />}</Show>
         }</Show>
       </div>
     </div>
   </>;
-  return p.inline ? <section class="artifact-dialog chat-image-viewer" aria-label={item().name}>
+  return p.inline ? <section class="artifact-dialog chat-image-viewer" aria-label={name()}>
     <div class="modal-head">
-      <h2>{item().name}</h2>
+      <h2>{name()}</h2>
       <IconButton icon={X} label={t("关闭图片", "Close image")} onClick={p.close} />
     </div>
     {content()}
-  </section> : <Modal title={item().name} close={p.close} class="artifact-dialog image-viewer">{content()}</Modal>;
+  </section> : <Modal title={name()} close={p.close} class="artifact-dialog image-viewer">{content()}</Modal>;
 }
 
 function FilePreview(p: { item: PreviewArtifact; close(): void }) {

@@ -32,6 +32,7 @@ import { ConnectorService } from "./connectors.js";
 import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
+import { createLinkPreview } from "./link-preview.js";
 import { LocalRunMcp } from "./local-mcp.js";
 import { RunnerUpdates } from "./runner-updates.js";
 import { WorkspaceDelegations } from "./workspace-delegations.js";
@@ -622,6 +623,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
 
   app.register(async (routes) => {
+    const previewLink = createLinkPreview();
+    routes.post("/api/link-preview", { bodyLimit: 8192 }, async (request, reply) => {
+      requireAdmin(request);
+      const { url } = parseBody(z.object({ url: z.string().max(4096).url().regex(/^https?:\/\//i) }).strict(), request.body);
+      reply.header("Cache-Control", "no-store");
+      return previewLink(url);
+    });
     routes.get("/api/connectors", (request) => {
       requireAdmin(request);
       return connectors!.settings();
@@ -968,10 +976,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id } = parseBody(idParams, request.params);
       const task = tasks.taskSummary(id);
       const work = tasks.taskExecutions(id);
-      return { task, workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
+      const messages = assistantMessaging.taskMessages(task);
+      return { task, input: messages.input, reports: messages.reports,
+        workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
         waitingForWorkspaceInput: task.status === "WAITING_USER" && tasks.taskActionTarget(id).status !== "WAITING_USER",
-        updates: work.slice(1).map(({ id, description, status, createdAt }) => ({ id, description, status, createdAt, kind: requirementKind(description) })),
+        updates: work.slice(1).map(({ id, description, status, createdAt }) => ({
+          id, description, status, createdAt, kind: requirementKind(description), ...messages.update(id),
+        })),
         progress: work.flatMap(({ id }) => {
           const run = database!.listTaskRuns(id).at(-1);
           return run?.traceSteps.filter(step => step.kind === "thinking" && /^plan-\d+$/.test(step.id) &&
@@ -1210,7 +1222,28 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/agents/:agentId/artifacts", (request) => {
       const { agentId } = parseBody(agentIdObject, request.params);
       if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
-      return { artifacts: database!.listAgentArtifacts(agentId) };
+      const artifacts = database!.listAgentArtifacts(agentId);
+      // Keep the original filename for downloads. Number duplicates from oldest to newest.
+      const names = new Set(artifacts.map(file => file.name));
+      const counts = new Map<string, number>();
+      const listed = artifacts.reverse().map(file => {
+        if (!file.mimeType.startsWith("image/")) return file;
+        const { name } = file;
+        let index = counts.get(name) ?? 0;
+        if (!index) {
+          counts.set(name, 1);
+          return file;
+        }
+        const dot = name.lastIndexOf(".");
+        const stem = dot > 0 ? name.slice(0, dot) : name;
+        const extension = dot > 0 ? name.slice(dot) : "";
+        let displayName: string;
+        do { displayName = `${stem} (${++index})${extension}`; } while (names.has(displayName));
+        counts.set(name, index);
+        names.add(displayName);
+        return { ...file, displayName };
+      });
+      return { artifacts: listed.reverse() };
     });
     routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string; attachmentLimits?: string } }>(
       "/api/conversations", ({ query }) => {

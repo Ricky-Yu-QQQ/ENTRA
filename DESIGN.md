@@ -12,7 +12,8 @@ ENTRA is a multi-agent AI engineering workspace designed for calm focus and inst
 The palette pairs cool obsidian dark surfaces with high-saturation, mid-luminance system colors for bot avatars and active states. Subtle `rgba(255, 255, 255, 0.06)` hairline borders and top/bottom canvas gradient fades separate layers without harsh `#1E1E1E` blockiness.
 
 - **Dual-Role Primary & Brand Gradient:** Functional `primary` remains Electric Blue (`#1D8CFF`) for text links, focus rings, toggles, and active states so small UI controls stay legible on dark surfaces. Warm Tangerine (`#FF6B1A`) serves as `brand-accent`, and the **Blue-to-Orange brand gradient** (`linear-gradient(135deg, #1D8CFF 0%, #FF6B1A 100%)`) is reserved for high-emphasis hero moments—the Personal Hub / Grok-Bot icon (`images/grok_bot_zoomed_rim_only.jpg`), primary CTA highlights, and active entry rings.
-- **Canvas & Surfaces:** Deep `#0B0B0C` sidebar, `#111112` main chat canvas, `#1B1B1E` elevated cards and floating input, `#1E1E20` bot reply bubbles, and `#232327` hover states.
+- Bot replies sit directly on the chat canvas by default. The local `Bot 回复底色` preference restores reply bubbles while preserving user bubbles and workspace attribution.
+- **Canvas & Surfaces:** Deep `#0B0B0C` sidebar, `#111112` main chat canvas, `#1B1B1E` elevated cards and floating input, optional `#1E1E20` bot reply bubbles, and `#232327` hover states.
 - **Bot Avatar Palette:** Pure White (`#FFFFFF`), Coral Red (`#FF3B4E`), Tangerine (`#FF6B1A`), Amber Gold (`#FFB017`), Emerald (`#18C964`), Teal (`#14C6B4`), Electric Blue (`#1D8CFF`), Vivid Purple (`#9B6BFF`), and Hot Pink (`#FF3B9A`).
 - **Selection Ring:** Selected bot avatars use a restrained `1px` translucent white ring (`rgba(255, 255, 255, 0.35)`) with a `2px` offset gap rather than a thick pure-white border.
 

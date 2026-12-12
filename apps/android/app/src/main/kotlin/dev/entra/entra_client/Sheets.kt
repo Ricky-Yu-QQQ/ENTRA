@@ -1,5 +1,6 @@
 package dev.entra.entra_client
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +52,24 @@ internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, op
 }
 
 @Composable
+private fun TaskMessageHeading(
+    label: String, link: JSONObject?, open: (String, String?) -> Unit,
+    meta: String = "", workspace: String? = null, main: Boolean = false,
+) {
+    val id = link?.string("conversationId") ?: workspace
+    val message = link?.string("messageId")
+    val action = if (main) "在主聊天中查看消息" else if (message != null) "在工作台中查看消息" else "打开工作台"
+    val modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+    Row(if (id == null) modifier else modifier.clickable(onClickLabel = action) { open(id, message) },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (label.isNotEmpty()) Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        if (meta.isNotEmpty()) Text(meta, if (label.isEmpty()) Modifier.weight(1f) else Modifier,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (id != null) MobileIcon(R.drawable.kubai_chevron_right, 16.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, String?) -> Unit) {
     val id = task.getString("id")
     val status = task.text("status")
@@ -58,41 +77,40 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
     var inFlight by remember { mutableStateOf(false) }
     ResourceFeedback(detail)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val description = task.text("description")
-        if (description.isNotBlank() && description != task.text("title")) {
-            var expanded by remember(id) { mutableStateOf(false) }
-            TextButton({ expanded = !expanded }) { Text(if (expanded) "收起原始要求" else "原始要求") }
-            if (expanded) Text(description)
-        }
+        val data = detail.data
+        val target = task.string("conversationId") ?: data?.optJSONObject("task")?.string("conversationId")
         task.string("errorMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        val target = task.string("conversationId")
-            ?: detail.data?.optJSONObject("task")?.string("conversationId")
-        if (target != null) {
-            SheetLink(if (status == "WAITING_APPROVAL") "处理审批" else "执行工作台", detail.data?.string("workspaceTitle")) {
-                open(target, null)
+        if (target != null && status == "WAITING_APPROVAL") {
+            SheetLink("处理审批", data?.string("workspaceTitle")) { open(target, null) }
+        }
+        TaskMessageHeading("任务输入", data?.optJSONObject("input"), open, main = true)
+        SelectionContainer { Text(task.text("description").ifBlank { task.text("title") }) }
+        PanelDivider()
+        val results = data?.objects("results").orEmpty().filter {
+            it.text("summary").isNotBlank() || it.objects("artifacts").isNotEmpty() || it.string("messageId") != null
+        }
+        if (results.isEmpty() && data != null) {
+            TaskMessageHeading("任务结果", null, open, workspace = target?.takeUnless { status == "WAITING_APPROVAL" })
+            Text("暂无结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        for ((index, result) in results.withIndex()) {
+            TaskMessageHeading(if (index == 0) "任务结果" else "", result, open, shortTime(result.text("finishedAt")))
+            result.text("summary").takeIf(String::isNotBlank)?.let { SelectionContainer { Text(it) } }
+            for (file in result.objects("artifacts")) Text(file.text("name"), style = MaterialTheme.typography.bodySmall)
+        }
+        val progress = data?.strings("progress").orEmpty()
+        val updates = (data?.objects("updates").orEmpty() + data?.objects("reports").orEmpty()).sortedBy { it.text("createdAt") }
+        if (progress.isNotEmpty() || updates.isNotEmpty()) {
+            PanelDivider()
+            if (updates.isEmpty()) Text("任务更新", style = MaterialTheme.typography.titleMedium)
+            for ((index, update) in updates.withIndex()) {
+                val label = when (update.text("kind")) { "change" -> "变更"; "supplement" -> "补充"; else -> "进展" }
+                val suffix = if (update.text("status") == "QUEUED") " · 排队中" else ""
+                TaskMessageHeading(if (index == 0) "任务更新" else "", update, open,
+                    "$label · " + shortTime(update.text("createdAt")) + suffix)
+                SelectionContainer { Text(update.text("description")) }
             }
-        }
-        val progress = detail.data?.strings("progress").orEmpty()
-        if (progress.isNotEmpty()) {
-            Text("进展记录", style = MaterialTheme.typography.labelMedium)
-            progress.forEach { Text(it) }
-        }
-        val updates = detail.data?.objects("updates").orEmpty()
-        updates.forEach { update ->
-            val suffix = if (update.text("status") == "QUEUED") " · 排队中" else ""
-            val label = if (update.text("kind") == "change") "变更" else "补充"
-            Text("$label · " + update.text("description") + suffix)
-        }
-        val results = detail.data?.objects("results").orEmpty()
-        if (results.isNotEmpty()) {
-            Text("交付结果", style = MaterialTheme.typography.titleMedium)
-            results.forEach { result ->
-                result.text("summary").takeIf(String::isNotBlank)?.let { Text(it) }
-                result.string("conversationId")?.let { conversation ->
-                    val artifacts = result.objects("artifacts").map { it.text("name") }.filter(String::isNotBlank).joinToString(" · ")
-                    SheetLink("查看结果", artifacts.ifBlank { null }) { open(conversation, result.string("messageId")) }
-                }
-            }
+            progress.forEach { Text("• $it") }
         }
         val action = when (status) {
             "CREATED" -> "start" to "开始"

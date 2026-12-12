@@ -73,7 +73,8 @@ internal fun ColumnScope.GroupProfile(
                 Panel {
                     for ((index, file) in files.withIndex()) {
                         if (index > 0) PanelDivider()
-                        DetailRow(file.text("name"), file.string("mimeType")) { download(file) }
+                        if (file.previewImage()) MessageAttachment(model, file, download, compact = true)
+                        else DetailRow(file.text("name"), file.string("mimeType")) { download(file) }
                     }
                 }
             }

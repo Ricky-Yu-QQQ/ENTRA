@@ -1,5 +1,6 @@
 import { render } from "solid-js/web";
 import App from "./App";
+import { HoverPreview } from "./hover-preview";
 import { A2uiCatalog } from "./catalog";
 import { language, reduceMotion, theme } from "./preferences";
 import "./theme.css";
@@ -26,5 +27,5 @@ if (root.dataset.view === "a2ui") {
     root,
   );
 } else {
-  render(() => <App />, root);
+  render(() => <><App /><HoverPreview /></>, root);
 }

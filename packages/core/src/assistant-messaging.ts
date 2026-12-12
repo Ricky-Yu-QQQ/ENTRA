@@ -259,6 +259,34 @@ export class AssistantMessaging {
     return delivery?.taskId ? this.database.getTask(delivery.taskId) : undefined;
   }
 
+  taskMessages(task: Task) {
+    const requestLink = (taskId: string, input: boolean) => {
+      const request = this.database.findAssistantMessage({ taskId });
+      if (!request || request.route !== "task" || request.recipientAgentId !== task.agentId) return;
+      const sender = this.database.getTaskRun(request.senderRunId);
+      if (!sender || sender.agentId !== task.agentId) return;
+      // Dispatches live in the main chat. Updates sent from the workspace have no separate receipt.
+      const conversationId = input ? sender.conversationId : task.conversationId;
+      if (!conversationId) return;
+      const kind = conversationId === sender.conversationId ? "sent" : "received";
+      const messageId = interactionMessageId(conversationId, request.id, kind);
+      if (this.database.getMessage(messageId)) return { conversationId, messageId };
+    };
+    return {
+      input: requestLink(task.id, true),
+      update: (taskId: string) => requestLink(taskId, false),
+      reports: this.database.listWorkspaceTaskReports(task).flatMap(message => {
+        const peer = message.assistantInteraction;
+        if (!peer) return [];
+        const prefix = `← ${peer.peerName}\n`;
+        const description = message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
+        return description ? [{
+          conversationId: message.conversationId, messageId: message.id, description, createdAt: message.createdAt,
+        }] : [];
+      }),
+    };
+  }
+
   canUpdateTask(task: Task): boolean {
     return !!this.taskUpdateContext(task);
   }

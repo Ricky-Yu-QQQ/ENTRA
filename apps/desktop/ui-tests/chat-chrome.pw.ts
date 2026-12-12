@@ -21,10 +21,18 @@ for (const scale of [1, 2]) {
       for (const width of [900, 1200]) {
         await page.setViewportSize({ width, height: 820 });
         await page.goto(`/#chat/${conversation.id}`);
-        await expect(picker).toHaveAttribute("title", "会话列表");
+        await expect(picker).toHaveAccessibleDescription("2 个活跃会话");
+        await expect(picker).toContainText("会话 2");
         const x = (await picker.boundingBox())!.x;
         await page.goto(`/#chat/${workspace.id}`);
-        await expect(page.locator(".chat-workspace-title")).toBeVisible();
+        const title = page.locator(".chat-workspace-title");
+        await expect(title).toBeVisible();
+        await title.hover();
+        await expect(page.getByRole("tooltip")).toContainText(workspace.title);
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("tooltip")).toBeHidden();
+        // The two title rectangles overlap. Re-enter from outside after dismissing the hint.
+        await page.mouse.move(0, 0);
         expect((await picker.boundingBox())!.x).toBe(x);
       }
 
@@ -84,11 +92,13 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   await expect(avatar).toHaveAttribute("data-state", /thinking|working/);
   await expect(page.locator(".bot-details-toggle .avatar")).toHaveAttribute("data-state", /thinking|working/);
   await expect(page.locator(".composer-activity")).toHaveCount(0);
-  await expect(picker.locator(".chat-running-count")).toHaveText("1");
+  await expect(picker.locator(".chat-running-count")).toContainText("1");
+  await expect(picker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await prompt(unread, "Fixture reply: 文档已检查");
-  await expect(picker.locator(".chat-unread-count")).toHaveText("1");
+  await expect(picker.locator(".chat-unread-count")).toContainText("1");
   await picker.hover();
   const menu = page.locator(".conversation-compact");
+  await expect(picker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const ring = menu.getByRole("tab", { name: "整理资料" }).locator(".chat-running-ring");
   for (const icon of [ring, picker.locator(".chat-running-ring"), sidebar.locator(".chat-running-ring")]) {
     await expect(icon).toHaveCSS("animation-name", "run-spin");
@@ -97,7 +107,7 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   const blue = "rgb(29, 140, 255)";
   await expect(menu.getByRole("tab", { name: "检查文档" }).locator(".unread-dot")).toHaveCSS("background-color", blue);
   await expect(picker.locator(".unread-dot")).toHaveCSS("background-color", blue);
-  await expect(picker).toHaveAttribute("title", "会话列表 · 1 个会话运行中 · 1 个会话未读");
+  await expect(picker).toHaveAccessibleDescription("3 个活跃会话 · 1 个会话运行中 · 1 个会话未读");
   await page.screenshot({ path: info.outputPath("chat-activity.png"), animations: "disabled" });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(ring).toHaveCSS("animation-name", "none");
@@ -186,6 +196,9 @@ test("keeps the Bot in sync and the current step above the composer only while r
   await expect(profile).toBeVisible();
   await expect(activity).toHaveCount(0);
   await expect(row).toHaveCSS("outline-style", "none");
+  // Sidebar portraits only paint while visible, and earlier tests can fill the list.
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
   const before = await composer.boundingBox();
   await composer.locator("textarea").fill("请把这周的更新整理成一份周报。");
   await composer.getByRole("button", { name: "发送", exact: true }).click();

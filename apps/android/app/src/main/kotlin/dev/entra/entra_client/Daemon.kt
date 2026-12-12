@@ -234,6 +234,14 @@ internal class Connection(
         }
     }
 
+    fun readImage(id: String, maxSide: Int) =
+        readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "无法预览图片")
+            response.body?.source()?.let { source ->
+                if (source.request(8L * 1024 * 1024 + 1)) null else decodeAttachment(source.readByteArray(), maxSide)
+            }
+        }
+
     fun artifact(id: String, output: java.io.OutputStream) {
         readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->
             if (!response.isSuccessful) throw ApiError(response.code, "附件下载失败（${response.code}）")
