@@ -88,13 +88,23 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   const blue = "rgb(29, 140, 255)";
   await expect(menu.getByRole("tab", { name: "检查文档" }).locator(".unread-dot")).toHaveCSS("background-color", blue);
   await expect(picker.locator(".unread-dot")).toHaveCSS("background-color", blue);
-  await page.screenshot({ path: info.outputPath("chat-activity.png") });
+  await expect(picker).toHaveAttribute("title", "会话列表 · 1 个会话运行中 · 1 个会话未读");
+  await page.screenshot({ path: info.outputPath("chat-activity.png"), animations: "disabled" });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(ring).toHaveCSS("animation-name", "none");
   await menu.getByRole("tab", { name: "检查文档" }).click();
   await expect(picker.locator(".chat-unread-count")).toHaveCount(0);
-  await expect(await request.post(`/api/conversations/${active}/cancel`)).toBeOK();
-  await expect(picker.locator(".chat-running-ring")).toHaveCount(0);
+  await picker.hover({ position: { x: 15, y: 17 } });
+  await page.mouse.down();
+  try {
+    await expect(await request.post(`/api/conversations/${active}/cancel`)).toBeOK();
+    await expect(picker.locator(".chat-running-ring")).toHaveCount(0);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(page.getByRole("searchbox", { name: "搜索工作区" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.mouse.move(0, 0);
   await prompt(active, "Fixture approval: 确认整理资料");
   await expect(sidebar.locator(".waiting-dot")).toHaveCSS("background-color", "rgb(255, 107, 26)");
   await picker.hover();

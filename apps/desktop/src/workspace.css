@@ -804,6 +804,7 @@ pre {
 }
 .conversation-hints > :last-child { white-space: nowrap; }
 .conversation-switcher .workspace-popover-trigger {
+  min-width: 36px;
   min-height: 34px;
   gap: 5px;
   padding-inline: 8px;
@@ -813,6 +814,10 @@ pre {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+/* WebKit can drop a click if the status under the pointer disappears between down and up. */
+.conversation-switcher .workspace-popover-trigger *,
+.sidebar-agent-status,
+.sidebar-agent-status * { pointer-events: none; }
 .conversation-switcher .workspace-popover-trigger:hover,
 .conversation-switcher .workspace-popover-trigger[aria-expanded="true"] { background: var(--bg-surface-hover); }
 .chat-running-count,
