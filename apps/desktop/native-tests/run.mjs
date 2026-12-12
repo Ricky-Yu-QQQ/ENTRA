@@ -157,7 +157,8 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await win.click("修改助手名称", { root: details });
   await win.replaceText(name, "Cancelled native edit");
   await win.key("\u001b", 53);
-  await win.text(details, "Renamed Native Bot");
+  await waitFor("Escape to return focus to the saved name", () => win.read(`${details} .context-name-trigger`, "focused"));
+  await win.text(`${details} .context-name-trigger`, "Renamed Native Bot");
   assert.equal(await win.evaluate(() => document.querySelector('#bot-details button[aria-label="修改描述"]') === null), true);
   await win.click("附件", { root: details });
   await win.text(`${details} .context-files`, "Workspace notes.diff");

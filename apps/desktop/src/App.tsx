@@ -923,7 +923,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   backToCreate={creatingAgent() ? closePanel : undefined} />
               )}</Show>
               <Show when={current().page === "devices"}>
-                <div class="settings-daemon" data-hint={p.endpoint}>
+                <div class="settings-daemon" role="status" aria-label={p.endpoint} data-hint={p.endpoint}>
                   <i class="status-dot" classList={{ online: w.online() }} aria-hidden="true" />
                   <span>{p.endpoint}</span>
                 </div>

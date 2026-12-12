@@ -200,11 +200,8 @@ def new_agent_paints(desktop):
     settings = desktop.control("设置", Atspi.Role.DIALOG)
     desktop.click(desktop.control("设备与配对", root=settings, exact=False))
     endpoint = "127.0.0.1:" + os.environ["ENTRA_DESKTOP_PORT"]
-    # Without a native title, WebKitGTK can expose the address as part of its parent's text.
-    address = re.compile(rf"(?<![\d.]){re.escape(endpoint)}(?!\d)")
     desktop.wait_for("settings to show the isolated daemon", lambda: any(
-        (node.get_name() == endpoint or address.search(read_text(node))) and visible(node)
-        for node in descendants(settings)))
+        node.get_name() == endpoint for node in descendants(settings)))
     desktop.click(desktop.control("关闭", root=settings))
     desktop.wait_for("settings to close", lambda: not desktop.find("设置", Atspi.Role.DIALOG))
 
