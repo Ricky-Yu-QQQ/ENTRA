@@ -98,7 +98,7 @@ internal fun PhoneForm(
     title: String, back: () -> Unit, action: @Composable (() -> Unit)? = null, close: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    Scaffold(containerColor = MaterialTheme.colorScheme.surface,
         topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, close = close, trailing = action) } }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()
             .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 12.dp),
@@ -128,7 +128,7 @@ internal fun PhoneCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun PhoneSection(label: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelLarge,
+        Text(label, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         PhoneCard(content)
     }
@@ -151,16 +151,17 @@ internal fun PhoneRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val interaction = if (click == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = click)
-    Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 43.dp else 52.dp).then(interaction)
-        .padding(horizontal = if (compact) 12.dp else 14.dp, vertical = if (compact) 7.dp else 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+    val property = compact && icon == null && leading == null && (value != null || trailing != null)
+    Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 44.dp else 52.dp).then(interaction)
+        .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else if (detail != null) 14.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (leading != null) leading()
         else if (icon != null) MobileIcon(icon, tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
+            Text(title, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                 maxLines = titleLines, overflow = TextOverflow.Ellipsis, color = when {
                     destructive -> colors.error
-                    !enabled -> colors.onSurfaceVariant
+                    !enabled || property -> colors.onSurfaceVariant
                     else -> colors.onSurface
                 })
             detail?.takeIf(String::isNotBlank)?.let {
@@ -168,8 +169,8 @@ internal fun PhoneRow(
             }
         }
         value?.takeIf(String::isNotBlank)?.let {
-            Text(it, Modifier.widthIn(max = 128.dp), style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(it, Modifier.widthIn(max = if (property) 182.dp else 128.dp), style = MaterialTheme.typography.labelSmall,
+                color = if (property && enabled) colors.onSurface else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing?.invoke()
         if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "已选择", tint = colors.primary)

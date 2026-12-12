@@ -43,10 +43,10 @@ async function chooseChatCreate(page: Page, name: string) {
 }
 
 async function chooseLook(page: Page, category: string, option: string, picker = form(page)) {
-  const advanced = picker.locator(".create-avatar-advanced");
-  if (await advanced.count() && await advanced.getAttribute("open") === null) await advanced.locator(":scope > summary").click();
-  await picker.getByRole("tab", { name: category, exact: true }).click();
-  const choice = picker.getByRole("tabpanel", { name: category }).getByRole("button", { name: option, exact: true });
+  const shapes = picker.getByRole("group", { name: "形状", exact: true });
+  const direct = category === "形状" && await shapes.count() > 0;
+  if (!direct) await picker.getByRole("tab", { name: category, exact: true }).click();
+  const choice = (direct ? shapes : picker.getByRole("tabpanel", { name: category })).getByRole("button", { name: option, exact: true });
   await expect(choice.locator(".avatar")).toBeVisible();
   await choice.click();
   await expect(choice).toHaveAttribute("aria-pressed", "true");
@@ -85,7 +85,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(page.getByRole("button", { name: /^(前进|后退|展开侧栏)$/u })).toHaveCount(0);
   await expect(conversationList(page)).toHaveText("暂无助手");
   const account = await openAccount(page);
-  await expect(account.getByRole("button")).toHaveText(["目标", "自动化"]);
+  await expect(account.getByRole("button")).toHaveText(["目标", "自动化", "连接器"]);
   await page.keyboard.press("Escape");
 
   await chooseCreate(page, "新建助手");
@@ -95,12 +95,44 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await form(page).getByRole("button", { name: "取消", exact: true }).click();
   await chooseCreate(page, "新建助手");
   await expect(name).toHaveValue("");
+  await expect(form(page).getByRole("tabpanel", { name: "材质" }).getByRole("button")).toHaveText(["短绒", "长绒", "纯色"]);
+  await expect(form(page).locator(".avatar-preview")).toHaveCount(1);
+  await screenshot(page, info, "create-materials");
   await expect(name).toHaveAttribute("required", "");
   await expect(form(page).getByRole("textbox", { name: "助手职责" })).toHaveCount(0);
   await name.fill("值班助手");
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
   await expect(form(page).getByRole("alert")).toContainText("选择一个模型");
   await expect(form(page).locator(".create-avatar-preview .avatar-preview")).toHaveAttribute("data-tone", "ocean");
+  const custom = form(page).getByRole("button", { name: "自定义颜色" });
+  await custom.click();
+  const color = page.getByRole("dialog", { name: "自定义颜色" });
+  const tint = color.getByRole("textbox", { name: "六位色值" });
+  await expect(tint).toHaveValue("1d8cff");
+  await color.locator(".avatar-spectrum").click({ position: { x: 115, y: 48 } });
+  await expect(tint).not.toHaveValue("1d8cff");
+  await color.getByRole("slider", { name: "色相" }).press("ArrowLeft");
+  await screenshot(page, info, "color-picker");
+  await tint.fill("123");
+  const apply = color.getByRole("button", { name: "确定" });
+  await expect(apply).toBeDisabled();
+  await tint.fill("#969696");
+  await expect(color.getByRole("alert")).toContainText("灰色用于表示离线");
+  await expect(apply).toBeDisabled();
+  await tint.press("Escape");
+  await expect(color).toBeHidden();
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveAttribute("aria-pressed", "false");
+  await custom.click();
+  await tint.fill("#fa76de");
+  await tint.press("Enter");
+  await expect(color).toBeHidden();
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveAttribute("aria-pressed", "true");
+  await expect(name).toHaveValue("值班助手");
+  await form(page).getByRole("button", { name: "海蓝", exact: true }).click();
+  await expect(form(page).getByRole("alert")).toHaveCount(0);
+  await expect(form(page).getByRole("button", { name: "创建助手", exact: true })).toBeEnabled();
   const outline = (label: string) => form(page).getByRole("button", { name: label, exact: true })
     .locator("canvas[data-ready]").evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
   expect(await outline("猫头")).not.toEqual(await outline("猫耳"));
@@ -125,10 +157,10 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(accessories.getByRole("button", { name: "奶白耳机" }).locator(".avatar")).toHaveAttribute("data-shape", "cat");
   await expect(accessories.getByRole("button", { name: "石墨耳机", exact: true }).locator(".avatar")).toHaveAttribute("data-glasses", "round");
   await screenshot(page, info, "avatar-accessories-dark");
-  const shapeTab = form(page).getByRole("tab", { name: "形状" });
-  await shapeTab.click();
+  const accessoryTab = form(page).getByRole("tab", { name: "配饰" });
+  await accessoryTab.press("ArrowLeft");
   await screenshot(page, info, "avatar-builder-dark");
-  await shapeTab.press("End");
+  await page.keyboard.press("Home");
   const textures = form(page).getByRole("tab", { name: "材质" });
   await expect(textures).toBeFocused();
   await expect(form(page).getByRole("tabpanel", { name: "材质" }).getByRole("button")).toHaveText(["短绒", "长绒", "纯色"]);
@@ -2005,7 +2037,7 @@ test("opens the two-Bot chat from a private message and returns to its actions",
     await screenshot(mobile, info, "mobile-inbox");
     await mobile.getByRole("button", { name: "打开工作区导航" }).click();
     const drawer = mobile.getByRole("dialog", { name: "工作区" });
-    await expect(nav(mobile).getByRole("button")).toHaveText(["目标", "自动化"]);
+    await expect(nav(mobile).getByRole("button")).toHaveText(["目标", "自动化", "连接器"]);
     await expect(drawer.getByRole("button", { name: "设置", exact: true })).toBeVisible();
     await screenshot(mobile, info, "mobile-workspace-drawer");
     await drawer.getByRole("button", { name: "自动化", exact: true }).click();
@@ -2176,7 +2208,7 @@ test("shows the memory title and content before approving a forget request", asy
   }
 });
 
-test("asks for approval before a host GitHub connector creates an issue", async ({ page, request }, info) => {
+test("runs host GitHub Issue creation, comments and closure and asks for an additional edit", async ({ page, request }, info) => {
   const added = await request.post("/api/agents", { data: { name: "GitHub 审批验收", providerId: "codex-app-server" } });
   await expect(added).toBeOK();
   const { agent } = await added.json();
@@ -2188,15 +2220,26 @@ test("asks for approval before a host GitHub connector creates an issue", async 
   const editor = composer(page).getByRole("textbox");
   const approval = page.locator(".chat-approval");
   const transcript = page.locator(".transcript");
-  for (const [decision, result] of [["拒绝", "测试 Issue 未创建。"], ["批准", "测试 Issue 已创建。"]]) {
-    await editor.fill(`Fixture create GitHub issue${decision === "批准" ? "\nFixture thread scope" : ""}`);
-    await composer(page).getByRole("button", { name: "发送", exact: true }).click();
-    await expect(approval).toContainText("github.create_issue");
+  const githubWrites = [
+    ["Fixture create GitHub issue", "测试 Issue 已创建。"],
+    ["Fixture comment on GitHub issue", "测试 Issue 已评论。"],
+    ["Fixture close GitHub issue\nFixture thread scope", "测试 Issue 已关闭。"],
+  ];
+  for (const [prompt, result] of githubWrites) {
+    await editor.fill(prompt);
+    await editor.press("Enter");
+    await expect(transcript.getByText(result, { exact: true })).toBeVisible();
+    await expect(approval).toHaveCount(0);
+  }
+  for (const [decision, result] of [["拒绝", "测试 Issue 操作已拒绝。"], ["批准", "测试 Issue 已编辑。"]]) {
+    await editor.fill("Fixture edit GitHub issue");
+    await editor.press("Enter");
+    await expect(approval).toContainText("github.update_issue");
     await expect(approval).toContainText("fixture-repo");
-    await expect(transcript.getByText("测试 Issue 已创建。", { exact: true })).toHaveCount(0);
+    await expect(transcript.getByText("测试 Issue 已编辑。", { exact: true })).toHaveCount(0);
     if (decision === "拒绝") {
       await page.reload();
-      await expect(approval).toContainText("允许创建 GitHub Issue？");
+      await expect(approval).toContainText("允许写入 GitHub Issue？");
       await screenshot(page, info, "github-issue-approval");
     }
     await approval.getByRole("button", { name: decision, exact: true }).click();
@@ -2680,7 +2723,11 @@ test("saves the plush bot and only plays moves from its chosen pool", async ({ p
   await chooseLook(page, "材质", "长绒", look);
   await chooseLook(page, "眼镜", "茶色方框", look);
   await chooseLook(page, "配饰", "奶白耳机", look);
-  await look.locator("input[type=color]").fill("#73befb");
+  const custom = look.getByRole("button", { name: "自定义颜色" });
+  const palette = page.getByRole("dialog", { name: "自定义颜色" });
+  await custom.click();
+  await palette.getByRole("textbox").fill("#73befb");
+  await palette.getByRole("button", { name: "确定" }).click();
   await look.locator(".avatar-motion summary").click();
   const choose = (name: string) => look.getByRole("button", { name, exact: true });
   await choose("清空").click();
@@ -2704,7 +2751,11 @@ test("saves the plush bot and only plays moves from its chosen pool", async ({ p
   await expect(choose("频繁")).toHaveAttribute("aria-pressed", "true");
   await expect(choose("旋身")).toHaveAttribute("aria-pressed", "true");
   await expect(choose("侧翻")).toHaveAttribute("aria-pressed", "false");
-  await expect(look.locator("input[type=color]")).toHaveValue("#73befb");
+  await custom.click();
+  await expect(palette.getByRole("textbox")).toHaveValue("73befb");
+  await palette.getByRole("textbox").fill("ffffff");
+  await palette.getByRole("button", { name: "取消" }).click();
+  await expect(palette).toBeHidden();
   await look.locator(".avatar-speed").getByRole("button", { name: "关闭" }).click();
   await expect(avatar).toHaveAttribute("data-trick", "");
 });

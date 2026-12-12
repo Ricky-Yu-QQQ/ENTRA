@@ -64,7 +64,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
     }
     val back: () -> Unit = { if (route.isEmpty()) close() else route = "" }
     BackHandler(onBack = back)
-    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    Scaffold(containerColor = MaterialTheme.colorScheme.surface,
         topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, close = route.isEmpty()) } }) { padding ->
         AnimatedContent(targetState = route, modifier = Modifier.fillMaxSize().padding(padding), label = "设置页面",
             transitionSpec = {

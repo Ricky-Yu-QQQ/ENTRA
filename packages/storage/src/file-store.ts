@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
 
-export const FILE_STORE_AREAS = ["memories", "skills", "transcripts", "artifacts", "homes", "worktrees"] as const;
+export const FILE_STORE_AREAS = ["memories", "skills", "transcripts", "artifacts", "homes", "worktrees", "connectors"] as const;
 export type FileStoreArea = typeof FILE_STORE_AREAS[number];
 
 type FileContents = string | Uint8Array;

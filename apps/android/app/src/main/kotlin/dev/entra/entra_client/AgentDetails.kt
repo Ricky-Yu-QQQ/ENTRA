@@ -76,7 +76,7 @@ internal fun ProfilePage(
                     MobileIcon(R.drawable.kubai_arrow_left, 20.dp)
                 }
                 Text(title, Modifier.align(Alignment.Center).padding(horizontal = 52.dp),
-                    style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (bot != null && capability == null) Box(Modifier.align(Alignment.CenterEnd)) {
                     HeaderButton("助手设置", R.drawable.kubai_settings, { menu = true })
                     DropdownMenu(menu, { menu = false }) {
@@ -127,7 +127,7 @@ internal fun ProfilePage(
                 }
                 bot != null && !chat.group -> Column(Modifier.fillMaxSize().imePadding().verticalScroll(detailScroll)
                     .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AssistantProfileHeader(model, bot)
                     CompactTabs(tabs, tab, { focus.clearFocus(); tab = it }, Modifier.align(Alignment.CenterHorizontally))
                     if (tab == "files") AssistantFiles(model, bot, download)
@@ -180,10 +180,11 @@ private fun AssistantInfo(
     openRuntime: () -> Unit, workbenches: () -> Unit, open: (String) -> Unit,
 ) {
     val sides = model.workspaces(bot.id).filterNot(Thread::archived)
-    val running = sides.count { model.isRunning(ChatKey(it.id)) }
+    val running = if (model.connected) sides.count { model.isRunning(ChatKey(it.id)) } else 0
     val current = sides.find { it.id == chat.id }
+    val directory = bot.workspace.replace('\\', '/').trimEnd('/').substringAfterLast('/')
     PhoneSection("当前工作台") {
-        PhoneRow(current?.title ?: bot.workspace.ifBlank { "主聊天" },
+        PhoneRow(current?.title ?: directory.takeUnless { it.isBlank() || it == bot.id } ?: "主聊天",
             detail = if (running > 0) "$running 个后台工作台运行中" else "${sides.size} 个后台工作台",
             leading = { MobileIcon(R.drawable.kubai_waypoints, tint = MaterialTheme.colorScheme.primary) },
             titleLines = 1, click = workbenches)
@@ -200,6 +201,9 @@ private fun AssistantInfo(
     val paths = (listOf(bot.workspace) + model.threads.filter { it.botId == bot.id }.map { it.workspace })
         .filter(String::isNotBlank).distinct()
     val taskCount = model.tasks.count { it.text("agentId") == bot.id && it.text("status") !in setOf("COMPLETED", "FAILED", "CANCELLED") }
+    val query = mapOf("agentId" to bot.id)
+    val goals = if (model.connected) rememberResource(model, "api/outcomes", query = query).data else null
+    val rules = if (model.connected) rememberResource(model, "api/routines", query = query).data else null
     PhoneSection("工作区与能力") {
         Directories(paths, bot.workspace)
         PanelDivider()
@@ -211,7 +215,13 @@ private fun AssistantInfo(
                 "memory" -> R.drawable.kubai_database
                 else -> R.drawable.kubai_sparkles
             }
-            PhoneRow(label, icon = icon, value = taskCount.takeIf { label == "任务" && it > 0 }?.toString(), compact = true) { open(label) }
+            val count = when (sections.first()) {
+                "outcomes" -> goals?.optJSONArray("outcomes")?.length()
+                "tasks" -> taskCount
+                "automations" -> rules?.optJSONArray("routines")?.length()
+                else -> null
+            }
+            PhoneRow(label, icon = icon, value = count?.takeIf { it > 0 }?.toString(), compact = true) { open(label) }
             if (label != assistantCapabilities.last().first) PanelDivider()
         }
     }

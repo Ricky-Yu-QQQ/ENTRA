@@ -69,10 +69,12 @@ internal fun BotWorkspacesPage(
                     }.padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BotAvatar(bot, 32.dp)
-                    Text(bot.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("· 主聊天", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(bot.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("· 主聊天", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
                     if (selected) MobileIcon(R.drawable.kubai_check, 18.dp, contentDescription = "当前聊天")
                 }
             }
@@ -107,7 +109,7 @@ private fun WorkspaceRow(model: Workbench, thread: Thread, open: () -> Unit) {
             "bot" -> Text("Bot 发起", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             "user" -> Text("用户发起", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
-        if (!thread.archived && model.isRunning(ChatKey(thread.id))) WorkbenchRunningRing(model.reduceMotion)
+        if (!thread.archived && model.connected && model.isRunning(ChatKey(thread.id))) WorkbenchRunningRing(model.reduceMotion)
         else if (!thread.archived && model.unread(thread)) Box(Modifier.size(8.dp).clip(CircleShape)
             .background(Color(0xFF18C964)).semantics { contentDescription = "未查看" })
     }

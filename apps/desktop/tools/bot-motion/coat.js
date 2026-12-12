@@ -68,7 +68,7 @@ attribute vec4 contour0, contour4;
 attribute float contour8;
 uniform vec4 shape, shape4;
 uniform float shape8;
-uniform float pile, width, eyeSize, eyeX, aperture, glasses, headset, oval, fillLight;
+uniform float pile, width, eyeSize, eyeX, aperture, glasses, headset, oval, fillLight, softness;
 uniform vec3 dye;
 varying vec3 shade;
 #ifdef FIBRE
@@ -108,13 +108,13 @@ void main() {
     view.xyz += direction * pile * tuft.z * t * trim;
     vec2 side = normalize(vec2(direction.y,-direction.x) + vec2(0.0001));
     view.xy += side * position.x * width * (1.0-0.79*t);
-    light *= 0.80 + 0.19*tuft.w + 0.18*t;
+    light *= mix(0.80 + 0.19*tuft.w + 0.18*t, 0.94 + 0.10*tuft.w + 0.085*t, softness);
     sheen += (tuft.w-0.51)*0.09 + 0.065*t;
   #else
-    light *= 1.0-pile*1.23;
+    light *= 1.0-pile*mix(1.23,0.45,softness);
   #endif
   vec3 shadow = mix(vec3(.78,.77,.97),vec3(1.),mix(key,1.0,fillLight));
-  sheen *= 1.0 - fillLight;
+  sheen = sheen * (1.0 - fillLight) + 0.042 * softness * key;
   shade = max(vec3(0.),mix(dye * light * shadow,vec3(1.),sheen) * ao);
   if (pile == 0.0) shade = dye;
   gl_Position = projectionMatrix * view;
@@ -152,6 +152,7 @@ export function coat(group, count, software) {
     shape8: { value: 0 },
     dye: { value: new T.Color() },
     fillLight: { value: 0 },
+    softness: { value: 0 },
     pile: { value: 0 },
     width: { value: 0 },
     eyeSize: { value: 0 },
@@ -197,20 +198,22 @@ export function coat(group, count, software) {
     const dye = uniforms.dye.value.set(color).convertLinearToSRGB();
     const peak = Math.max(dye.r, dye.g, dye.b);
     const low = Math.min(dye.r, dye.g, dye.b);
-    // At list size the dark roots and white tips merge into the base colour.
-    // Lift shadowed fibres and reduce white reflections before downsampling.
-    uniforms.fillLight.value = pile ? (size <= 128 ? 0.56 : 0.27) : 0;
+    // Tiny portraits resolve whole tufts into one pixel. Keep the shadow
+    // colour close to the swatch and limit flyaways at the silhouette.
+    const softness = 1 - T.MathUtils.smoothstep(size, 192, 640);
+    uniforms.softness.value = softness;
+    uniforms.fillLight.value = pile ? 0.27 + 0.42 * softness : 0;
     if (pile) {
       // Expand chroma around the brightest channel, preserving hue and
       // limiting the boost on already saturated colours.
       const strength = T.MathUtils.smoothstep(peak - low, 0.04, 0.46);
-      dye.addScalar(-peak).multiplyScalar(1 + strength * low).addScalar(peak);
+      dye.addScalar(-peak).multiplyScalar(1 + strength * low * (1 - 0.86 * softness)).addScalar(peak);
       dye.multiplyScalar(1 + 0.35 * strength * (1 - peak));
     }
     uniforms.shape.value.fromArray(pose.weights);
     uniforms.shape4.value.fromArray(pose.weights, 4);
     uniforms.shape8.value = pose.weights[8];
-    uniforms.pile.value = pile;
+    uniforms.pile.value = pile * (1 - 0.26 * softness);
     uniforms.width.value = (material === 'long' ? 0.0044 : 0.0036) * Math.sqrt(80000 / visible);
     uniforms.eyeSize.value = pose.eye;
     uniforms.eyeX.value = pose.eyeX;

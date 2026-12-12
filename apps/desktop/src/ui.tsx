@@ -32,6 +32,37 @@ export function IconButton(p: {
 }
 export { Avatar } from "./avatar";
 
+export function UpdateNotice(p: {
+  icon: JSX.Element;
+  title: string;
+  detail: string;
+  action: string;
+  open(): void;
+  dismissLabel: string;
+  dismiss(): void;
+}) {
+  return (
+    <div class="toast update-notice" role="status">
+      {p.icon}
+      <span class="update-copy"><strong>{p.title}</strong>{" "}<span>{p.detail}</span></span>
+      <button type="button" class="notice-action" onClick={p.open}>{p.action}</button>
+      <IconButton icon={X} label={p.dismissLabel} onClick={p.dismiss} />
+    </div>
+  );
+}
+
+export function DownloadProgress(p: { percent?: number }) {
+  const label = () => t("更新下载进度", "Update download progress");
+  return (
+    <span class="download-progress">
+      <Show when={p.percent !== undefined} fallback={<progress max={100} aria-label={label()} />}>
+        <progress max={100} aria-label={label()} value={p.percent} />
+        <span aria-hidden="true">{p.percent}%</span>
+      </Show>
+    </span>
+  );
+}
+
 export async function copyText(value: string, restoreFocus = document.activeElement) {
   if (navigator.clipboard) return navigator.clipboard.writeText(value);
   const input = document.createElement("textarea");
@@ -152,7 +183,7 @@ export function Modal(p: { title: string; close(): void; children: JSX.Element; 
 export type Field = {
   key: string;
   label: string;
-  type?: "select" | "area" | "number" | "text" | "time";
+  type?: "select" | "area" | "number" | "text" | "time" | "password";
   choices?: { value: string; label: string }[];
   initial?: string;
   value?: string;
@@ -178,6 +209,7 @@ export function EditField(p: { field: Field }) {
           <input
             name={field().key}
             type={field().type || "text"}
+            autocomplete={field().type === "password" ? "off" : undefined}
             required={!field().optional}
             min={field().type === "number" ? 1 : undefined}
             value={field().initial || ""}

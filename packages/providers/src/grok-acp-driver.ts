@@ -34,6 +34,16 @@ export class GrokAcpDriver extends AcpDriver {
     return this.openForkedSession(point, config);
   }
 
+  protected override sessionLaunch(config: SessionConfig) {
+    if (!config.disableRuntimeConnectors) return {};
+    if (this.options.args) throw new Error("Disabling Grok managed connectors requires the standard Grok launch configuration.");
+    return {
+      providerEnv: { GROK_MANAGED_MCPS_ENABLED: "0", GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED: "0" },
+      // An existing leader can still have the previous account's managed servers loaded.
+      buildArgs: (home: string) => ["agent", "stdio", "--leader-socket", join(home, "noapps.sock")],
+    };
+  }
+
   override async initialize(): Promise<InitializeResult> {
     const result = await super.initialize();
     if (result.version) return result;

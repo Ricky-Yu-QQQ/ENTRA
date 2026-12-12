@@ -14,7 +14,7 @@ const controls = [
   "activity", "archive", "arrow-left", "arrow-up", "bot", "calendar-clock", "check", "chevron-down",
   "chevron-right", "circle-check", "clipboard-paste", "cpu", "database", "download", "folder", "grid", "info",
   "list-check", "messages", "mic", "monitor-smartphone", "more-horizontal", "palette", "plus", "qr-code", "rotate-cw",
-  "search", "settings", "sparkles", "square", "target", "user-plus", "waypoints", "x", "zap",
+  "search", "settings", "sparkles", "square", "target", "user-plus", "waypoints", "wifi-off", "x", "zap",
 ];
 const runners = ["codex", "grok", "opencode"];
 const themes = ["dark", "light"];

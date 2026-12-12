@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { createContext, createEffect, createMemo, createSignal, onCleanup, onMount, useContext } from "solid-js";
 import { AgentAvatarSchema, type Agent, type AgentAvatar, type AgentAvatarDesign } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { BotAvatar, type BotAppearance } from "../tools/bot-avatar-studio/src/BotAvatar.js";
 import type { AvatarState, Portrait } from "../tools/bot-motion/portrait.js";
 import { reduceMotion, theme } from "./preferences";
 export const avatarColors: Record<AgentAvatar, string> = navigation.avatarColors;
+export const AvatarConnectivity = createContext<(id: string) => boolean>(() => true);
 export const agentAvatars = Object.keys(avatarColors) as AgentAvatar[];
 const fallbackAvatars = ["iris", "lilac", "ocean", "jade", "ochre", "lagoon"] as const;
 export const defaultAvatarDesign = {
@@ -211,7 +212,7 @@ function StudioPortrait(p: {
     const current = state();
     const large = preview();
     const tracking = !large && current === "idle" && hover();
-    const animate = !reduceMotion() && !reduced() && (large || tracking || (current !== "idle" && current !== "sleep"));
+    const animate = !p.classes["avatar-offline"] && !reduceMotion() && !reduced() && (large || tracking || (current !== "idle" && current !== "sleep"));
     const poseState = !animate && current === "idle" && blink() ? "blink" : current;
     const cacheKey = key + poseState;
     const size = pixels();
@@ -335,10 +336,17 @@ export function Avatar(p: {
   gaze?: "row" | "nearby";
 }) {
   const color = () => resolveAvatarColor(p.avatarId ?? p.agent?.avatarId, p.agent?.id);
+  const connected = useContext(AvatarConnectivity);
+  const offline = createMemo(() => !!p.agent && !connected(p.agent.id));
   const classes = () => ({
+    "avatar-offline": offline(),
     tiny: p.size === "tiny", "avatar-compact": p.size === "compact", "avatar-preview": p.size === "preview",
     "avatar-thumbnail": p.size === "thumbnail", "avatar-silhouette": Boolean(p.silhouette),
   });
-  const design = createMemo(() => studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign));
-  return <StudioPortrait color={color()} design={design()} classes={classes()} agentId={p.agent?.id} gaze={p.gaze} state={p.state} />;
+  const design = createMemo(() => {
+    const original = studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign);
+    return offline() ? { ...original, tint: "#949494" } : original;
+  });
+  return <StudioPortrait color={color()} design={design()} classes={classes()} agentId={p.agent?.id}
+    gaze={offline() ? undefined : p.gaze} state={offline() ? "sleep" : p.state} />;
 }

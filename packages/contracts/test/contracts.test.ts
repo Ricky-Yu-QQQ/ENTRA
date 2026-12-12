@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  AgentSchema, AgentAvatarDesignSchema, avatarTricks,
+  AgentSchema, AgentAvatarDesignSchema, avatarTricks, isGrayAvatarTint,
   ApprovalSchema,
   ConversationSchema,
   DART_CONTRACT_MODELS,
@@ -15,6 +15,14 @@ import {
 } from "../src/index.js";
 
 describe("@entra/contracts", () => {
+  it("reserves gray tints at creation without losing stored designs or the black and white theme pair", () => {
+    for (const tint of ["#191919", "#808080", "#94949b", "#D5D5D5", "#eeeeee"]) {
+      expect(isGrayAvatarTint(tint)).toBe(true);
+      expect(AgentAvatarDesignSchema.shape.tint.parse(tint)).toBe(tint);
+    }
+    for (const tint of [null, "#FFFFFF", "#000000", "#111112", "#1d8cff", "#fe8eaa"]) expect(isGrayAvatarTint(tint)).toBe(false);
+  });
+
   it("preserves legacy avatars and validates each optional motion setting", () => {
     const legacy = { shape: "round", eyes: "classic", accessory: "glasses", brows: "none" };
     expect(AgentAvatarDesignSchema.parse(legacy)).toEqual(legacy);
