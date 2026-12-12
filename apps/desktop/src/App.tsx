@@ -978,7 +978,6 @@ export default function App() {
   };
   const media = (e: MediaQueryListEvent) => setSystemDark(e.matches);
   onMount(async () => {
-    dismissLaunch = launchWorkspace();
     mq.addEventListener("change", media);
     window.addEventListener("entra-unauthorized", unauthorized);
     try {
@@ -991,6 +990,10 @@ export default function App() {
     } finally {
       if (!scope()) dismissLaunch?.();
     }
+  });
+  // Start the connection first. The overlay only blocks input, never workspace initialization.
+  onMount(() => {
+    if (!ready()) dismissLaunch = launchWorkspace();
   });
   onCleanup(() => {
     dismissLaunch?.();

@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
@@ -28,9 +29,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -128,13 +131,18 @@ class NativeActivity : ComponentActivity() {
                     else SystemBarStyle.light(SystemColor.TRANSPARENT, SystemColor.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
-            // WorkbenchViewModel is already restoring the workspace while the intro plays.
-            if (showLaunch) {
-                LaunchAnimation { launching = false }
-                return@setContent
-            }
-            CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
-                EntraTheme(dark) { PortraitHost(resumed) { Surface { WorkbenchScreen(model, resumed, ::openLogin) } } }
+            // Keep the same workbench and avatar renderer mounted throughout startup.
+            Box {
+                CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
+                    EntraTheme(dark) {
+                        PortraitHost(resumed) {
+                            Surface(modifier = if (showLaunch) Modifier.clearAndSetSemantics {} else Modifier) {
+                                WorkbenchScreen(model, showNotices = resumed && !showLaunch, openLogin = ::openLogin)
+                            }
+                        }
+                    }
+                }
+                if (showLaunch) LaunchAnimation { launching = false }
             }
         }
     }

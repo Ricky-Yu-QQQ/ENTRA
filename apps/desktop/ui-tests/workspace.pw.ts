@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { workspaceItemId } from "@entra/contracts";
 import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { fixtureLoginUrl } from "../../server/test/fixtures/workspace-tailnet.js";
-import { expect, openChatPicker, test } from "./fixtures.js";
+import { expect, openChatPicker, returningTab, test } from "./fixtures.js";
 
 type Host = { url: string; token: string; conversationId: string };
 
@@ -26,6 +26,7 @@ async function seedDelegation(request: APIRequestContext, source: Host, targetNa
 async function openHost(browser: Browser, host: Host, page = "chat") {
   const context = await browser.newContext({ viewport: { width: 1100, height: 880 }, locale: "zh-CN" });
   try {
+    await context.addInitScript(returningTab);
     const response = await context.request.post(host.url + "/api/auth/session", { data: { token: host.token } });
     expect(response.status()).toBe(204);
     const tab = await context.newPage();
@@ -1431,4 +1432,33 @@ test("keeps remote profile editors usable during slow saves and failed requests"
     }
     await Promise.all([owner.context.close(), context.close()]);
   } finally { await close(); }
+});
+
+test("开屏期间已连接事件流并从配对主机取回会话", { tag: "@launch" }, async ({ page, request }) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  try {
+    await expect(await request.post(linux.url + "/api/auth/session", { data: { token: linux.token } })).toBeOK();
+    await expect(await page.request.post(mac.url + "/api/auth/session", { data: { token: mac.token } })).toBeOK();
+    const invite = await request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    const joined = await page.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite });
+    await expect(joined).toBeOK();
+    const { hostId } = await (await request.get(linux.url + "/api/workspace")).json();
+
+    await page.setViewportSize({ width: 480, height: 360 });
+    const [remote] = await Promise.all([
+      page.waitForResponse((res) => res.url() === mac.url + "/api/workspace/hosts/" + hostId + "/relay"
+        && res.request().postDataJSON().resource.startsWith("conversations?")),
+      page.waitForEvent("websocket", { predicate: (socket) => new URL(socket.url()).pathname === "/ws" }),
+      page.goto(mac.url + "/#chat"),
+    ]);
+    expect(remote.ok()).toBe(true);
+    expect((await remote.json()).conversations).toContainEqual(expect.objectContaining({ id: linux.conversationId }));
+    await expect(page.locator(".entra-launch canvas")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".entra-launch")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
+  } finally {
+    await close();
+  }
 });
