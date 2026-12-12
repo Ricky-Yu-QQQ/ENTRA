@@ -112,6 +112,28 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
   await win.text(chat, "codex-deep");
 });
 
+test("macOS opens connector settings and persists a runtime connector switch", async (t) => {
+  const host = await workspace(fixture, root + "/connectors", "Mac connector fixture");
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  await win.click("连接器", { root: ".workspace-account" });
+  await win.text(".connector-catalog", "Outlook");
+  await win.click("连接 Gmail", { root: ".connector-catalog" });
+  await win.text(".connector-sign-in", "此工作区尚未启用 Gmail 登录");
+  await win.screenshot("connector-setup-native");
+  await win.click("关闭", { root: ".connector-sign-in" });
+  const codex = '[role="switch"][aria-label="Codex 自带连接器"]';
+  await win.click(null, { selector: codex });
+  await waitFor("runtime connector disabled", async () => (await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
+  await win.text(codex, "已关闭");
+  await win.screenshot("connector-settings-native");
+  await win.click(null, { selector: codex });
+  await waitFor("runtime connector enabled", async () => !(await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
+  await win.click("关闭", { root: ".connectors-layout" });
+  await waitFor("connector dialog closed", async () => !await win.read(".connectors-dialog", "visible"));
+});
+
 test("macOS clicks focus and save Bot profile fields, isolate avatar changes and browse real attachments", async (t) => {
   const host = await workspace(fixture, `${root}/profile`, "Mac profile fixture");
   t.after(host.dispose);
@@ -291,6 +313,15 @@ test("macOS creates a Bot on a peer and sends from the resulting main chat", asy
   const botName = "Native remote Bot";
   await win.click(null, { selector: name });
   await win.replaceText(name, botName);
+  await win.click("短绒", { root: form });
+  await win.click("自定义颜色", { root: form });
+  const tint = ".avatar-color-dialog input[aria-label='六位色值']";
+  await win.click(null, { selector: ".avatar-spectrum" });
+  await win.click(null, { selector: tint });
+  await win.replaceText(tint, "73befb");
+  await win.screenshot("native-avatar-color");
+  await win.click("确定", { root: ".avatar-color-dialog" });
+  await win.screenshot("native-avatar-material");
   await win.click("所在主机", { root: form, selector: '[role="combobox"]' });
   await win.click("Create target", { selector: '[role="option"]' });
   await win.click("运行时和模型", { root: form });
@@ -308,6 +339,8 @@ test("macOS creates a Bot on a peer and sends from the resulting main chat", asy
 
   const [created] = (await peer.api("agents")).agents.filter(({ name }) => name === botName);
   assert.equal(created?.providerId, "codex-app-server");
+  assert.equal(created.avatarDesign.material, "short");
+  assert.equal(created.avatarDesign.tint, "#73befb");
   assert.ok(!(await local.api("agents")).agents.some(({ name }) => name === botName));
   const [main] = (await peer.api("conversations")).conversations.filter(({ agentId }) => agentId === created.id);
   assert.ok((await peer.api(`conversations/${main.id}/messages`)).messages.some(({ content }) => content === "codex-deep:high"));

@@ -136,7 +136,7 @@ internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: 
             Row(Modifier.fillMaxSize()) {
                 Scaffold(
                     modifier = (if (splitChat) Modifier.width(332.dp) else Modifier.weight(1f)).imePadding(),
-                    containerColor = colors.surface,
+                    containerColor = if (page == "chat") colors.surfaceContainerLow else colors.surface,
                     snackbarHost = { if (active == null) SnackbarHost(snackbar) },
                     topBar = {
                         if (page == "chat") {
@@ -287,7 +287,7 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
             Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium)
+                        style = MaterialTheme.typography.titleSmall)
                     MonoLabel(shortTime(row.updated))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -297,7 +297,7 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
                     val status = when {
                         row.needsAttention -> "待处理" to colors.tertiary
                         row.unread -> "未读" to colors.primary
-                        row.running -> "运行中" to Color(0xFF18C964)
+                        row.running && row.owner.connected -> "运行中" to Color(0xFF18C964)
                         selected && row.owner.connected -> "在线" to Color(0xFF18C964)
                         else -> null
                     }

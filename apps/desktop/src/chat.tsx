@@ -11,6 +11,7 @@ import {
   Plus,
   Square,
   Waypoints,
+  WifiOff,
   X,
 } from "./icons";
 import { Markdown } from "./markdown";
@@ -84,6 +85,7 @@ export function Chat(p: {
     const host = agent && w.hostFor(agent.id);
     return host && !host.online ? host : undefined;
   };
+  const disconnected = () => !!offlineHost() || (!w.online() && !!w.agent());
   const pendingConversation = () => !w.id() && w.remoteIndexPending(w.agent()?.id ?? "");
   const loadingHistory = () => pendingConversation() || !w.historyLoaded();
   const [delegations, { refetch: refreshDelegations }] = createResource(
@@ -99,7 +101,7 @@ export function Chat(p: {
   const delegationFor = (id: string | undefined) => delegations.latest?.conversationId === w.id()
     ? delegations.latest.records.find((entry) => entry.id === id) : undefined;
   const [related] = createResource(
-    () => w.id() && w.agent() && ([w.id(), w.agent()!.id, w.revision()] as const),
+    () => w.id() && w.agent() && !offlineHost() && ([w.id(), w.agent()!.id, w.revision()] as const),
     async ([chatId, agentId]) => {
       try {
         const query = `?agentId=${encodeURIComponent(agentId)}`;
@@ -783,29 +785,32 @@ export function Chat(p: {
         </div>
       </div>
       <div class="chat-dock">
-      <Show when={offlineHost() || w.sendConnectionFailed()}>
-        <p class="thread-readonly host-unreachable" role="status">
-          <Show when={offlineHost()}>{(host) => <>{host().name} · {hostConnectionLabel(host())}</>}</Show>
-          <Show when={w.sendConnectionFailed()}>
-            {offlineHost() ? " · " : ""}{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}
+      <Show when={disconnected() || w.sendConnectionFailed() || w.remoteHistoryStatus()}>
+        <div class="chat-connection-notice" role="status">
+          <Show when={disconnected() || w.sendConnectionFailed()}><WifiOff size={16} aria-hidden="true" /></Show>
+          <Show when={disconnected()}>
+            <span class="chat-connection-host">
+              <Show when={offlineHost()} fallback={t("正在重连", "Reconnecting")}>{(host) =>
+                <><span title={host().name}>{host().name}</span> · {hostConnectionLabel(host())}</>
+              }</Show>
+            </span>
           </Show>
-        </p>
-      </Show>
-      <Show when={w.remoteHistoryStatus()}>
-        <p class="thread-readonly history-sync" classList={{ "history-sync-current": w.remoteHistoryStatus() === "current" }} role="status">
-          <Switch>
-            <Match when={w.remoteHistoryStatus() === "current"}>{t("已是最新", "Up to date")}</Match>
-            <Match when={w.remoteHistoryStatus()}>
-              <span>{t("正在显示已保存的消息", "Showing saved messages")}</span>
-              <small><Switch>
-                <Match when={w.remoteHistoryStatus() === "saved"}>{t("恢复连接后会自动刷新", "Messages will refresh when the connection returns")}</Match>
-                <Match when={w.remoteHistoryStatus() === "retrying"}>{t("暂时无法刷新，正在自动重试", "Could not refresh. Retrying automatically")}</Match>
-                <Match when={w.remoteHistoryStatus() === "failed"}>{t("刷新消息失败", "Could not refresh messages")}</Match>
-                <Match when={w.remoteHistoryStatus() === "refreshing"}>{t("正在刷新消息…", "Refreshing messages…")}</Match>
-              </Switch></small>
-            </Match>
-          </Switch>
-        </p>
+          <Show when={w.sendConnectionFailed()} fallback={
+            <Switch>
+              <Match when={w.remoteHistoryStatus() === "current" && !disconnected()}>{t("已是最新", "Up to date")}</Match>
+              <Match when={w.remoteHistoryStatus() && w.remoteHistoryStatus() !== "current"}>
+                <span>{t("正在显示已保存的消息", "Showing saved messages")}</span>
+                <Switch>
+                  <Match when={w.remoteHistoryStatus() === "retrying"}><span>{t("暂时无法刷新，正在自动重试", "Could not refresh. Retrying automatically")}</span></Match>
+                  <Match when={w.remoteHistoryStatus() === "failed"}><span>{t("刷新消息失败", "Could not refresh messages")}</span></Match>
+                  <Match when={w.remoteHistoryStatus() === "refreshing"}><span>{t("正在刷新消息…", "Refreshing messages…")}</span></Match>
+                </Switch>
+              </Match>
+            </Switch>
+          }>
+            <span>{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}</span>
+          </Show>
+        </div>
       </Show>
       <Show when={w.queuedPrompts().length}>
         <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">

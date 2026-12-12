@@ -220,6 +220,39 @@ test("retries the native CLI picker and preserves its selection until the daemon
   expect(attempts).toEqual(Array(3).fill("选择 CLI 可执行文件"));
 });
 
+test("opens Gmail in the system browser and retries the same authorization after an opener failure",
+  { tag: "@fresh-daemon" }, async ({ page, request }) => {
+    await expect(await request.patch("/api/connectors/oauth/gmail", {
+      data: { clientId: "gmail-ui-fixture", secret: "fixture-only" },
+    })).toBeOK();
+    const opened: string[] = [];
+    await page.exposeFunction("tryNativeConnect", () => undefined);
+    await page.exposeFunction("openNativeUrl", (url: string) => {
+      opened.push(url);
+      return opened.length === 1 ? "系统浏览器暂不可用" : undefined;
+    });
+    await mockNativeBridge(page);
+    await page.goto("/#connectors");
+    await page.getByRole("button", { name: "连接 Gmail", exact: true }).click();
+    await page.getByRole("dialog", { name: "连接 Gmail" }).getByRole("button", { name: "连接", exact: true }).click();
+    const login = page.getByRole("dialog", { name: "登录 Gmail" });
+    await expect(login.getByRole("alert")).toContainText("浏览器未打开");
+    expect(new URL(opened[0]).origin).toBe("https://accounts.google.com");
+    await login.getByRole("link", { name: "打开登录页" }).click();
+    await expect(login.getByRole("alert")).toHaveCount(0);
+    expect(opened).toEqual([opened[0], opened[0]]);
+    let offline = true;
+    await page.route("**/api/connectors/logins/*", (route) =>
+      offline && route.request().method() === "DELETE" ? route.fulfill({ status: 503 }) : route.continue());
+    await login.getByRole("button", { name: "取消登录" }).click();
+    await expect(login.getByRole("alert")).toContainText("未能取消登录");
+    await expect(login.getByRole("button", { name: "仅关闭窗口" })).toBeVisible();
+    offline = false;
+    await login.getByRole("button", { name: "取消登录" }).click();
+    await expect(login).toBeHidden();
+    expect((await (await request.get("/api/connectors")).json()).accounts).toEqual([]);
+  });
+
 test("lets a native Grok device-code sign-in continue after clipboard and browser failures", async ({ page }, info) => {
   const login = { status: "pending", verificationUrl: "https://signin.example.test/device", userCode: "FIXTURE-CODE" };
   const opened: string[] = [];

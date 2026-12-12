@@ -4,6 +4,9 @@ import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.size
@@ -30,18 +33,22 @@ import kotlin.math.cos
 import kotlin.math.sin
 import org.json.JSONObject
 
+internal val LocalOfflineBots = compositionLocalOf<Set<Bot>> { emptySet() }
+private val grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
 @Composable
 internal fun BotAvatar(bot: Bot?, size: Dp = 44.dp, state: String = "idle", animate: Boolean = false) {
-    BotAvatar(avatarTone(bot), bot?.design, size, state, animate, bot?.id)
+    val offline = bot != null && bot in LocalOfflineBots.current
+    BotAvatar(avatarTone(bot), bot?.design, size, if (offline) "sleep" else state, animate && !offline, bot?.id, offline)
 }
 
 @Composable
 internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: String = "idle", animate: Boolean = false,
-                       botId: String? = null) {
+                       botId: String? = null, offline: Boolean = false) {
     val palette = LocalWorkbenchNavigation.current.avatarColors
     val dark = LocalDarkAppearance.current
     val monochrome = tone == "white"
-    val look = remember(tone, design) { BotLook.from(tone, design) }
+    val look = remember(tone, design, offline) { BotLook.from(tone, design).forDisplay(offline) }
     val base = look.tint?.let { Color(it.toColorInt()) }
         ?: if (monochrome && !dark) Color(0xFF111112) else palette[tone] ?: palette.getValue("iris")
     val hex = remember(base) { "#" + (base.toArgb() and 0xffffff).toString(16).padStart(6, '0') }
@@ -51,14 +58,16 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: Strin
         else -> 80
     }
     val active = state != "idle" && state != "sleep"
-    val frame = portraitFrame(look, hex, pixels, state, animate || active, botId)
+    val lightEyes = !dark && base.luminance() < .86f
+    val frame = portraitFrame(look, hex, pixels, state, animate || active, botId, lightEyes)
     if (frame != null) {
         // Compose centers the oversized frame inside the original layout slot.
         val frameSize = size * (frame.width.toFloat() / pixels)
-        Image(frame, contentDescription = null, modifier = Modifier.size(size).requiredSize(frameSize))
+        Image(frame, contentDescription = null, modifier = Modifier.size(size).requiredSize(frameSize),
+            colorFilter = if (offline) grayscale else null)
         return
     }
-    val eyeColor = if (base.luminance() < .1f) Color.White else Color(0xFF111112)
+    val eyeColor = if (lightEyes || base.luminance() < .1f) Color.White else Color(0xFF111112)
     val glance = state == "idle"
     Canvas(Modifier.size(size)) {
         withTransform({
@@ -115,16 +124,16 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: Strin
             clipPath(contour) {
                 drawRect(base, size = Size(64f, 64f))
                 if (!flat) {
-                    drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .46f), Color.Transparent),
+                    drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .21f), Color.Transparent),
                         Offset(19f, 12f), 48f), size = Size(64f, 64f))
-                    drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .22f)), 24f, 65f),
+                    drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .09f)), 24f, 65f),
                         size = Size(64f, 64f))
                 }
                 if (material == "plush" || material == "short") {
                     for (dot in 0..420) {
                         val x = ((dot * 181 + (dot * dot) % 197) % 641) / 10f
                         val y = ((dot * 257 + (dot * dot) % 307) % 641) / 10f
-                        drawCircle(if (dot % 2 == 0) Color.White.copy(alpha = .15f) else eyeColor.copy(alpha = .12f),
+                        drawCircle(if (dot % 2 == 0) Color.White.copy(alpha = .08f) else eyeColor.copy(alpha = .055f),
                             .35f, Offset(x, y))
                     }
                 }
@@ -157,6 +166,7 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: Strin
             val accessory = look.accessory
             if (look.glasses != "none") {
                 val frameColor = when {
+                    offline -> Color(0xFF303030)
                     !flat -> if (look.glasses == "tea") Color(0xFF793413) else Color(0xFF171821)
                     look.glasses == "tea" -> if (eyeColor == Color.White) Color(0xFFFFB446) else Color(0xFF89330E)
                     look.glasses == "shades" && eyeColor == Color.White -> Color(0xFF7381AD)
@@ -174,8 +184,10 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: Strin
             when (accessory) {
                 "headphones", "frost" -> {
                     val pale = accessory == "frost"
-                    val shell = if (pale) Color(0xFFFFF4D9) else Color(0xFF414665)
-                    val pad = if (pale) Color(0xFFA6ADD2) else Color(0xFF17182B)
+                    val shell = if (offline) if (pale) Color.White else Color.DarkGray
+                        else if (pale) Color(0xFFFFF4D9) else Color(0xFF414665)
+                    val pad = if (offline) if (pale) Color.LightGray else Color.Black
+                        else if (pale) Color(0xFFA6ADD2) else Color(0xFF17182B)
                     drawArc(if (pale) pad else shell, 180f, 180f, false,
                         Offset(6f, 4f), Size(52f, 52f), style = Stroke(3.5f))
                     for (side in listOf(-1, 1)) {

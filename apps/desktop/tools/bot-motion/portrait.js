@@ -27,7 +27,7 @@ async function warmSoftwareRenderer(look, pose) {
 }
 
 export class Portrait {
-  constructor(design, color, silhouette = false) {
+  constructor(design, color, silhouette = false, lightEyes = false) {
     scene ??= makeScene(surface, true);
     this.software = scene.software;
     this.look = {
@@ -38,6 +38,7 @@ export class Portrait {
       material: design.material === 'plush' ? 'long' : design.material === 'short' ? 'short' : 'flat',
       brows: design.brows,
       silhouette,
+      lightEyes,
     };
     // Keep the same pixels per head radius. Headphones can extend beyond
     // the layout box, including while the head tilts or changes shape.
@@ -94,7 +95,7 @@ export class Portrait {
     const padding = (preview ? 1.41 : this.look.shape === 'orb' ? 1.09 : 1.22) * radius;
     const extent = Math.max(padding, Math.abs(pose.x) + pose.sx * reach, Math.abs(pose.y) + pose.sy * reach);
     const scale = 1.78 / extent;
-    scene.draw(this.look, pose, size <= 128 ? 128 : scene.software ? 288 : 384);
+    scene.draw(this.look, pose, size <= 128 ? (this.look.material === 'flat' ? 128 : 192) : scene.software ? 288 : 384);
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const offset = (canvas.width - size * scale) / 2;

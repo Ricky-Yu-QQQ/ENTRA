@@ -113,7 +113,7 @@ export function eyes(head) {
     return { anchor, pupil, smile, sleep, cross, side, brow };
   });
   return (look, pose) => {
-    ink.color.set(darkBody(look.color) ? '#fcfbf4' : '#101119');
+    ink.color.set(look.lightEyes || darkBody(look.color) ? '#fcfbf4' : '#101119');
     for (const { anchor, pupil, smile, sleep, cross, side, brow } of pair) {
       anchor.visible = !look.silhouette;
       anchor.position.set(side * pose.eyeX, 0, pose.faceZ);

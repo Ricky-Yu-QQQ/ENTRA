@@ -129,6 +129,17 @@ try {
     const idle = render(old);
     if (render({ ...old, state: 'blink' }) === idle || render(old) !== idle)
       throw new Error('Blink did not restore the cached idle pose');
+    const light = await bitmap({ ...old, key: 'light-eyes', lightEyes: true });
+    sample.clearRect(0, 0, 80, 80);
+    sample.drawImage(light, 0, 0);
+    light.close();
+    const face = sample.getImageData(40, 8, 30, 31).data;
+    let white = 0;
+    for (let i = 0; i < face.length; i += 4) {
+      if (face[i] > 235 && face[i + 1] > 235 && face[i + 2] > 225 && face[i + 3] > 250) white++;
+    }
+    if (white < 24) throw new Error('Missing light theme eyes');
+    if (render(old) !== idle) throw new Error('Light theme eye color leaked into dark portrait');
     for (const eyes of ['arc', 'glance', 'sparkle', 'classic']) {
       if (render({ ...old, key: eyes, design: { ...base, eyes } }) !== idle) throw new Error('Unexpected legacy eye style');
     }
@@ -202,7 +213,8 @@ try {
     }
     return { ratios, tint, shared, moving };
   });
-  assert(result.tint.blue > 200 && result.tint.chroma > 135, JSON.stringify(result.tint));
+  // The swatch is #79bdff (blue 255, blue minus red 134). Keep shading shallow and avoid oversaturation.
+  assert(result.tint.blue > 235 && result.tint.chroma > 135 && result.tint.chroma < 155, JSON.stringify(result.tint));
   assert(result.shared);
   assert(result.moving);
   assert(result.ratios.slice(-2).every((value) => Math.abs(value - 1) < 0.05));

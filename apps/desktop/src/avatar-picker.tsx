@@ -1,6 +1,7 @@
 import { For, Show, createSignal, createUniqueId, type JSX } from "solid-js";
-import { avatarTricks, type AgentAvatar, type AvatarTrick } from "@entra/contracts";
+import { avatarTricks, isGrayAvatarTint, type AgentAvatar, type AvatarTrick } from "@entra/contracts";
 import { Avatar, avatarColors, agentAvatars, avatarSwatch, defaultAvatarDesign, studioDesign, type StudioDesign } from "./avatar";
+import { AvatarColorDialog } from "./avatar-color";
 import { t } from "./preferences";
 
 const colors: Record<AgentAvatar, [string, string]> = {
@@ -8,6 +9,7 @@ const colors: Record<AgentAvatar, [string, string]> = {
   jade: ["翡翠", "Jade"], ochre: ["琥珀", "Amber"], lagoon: ["青蓝", "Lagoon"],
   white: ["纯白", "White"], coral: ["珊瑚红", "Coral red"], tangerine: ["活力橙", "Tangerine"],
 };
+const createFeatures = ["material", "brows", "glasses", "accessory"] as const;
 const features = ["shape", "brows", "glasses", "accessory", "material"] as const;
 type Feature = typeof features[number];
 const featureLabels = {
@@ -35,10 +37,15 @@ type AvatarPickerProps = {
   changeColor(color: AgentAvatar): void;
   disabled?: boolean;
   showLegend?: boolean;
-  showSwatches?: boolean;
 };
 
-function AvatarSwatches(p: AvatarPickerProps) {
+function AvatarSwatches(p: AvatarPickerProps & { creating?: boolean }) {
+  const [choosing, setChoosing] = createSignal(false);
+  let custom!: HTMLButtonElement;
+  function closePicker() {
+    setChoosing(false);
+    queueMicrotask(() => custom.focus({ preventScroll: true }));
+  }
   return <div class="agent-swatches" role="group" aria-label={t("颜色", "Color")}>
     <For each={agentAvatars}>{(color) => (
       <button type="button" class="agent-swatch" style={{ "--swatch": avatarSwatch(color) }}
@@ -48,8 +55,17 @@ function AvatarSwatches(p: AvatarPickerProps) {
           p.changeColor(color);
         }} />
     )}</For>
-    <input class="agent-tint" type="color" title={t("自定义颜色", "Custom color")} aria-label={t("自定义颜色", "Custom color")}
-      value={p.design.tint ?? avatarColors[p.color]} onInput={(event) => p.changeDesign({ ...p.design, tint: event.currentTarget.value })} />
+    <button ref={custom} class="agent-tint" type="button" title={t("自定义颜色", "Custom color")} aria-label={t("自定义颜色", "Custom color")}
+      aria-haspopup="dialog" aria-pressed={!!p.design.tint} onClick={() => setChoosing(true)}>
+      <span style={{ background: p.design.tint ?? "var(--bg-surface)" }} />
+    </button>
+    <Show when={choosing()}>
+      <AvatarColorDialog initial={p.design.tint ?? avatarColors[p.color]} creating={p.creating}
+        close={closePicker} apply={(tint) => {
+          p.changeDesign({ ...p.design, tint });
+          closePicker();
+        }} />
+    </Show>
   </div>;
 }
 
@@ -94,7 +110,7 @@ function MotionPicker(p: AvatarPickerProps) {
 export function CreateAvatarPicker(p: AvatarPickerProps & { name: JSX.Element }) {
   const shapes: readonly StudioDesign["shape"][] = ["orb", "cloud", "squircle", "star", "capsule", "heart", "drop", "triangle", "ears", "cat"];
   return <fieldset class="create-avatar" disabled={p.disabled}>
-    <div class="create-avatar-preview" role="img" aria-label={t("形象预览", "Avatar preview")}>
+    <div class="create-avatar-preview agent-look-stage" role="img" aria-label={t("形象预览", "Avatar preview")}>
       <Avatar avatarId={p.color} design={p.design} size="preview" />
     </div>
     {p.name}
@@ -107,16 +123,18 @@ export function CreateAvatarPicker(p: AvatarPickerProps & { name: JSX.Element })
         </button>;
       }}</For>
     </div>
-    <AvatarSwatches {...p} />
-    <details class="create-avatar-advanced">
-      <summary>{t("更多形象选项", "More avatar options")}</summary>
-      <AvatarPicker {...p} showLegend={false} showSwatches={false} />
-    </details>
+    <AvatarSwatches {...p} creating />
+    <Show when={isGrayAvatarTint(p.design.tint)}>
+      <p class="error" role="alert">{t("灰色用于表示离线，请换一种颜色。", "Gray indicates an offline Bot. Choose another color.")}</p>
+    </Show>
+    <AvatarFeatures {...p} fields={createFeatures} />
+    <MotionPicker {...p} />
   </fieldset>;
 }
 
-export function AvatarPicker(p: AvatarPickerProps) {
-  const [feature, setFeature] = createSignal<Feature>("shape");
+function AvatarFeatures(p: AvatarPickerProps & { fields: readonly Feature[] }) {
+  const features = p.fields;
+  const [feature, setFeature] = createSignal<Feature>(features[0]);
   const id = createUniqueId();
   const tabId = (field: Feature) => `${id}-${field}`;
   const panelId = (field: Feature) => `${tabId(field)}-options`;
@@ -144,6 +162,42 @@ export function AvatarPicker(p: AvatarPickerProps) {
   }
 
   return (
+    <div class="agent-look-controls">
+      <div class="agent-look-tabs" role="tablist" aria-label={t("形象要素", "Avatar features")} onKeyDown={moveTab}>
+        <For each={features}>
+          {(field) => (
+            <button type="button" role="tab" id={tabId(field)} aria-controls={panelId(field)}
+              aria-selected={feature() === field} tabIndex={feature() === field ? 0 : -1} onClick={() => setFeature(field)}>
+              {t(...featureLabels[field])}
+            </button>
+          )}
+        </For>
+      </div>
+      <For each={features}>
+        {(field) => (
+          <div class="agent-look-options" data-feature={field} id={panelId(field)} role="tabpanel"
+            aria-labelledby={tabId(field)} hidden={feature() !== field}>
+            <Show when={feature() === field}>
+              <For each={options[field]}>
+                {([value, zh, en]) => (
+                  <button type="button" class="agent-look-option" title={t(zh, en)} aria-label={t(zh, en)}
+                    aria-pressed={p.design[field] === value} onClick={() => p.changeDesign({ ...p.design, [field]: value })}>
+                    <Avatar avatarId={p.color} design={{ ...sampleBase(field), [field]: value }} size="thumbnail"
+                      silhouette={field === "shape"} />
+                    <Show when={field === "material" || field === "accessory"}><span class="agent-look-caption">{t(zh, en)}</span></Show>
+                  </button>
+                )}
+              </For>
+            </Show>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
+export function AvatarPicker(p: AvatarPickerProps) {
+  return (
     <fieldset class="agent-look" disabled={p.disabled} aria-label={p.showLegend === false ? t("助手形象", "Appearance") : undefined}>
       <Show when={p.showLegend !== false}><legend>{t("助手形象", "Appearance")}</legend></Show>
       <div class="agent-look-grid">
@@ -152,39 +206,9 @@ export function AvatarPicker(p: AvatarPickerProps) {
             style={{ "--avatar-tone": p.design.tint ?? avatarSwatch(p.color) }}>
             <Avatar avatarId={p.color} design={p.design} size="preview" />
           </div>
-          <Show when={p.showSwatches !== false}><AvatarSwatches {...p} /></Show>
+          <AvatarSwatches {...p} />
         </div>
-        <div class="agent-look-controls">
-          <div class="agent-look-tabs" role="tablist" aria-label={t("形象要素", "Avatar features")} onKeyDown={moveTab}>
-            <For each={features}>
-              {(field) => (
-                <button type="button" role="tab" id={tabId(field)} aria-controls={panelId(field)}
-                  aria-selected={feature() === field} tabIndex={feature() === field ? 0 : -1} onClick={() => setFeature(field)}>
-                  {t(...featureLabels[field])}
-                </button>
-              )}
-            </For>
-          </div>
-          <For each={features}>
-            {(field) => (
-              <div class="agent-look-options" data-feature={field} id={panelId(field)} role="tabpanel"
-                aria-labelledby={tabId(field)} hidden={feature() !== field}>
-                <Show when={feature() === field}>
-                  <For each={options[field]}>
-                    {([value, zh, en]) => (
-                      <button type="button" class="agent-look-option" title={t(zh, en)} aria-label={t(zh, en)}
-                        aria-pressed={p.design[field] === value} onClick={() => p.changeDesign({ ...p.design, [field]: value })}>
-                        <Avatar avatarId={p.color} design={{ ...sampleBase(field), [field]: value }} size="thumbnail"
-                          silhouette={field === "shape"} />
-                        <Show when={field === "material" || field === "accessory"}><span class="agent-look-caption">{t(zh, en)}</span></Show>
-                      </button>
-                    )}
-                  </For>
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
+        <AvatarFeatures {...p} fields={features} />
       </div>
       <MotionPicker {...p} />
     </fieldset>

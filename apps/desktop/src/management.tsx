@@ -13,7 +13,7 @@ import {
 import type { ProviderCapabilities, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
 import { language, reduceMotion, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
-import { IconButton } from "./ui";
+import { DownloadProgress, IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
 import { runnerUpdateBusy } from "./runner-updates";
 import { RuntimeIcon, runnerDiagnostic, runnerName, runnerSource, runnerStatus, supportsDeviceLogin } from "./runtime-display";
@@ -136,8 +136,15 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
           }
         }
       };
-      return <p class="provider-check-result" classList={{ error: job().phase === "failed", muted: job().phase !== "failed" }}
-        role={job().phase === "failed" ? "alert" : "status"}>{message()}</p>;
+      const percent = () => {
+        const { downloadedBytes, totalBytes } = job();
+        return downloadedBytes !== undefined && totalBytes ? Math.min(100, Math.round(100 * downloadedBytes / totalBytes)) : undefined;
+      };
+      return <div class="provider-check-result">
+        <p classList={{ error: job().phase === "failed", muted: job().phase !== "failed" }}
+          role={job().phase === "failed" ? "alert" : "status"}>{message()}</p>
+        <Show when={job().phase === "downloading"}><DownloadProgress percent={percent()} /></Show>
+      </div>;
     }}</Show>;
   }
   return (

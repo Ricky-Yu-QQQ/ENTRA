@@ -39,6 +39,16 @@ internal data class BotLook(
     val tricks: List<String>? = null,
     val trickInterval: String? = null,
 ) {
+    fun forDisplay(offline: Boolean) = if (offline) copy(tint = "#949494") else this
+
+    // Match the creation rule in @entra/contracts, including the monochrome endpoints.
+    val reservedGray: Boolean get() {
+        val value = tint ?: return false
+        if (value.lowercase() in listOf("#000000", "#ffffff", "#111112")) return false
+        val rgb = listOf(1, 3, 5).map { value.substring(it, it + 2).toInt(16) }
+        return rgb.max() - rgb.min() < 18
+    }
+
     fun design() = json("shape" to shape, "material" to material, "accessory" to accessory,
         "glasses" to glasses, "eyes" to "glance", "brows" to brows).apply {
         tint?.let { put("tint", it) }
@@ -77,54 +87,59 @@ internal data class BotLook(
 }
 
 @Composable
-internal fun AvatarPicker(look: BotLook, change: (BotLook) -> Unit) {
+internal fun AvatarPicker(look: BotLook, creating: Boolean = false, change: (BotLook) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val swatches = LocalWorkbenchNavigation.current.avatarColors
     val names = mapOf("iris" to "紫色", "lilac" to "粉色", "ocean" to "蓝色",
-        "jade" to "绿色", "ochre" to "琥珀色", "lagoon" to "青色", "white" to "纯白",
+        "jade" to "绿色", "ochre" to "琥珀色", "lagoon" to "青色", "white" to "单色",
         "coral" to "珊瑚红", "tangerine" to "活力橙")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
             BotAvatar(look.color, look.design(), 120.dp, animate = true)
         }
-        Text("颜色", style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("颜色", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            CustomAvatarColor(look, creating, showLabel = true, change = change)
+        }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((id, color) in swatches) {
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+            for ((id, swatch) in swatches) {
+                val color = if (id == "white") colors.inverseSurface else swatch
                 Box(Modifier.size(36.dp).border(1.dp, if (look.tint == null && look.color == id) colors.onSurface else colors.outlineVariant, CircleShape)
                     .background(color, CircleShape).selectable(look.tint == null && look.color == id, role = Role.RadioButton,
                         onClick = { change(look.copy(color = id, tint = null)) }).semantics { contentDescription = names[id] ?: id },
                     contentAlignment = Alignment.Center) {
-                    if (look.tint == null && look.color == id) MobileIcon(R.drawable.kubai_check, 18.dp, tint = Color(0xFF1B1A2C))
+                    if (look.tint == null && look.color == id) MobileIcon(R.drawable.kubai_check, 18.dp,
+                        tint = if (id == "white") colors.inverseOnSurface else Color(0xFF1B1A2C))
                 }
             }
         }
-        var editingTint by rememberSaveable { mutableStateOf(false) }
-        TextButton(onClick = { editingTint = !editingTint }) { Text(look.tint ?: "自定义颜色") }
-        if (editingTint) {
-            var tint by rememberSaveable { mutableStateOf(look.tint?.drop(1).orEmpty()) }
-            OutlinedTextField(value = tint, onValueChange = { input ->
-                tint = input.removePrefix("#").filter { it.digitToIntOrNull(16) != null }.take(6)
-                if (tint.length == 6) change(look.copy(tint = "#$tint"))
-            }, prefix = { Text("#") }, singleLine = true, label = { Text("六位色值") })
+        if (creating && look.reservedGray) Text("灰色用于表示离线，请换一种颜色。", color = colors.error,
+            style = MaterialTheme.typography.bodySmall)
+        PhoneCard {
+            LookField("形状", listOf("orb" to "圆球", "squircle" to "圆角方形", "cloud" to "云朵", "ears" to "立耳",
+                "cat" to "猫", "capsule" to "胶囊", "heart" to "爱心", "triangle" to "三角形", "drop" to "水滴", "star" to "星形"), look.shape) {
+                change(look.copy(shape = it))
+            }
+            PanelDivider()
+            LookField("材质", listOf("short" to "短绒", "plush" to "长绒", "flat" to "纯色"), look.material) {
+                change(look.copy(material = it))
+            }
+            PanelDivider()
+            LookField("配饰", listOf("none" to "无", "headphones" to "石墨耳机", "frost" to "奶白耳机"),
+                look.accessory) { change(look.copy(accessory = it)) }
+            PanelDivider()
+            LookField("眼镜", listOf("none" to "无", "round" to "黑色圆框", "tea" to "茶色方框", "shades" to "墨镜"), look.glasses) {
+                change(look.copy(glasses = it))
+            }
+            PanelDivider()
+            LookField("眉毛", listOf("none" to "无", "raised" to "抬眉", "focused" to "专注"), look.brows) {
+                change(look.copy(brows = it))
+            }
+            PanelDivider()
+            LookField("随机动作", listOf("off" to "关闭", "rare" to "偶尔", "normal" to "常规", "often" to "频繁"),
+                look.trickInterval ?: "normal") { change(look.copy(trickInterval = it)) }
         }
-        LookField("形状", listOf("orb" to "圆球", "squircle" to "圆角方形", "cloud" to "云朵", "ears" to "立耳",
-            "cat" to "猫", "capsule" to "胶囊", "heart" to "爱心", "triangle" to "三角形", "drop" to "水滴", "star" to "星形"), look.shape) {
-            change(look.copy(shape = it))
-        }
-        LookField("材质", listOf("short" to "短绒", "plush" to "长绒", "flat" to "纯色"), look.material) {
-            change(look.copy(material = it))
-        }
-        LookField("配饰", listOf("none" to "无", "headphones" to "石墨耳机", "frost" to "奶白耳机"),
-            look.accessory) { change(look.copy(accessory = it)) }
-        LookField("眼镜", listOf("none" to "无", "round" to "黑色圆框", "tea" to "茶色方框", "shades" to "墨镜"), look.glasses) {
-            change(look.copy(glasses = it))
-        }
-        LookField("眉毛", listOf("none" to "无", "raised" to "抬眉", "focused" to "专注"), look.brows) {
-            change(look.copy(brows = it))
-        }
-        LookField("随机动作", listOf("off" to "关闭", "rare" to "偶尔", "normal" to "常规", "often" to "频繁"),
-            look.trickInterval ?: "normal") { change(look.copy(trickInterval = it)) }
         var expanded by rememberSaveable { mutableStateOf(false) }
         val selected = look.tricks ?: avatarTricks.keys.toList()
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -148,10 +163,7 @@ internal fun AvatarPicker(look: BotLook, change: (BotLook) -> Unit) {
 
 @Composable
 private fun LookField(label: String, options: List<Pair<String, String>>, value: String, change: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
-        Choice(label, options, value, change)
-    }
+    Choice(label, options, value, asRow = true, change = change)
 }
 
 @Composable

@@ -1,6 +1,6 @@
 import { Show, Switch, Match } from "solid-js";
 import {
-  Activity, Bot, CalendarClock, Cpu, Download, Grid, Messages, MonitorSmartphone, Palette, Plus, Target,
+  Activity, Bot, CalendarClock, Cpu, Download, Grid, LayoutGrid, Messages, MonitorSmartphone, Palette, Plus, Target,
 } from "./icons";
 import type { ProviderProfile } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
@@ -13,6 +13,7 @@ import { EditDialog } from "./ui";
 import { UsagePage } from "./usage";
 import { ProvidersPage, Settings } from "./management";
 import { DevicesPage } from "./devices";
+import { ConnectorsPage } from "./connectors";
 import type { Workspace } from "./workspace";
 import { createRecordActions } from "./workbench";
 
@@ -23,6 +24,7 @@ export const pages = {
   routines: CalendarClock,
   usage: Activity,
   providers: Cpu,
+  connectors: LayoutGrid,
   devices: MonitorSmartphone,
   settings: Palette,
   a2ui: Grid,
@@ -32,10 +34,12 @@ export type Page = keyof typeof pages;
 const isPage = (page: string): page is Page => Object.hasOwn(pages, page);
 const labels = new Map([...navigation.conversations, ...navigation.workspace, ...navigation.settings].map((item) => [item.id, item]));
 export const workspacePages = navigation.workspace.map(({ id }) => id).filter(isPage);
+workspacePages.push("connectors");
 export const settingsPages = navigation.settings.map(({ id }) => id).filter(isPage);
 if (native) settingsPages.push("desktop-updates");
 export function pageLabel(page: Page) {
   if (page === "desktop-updates") return t("桌面更新", "Desktop updates");
+  if (page === "connectors") return t("连接器", "Connectors");
   const { zh, en } = labels.get(page)!;
   return t(zh, en);
 }
@@ -98,6 +102,9 @@ export function PageView(p: {
         </Match>
         <Match when={p.page === "devices"}>
           <DevicesPage {...management} />
+        </Match>
+        <Match when={p.page === "connectors"}>
+          <ConnectorsPage {...management} />
         </Match>
       </Switch>
       <Show when={actions.form()} keyed>

@@ -5,6 +5,20 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BotLookTest {
+    @Test fun offlineAppearanceKeepsTheOriginalTintAndAccessories() {
+        val look = BotLook(color = "jade", shape = "cat", tint = "#33daee", accessory = "frost", glasses = "tea")
+        assertEquals(look.copy(tint = "#949494"), look.forDisplay(true))
+        assertEquals("#33daee", look.forDisplay(false).design().text("tint"))
+        for (tint in listOf("#191919", "#808080", "#94949b", "#D5D5D5", "#eeeeee")) {
+            val gray = look.copy(tint = tint)
+            assertEquals(true, gray.reservedGray)
+            assertEquals(gray, BotLook.from(gray.color, gray.design()))
+        }
+        for (tint in listOf(null, "#FFFFFF", "#000000", "#111112", "#1d8cff", "#fe8eaa")) {
+            assertEquals(false, look.copy(tint = tint).reservedGray)
+        }
+    }
+
     @Test fun preservesGlanceAcrossMaterialChanges() {
         val look = BotLook("ocean", material = "flat")
         assertEquals("glance", look.design().text("eyes"))
