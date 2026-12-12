@@ -4,6 +4,7 @@ type OpenMode = "hover" | "click";
 
 export function WorkspacePopover(p: {
   label: string;
+  description?: string;
   placement: "top" | "bottom";
   trigger: JSX.Element;
   class?: string;
@@ -35,8 +36,9 @@ export function WorkspacePopover(p: {
       document.removeEventListener("keydown", escape);
     });
   });
-  const trigger = <button type="button" class="workspace-popover-trigger" ref={button} aria-label={p.label} title={p.label}
-    aria-expanded={!!mode()} aria-controls={mode() ? id : undefined}
+  const trigger = <button type="button" class="workspace-popover-trigger" ref={button} aria-label={p.label}
+    title={p.description ? p.label + " · " + p.description : p.label}
+    aria-description={p.description} aria-expanded={!!mode()} aria-controls={mode() ? id : undefined}
     onClick={() => mode() === "click" ? close() : setMode("click")} onKeyDown={(event) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();

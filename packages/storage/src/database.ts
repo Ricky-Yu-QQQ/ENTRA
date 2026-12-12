@@ -310,6 +310,14 @@ export class EntraDatabase {
   );
   deleteConversation = (id: string): boolean => this.conversations.deleteById(id);
 
+  workspaceInputTaskIds(): string[] {
+    const rows = this.sqlite.prepare(`
+      SELECT DISTINCT json_extract(assistant_interaction, '$.taskId') AS taskId
+      FROM messages WHERE json_extract(assistant_interaction, '$.taskNeedsUserInput') = 1
+    `).all();
+    return rows.flatMap(({ taskId }) => typeof taskId === "string" ? [taskId] : []);
+  }
+
   latestAssistantReplies(): Record<string, number> {
     const rows = this.sqlite.prepare(`
       SELECT id, (

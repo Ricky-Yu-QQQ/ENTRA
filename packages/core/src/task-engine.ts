@@ -119,6 +119,17 @@ export class TaskEngine {
     return [task, ...this.database.listWorkspaceTaskFollowUps(task)];
   }
 
+  workspacesWaitingForInput(): string[] {
+    // A request can outlive its run. A later follow-up can also settle it without removing the notice.
+    const waiting = new Set<string>();
+    for (const id of this.database.workspaceInputTaskIds()) {
+      const task = this.database.getTask(id);
+      if (!task?.conversationId || waiting.has(task.conversationId) || this.database.getThread(task.conversationId)?.archivedAt) continue;
+      if (this.trackedTask(task).status === "WAITING_USER") waiting.add(task.conversationId);
+    }
+    return [...waiting];
+  }
+
   taskSummary(id: string): Task {
     return this.trackedTask(this.getTask(id));
   }
