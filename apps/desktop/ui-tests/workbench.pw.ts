@@ -443,7 +443,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(page.locator(".transcript .assistant")).toContainText("codex-fast");
   await expect(researchBot.locator(".sidebar-agent-preview")).toContainText("codex-fast");
   const myBubble = page.locator(".turn.user .bubble").last();
-  const botBubble = page.locator(".turn.assistant .bubble").last();
+  const botBubble = page.locator(".turn.assistant .bubble:not(.streaming)").last();
   await expect(myBubble).toBeVisible();
   await expect(botBubble).toBeVisible();
   expect((await myBubble.boundingBox())!.x).toBeGreaterThan((await botBubble.boundingBox())!.x);
@@ -456,6 +456,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
 
   await post(`conversations/${writerFirst.id}/prompt`, { content: "测试另一个助手的未读回复" });
   await expect(writerBot).toHaveAttribute("aria-description", /有未读会话/);
+  await expect(writerBot.locator(".sidebar-agent-status .unread-dot")).toBeVisible();
   await expect(writerBot.locator(".sidebar-agent-preview")).toContainText("codex-fast");
   await expect(researchBot).toBeVisible();
   await writerBot.click();
