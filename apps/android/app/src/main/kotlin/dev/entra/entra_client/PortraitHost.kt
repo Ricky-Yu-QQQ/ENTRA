@@ -114,9 +114,10 @@ internal fun PortraitHost(resumed: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun portraitFrame(look: BotLook, color: String, size: Int, state: String, animate: Boolean, botId: String?): ImageBitmap? {
+internal fun portraitFrame(look: BotLook, color: String, size: Int, state: String, animate: Boolean, botId: String?,
+                           lightEyes: Boolean): ImageBitmap? {
     val engine = LocalPortraits.current ?: return null
-    val key = remember(look, color, size) { "$color/$size/${look.design()}" }
+    val key = remember(look, color, size, lightEyes) { "$color/$size/$lightEyes/${look.design()}" }
     var image by remember(key) { mutableStateOf(engine.stills.get("$key/$state")) }
     val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
     val canAnimate = animate && scale > 0f
@@ -131,7 +132,7 @@ internal fun portraitFrame(look: BotLook, color: String, size: Int, state: Strin
         if (!enabled) return@LaunchedEffect
         fun script(pose: String): String {
             val request = json("design" to look.design(), "color" to color, "size" to size,
-                "state" to pose, "animate" to moving, "key" to if (moving) instance else key)
+                "lightEyes" to lightEyes, "state" to pose, "animate" to moving, "key" to if (moving) instance else key)
             return "window.renderAvatar(JSON.parse(${JSONObject.quote(request.toString())}))"
         }
         if (!moving) {

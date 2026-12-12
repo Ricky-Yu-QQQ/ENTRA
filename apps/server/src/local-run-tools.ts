@@ -7,6 +7,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { LocalRunMcpContext } from "./local-mcp.js";
+import { registerConnectorTools } from "./connector-tools.js";
+import type { ConnectorService } from "./connectors.js";
 import { registerPlanningTools } from "./local-planning-tools.js";
 
 const query = z.string().trim().min(1).max(300);
@@ -35,7 +37,7 @@ function toolFailure(text: string): CallToolResult {
 }
 
 export function createRunToolServer(
-  context: LocalRunMcpContext, database: EntraDatabase, memories: MemoryService, skills: SkillEngine,
+  context: LocalRunMcpContext, database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService,
 ) {
   const { run, userId, historyAfterSeq } = context;
   const memoryContext = { userId, agentId: run.agentId, conversationId: run.conversationId };
@@ -62,6 +64,7 @@ export function createRunToolServer(
     return { conversationId: threadId, floor: context.readThreadHistory(threadId) };
   };
   registerPlanningTools(mcp, context, database, reply);
+  if (connectors) registerConnectorTools(mcp, context, connectors, reply);
 
   mcp.registerTool("history_search", {
     description: "Search earlier messages in this thread. Use a threadId from history_threads to search another available private thread.",

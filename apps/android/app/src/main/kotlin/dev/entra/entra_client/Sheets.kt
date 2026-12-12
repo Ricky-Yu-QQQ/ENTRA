@@ -272,11 +272,14 @@ internal fun CreateTaskSheet(model: Workbench, bot: Bot, close: () -> Unit) {
 }
 
 @Composable
-internal fun Choice(label: String, options: List<Pair<String, String>>, value: String, change: (String) -> Unit) {
+internal fun Choice(label: String, options: List<Pair<String, String>>, value: String,
+    asRow: Boolean = false, change: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton({ open = true }, enabled = options.isNotEmpty()) {
-            Text(options.find { it.first == value }?.second ?: label)
+    val choice = options.find { it.first == value }?.second
+    Box(contentAlignment = Alignment.CenterEnd) {
+        if (asRow) PhoneRow(label, value = choice, compact = true, enabled = options.isNotEmpty()) { open = true }
+        else OutlinedButton({ open = true }, enabled = options.isNotEmpty()) {
+            Text(choice ?: label)
             MobileIcon(R.drawable.kubai_chevron_right, 24.dp)
         }
         DropdownMenu(open, { open = false }) {

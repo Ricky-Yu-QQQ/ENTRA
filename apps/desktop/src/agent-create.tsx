@@ -1,6 +1,6 @@
 import { Match, Show, Switch, createResource, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { AgentAvatarDesignSchema, AgentAvatarSchema, WorkspaceHostIdSchema, type AgentAvatar, type ProviderProfile } from "@entra/contracts";
+import { AgentAvatarDesignSchema, AgentAvatarSchema, isGrayAvatarTint, WorkspaceHostIdSchema, type AgentAvatar, type ProviderProfile } from "@entra/contracts";
 import { ApiError, api, apiAt, requestId } from "./api";
 import { read, save, t } from "./preferences";
 import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
@@ -91,6 +91,7 @@ export function CreateAgentPane(p: {
   const offline = () => !!draft.hostId && !host()?.online;
   const unconfirmed = () => t("创建结果未确认。请重试以确认同一次创建。", "Creation is unconfirmed. Retry to check the same request.");
   const unavailable = () => t("目标主机离线或不可用。连接恢复后可以重试。", "The target host is unavailable. Retry when it reconnects.");
+  const reserved = () => !draft.requestId && isGrayAvatarTint(draft.design.tint);
   const message = () => error() || (!busy() && [draft.requestId && unconfirmed(), offline() && unavailable()].filter(Boolean).join(" "));
   function close() {
     if (busy()) return;
@@ -104,7 +105,7 @@ export function CreateAgentPane(p: {
   }
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (busy() || offline()) return;
+    if (busy() || offline() || reserved()) return;
     const name = draft.name.trim();
     const { providerId, modelName, reasoningEffort } = draft.runtime;
     if (!name || !providerId || !modelName) {
@@ -168,7 +169,7 @@ export function CreateAgentPane(p: {
         <div class="agent-create-actions">
           <button type="button" class="agent-create-cancel" disabled={busy()} onClick={close}>{draft.requestId ? t("关闭", "Close") : t("取消", "Cancel")}</button>
           <button type="submit" class="primary" aria-label={draft.requestId && !busy() ? t("重试创建", "Retry creation") : t("创建助手", "Create agent")}
-            disabled={busy() || offline()}>
+            disabled={busy() || offline() || reserved()}>
             {busy() ? t("正在创建…", "Creating…") : draft.requestId ? t("重试创建", "Retry creation") : t("创建", "Create")}
           </button>
         </div>

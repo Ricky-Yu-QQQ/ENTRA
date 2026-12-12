@@ -1,13 +1,14 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   Archive,
   ArrowLeft,
-  Check,
   ChevronRight,
+  Check,
+  CircleAlert,
   CloudDownload,
-  Grid,
+  Cpu,
   Link2,
   Messages,
   PanelLeft,
@@ -19,6 +20,7 @@ import {
   X,
 } from "./icons";
 import { CreateAgentPane } from "./agent-create";
+import { AvatarConnectivity } from "./avatar";
 import { AgentSectionContent, AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
 import { ApiError, api, connect, connectionInfo, native } from "./api";
 import { Chat, type MessageFocus } from "./chat";
@@ -34,7 +36,7 @@ import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
-import { Avatar, EditDialog, IconButton, Modal, copyText, textField, type ActionForm } from "./ui";
+import { Avatar, EditDialog, IconButton, Modal, copyText, UpdateNotice, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
@@ -68,13 +70,23 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     }
   };
   const [current, setCurrent] = createSignal(parse());
-  const [underlay, setUnderlay] = createSignal<Route>(settingsPages.includes(current().page) ? { page: "chat" } : current());
-  let underlayHash = settingsPages.includes(current().page) ? "" : location.hash;
+  const isPanel = (target: Page) => target === "connectors" || settingsPages.includes(target);
+  const panelOpen = () => isPanel(current().page);
+  const connectorsOpen = () => current().page === "connectors";
+  const [underlay, setUnderlay] = createSignal<Route>(panelOpen() ? { page: "chat" } : current());
+  let underlayHash = panelOpen() ? "" : location.hash;
   const narrow = matchMedia("(max-width: 620px)");
   const [mobile, setMobile] = createSignal(narrow.matches);
   const [mobileNavigation, setMobileNavigation] = createSignal(false);
-  const settingsOpen = () => settingsPages.includes(current().page);
-  const view = () => settingsOpen() ? underlay() : current();
+  function settingsLabel(item: Page) {
+    if (mobile()) {
+      if (item === "settings") return t("外观", "Theme");
+      if (item === "devices") return t("设备", "Devices");
+      if (item === "desktop-updates") return t("更新", "Updates");
+    }
+    return pageLabel(item);
+  }
+  const view = () => panelOpen() ? underlay() : current();
   const page = () => view().page;
   function resizeWorkspace() {
     setMobile(narrow.matches);
@@ -118,6 +130,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [pinned, setPinned] = createSignal(read(`${p.scope}.pin`) || "");
   const provider = createMemo(() => w.providers().find((x) => x.id === w.agent()?.providerId));
   const updateDismissalKey = (id: string) => `${p.scope}.runner-update.${id}`;
+  const [daemonDismissed, setDaemonDismissed] = createSignal(false);
   const [dismissedUpdates, dismissUpdates] = createSignal(Object.fromEntries(
     ManagedRunnerIdSchema.options.map((id) => [id, read(updateDismissalKey(id))])));
   const runnerReminder = createMemo(() => w.runnerUpdates.updates().find((update) => update.updateAvailable &&
@@ -194,11 +207,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     if (target === "chat" && !id && !creatingAgent() && !mobile()) return goHash(activeChatPath());
     goHash(`#${target}${id ? `/${encodeURIComponent(id)}` : ""}`);
   }
-  function closeSettings() {
+  function closePanel() {
     goHash(underlayHash || (mobile() ? "#chat" : activeChatPath()));
   }
   function newChannel() {
-    if (settingsOpen()) closeSettings();
+    if (panelOpen()) closePanel();
     showCreateAgent(false);
     setCreatingChannel(true);
   }
@@ -259,7 +272,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       }
     }
     setCurrent(r);
-    if (!settingsPages.includes(r.page)) {
+    if (!isPanel(r.page)) {
       underlayHash = location.hash;
       setUnderlay(r);
     }
@@ -387,7 +400,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   createEffect(() => {
     const id = w.id();
-    if (!foreground() || settingsOpen() || !chatActive() || !id || (view().id && view().id !== id)) return;
+    if (!foreground() || panelOpen() || !chatActive() || !id || (view().id && view().id !== id)) return;
     const newest = w.messages().findLast((message) => message.role === "assistant"
       || message.assistantInteraction?.kind === "reply" || message.assistantInteraction?.kind === "received");
     if (typeof newest?.seq === "number") w.markRead(id, newest.seq);
@@ -523,19 +536,16 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined}
         onClick={toggleDetails}>
         <Avatar agent={agent()} size="tiny" state={w.avatarState(agent())} gaze={chatActive() ? "nearby" : undefined} />
-        <span class="chat-bot-title">{agent().name}</span>
+        <span class="chat-bot-title" title={agent().name}>{agent().name}</span>
         <Show when={sideChat() && w.chat()?.title}>{(title) =>
           <span class="chat-compact-workspace-title" title={title()}>{title()}</span>
         }</Show>
-        <Show when={connected(agent().id)} fallback={<>
-          <i class="status-dot offline" aria-hidden="true" />
+        <Show when={!connected(agent().id)}>
           <small class="chat-host-status">
             <Show when={w.online() && w.hostFor(agent().id)} fallback={t("离线", "Offline")}>
               {(host) => hostConnectionLabel(host())}
             </Show>
           </small>
-        </>}>
-          <i class="status-dot online" aria-label={t("在线", "Online")} />
         </Show>
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>
@@ -576,7 +586,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         open: () => openChat(chat.id),
       }))),
     ] },
-    { label: t("设置", "Settings"), items: [...settingsPages, "routines" as const, "outcomes" as const].map((item) => ({
+    { label: t("工作区", "Workspace"), items: workspacePages.map((item) => ({
+      id: "page/" + item, label: pageLabel(item),
+      icon: <Dynamic component={pages[item]} size={17} aria-hidden="true" />, open: () => route(item),
+    })) },
+    { label: t("设置", "Settings"), items: settingsPages.map((item) => ({
       id: `page/${item}`, label: pageLabel(item), keywords: t("设置", "settings"),
       icon: <Dynamic component={pages[item]} size={17} aria-hidden="true" />, open: () => route(item),
     })) },
@@ -588,6 +602,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   ];
 
   return (
+    <AvatarConnectivity.Provider value={connected}>
     <div class="shell" classList={{ "with-context": detailsOpen(), "with-mobile-list": mobileList(), "with-floating-chat": floatingChat() }}>
       <Show when={mobile() && !floatingChat()}>
         <header class="mobile-header">
@@ -599,7 +614,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               route("chat");
             }} />
           </Show>
-          <strong>{creatingChannel() || mobileList() ? "" : page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</strong>
+          <Show when={page() === "chat" || page() === "channels"}>
+            <strong>{creatingChannel() || mobileList() ? "" : page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</strong>
+          </Show>
           <Show when={mobileList() || page() === "channels" && !creatingChannel()}>{createMenu()}</Show>
         </header>
         <Show when={mobileNavigation()}>
@@ -678,16 +695,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                         onClick={() => openChat(target()?.id || "", agentId)}>
                         <Avatar agent={agent()} size="compact" state={w.avatarState(agent())} gaze="row" />
                         <span class="sidebar-agent-content">
-                          <span class="sidebar-agent-name">{agent()?.name}</span>
                           <span class="sidebar-agent-summary">
+                            <span class="sidebar-agent-name">{agent()?.name}</span>
                             <Show when={host()}>{(device) => (
                               <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} title={hostLabel()}>
                                 {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}
                               </span>
                             )}</Show>
-                            <Show when={host()}><span aria-hidden="true">·</span></Show>
-                            <span class="sidebar-agent-preview">{preview()}</span>
                           </span>
+                          <span class="sidebar-agent-preview">{preview()}</span>
                         </span>
                         <Show when={mobileList() && target()}>{(chat) => (
                           <time class="mobile-chat-date" dateTime={chat().updatedAt}>
@@ -704,15 +720,41 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   }}
               </For>
             </div>
+            <Show when={!w.error() && !panelOpen()}>
+              <Switch>
+                <Match when={p.desktopUpdates.daemonNeedsAttention() && !daemonDismissed()}>
+                  <UpdateNotice icon={<Cpu size={18} aria-hidden="true" />} title={t("守护进程", "Daemon")}
+                    detail={t("版本不一致", "Check version")} action={t("查看版本", "View")}
+                    open={() => route("desktop-updates")} dismissLabel={t("关闭版本提醒", "Dismiss version reminder")}
+                    dismiss={() => setDaemonDismissed(true)} />
+                </Match>
+                <Match when={p.desktopUpdates.reminder()}>{(version) => (
+                  <DesktopUpdateNotice version={version()} progress={p.desktopUpdates.progress()}
+                    open={() => route("desktop-updates")} dismiss={() => p.desktopUpdates.dismiss(version())} />
+                )}</Match>
+                <Match when={w.loaded() && runnerReminder()}>{(update) => {
+                  const name = () => runnerName(w.providers().find(({ id }) => id === update().id) ?? { kind: update().id, name: update().id });
+                  return <UpdateNotice icon={<RuntimeIcon kind={update().id} size={18} />} title={name()}
+                    detail={t(`${update().latestVersion} 可更新`, `${update().latestVersion} is available`)}
+                    action={t("更新", "Update")} open={() => {
+                      const runner = update();
+                      dismissRunnerUpdate(runner);
+                      route("providers", runner.id);
+                      void w.runnerUpdates.install(runner.id).catch(w.report);
+                    }} dismissLabel={t("关闭更新提醒", "Dismiss update reminder")} dismiss={() => dismissRunnerUpdate(update())} />;
+                }}</Match>
+              </Switch>
+            </Show>
             <Show when={mobileList()} fallback={
               <footer class="workspace-account">
                 <WorkspacePopover label={t("本地工作区", "Local workspace")} placement="top"
                   trigger={<><WorkspaceBrandIcon /><WorkspaceWordmark /></>}>
                   {workspaceLinks}
                 </WorkspacePopover>
-                <IconButton class="workspace-settings-button" icon={Grid} label={t("工作区面板", "Workspace panel")} onClick={() => setSearch(true)} />
+                <IconButton class="workspace-settings-button" icon={pages.connectors} label={pageLabel("connectors")}
+                  current={connectorsOpen()} onClick={() => route("connectors")} />
                 <IconButton class="workspace-settings-button" icon={SettingsIcon} label={t("设置", "Settings")} onClick={() => route("settings")} />
-                <Show when={p.desktopUpdates.available()}>
+                <Show when={p.desktopUpdates.available() && !p.desktopUpdates.reminder()}>
                   <IconButton class="workspace-update-button" icon={CloudDownload}
                     label={t("有可用更新，点击升级", "Update available")} onClick={() => route("desktop-updates")} />
                 </Show>
@@ -726,7 +768,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         </Show>
         <Show when={!mobile() && !floatingChat() && page() !== "channels"}>
           <header class="titlebar" data-tauri-drag-region>
-            <Show when={!creatingChannel()}>
+            <Show when={!creatingChannel() && page() === "chat"}>
               <span class="tab"><Dynamic component={pages[page()]} size={14} />
                 <b>{page() === "chat" && creatingAgent() ? t("新建助手", "New agent") : pageLabel(page())}</b>
               </span>
@@ -752,7 +794,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           }} />
         </Show>
         <Show when={creatingAgent()}>
-          <CreateAgentPane w={w} scope={p.scope} visible={page() === "chat" && !settingsOpen()}
+          <CreateAgentPane w={w} scope={p.scope} visible={page() === "chat" && !panelOpen()}
             close={() => showCreateAgent(false)} created={createdAgent} manage={(id) => route("providers", id)} />
         </Show>
         <div ref={chatHost} class="chat-content-host" id="active-conversation" hidden={!chatActive()}
@@ -811,11 +853,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       <Show when={sideThreadForm()} keyed>
         {(form) => <EditDialog form={form} close={() => setSideThreadForm(undefined)} />}
       </Show>
-      <Show when={w.error() && !settingsOpen()}>
-        <div class="toast" role="alert">
-          {w.error()}
+      <Show when={w.error() && !panelOpen()}>
+        <div class="toast workspace-alert" role="alert">
+          <CircleAlert size={17} aria-hidden="true" />
+          <span>{w.error()}</span>
           <Show when={!w.loaded()}>
-            <button onClick={() => {
+            <button class="notice-action" onClick={() => {
               w.setError("");
               void startWorkspace().catch(w.report);
             }}>{t("重试", "Retry")}</button>
@@ -823,29 +866,6 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
         </div>
       </Show>
-      <Show when={!w.error() && !settingsOpen() && p.desktopUpdates.daemonNeedsAttention()}>
-        <div class="toast" role="status">
-          <span>{t("请检查本机守护进程版本", "Check the local daemon version")}</span>
-          <button type="button" onClick={() => route("desktop-updates")}>{t("查看版本", "View versions")}</button>
-        </div>
-      </Show>
-      <Show when={mobile() && !w.error() && !settingsOpen() && !p.desktopUpdates.daemonNeedsAttention() && p.desktopUpdates.reminder()}>
-        {(version) => <DesktopUpdateNotice version={version()} open={() => route("desktop-updates")}
-          dismiss={() => p.desktopUpdates.dismiss(version())} />}
-      </Show>
-      <Show when={w.loaded() && !w.error() && !settingsOpen() && !p.desktopUpdates.daemonNeedsAttention() && !p.desktopUpdates.reminder() && runnerReminder()}>{(update) => {
-        const name = () => runnerName(w.providers().find(({ id }) => id === update().id) ?? { kind: update().id, name: update().id });
-        return <div class="toast" role="status">
-          <span>{t(`${name()} ${update().latestVersion} 可更新`, `${name()} ${update().latestVersion} is available`)}</span>
-          <button type="button" onClick={() => {
-            const runner = update();
-            dismissRunnerUpdate(runner);
-            route("providers", runner.id);
-            void w.runnerUpdates.install(runner.id).catch(w.report);
-          }}>{t("更新", "Update")}</button>
-          <IconButton icon={X} label={t("关闭更新提醒", "Dismiss update reminder")} onClick={() => dismissRunnerUpdate(update())} />
-        </div>;
-      }}</Show>
       <Show when={runnerTarget()} keyed>
         {(target) => {
           const agent = () => w.agents().find(({ id }) => id === target.agentId);
@@ -885,28 +905,32 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           void w.refresh().catch(w.report);
         }} />
       </Show>
-      <Show when={settingsOpen()}>
-        <Modal class="workspace-settings-dialog" title={t("设置", "Settings")} close={closeSettings} showHeader={false}>
-          <div class="workspace-settings-layout">
-            <nav aria-label={t("设置分类", "Settings sections")}>
-              <h2>{t("设置", "Settings")}</h2>
-              <For each={settingsPages.filter((item) => item !== "a2ui")}>{(item) => (
-                <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
-                  aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
-                  <Dynamic component={pages[item]} size={18} aria-hidden="true" />{pageLabel(item)}
-                  <Show when={
-                    (item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)) ||
-                    (item === "desktop-updates" && (p.desktopUpdates.available() || p.desktopUpdates.daemonNeedsAttention()))
-                  }>
-                    <i class="unread-dot" title={t("有更新", "Update available")} aria-hidden="true" />
-                  </Show>
-                </button>
-              )}</For>
-            </nav>
+      <Show when={panelOpen()}>
+        <Modal class={connectorsOpen() ? "connectors-dialog" : "workspace-settings-dialog"}
+          title={connectorsOpen() ? pageLabel("connectors") : t("设置", "Settings")} close={closePanel} showHeader={false}>
+          <div class={connectorsOpen() ? "connectors-layout" : "workspace-settings-layout"}>
+            <Show when={!connectorsOpen()}>
+              <nav aria-label={t("设置分类", "Settings sections")}>
+                <h2>{t("设置", "Settings")}</h2>
+                <For each={settingsPages.filter((item) => item !== "a2ui")}>{(item) => (
+                  <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
+                    aria-label={pageLabel(item)} title={pageLabel(item)}
+                    aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
+                    <Dynamic component={pages[item]} size={18} aria-hidden="true" /><span>{settingsLabel(item)}</span>
+                    <Show when={
+                      (item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)) ||
+                      (item === "desktop-updates" && (p.desktopUpdates.available() || p.desktopUpdates.daemonNeedsAttention()))
+                    }>
+                      <i class="unread-dot" title={t("有更新", "Update available")} aria-hidden="true" />
+                    </Show>
+                  </button>
+                )}</For>
+              </nav>
+            </Show>
             <div class="workspace-settings-content">
               <Show when={current().page} keyed>{(active) => (
                 <PageView w={w} page={active} recordId={current().id} connectRunner={connectRunner} desktopUpdates={p.desktopUpdates}
-                  backToCreate={creatingAgent() ? closeSettings : undefined} />
+                  backToCreate={creatingAgent() ? closePanel : undefined} />
               )}</Show>
               <Show when={current().page === "devices"}>
                 <div class="settings-daemon" title={p.endpoint}>
@@ -915,12 +939,14 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                 </div>
               </Show>
               <Show when={w.error()}>
-                <div class="workspace-settings-error" role="alert">{w.error()}
+                <div class="toast workspace-alert" role="alert">
+                  <CircleAlert size={17} aria-hidden="true" />
+                  <span>{w.error()}</span>
                   <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
                 </div>
               </Show>
             </div>
-            <IconButton class="workspace-settings-close" icon={X} label={t("关闭", "Close")} onClick={closeSettings} />
+            <IconButton class={connectorsOpen() ? "connectors-close" : "workspace-settings-close"} icon={X} label={t("关闭", "Close")} onClick={closePanel} />
           </div>
         </Modal>
       </Show>
@@ -928,6 +954,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <SearchPalette sections={searchSections()} close={() => setSearch(false)} />
       </Show>
     </div>
+    </AvatarConnectivity.Provider>
   );
 }
 export default function App() {

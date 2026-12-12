@@ -21,6 +21,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -131,9 +132,13 @@ class NativeActivity : ComponentActivity() {
                     else SystemBarStyle.light(SystemColor.TRANSPARENT, SystemColor.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
+            val offlineBots by remember(model) {
+                derivedStateOf { model.chatWorkbenches.filterNot { it.connected }.flatMapTo(mutableSetOf()) { it.bots } }
+            }
             // Keep the same workbench and avatar renderer mounted throughout startup.
             Box {
-                CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
+                CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark,
+                    LocalOfflineBots provides offlineBots) {
                     EntraTheme(dark) {
                         PortraitHost(resumed) {
                             Surface(modifier = if (showLaunch) Modifier.clearAndSetSemantics {} else Modifier) {

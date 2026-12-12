@@ -26,7 +26,7 @@ internal fun OutcomesPage(model: Workbench, bot: Bot? = null, recordId: String? 
     PlanningPage("目标 (${records.size})", bot, summary, back, creator.connected, { selected = "new" }) {
         resources.forEach { (_, resource) -> ResourceFeedback(resource) }
         if (resources.all { !it.second.loading } && records.isEmpty()) EmptyState("暂无目标", "")
-        if (records.isNotEmpty()) Panel {
+        if (records.isNotEmpty()) PhoneCard {
             records.forEach { (owner, goal) ->
                 val active = selectedHost == owner.hostKey && selected == goal.text("id")
                 PlanningRow(owner, goal, labels[goal.text("status")].orEmpty(), active) {
@@ -44,7 +44,7 @@ internal fun OutcomesPage(model: Workbench, bot: Bot? = null, recordId: String? 
                 .filter { it.string("outcomeId") == id || it.text("id") in goal.strings("routineIds") }
             var linkedTask by remember(owner, id) { mutableStateOf<String?>(null) }
             var linkedRule by remember(owner, id) { mutableStateOf<String?>(null) }
-            Panel {
+            PhoneCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("目标详情", style = MaterialTheme.typography.labelMedium)
                     Text(goal.text("title"), style = MaterialTheme.typography.titleMedium)

@@ -69,6 +69,12 @@ if (grok && process.argv[2] === "--version") {
     id: "reasoning_effort", category: "thought_level", type: "select", currentValue: "medium",
     options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
   };
+  const githubIssueRequests = {
+    "Fixture create GitHub issue": { tool: "github.create_issue", args: { title: "Approval fixture" }, result: "测试 Issue 已创建。" },
+    "Fixture comment on GitHub issue": { tool: "github_add_comment_to_issue", args: { issue_number: 7, body: "Test comment" }, result: "测试 Issue 已评论。" },
+    "Fixture close GitHub issue": { tool: "update_issue", args: { issue_number: 7, state: "closed" }, result: "测试 Issue 已关闭。" },
+    "Fixture edit GitHub issue": { tool: "github.update_issue", args: { issue_number: 7, state: "closed", title: "New title" }, result: "测试 Issue 已编辑。" },
+  };
   const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
   function requestInteraction(lines, scope, finish, codex) {
     const input = codex && lines.includes("Fixture Codex question");
@@ -346,18 +352,20 @@ if (grok && process.argv[2] === "--version") {
           } });
           break;
         }
-        if (lines.includes("Fixture create GitHub issue")) {
+        const issueRequest = lines.find((line) => Object.hasOwn(githubIssueRequests, line));
+        if (issueRequest) {
+          const { tool, args, result: accepted } = githubIssueRequests[issueRequest];
           pendingApproval = { id: randomUUID(), resolve: (result) => {
-            if (result?.action === "accept") complete("测试 Issue 已创建。");
-            else if (result?.action === "decline") complete("测试 Issue 未创建。");
+            if (result?.action === "accept") complete(accepted);
+            else if (result?.action === "decline") complete("测试 Issue 操作已拒绝。");
             else complete("GitHub 审批请求未处理。");
           } };
           send({ id: pendingApproval.id, method: "mcpServer/elicitation/request", params: {
             threadId: params.threadId, turnId: lines.includes("Fixture thread scope") ? null : turn.id,
             serverName: "codex_apps", environmentId: null,
-            mode: "form", message: "允许创建 GitHub Issue？", requestedSchema: { type: "object", properties: {} },
+            mode: "form", message: "允许写入 GitHub Issue？", requestedSchema: { type: "object", properties: {} },
             _meta: { codex_approval_kind: "mcp_tool_call", source: "connector", connector_name: "GitHub",
-              tool_name: "github.create_issue", tool_params: { owner: "fixture-owner", repo: "fixture-repo", title: "Approval fixture" } },
+              tool_name: tool, tool_params: { owner: "fixture-owner", repo: "fixture-repo", ...args } },
           } });
           break;
         }

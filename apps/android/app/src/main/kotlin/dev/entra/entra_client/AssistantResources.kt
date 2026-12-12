@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -42,21 +44,25 @@ internal fun RecordList(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun PlanningPage(title: String, bot: Bot?, summary: String, back: () -> Unit, enabled: Boolean,
     create: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize()) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(colors.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             HeaderButton("返回", R.drawable.kubai_arrow_left, back)
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            IconButton(create, enabled = enabled, colors = IconButtonDefaults.filledTonalIconButtonColors()) {
-                MobileIcon(R.drawable.kubai_plus, contentDescription = "新建" + title.substringBefore(" ("))
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            HeaderButton("新建" + title.substringBefore(" ("), create, enabled = enabled) {
+                MobileIcon(R.drawable.kubai_plus, tint = if (enabled) colors.onSurface else colors.onSurfaceVariant)
             }
         }
         RecordList {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (bot != null || summary.isNotBlank()) Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (bot != null) BotAvatar(bot, 32.dp)
                 Column {
-                    if (bot != null) Text(bot.name, style = MaterialTheme.typography.titleSmall)
-                    Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (bot != null) Text(bot.name, style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant)
                 }
             }
             content()
@@ -67,8 +73,8 @@ internal fun PlanningPage(title: String, bot: Bot?, summary: String, back: () ->
 @Composable
 internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, selected: Boolean, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(4.dp, 2.dp)
-        .background(if (selected) colors.surfaceContainerHighest else Color.Transparent, RoundedCornerShape(10.dp))
+    Row(Modifier.fillMaxWidth().padding(4.dp, 2.dp).clip(RoundedCornerShape(10.dp))
+        .background(if (selected) colors.surfaceContainerHighest else Color.Transparent)
         .clickable(onClick = click).padding(10.dp, 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         when (item.text("status")) {
@@ -77,9 +83,9 @@ internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, sele
             else -> Box(Modifier.size(8.dp).background(colors.onSurfaceVariant, CircleShape))
         }
         Text(item.text("title"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium)
-        Text(state, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-        Box(Modifier.rotate(if (selected) 90f else 0f)) { MobileIcon(R.drawable.kubai_chevron_right, 14.dp) }
+            style = MaterialTheme.typography.labelMedium)
+        Text(state, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        Box(Modifier.rotate(if (selected) 180f else 0f)) { MobileIcon(R.drawable.kubai_chevron_down, 16.dp, colors.onSurfaceVariant) }
     }
 }
 
@@ -102,15 +108,15 @@ private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, back: 
     PlanningPage("任务 (${records.size})", bot, planningSummary(records.map(::taskLabel)), back, model.connected,
         { creating = true }) {
         ResourceFeedback(tasks)
-        if (records.isEmpty()) EmptyState("暂无任务", "")
-        else Panel {
+        if (!tasks.loading && records.isEmpty()) EmptyState("暂无任务", "")
+        if (records.isNotEmpty()) PhoneCard {
             records.forEach { task ->
                 val id = task.text("id")
                 PlanningRow(model, task, taskLabel(task), selected == id) { selected = if (selected == id) null else id }
             }
         }
         records.find { it.text("id") == selected }?.let { task ->
-            Panel {
+            PhoneCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("任务详情", style = MaterialTheme.typography.labelMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -155,7 +161,7 @@ internal fun RoutinesPage(model: Workbench, bot: Bot? = null, recordId: String? 
             val agent = owner.bots.find { it.id == routine.text("agentId") }
             key(owner.hostKey, id) {
                 var saving by remember { mutableStateOf(false) }
-                Panel {
+                PhoneCard {
                     Column(Modifier.clickable(onClick = inspect).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {

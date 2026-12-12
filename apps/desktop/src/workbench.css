@@ -182,6 +182,7 @@
   color: var(--text);
   font-weight: 550;
 }
+.download-progress progress[value],
 .outcome-card progress {
   appearance: none;
   display: block;
@@ -228,30 +229,6 @@ progress::-moz-progress-bar {
 .work-result { padding-block: 12px; border-top: 1px solid var(--border-subtle); min-width: 0; }
 .work-result .detail-copy { margin-block: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .work-result > button, .work-result > a { color: var(--accent-text); display: inline-flex; align-items: center; gap: 4px; }
-.routine-switch {
-  width: 33px;
-  height: 20px;
-  padding: 3px;
-  border: 1px solid var(--subtle);
-  border-radius: 14px;
-  display: flex;
-  align-items: center;
-  background: var(--control);
-}
-.routine-switch i {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-.routine-switch[aria-checked="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  justify-content: flex-end;
-}
-.routine-switch[aria-checked="true"] i {
-  background: var(--on-accent);
-}
 .planning-empty {
   grid-column: 1/-1;
   display: grid;

@@ -318,17 +318,36 @@
   background: linear-gradient(to top, var(--bg-canvas), transparent);
   pointer-events: none;
 }
-.chat-dock .history-sync { padding: 4px 20px 10px; }
-.chat-dock .history-sync-current {
+.chat-connection-notice {
   justify-self: center;
-  margin-bottom: 6px;
-  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 2 * var(--chat-gutter));
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 8px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 999px;
+  border-radius: 20px;
   background: var(--bg-surface);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 9%);
+  font-size: 12px;
+  line-height: 18px;
   color: var(--text-secondary);
 }
-.history-sync small { display: block; margin-top: 2px; color: var(--text-secondary); }
+.chat-connection-notice > svg { flex: none; margin-inline-end: 8px; }
+.chat-connection-notice > span + span {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 10px;
+  margin-inline-start: 10px;
+}
+.chat-connection-host { white-space: nowrap; color: var(--text); }
+.chat-connection-host span {
+  display: inline-block;
+  max-width: min(18cqw, 144px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
 .composer-activity {
   display: flex;
   align-items: center;

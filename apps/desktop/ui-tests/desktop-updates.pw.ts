@@ -41,7 +41,10 @@ test("shows desktop download progress, opens the release after a 403 and allows 
     });
   });
 
-  await page.goto("/#desktop-updates");
+  await page.goto("/#chat");
+  const versionNotice = page.locator(".sidebar .update-notice");
+  await expect(versionNotice).toContainText("版本不一致");
+  await versionNotice.getByRole("button", { name: "查看版本" }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(settings.getByText("桌面端 1.0.0", { exact: true })).toBeVisible();
   await expect(settings.getByText("本机守护进程 0.9.0", { exact: true })).toBeVisible();
@@ -67,6 +70,14 @@ test("shows desktop download progress, opens the release after a 403 and allows 
   await expect(alert).toContainText("可能触发了访问限流");
   await expect(alert).toContainText("403 Forbidden");
   await page.screenshot({ path: info.outputPath("desktop-update-rate-limit.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const selected = settings.getByRole("button", { name: "桌面更新", exact: true });
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  const close = settings.locator(".workspace-settings-close");
+  const tab = (await selected.boundingBox())!;
+  expect(tab.x + tab.width).toBeLessThanOrEqual((await close.boundingBox())!.x);
+  expect(await settings.locator(".workspace-settings-content").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: info.outputPath("desktop-update-error-narrow.png") });
   await release.click();
   await expect(opened.promise).resolves.toBe("https://github.com/Ricky-Yu-QQQ/ENTRA/releases/latest");
   await expect(install).toBeEnabled();
@@ -75,7 +86,7 @@ test("shows desktop download progress, opens the release after a 403 and allows 
   await expect(release).toBeHidden();
 });
 
-test("checks releases automatically, remembers dismissal, and reports every install phase", async ({ page }, info) => {
+test("checks releases automatically, remembers dismissal, and reports every install phase", { tag: "@fresh-daemon" }, async ({ page }, info) => {
   type CheckResult = DesktopUpdateCheck | { error: string };
   const checks: CheckResult[] = [
     { status: "available", version: "1.1.0", canInstall: false },
@@ -148,8 +159,13 @@ test("checks releases automatically, remembers dismissal, and reports every inst
   await page.clock.fastForward(12_000);
   const reminder = page.locator(".toast").filter({ hasText: /^ENTRA 1\.1\.0 可更新/u });
   await expect(reminder).toBeVisible();
+  await page.setViewportSize({ width: 650, height: 600 });
+  await expect(page.locator(".sidebar .update-notice")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("desktop-update-sidebar.png") });
   await reminder.getByRole("button", { name: "关闭桌面更新提醒", exact: true }).click();
   await expect(reminder).toHaveCount(0);
+  expect(await page.locator(".workspace-account .workspace-popover-trigger").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await expect(page.getByRole("button", { name: "打开工作区导航", exact: true })).toBeVisible();
   await page.clock.fastForward(12_000);
@@ -181,6 +197,7 @@ test("checks releases automatically, remembers dismissal, and reports every inst
   }, progress);
   await sendProgress({ phase: "downloading", percent: 42 });
   await expect(settings.getByRole("progressbar", { name: "更新下载进度" })).toHaveJSProperty("value", 42);
+  await expect(settings.getByText("42%", { exact: true })).toBeVisible();
   await sendProgress({ phase: "verifying" });
   await expect(settings.getByText("正在校验更新签名…", { exact: true })).toBeVisible();
   await sendProgress({ phase: "installing" });

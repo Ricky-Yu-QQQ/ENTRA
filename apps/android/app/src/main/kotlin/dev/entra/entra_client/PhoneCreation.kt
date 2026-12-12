@@ -4,8 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
@@ -65,15 +63,15 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
     BackHandler(onBack = back)
 
     if (editAppearance) {
-        PhoneForm("助手形象", back, action = { PhoneAction("完成", back) }) {
-            AvatarPicker(look) { look = it }
+        PhoneForm("助手形象", back, action = { PhoneAction("完成", back, enabled = !look.reservedGray) }) {
+            AvatarPicker(look, creating = true) { look = it }
         }
         return
     }
 
     val colors = MaterialTheme.colorScheme
     val canCreate = host?.connected == true && name.isNotBlank() &&
-        runtime.provider.isNotBlank() && runtime.model.isNotBlank() && !sending
+        runtime.provider.isNotBlank() && runtime.model.isNotBlank() && !look.reservedGray && !sending
     PhoneForm("创建新 Bot", back, close = true, action = {
         PhoneAction(if (sending) "创建中…" else "创建", {
             if (host != null && canCreate) {
@@ -89,22 +87,29 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
             }
         }, enabled = canCreate)
     }) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 88.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.clickable(enabled = !sending, role = Role.Button) { editAppearance = true }
                 .semantics { contentDescription = "更多助手形象设置" }) {
-                BotAvatar(look.color, look.design(), 58.dp, animate = true)
+                BotAvatar(look.color, look.design(), 80.dp, animate = true)
+            }
+            TextButton({ editAppearance = true }, enabled = !sending,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                Text("更多形象选项", style = MaterialTheme.typography.labelMedium)
+                MobileIcon(R.drawable.kubai_chevron_right, 15.dp)
             }
         }
         OutlinedTextField(name, { name = it.take(160) }, modifier = Modifier.fillMaxWidth()
             .semantics { contentDescription = "Bot 名称" }, singleLine = true, enabled = !sending,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
-            placeholder = { Text("Bot 名称", Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+            textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
+            placeholder = { Text("输入 Bot 名称", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium) },
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = colors.surfaceContainer, unfocusedContainerColor = colors.surfaceContainer,
                 unfocusedBorderColor = colors.outlineVariant,
             ))
         CompactAvatarPicker(look, !sending) { look = it }
+        if (look.reservedGray) Text("灰色用于表示离线，请换一种颜色。", color = colors.error, style = MaterialTheme.typography.bodySmall)
         PhoneCard {
             PhoneRow("默认模型", value = runtime.model.ifBlank { "选择模型" }, enabled = host?.connected == true && !sending, compact = true) {
                 selectingRuntime = "model"
@@ -152,23 +157,29 @@ private fun CompactAvatarPicker(look: BotLook, enabled: Boolean, change: (BotLoo
             for (line in compactShapes.chunked(5)) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 for ((shape, label) in line) {
                     val selected = look.shape == shape
-                    Box(Modifier.size(44.dp).border(1.dp, if (selected) colors.outline else Color.Transparent, CircleShape)
+                    Box(Modifier.size(44.dp).background(if (selected) colors.surfaceContainerHigh else Color.Transparent, CircleShape)
+                        .border(1.dp, if (selected) colors.onSurfaceVariant else Color.Transparent, CircleShape)
                         .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { change(look.copy(shape = shape)) })
                         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                        BotAvatar(look.color, BotLook(color = look.color, shape = shape, material = "flat", tint = look.tint).design(), 31.dp)
+                        BotAvatar(look.color, BotLook(color = look.color, shape = shape, material = "flat", tint = look.tint).design(), 38.dp)
                     }
                 }
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.widthIn(max = 360.dp).fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.SpaceBetween) {
             for ((tone, label) in swatchOrder) {
                 val selected = look.tint == null && tone == look.color
                 val color = if (tone == "white") colors.inverseSurface else swatches.getValue(tone)
-                Box(Modifier.size(29.dp).border(1.dp, if (selected) colors.outline else Color.Transparent, CircleShape)
+                Box(Modifier.weight(1f).height(40.dp)
                     .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { change(look.copy(color = tone, tint = null)) })
                     .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(24.dp).background(color, CircleShape).border(1.dp, colors.outlineVariant, CircleShape))
+                    Box(Modifier.size(32.dp).border(1.dp, if (selected) colors.onSurface else Color.Transparent, CircleShape)
+                        .padding(4.dp).background(color, CircleShape).border(1.dp, colors.outlineVariant, CircleShape))
                 }
+            }
+            Box(Modifier.weight(1f).height(40.dp), contentAlignment = Alignment.Center) {
+                CustomAvatarColor(look, creating = true, enabled = enabled, change = change)
             }
         }
     }

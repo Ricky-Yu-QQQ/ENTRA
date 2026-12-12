@@ -226,6 +226,37 @@ async function nativeRunnerFixture(root: string, { supportsForks = false, isolat
   return { dataDir, drivers, install, options };
 }
 
+it("reserves gray avatars for offline state on both creation routes without rejecting stored profiles", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-bot-colors-"));
+  const fixture = await nativeRunnerFixture(root);
+  const app = createEntraServer(fixture.options);
+  try {
+    await fixture.install("codex");
+    const profile = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+    const headers = { authorization: `Bearer ${app.authToken}` };
+    const design = { shape: "orb", eyes: "glance", brows: "none", accessory: "none", material: "plush", tint: "#919191" };
+    const bot = { name: "Color test", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "en" };
+    for (const route of ["/api/agents", "/api/agents/workspace-create"]) {
+      const payload = { ...bot, avatarDesign: design, ...(route.endsWith("workspace-create") ? { requestId: randomUUID() } : {}) };
+      const result = await app.inject({ method: "POST", url: route, headers, payload });
+      expect(result.statusCode, result.body).toBe(400);
+      expect(result.json().message).toContain("Gray");
+    }
+    const created = await app.inject({ method: "POST", url: "/api/agents", headers, payload: bot });
+    expect(created.statusCode, created.body).toBe(201);
+    const updated = await app.inject({ method: "PATCH", url: "/api/agents/" + created.json().agent.id,
+      headers, payload: { avatarDesign: design } });
+    expect(updated.json().agent.avatarDesign.tint).toBe(design.tint);
+  } finally {
+    await app.close();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("uses persisted workspace models for concurrent prompts and scheduled turns", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-workspace-runtime-"));
   const fixture = await nativeRunnerFixture(root, { supportsForks: true });
@@ -1199,6 +1230,192 @@ it.each([
   } finally {
     vi.unstubAllEnvs();
     await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after approval", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-connector-test-"));
+  const fixture = await nativeRunnerFixture(root);
+  const held = Promise.withResolvers<void>();
+  const mounted = Promise.withResolvers<Extract<AcpMcpServer, { type: "http" | "sse" }>>();
+  const driver = CodexAppServerDriver.prototype;
+  const open = vi.spyOn(driver, "createSession");
+  const wire = vi.spyOn(StdioRpc.prototype, "request");
+  const original = driver.prompt;
+  vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
+    const server = open.mock.lastCall?.[0].mcpServers?.[0];
+    if (server && "url" in server) mounted.resolve(server);
+    else mounted.reject(new Error("Connector MCP server was not mounted"));
+    await held.promise;
+    await original.call(this, sessionId, input);
+  });
+  const requests: { path: string; method?: string; auth: string | null; body: unknown }[] = [];
+  const fetchConnector: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const path = url.hostname + url.pathname;
+    requests.push({ path, method: init?.method, auth: new Headers(init?.headers).get("authorization"), body: init?.body });
+    switch (path) {
+      case "api.github.com/user": return Response.json({ id: 214, login: "entra-test" });
+      case "oauth2.googleapis.com/token": return Response.json({ access_token: "gmail-fixture-token", refresh_token: "gmail-fixture-refresh",
+        expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send" });
+      case "gmail.googleapis.com/gmail/v1/users/me/profile": return Response.json({ emailAddress: "gmail@example.test" });
+      case "login.microsoftonline.com/common/oauth2/v2.0/devicecode": return Response.json({ device_code: "device-fixture-secret",
+        user_code: "TEST-CODE", verification_uri: "https://microsoft.com/devicelogin", expires_in: 60, interval: 1 });
+      case "login.microsoftonline.com/common/oauth2/v2.0/token": return Response.json({ access_token: "outlook-fixture-token",
+        refresh_token: "outlook-fixture-refresh", expires_in: 12, scope: "User.Read Mail.Read Mail.Send" });
+      case "graph.microsoft.com/v1.0/me": return Response.json({ id: "outlook-user", mail: "outlook@example.test", userPrincipalName: "outlook@example.test" });
+      case "api.github.com/repos/team/approved/issues": return init?.method === "POST"
+        ? Response.json({ number: 2, title: "New fixture issue" })
+        : Response.json([{ number: 1, title: "Fixture issue" }]);
+      case "gmail.googleapis.com/gmail/v1/users/me/messages": return Response.json({ messages: [{ id: "mail1", threadId: "thread1" }] });
+      case "gmail.googleapis.com/gmail/v1/users/me/messages/send": return Response.json({ id: "sent1" });
+      case "graph.microsoft.com/v1.0/me/messages": return Response.json({ value: [{ id: "outlook1", subject: "Fixture mail" }] });
+      default: throw new Error("Unexpected fixture connector request " + path);
+    }
+  };
+  const options = { ...fixture.options, connectors: { gmailClientId: "gmail-fixture-client", gmailClientSecret: "gmail-fixture-secret",
+    outlookClientId: "outlook-fixture-client", fetch: fetchConnector } };
+  let app = createEntraServer(options);
+  async function api(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, payload?: object, status = 200) {
+    const response = await app.inject({ method, url: "/api/" + path, payload, headers: { authorization: "Bearer " + app.authToken } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  }
+  async function mcp(method: string, params = {}) {
+    const server = await mounted.promise;
+    const response = await fetch(server.url, { method: "POST", headers: {
+      ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+      "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+    }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    expect(response.status).toBe(200);
+    return (await response.json()).result;
+  }
+  async function call(name: string, args: object) {
+    const result = await mcp("tools/call", { name, arguments: args });
+    return result.isError ? result : JSON.parse(result.content[0].text);
+  }
+  try {
+    await fixture.install("codex");
+    const home = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+    expect((await app.inject("/api/connectors")).statusCode).toBe(401);
+    const { agent } = await api("POST", "agents", { name: "Connector fixture", providerId: "codex-app-server" }, 201);
+    const { conversation } = await api("POST", "conversations", { agentId: agent.id, title: "Connector fixture" }, 201);
+    const github = await api("POST", "connectors/github/token", { token: "github_pat_localfixture", write: true }, 201);
+    expect(github).toMatchObject({ label: "entra-test", canWrite: true });
+    expect(github).not.toHaveProperty("token");
+    const gmailLogin = await api("POST", "connectors/logins", { kind: "gmail", write: true, nickname: "Work" }, 201);
+    const authorization = new URL(gmailLogin.url);
+    const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+    expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorization.searchParams.get("prompt")?.split(" ")).toContain("select_account");
+    callback.searchParams.set("code", "gmail-fixture-code");
+    expect((await fetch(callback)).status).toBe(400);
+    callback.searchParams.set("state", authorization.searchParams.get("state")!);
+    expect((await fetch(callback)).status).toBe(200);
+    const outlookLogin = await api("POST", "connectors/logins", { kind: "outlook", write: true }, 201);
+    expect(outlookLogin).toMatchObject({ userCode: "TEST-CODE" });
+    expect(JSON.stringify(outlookLogin)).not.toContain("device-fixture-secret");
+    for (const id of [gmailLogin.id, outlookLogin.id]) {
+      await vi.waitFor(async () => expect((await api("GET", "connectors/logins/" + id)).status).toBe("connected"), { timeout: 5000 });
+    }
+    const settings = await api("GET", "connectors");
+    const gmail = settings.accounts.find(({ kind }: { kind: string }) => kind === "gmail");
+    expect(gmail).toMatchObject({ nickname: "Work", label: "gmail@example.test" });
+    const status = await api("GET", "connectors/logins/" + gmailLogin.id);
+    expect(status.account).toEqual(gmail);
+    expect(status.account).not.toHaveProperty("token");
+    await api("PATCH", "connectors/accounts/" + gmail.id, { nickname: "x".repeat(41) }, 400);
+    await api("PATCH", "connectors/accounts/" + gmail.id, { nickname: "Studio" });
+    const outlook = settings.accounts.find(({ kind }: { kind: string }) => kind === "outlook");
+    const grant = (connectionId: string, access: string, repositories: string[] = []) =>
+      api("PATCH", "connectors/grants", { connectionId, agentId: agent.id, access, repositories });
+    await grant(github.id, "read", ["TEAM/approved"]);
+    await grant(gmail.id, "write");
+    await api("PATCH", "connectors/runtimes/codex-app-server", { disabled: true });
+
+    const { runId, taskId } = await api("POST", `conversations/${conversation.id}/prompt`, { content: "Hold a fixture turn." }, 202);
+    const inventory = await mcp("tools/list");
+    const tools = inventory.tools.map(({ name }: { name: string }) => name);
+    expect(tools).toContain("github_read_issues");
+    expect(tools).not.toContain("github_write_issue");
+    expect(tools).not.toContain("outlook_search");
+    expect(wire.mock.calls).toContainEqual(expect.arrayContaining(["thread/start", expect.objectContaining({
+      config: expect.objectContaining({ features: expect.objectContaining({ apps: false }) }),
+    })]));
+    await api("PATCH", "connectors/runtimes/codex-app-server", { disabled: false }, 409);
+    expect(await call("github_read_issues", { connectionId: github.id, repository: "team/other" })).toMatchObject({ isError: true });
+    expect(await call("github_read_issues", { connectionId: github.id, repository: "team/approved" }))
+      .toMatchObject({ items: [{ number: 1, title: "Fixture issue" }] });
+    expect(requests.some(({ path }) => path.includes("team/other"))).toBe(false);
+    await grant(outlook.id, "read");
+    expect(await call("outlook_search", { connectionId: outlook.id })).toMatchObject({ messages: [{ subject: "Fixture mail" }] });
+    expect(requests.filter(({ path, body }) => path.endsWith("/token") && String(body).includes("grant_type=refresh_token")))
+      .toHaveLength(1);
+
+    const email = { connectionId: gmail.id, to: ["recipient@example.test"], subject: "Fixture delivery", body: "Approval fixture." };
+    const nextApproval = async (count: number) => {
+      let approval: Approval | undefined;
+      await vi.waitFor(async () => {
+        const { events } = await api("GET", "tasks/" + taskId + "/events");
+        const found = events.filter(({ type }: TaskEvent) => type === "approval_requested");
+        expect(found).toHaveLength(count);
+        approval = found.at(-1).payload.approval;
+      }, { timeout: 5000 });
+      return approval!;
+    };
+    const first = call("gmail_send", email);
+    const approval = await nextApproval(1);
+    expect(approval.commandOrArgs).toContain("recipient@example.test");
+    await api("DELETE", `connectors/grants/${gmail.id}/${agent.id}`);
+    await api("POST", "approvals/" + approval.id + "/resolve", { approved: true });
+    expect(await first).toMatchObject({ isError: true });
+    expect(requests.filter(({ path }) => path.endsWith("messages/send"))).toHaveLength(0);
+    await grant(gmail.id, "write");
+    const second = call("gmail_send", { ...email, subject: "Second fixture delivery" });
+    const duplicate = call("gmail_send", { ...email, subject: "Second fixture delivery" });
+    const confirmed = await nextApproval(2);
+    await api("POST", "approvals/" + confirmed.id + "/resolve", { approved: true });
+    expect(await Promise.all([second, duplicate])).toEqual([{ sent: true }, { sent: true }]);
+    expect(requests.filter(({ path }) => path.endsWith("messages/send"))).toMatchObject([{ auth: "Bearer gmail-fixture-token" }]);
+    await api("PATCH", "connectors/grants", { connectionId: github.id, agentId: agent.id, access: "write",
+      repositories: ["team/approved", "team/reference"], writeRepositories: ["team/approved"] });
+    expect(await call("github_write_issue", {
+      connectionId: github.id, repository: "team/reference", action: "create", title: "No permission fixture",
+    })).toMatchObject({ isError: true });
+    const issue = call("github_write_issue", {
+      connectionId: github.id, repository: "team/approved", action: "create", title: "New fixture issue",
+    });
+    const issueApproval = await nextApproval(3);
+    await api("POST", "approvals/" + issueApproval.id + "/resolve", { approved: true });
+    expect(await issue).toMatchObject({ number: 2 });
+    await grant(outlook.id, "write");
+    const outlookSend = call("outlook_send", { ...email, connectionId: outlook.id });
+    const rejected = await nextApproval(4);
+    await api("POST", "approvals/" + rejected.id + "/resolve", { approved: false });
+    expect(await outlookSend).toMatchObject({ isError: true });
+    expect(requests.some(({ path }) => path.endsWith("/sendMail"))).toBe(false);
+    const audit = JSON.stringify(await api("GET", "connectors/activity"));
+    expect(audit).toContain("gmail_send");
+    expect(audit).not.toContain("Approval fixture.");
+    expect((await readFile(join(fixture.dataDir, "connectors", "settings.enc"))).includes("gmail-fixture-token")).toBe(false);
+    held.resolve();
+    await vi.waitFor(async () => expect((await api("GET", `runs/${runId}/trace`)).run.status).toBe("COMPLETED"), { timeout: 6000 });
+    await app.close();
+    app = createEntraServer(options);
+    await app.ready();
+    expect((await api("GET", "connectors")).nativeDisabled).toEqual(["codex-app-server"]);
+    expect((await api("GET", "connectors")).accounts).toContainEqual(expect.objectContaining({ id: gmail.id, nickname: "Studio" }));
+    await api("DELETE", "connectors/accounts/" + gmail.id, undefined, 204);
+    expect((await api("GET", "connectors")).grants.some(({ connectionId }: { connectionId: string }) => connectionId === gmail.id)).toBe(false);
+  } finally {
+    held.resolve();
+    vi.restoreAllMocks();
+    await app.close();
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
 }, 20_000);

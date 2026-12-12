@@ -94,6 +94,12 @@ export type RunnerLogin = z.infer<typeof RunnerLoginSchema>;
 
 export const AgentAvatarSchema = z.enum(["iris", "lilac", "ocean", "jade", "ochre", "lagoon", "white", "coral", "tangerine"]);
 export type AgentAvatar = z.infer<typeof AgentAvatarSchema>;
+// Keep pure black, white and the light theme's monochrome ink available.
+export function isGrayAvatarTint(tint?: string | null): boolean {
+  if (!tint || ["#000000", "#ffffff", "#111112"].includes(tint.toLowerCase())) return false;
+  const rgb = [1, 3, 5].map((start) => parseInt(tint.slice(start, start + 2), 16));
+  return Math.max(...rgb) - Math.min(...rgb) < 18;
+}
 export const avatarTricks = [
   "wink", "nod", "peek", "scan", "stretch", "wobble", "groove", "hop",
   "dodge", "orbit", "twirl", "flip", "roll", "puff", "star", "ears",

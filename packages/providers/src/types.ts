@@ -12,6 +12,7 @@ export interface SessionConfig {
   projectInstructions?: string;
   compactionEpoch?: number;
   mcpServers?: readonly AcpMcpServer[];
+  disableRuntimeConnectors?: boolean;
   approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
 }
 

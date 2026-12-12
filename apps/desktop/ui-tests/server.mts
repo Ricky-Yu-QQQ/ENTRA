@@ -19,6 +19,34 @@ const app = createEntraServer({
   worktrees: false, dreamProvider: new RuleAssistedDreamProvider(), dreamOnRunFinished: false,
   dreamIntervalMs: 0, routinePollIntervalMs: 0,
   runnerFetch: async () => new Response(null, { status: 404 }),
+  connectors: {
+    githubClientId: undefined, gmailClientId: undefined, outlookClientId: undefined,
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      switch (url.hostname + url.pathname) {
+        case "api.github.com/user": return Response.json({ id: 123, login: "entra-browser-fixture" });
+        case "oauth2.googleapis.com/token": return Response.json({
+          access_token: new URLSearchParams(String(init?.body)).get("code") === "second-fixture" ? "fixture-b" : "fixture-a",
+          expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly",
+        });
+        case "gmail.googleapis.com/gmail/v1/users/me/profile": return Response.json({
+          emailAddress: new Headers(init?.headers).get("authorization") === "Bearer fixture-b"
+            ? "studio@example.test" : "personal@example.test",
+        });
+        case "login.microsoftonline.com/common/oauth2/v2.0/devicecode": return Response.json({
+          device_code: "browser-device-code-fixture", user_code: "BROW-SER", verification_uri: "https://microsoft.com/devicelogin",
+          expires_in: 60, interval: 1,
+        });
+        case "login.microsoftonline.com/common/oauth2/v2.0/token": return Response.json({
+          access_token: "outlook-browser-fixture-token", expires_in: 3600, scope: "User.Read Mail.Read",
+        });
+        case "graph.microsoft.com/v1.0/me": return Response.json({
+          id: "browser-account", mail: "outlook-browser@example.test", userPrincipalName: "outlook-browser@example.test",
+        });
+        default: return new Response(null, { status: 404 });
+      }
+    },
+  },
 });
 
 try {

@@ -33,6 +33,13 @@ const total = (v: Totals) => v.inputTokens + v.outputTokens;
 const cacheHit = (v: Totals) => v.inputTokens
   ? (v.cachedInputTokens * 100 / v.inputTokens).toLocaleString(language(), { maximumFractionDigits: 1 }) + "%"
   : "—";
+const usageColumns = [
+  { label: () => t("输入", "Input"), format: (v: Totals) => count(v.inputTokens) },
+  { label: () => t("缓存输入", "Cached input"), format: (v: Totals) => count(v.cachedInputTokens) },
+  { label: () => t("输出", "Output"), format: (v: Totals) => count(v.outputTokens) },
+  { label: () => t("合计", "Total"), summary: () => t("总 Token", "Total tokens"), format: (v: Totals) => count(total(v)) },
+  { label: () => t("缓存命中", "Cache hit"), format: cacheHit, className: "usage-cache-hit" },
+];
 
 async function loadReport(): Promise<Report> {
   let recent: Report | undefined;
@@ -151,11 +158,12 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
   return (
     <>
       <div class="usage-totals">
-        <div><span>{t("输入", "Input")}</span><strong>{count(totals().inputTokens)}</strong></div>
-        <div><span>{t("缓存输入", "Cached input")}</span><strong>{count(totals().cachedInputTokens)}</strong></div>
-        <div><span>{t("输出", "Output")}</span><strong>{count(totals().outputTokens)}</strong></div>
-        <div><span>{t("总 Token", "Total tokens")}</span><strong>{count(total(totals()))}</strong></div>
-        <div><span>{t("缓存命中", "Cache hit")}</span><strong class="usage-cache-hit">{cacheHit(totals())}</strong></div>
+        <For each={usageColumns}>{(column) => (
+          <div>
+            <span>{column.summary?.() ?? column.label()}</span>
+            <strong class={column.className}>{column.format(totals())}</strong>
+          </div>
+        )}</For>
       </div>
       <section class="usage-chart">
         <div class="subhead">
@@ -169,9 +177,9 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
         <div class="chart-columns" role="group" aria-label={t("按 UTC 日期查看用量", "Usage by UTC date")}
           style={{ "--usage-weeks": String((buckets().at(-1)?.week ?? 2) - 1) }}>
           <For each={months()}>{(month) => (
-            <span class="usage-heatmap-month" style={{ "grid-column": String(month.week) }}>
+            <time class="usage-heatmap-month" dateTime={month.day} style={{ "grid-column": String(month.week) }}>
               {new Date(month.day + "T00:00:00Z").toLocaleDateString(language(), { month: "short", timeZone: "UTC" })}
-            </span>
+            </time>
           )}</For>
           <For each={[{ row: 2, label: t("一", "Mon") }, { row: 4, label: t("三", "Wed") }, { row: 6, label: t("五", "Fri") }]}>{(day) => (
             <span class="usage-heatmap-day" style={{ "grid-row": String(day.row) }}>{day.label}</span>
@@ -226,11 +234,7 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                     }[group()]
                   }
                 </th>
-                <th>{t("输入", "Input")}</th>
-                <th>{t("缓存输入", "Cached input")}</th>
-                <th>{t("输出", "Output")}</th>
-                <th>{t("合计", "Total")}</th>
-                <th>{t("缓存命中", "Cache hit")}</th>
+                <For each={usageColumns}>{(column) => <th scope="col">{column.label()}</th>}</For>
               </tr>
             </thead>
             <tbody>
@@ -248,11 +252,9 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                         )}
                       </Show>
                     </th>
-                    <td>{count(r.value.inputTokens)}</td>
-                    <td>{count(r.value.cachedInputTokens)}</td>
-                    <td>{count(r.value.outputTokens)}</td>
-                    <td>{count(total(r.value))}</td>
-                    <td class="usage-cache-hit">{cacheHit(r.value)}</td>
+                    <For each={usageColumns}>{(column) => (
+                      <td class={column.className} data-label={column.label()}>{column.format(r.value)}</td>
+                    )}</For>
                   </tr>
                 )}
               </For>
