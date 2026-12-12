@@ -12,29 +12,69 @@ import org.json.JSONObject
 
 @Composable
 internal fun OutcomesPage(model: Workbench, bot: Bot? = null, recordId: String? = null,
-    openChat: (Workbench, String, String?) -> Unit) {
+    back: () -> Unit, openChat: (Workbench, String, String?) -> Unit) {
     val resources = planningResources(model, bot, "api/outcomes")
     val records = resources.flatMap { (owner, resource) -> resource.data?.objects("outcomes").orEmpty().map { owner to it } }
         .sortedByDescending { (_, goal) -> goal.text("updatedAt") }
     val creator = if (bot == null) model.creationWorkbench else model
     var selected by rememberSaveable(recordId) { mutableStateOf(recordId) }
     var selectedHost by rememberSaveable(recordId) { mutableStateOf(if (bot == null) null else model.hostKey) }
-    RecordList {
-        Button({ selected = "new" }, enabled = creator.connected) { Text("新建目标") }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    val entry = records.find { (owner, goal) -> owner.hostKey == selectedHost && goal.text("id") == selected }
+    val labels = mapOf("active" to "进行中", "blocked" to "受阻", "completed" to "已达成", "paused" to "暂停")
+    val summary = planningSummary(records.map { labels[it.second.text("status")].orEmpty() })
+    PlanningPage("目标 (${records.size})", bot, summary, back, creator.connected, { selected = "new" }) {
         resources.forEach { (_, resource) -> ResourceFeedback(resource) }
         if (resources.all { !it.second.loading } && records.isEmpty()) EmptyState("暂无目标", "")
         if (records.isNotEmpty()) Panel {
-            for ((index, entry) in records.withIndex()) {
-                val (owner, goal) = entry
-                if (index > 0) PanelDivider()
-                DetailRow(goal.text("title"), goal.text("aim")) { selectedHost = owner.hostKey; selected = goal.text("id") }
+            records.forEach { (owner, goal) ->
+                val active = selectedHost == owner.hostKey && selected == goal.text("id")
+                PlanningRow(owner, goal, labels[goal.text("status")].orEmpty(), active) {
+                    selectedHost = owner.hostKey
+                    selected = if (active) null else goal.text("id")
+                }
+            }
+        }
+        if (entry != null) {
+            val (owner, goal) = entry
+            val id = goal.text("id")
+            val tasks = rememberResource(owner, "api/tasks").data?.objects("tasks").orEmpty()
+                .filter { it.string("outcomeId") == id || it.text("id") in goal.strings("taskIds") }
+            val rules = rememberResource(owner, "api/routines").data?.objects("routines").orEmpty()
+                .filter { it.string("outcomeId") == id || it.text("id") in goal.strings("routineIds") }
+            var linkedTask by remember(owner, id) { mutableStateOf<String?>(null) }
+            var linkedRule by remember(owner, id) { mutableStateOf<String?>(null) }
+            Panel {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("目标详情", style = MaterialTheme.typography.labelMedium)
+                    Text(goal.text("title"), style = MaterialTheme.typography.titleMedium)
+                    Text("达成条件", style = MaterialTheme.typography.labelMedium)
+                    Text(goal.strings("needs").joinToString("\n").ifBlank { goal.text("aim") })
+                    if (tasks.isNotEmpty() || rules.isNotEmpty()) Text("关联工作", style = MaterialTheme.typography.labelMedium)
+                    tasks.forEach { task -> DetailRow("任务 · " + task.text("title"), statusText(task.text("status"))) { linkedTask = task.text("id") } }
+                    rules.forEach { rule -> DetailRow("自动化 · " + rule.text("title"), scheduleLabel(rule)) { linkedRule = rule.text("id") } }
+                    if (goal.strings("results").isNotEmpty()) {
+                        Text("已记录成果", style = MaterialTheme.typography.labelMedium)
+                        goal.strings("results").forEach { Text(it) }
+                    }
+                    TextButton({ editing = true }) { Text("编辑目标") }
+                }
+            }
+            val open = { target: String, message: String? -> openChat(owner, target, message) }
+            tasks.find { it.text("id") == linkedTask }?.let { task ->
+                TaskSheet(owner, task, { linkedTask = null }, open)
+            }
+            rules.find { it.text("id") == linkedRule }?.let { rule ->
+                RoutineSheet(owner, bot, rule, open) { linkedRule = null }
             }
         }
     }
-    val entry = records.find { (owner, goal) -> owner.hostKey == selectedHost && goal.text("id") == selected }
-    if (selected == "new" || entry != null) {
+    if (selected == "new" || editing && entry != null) {
         val (owner, goal) = entry ?: (creator to null)
-        OutcomeSheet(owner, bot, goal, { target, messageId -> selected = null; openChat(owner, target, messageId) }) { selected = null }
+        OutcomeSheet(owner, bot, goal, { target, messageId -> openChat(owner, target, messageId) }) {
+            editing = false
+            if (selected == "new") selected = null
+        }
     }
 }
 

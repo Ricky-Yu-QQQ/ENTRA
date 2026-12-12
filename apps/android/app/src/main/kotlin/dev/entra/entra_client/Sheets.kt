@@ -44,29 +44,44 @@ private fun SheetLink(label: String, detail: String? = null, select: () -> Unit)
 
 @Composable
 internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, open: (String, String?) -> Unit) {
+    Sheet(task.text("title"), close) {
+        StatusLabel(task.text("status"))
+        TaskContent(model, task, open)
+    }
+}
+
+@Composable
+internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, String?) -> Unit) {
     val id = task.getString("id")
     val status = task.text("status")
-    val events = rememberResource(model, "api/tasks/$id/events", status)
-    val detail = rememberResource(model, "api/tasks/$id", status)
+    val detail = rememberResource(model, "api/tasks/$id", task.text("updatedAt"))
     var inFlight by remember { mutableStateOf(false) }
-    Sheet(task.text("title"), close) {
-        StatusLabel(status)
-        Text(task.text("description"))
+    ResourceFeedback(detail)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val description = task.text("description")
+        if (description.isNotBlank() && description != task.text("title")) {
+            var expanded by remember(id) { mutableStateOf(false) }
+            TextButton({ expanded = !expanded }) { Text(if (expanded) "收起原始要求" else "原始要求") }
+            if (expanded) Text(description)
+        }
         task.string("errorMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val target = task.string("conversationId")
-            ?: events.data?.objects("events")?.lastOrNull { it.string("conversationId") != null }?.string("conversationId")
+            ?: detail.data?.optJSONObject("task")?.string("conversationId")
         if (target != null) {
-            SheetLink(if (status == "WAITING_APPROVAL") "处理审批" else "打开工作台", detail.data?.string("workspaceTitle")) {
+            SheetLink(if (status == "WAITING_APPROVAL") "处理审批" else "执行工作台", detail.data?.string("workspaceTitle")) {
                 open(target, null)
             }
         }
+        val progress = detail.data?.strings("progress").orEmpty()
+        if (progress.isNotEmpty()) {
+            Text("进展记录", style = MaterialTheme.typography.labelMedium)
+            progress.forEach { Text(it) }
+        }
         val updates = detail.data?.objects("updates").orEmpty()
-        if (updates.isNotEmpty()) {
-            Text("进展记录", style = MaterialTheme.typography.titleMedium)
-            updates.forEach {
-                val suffix = if (it.text("status") == "QUEUED") " · 排队中" else ""
-                Text(it.text("description") + suffix)
-            }
+        updates.forEach { update ->
+            val suffix = if (update.text("status") == "QUEUED") " · 排队中" else ""
+            val label = if (update.text("kind") == "change") "变更" else "补充"
+            Text("$label · " + update.text("description") + suffix)
         }
         val results = detail.data?.objects("results").orEmpty()
         if (results.isNotEmpty()) {

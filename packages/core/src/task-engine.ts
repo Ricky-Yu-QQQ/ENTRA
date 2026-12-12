@@ -133,7 +133,7 @@ export class TaskEngine {
     const replies = this.database.listRunReplies(run.id);
     return {
       runId: run.id, conversationId: run.conversationId, messageId: replies.at(-1)?.id,
-      summary: replies.map(({ content }) => content).join("\n\n").slice(0, 4000),
+      summary: replies.at(-1)?.content.slice(0, 4000) ?? "",
       artifacts: run.artifacts, finishedAt: run.finishedAt,
     };
   }

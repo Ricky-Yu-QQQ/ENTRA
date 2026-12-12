@@ -206,6 +206,12 @@ const createTaskBody = z.object({
   conversationId: requiredText.nullish(),
   autoStart: z.boolean().optional(),
 }).strict();
+// Older follow-ups carry only free text. Treat them as additions unless a revision is explicit.
+function requirementKind(message: string) {
+  return /^(?:请|麻烦)?(?:变更|修改|更改|改成|改为|调整|取消|不要|改用|换成|把.+改|(?:change|replace|instead|remove|cancel)\b)|改为|改成|替换为/iu.test(message.trim())
+    ? "change" : "supplement";
+}
+
 const taskUpdateBody = z.object({
   requestId: z.string().uuid().transform((id) => id.toLowerCase()),
   message: z.string().trim().min(1).max(4000),
@@ -880,7 +886,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { task, workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
         waitingForWorkspaceInput: task.status === "WAITING_USER" && tasks.taskActionTarget(id).status !== "WAITING_USER",
-        updates: work.slice(1).map(({ id, description, status, createdAt }) => ({ id, description, status, createdAt })),
+        updates: work.slice(1).map(({ id, description, status, createdAt }) => ({ id, description, status, createdAt, kind: requirementKind(description) })),
+        progress: work.flatMap(({ id }) => {
+          const run = database!.listTaskRuns(id).at(-1);
+          return run?.traceSteps.filter(step => step.kind === "thinking" && /^plan-\d+$/.test(step.id) &&
+            (step.status === "running" || step.status === "completed")).map(step => step.label) ?? [];
+        }),
         results: work.flatMap(({ id }) => tasks.taskResult(id) ?? []) };
     });
     routes.post("/api/tasks", (request, reply) => {

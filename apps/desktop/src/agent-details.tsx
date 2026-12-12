@@ -5,7 +5,7 @@ import { api } from "./api";
 import { AgentInstructions } from "./agent-instructions";
 import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
 import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Settings, Waypoints, X } from "./icons";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Settings, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
 import { AgentOutcomes, AgentRoutines, AgentTasks } from "./planning";
 import { t } from "./preferences";
@@ -246,7 +246,7 @@ function AgentSummary(p: {
   );
 }
 
-function AgentSectionContent(p: {
+export function AgentSectionContent(p: {
   w: Workspace;
   agent: Agent;
   view?: DetailSelection;
@@ -254,8 +254,6 @@ function AgentSectionContent(p: {
   openChat(id: string, messageId?: string): void;
 }) {
   const actions = createRecordActions(p.w);
-  const runningWorkspaces = () => p.w.chatsFor(p.agent.id)
-    .filter((chat) => p.w.threadFor(chat.id)?.kind === "side" && p.w.isRunning(chat));
   const group = () => capabilities.find(({ sections }) => sections.some((section) => section === p.view?.section));
   let active = true;
   onCleanup(() => { active = false; });
@@ -284,17 +282,6 @@ function AgentSectionContent(p: {
       <Switch>
         <Match when={p.view?.section === "outcomes"}><AgentOutcomes {...props} /></Match>
         <Match when={p.view?.section === "tasks"}>
-          <Show when={!p.view?.recordId && runningWorkspaces().length}>
-            <div class="context-links" role="group" aria-label={t("运行中的工作区", "Running workspaces")}>
-              <For each={runningWorkspaces()}>{(chat) => (
-                <button type="button" onClick={() => p.openChat(chat.id)}>
-                  <Waypoints size={16} aria-hidden="true" />
-                  {chat.title}
-                  <ChevronRight size={14} aria-hidden="true" />
-                </button>
-              )}</For>
-            </div>
-          </Show>
           <AgentTasks {...props} />
         </Match>
         <Match when={p.view?.section === "automations"}><AgentRoutines {...props} /></Match>
