@@ -172,6 +172,18 @@
   background: var(--bg-bot-reply);
   color: var(--text-bot-reply);
 }
+:root[data-reply-background="off"] :is(
+  .message-turn.assistant:not(.workspace-origin-message) .bubble,
+  .channel-message:not(.channel-user) .channel-bubble,
+  .assistant-chat-bubble
+) {
+  padding: 3px 0;
+  background: transparent;
+  border-color: transparent;
+}
+:root[data-reply-background="off"] .message-turn.assistant.message-joined-previous {
+  margin-block-start: calc(8px - var(--chat-feed-gap));
+}
 .message-bot-mention {
   color: color-mix(in srgb, var(--mention-color) 70%, currentColor);
   font-weight: 550;
@@ -718,7 +730,6 @@
   border-radius: inherit;
 }
 .message-reply-text:is(button):hover { color: var(--text-primary); background: transparent; }
-.message-reply-plain { background: transparent; }
 .message-reply-draft {
   width: fit-content;
   max-width: min(384px, 100%);

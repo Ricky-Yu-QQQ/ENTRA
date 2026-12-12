@@ -232,6 +232,15 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await win.click("下一张", { root: viewer });
   await waitFor("the whole portrait", () => canvasFits("Portrait.png", 0.25));
   await win.screenshot("native-chat-portrait");
+  await win.evaluate(() => {
+    const frame = document.querySelector(".image-viewport");
+    frame.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120 }));
+  });
+  await waitFor("wheel zoom", () => win.evaluate(() => {
+    const frame = document.querySelector(".image-viewport");
+    return frame.scrollHeight > frame.clientHeight;
+  }));
+  await win.click("适应窗口", { root: viewer });
   await win.click("放大", { root: viewer });
   await waitFor("the image to scroll when zoomed", () => win.evaluate(() => {
     const frame = document.querySelector(".image-viewport");
@@ -327,6 +336,8 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification");
   await win.click("创建工作区", { root: "dialog" });
+  await waitFor("workspace creation to finish", () => win.evaluate(() =>
+    !document.querySelector("dialog[open]") && !!document.querySelector(".chat-workspace-title")));
   await win.click("会话列表");
   await win.text('.conversation-tab[aria-selected="true"]', "Package verification");
 
@@ -346,6 +357,8 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification alternate");
   await win.click("创建工作区", { root: "dialog" });
+  await waitFor("workspace creation to finish", () => win.evaluate(() =>
+    !document.querySelector("dialog[open]") && !!document.querySelector(".chat-workspace-title")));
   await win.click("会话列表");
   await win.text(selected, "Package verification alternate");
   await win.text(".transcript", "Check the desktop package");
@@ -386,6 +399,8 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click("批准", { root: mirrored });
   await win.text(mirrored, "已批准");
   await waitFor("the workbench inspection to finish", async () => (await host.api(`runs/${inspection}/trace`)).run.status === "COMPLETED");
+  await waitFor("the workspace approval to settle in the chat list", () => win.evaluate(() =>
+    !document.querySelector(".chat-running-count, .chat-waiting-count") && !!document.querySelector(".chat-unread-count")));
   await win.click("会话列表");
   await win.click("Package verification", { selector: '[role="tab"]' });
   await win.text(mirrored, "已批准");

@@ -146,10 +146,14 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (uri != null && id != null) model.saveArtifact(id, uri)
         artifactId = null
     }
-    val openArtifact: (JSONObject) -> Unit = {
+    var image by remember(chat) { mutableStateOf<JSONObject?>(null) }
+    val saveArtifact: (JSONObject) -> Unit = {
         artifactId = it.text("id")
         download.launch(it.text("name").ifBlank { "entra-attachment" })
     }
+
+    val openArtifact: (JSONObject) -> Unit = { if (it.previewImage()) image = it else saveArtifact(it) }
+    image?.let { file -> AttachmentViewer(model, file, { saveArtifact(file) }) { image = null } }
 
     exchange?.let { messageId ->
         AssistantExchange(model, chat, messageId, openArtifact) { exchange = null }
@@ -447,13 +451,15 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         row.quote?.let { quote ->
                                             val original = rowsById[quote.target.rowId] ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }
                                             if (original?.assistantInteraction?.optBoolean("taskNeedsUserInput") == true) return@let
-                                            val resultTask = original?.assistantInteraction?.takeIf { it.text("kind") == "reply" }?.string("taskId")
+                                            if (!row.mine && original?.assistantInteraction?.let {
+                                                    it.text("kind") == "reply" && it.string("taskId") != null
+                                                } == true) return@let
                                             val quoted = quote.content ?: original?.content
                                             Row(Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
-                                                Text(if (resultTask != null) "查看任务结果" else "引用 · " + quoted.orEmpty().ifBlank { "消息" },
+                                                Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
                                                     Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) {
-                                                        if (resultTask != null) openPlanningRecord("tasks", resultTask) else jumpTarget = quote.target.rowId
+                                                        jumpTarget = quote.target.rowId
                                                     }
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -777,11 +783,13 @@ private fun AssistantExchange(
                                 Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                             MonoLabel(shortTime(row.text("createdAt")))
                         }
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = ChatReplyColor(),
+                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+                            color = if (model.replyBackground) ChatReplyColor() else Color.Transparent,
                             border = if (row.text("id") == focus) BorderStroke(1.dp, colors.outlineVariant) else null) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Column(if (model.replyBackground) Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                else Modifier.padding(4.dp)) {
                                 SelectionContainer { MessageText(row.text("content")) }
-                                for (file in row.objects("artifacts")) TextButton({ download(file) }) { Text(file.text("name")) }
+                                for (file in row.objects("artifacts")) MessageAttachment(model, file, download)
                             }
                         }
                     }
@@ -902,6 +910,11 @@ private fun MessageBubble(
     if (linkedThread != null) {
         if (kind == "received") {
             ChatActivity(openLinked) { Text(if (interaction.optBoolean("taskUpdateByUser")) "查看用户补充" else "查看发起消息") }
+        } else if (kind == "reply" && taskId == null && model.threads.any { it.id == chat.id && it.kind == "side" }) {
+            ChatActivity(openLinked) {
+                Text(if (interaction.string("workspaceActivity") == "progress") "已向主聊天更新" else "已回复主聊天")
+            }
+            if (content.isBlank() && message.artifacts.isEmpty()) return
         } else {
             val title = interaction.string("workspaceTitle")
                 ?: model.threads.find { it.id == linkedThread }?.title.orEmpty()
@@ -924,6 +937,7 @@ private fun MessageBubble(
             model.setMessagePin(chat, MessagePin(message.id, excerpt), !pinned)
         }
     } else null
+    val plainReply = !message.mine && (interaction == null || kind == "reply") && !model.replyBackground
     val groupReply = !message.mine && (chat.group || showAuthor)
     val author = model.bots.find { it.id == message.author }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
@@ -951,15 +965,16 @@ private fun MessageBubble(
                     Surface(
                         modifier = if (select == null) bubble else
                             bubble.clickable(interactionSource = null, indication = null, onClick = select),
-                        color = if (message.mine) userColor else ChatReplyColor(),
+                        color = if (plainReply) Color.Transparent else if (message.mine) userColor else ChatReplyColor(),
                         contentColor = if (message.mine && !dark) Color.White else colors.onSurface,
-                        border = if (dark && (chat.group || message.mine)) BorderStroke(1.dp, colors.outlineVariant) else null,
-                        shape = RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
+                        border = if (!plainReply && dark && (chat.group || message.mine)) BorderStroke(1.dp, colors.outlineVariant) else null,
+                        shape = if (plainReply) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
                             bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
                     ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
+                        Column(if (plainReply) Modifier.padding(vertical = 4.dp)
+                            else Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
                             if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors) }
-                            for (file in message.artifacts) TextButton({ download(file) }) { Text(file.text("name")) }
+                            for (file in message.artifacts) MessageAttachment(model, file, download)
                             for (surface in message.surfaces) key(surface.text("surfaceId")) {
                                 InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
                             }

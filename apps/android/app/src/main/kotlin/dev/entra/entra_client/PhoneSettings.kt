@@ -138,6 +138,12 @@ private fun AppearancePreferences(model: Workbench) {
         }
         PhoneSection("显示与语言") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Bot 回复底色", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Switch(checked = model.replyBackground, onCheckedChange = model::chooseReplyBackground)
+            }
+            PanelDivider()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("减少动态效果", style = MaterialTheme.typography.titleMedium)

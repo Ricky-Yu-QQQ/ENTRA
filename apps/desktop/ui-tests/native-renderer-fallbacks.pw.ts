@@ -89,23 +89,16 @@ async function mockNativeBridge(page: Page) {
   });
 }
 
-test("copies a browser link to the selected chat from the native header", async ({ page, request, context, baseURL }) => {
+test("keeps conversation navigation in the native header without a share action", async ({ page, request }) => {
   const bot = await request.post("/api/agents", { data: {
-    name: "原生分享助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+    name: "原生会话助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
-  await expect(bot).toBeOK();
   const { conversation } = await bot.json();
-  const renderer = new URL(`/#chat/${conversation.id}`, baseURL);
-  renderer.hostname = "localhost";
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: renderer.origin });
   await page.exposeFunction("tryNativeConnect", () => undefined);
   await mockNativeBridge(page);
-  await page.goto(renderer.href);
-
-  await page.getByRole("button", { name: "分享会话", exact: true }).click();
-  await expect(page.getByRole("button", { name: "会话链接已复制", exact: true })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(`http://127.0.0.1:${renderer.port}/#chat/${conversation.id}`);
+  await page.goto(`/#chat/${conversation.id}`);
+  await expect(page.locator(".native-chat-header .conversation-switcher")).toBeVisible();
+  await expect(page.getByRole("button", { name: "分享会话" })).toHaveCount(0);
 });
 
 test("reconnects the native event stream and restores sign-in after token expiry", async ({ page }, info) => {
@@ -301,6 +294,6 @@ test("uses the Linux clipboard bridge for an empty WebView paste without replaci
   await emptyPaste();
   await expect(page.getByRole("alert")).toContainText("读取剪贴板暂时失败");
   await editor.dispatchEvent("keydown", { key: "v", ctrlKey: true, bubbles: true });
-  await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^移除附件 图片 \d{2}-\d{2}-\d{2} \d{8}\.png$/ })).toBeVisible();
   await expect(editor).toHaveValue("保留文字");
 });

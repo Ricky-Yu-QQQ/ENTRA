@@ -494,6 +494,41 @@ progress::-moz-progress-bar {
   animation: planning-spin 1s linear infinite;
 }
 @keyframes planning-spin { to { transform: rotate(360deg); } }
+.task-messages section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-active);
+}
+.task-messages { text-align: start; overflow-wrap: anywhere; }
+.task-messages h4 { margin: 0; color: var(--text-primary); font-size: 14px; font-weight: 600; }
+.task-messages p { margin: 6px 0 0; white-space: pre-wrap; line-height: 1.75; }
+.task-section-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  gap: 8px;
+  font-size: 12px;
+}
+.task-section-head, .task-empty { color: var(--text-secondary); }
+.task-section-head time { white-space: nowrap; }
+.task-section-head h4 ~ time, .task-section-head span + time { margin-inline-start: auto; }
+.task-jump {
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  margin-inline-start: auto;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+}
+.task-section-head time:not(:first-child) + .task-jump { margin-inline-start: 0; }
+.task-jump::after { content: ""; position: absolute; inset: -4px; border-radius: 6px; }
+.task-section-head:has(.task-jump:is(:hover, :focus-visible)) :is(h4, .task-jump) { color: var(--accent-text); }
+.task-jump:focus-visible { outline: none; }
+.task-jump:focus-visible::after { outline: 2px solid var(--accent); }
+.task-entry + .task-entry { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+.task-entry small { display: block; color: var(--muted); margin-top: 4px; }
 .planning-body summary { color: var(--muted); cursor: pointer; margin: 10px 0; }
 .planning-body .detail-actions:empty { display: none; }
 .planning-body .context-record > h3:not(:first-child) { margin-top: 18px; color: var(--muted); font-size: 13px; }

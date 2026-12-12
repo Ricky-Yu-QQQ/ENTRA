@@ -300,9 +300,8 @@ private fun AssistantFiles(model: Workbench, bot: Bot, download: (JSONObject) ->
     if (filtered.isNotEmpty()) Panel {
         for ((index, file) in filtered.withIndex()) {
             if (index > 0) PanelDivider()
-            DetailRow(file.text("name"), file.string("conversationTitle").takeUnless { it.isNullOrBlank() } ?: file.string("mimeType")) {
-                download(file)
-            }
+            if (file.previewImage()) MessageAttachment(model, file, download, compact = true)
+            else DetailRow(file.text("name"), file.string("conversationTitle") ?: file.string("mimeType")) { download(file) }
         }
     }
 }

@@ -548,3 +548,57 @@ dialog.agent-create-modal {
 .avatar-motion button { background: transparent; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); padding: 7px 2px; font-size: 12px; }
 .avatar-motion button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, var(--canvas)); border-color: var(--accent); color: var(--text); }
 .avatar-motion button:hover { background: var(--hover); }
+
+.hover-preview {
+  position: fixed;
+  z-index: 1000;
+  max-width: min(360px, 100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  border: 1px solid var(--border-active);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 6px 20px var(--popup-shadow);
+  font: 12px/1.5 var(--font-ui);
+  pointer-events: none;
+  animation: hint-in .12s ease-out;
+}
+@keyframes hint-in { from { opacity: 0; } }
+.hover-text { display: block; padding: 6px 10px; overflow-wrap: anywhere; }
+.hover-link { border-radius: 14px; pointer-events: auto; }
+.hover-link-card {
+  display: block;
+  width: min(300px, 100vw - 18px);
+  padding: 0 0 10px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font: 13px/1.45 var(--font-ui);
+}
+.hover-link-card img { width: 100%; aspect-ratio: 1.91; object-fit: cover; max-height: 32vh; }
+.hover-link-card strong, .hover-link-card span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin: 10px 12px 0;
+  font-weight: 550;
+}
+.hover-link-card span {
+  color: var(--text-secondary);
+  margin-top: 4px;
+  font-weight: 400;
+  -webkit-line-clamp: 3;
+}
+.hover-link-card small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 12px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.hover-link-card bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.hover-link-card:hover small { color: var(--accent-text); }

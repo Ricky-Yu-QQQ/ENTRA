@@ -4,15 +4,12 @@ import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, 
 import {
   Archive,
   ArrowLeft,
-  Check,
   ChevronRight,
   CloudDownload,
   Grid,
-  Link2,
   Messages,
   PanelLeft,
   Plus,
-  RefreshCw,
   Search,
   Settings as SettingsIcon,
   Waypoints,
@@ -29,12 +26,12 @@ import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { launchWorkspace } from "./launch/workspace";
-import { language, read, reduceMotion, save, t, theme } from "./preferences";
+import { language, read, reduceMotion, replyBackground, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
-import { Avatar, EditDialog, IconButton, Modal, copyText, textField, type ActionForm } from "./ui";
+import { Avatar, EditDialog, IconButton, Modal, textField, type ActionForm } from "./ui";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
@@ -110,7 +107,6 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const floatingChat = () => chatActive() && !!w.agent();
   const pendingPeer = () => parseWorkspaceItemId(w.id()) ? w.hostFor(w.id()) : undefined;
   const detailsOpen = () => context() && chatActive() && !!w.agent();
-  const [sharedChat, setSharedChat] = createSignal<string>();
   const [detail, setDetail] = createSignal<DetailSelection & { agentId: string }>();
   const [sideThreadForm, setSideThreadForm] = createSignal<ActionForm>();
   const [messageFocus, setMessageFocus] = createSignal<MessageFocus>();
@@ -149,8 +145,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     return w.unread(chat.id) ? "unread" : undefined;
   }
   function countChats(agentId: string) {
-    const counts = { running: 0, waiting: 0, unread: 0 };
+    const counts = { active: 0, running: 0, waiting: 0, unread: 0 };
     for (const chat of w.chatsFor(agentId)) {
+      if (w.threadFor(chat.id)?.archivedAt) continue;
+      counts.active++;
       const activity = chatActivity(chat);
       if (activity === "waiting" || activity === "running") counts[activity]++;
       // A chat can receive an unread reply while another turn is still running.
@@ -160,8 +158,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const chatCounts = createMemo(() => countChats(w.agent()?.id ?? ""));
   const chatDescription = () => {
-    const { running, waiting, unread } = chatCounts();
+    const { active, running, waiting, unread } = chatCounts();
     return [
+      t(`${active} 个活跃会话`, `${active} active chats`),
       running && t(`${running} 个会话运行中`, `${running} running`),
       waiting && t(`${waiting} 个会话等待操作`, `${waiting} needing attention`),
       unread && t(`${unread} 个会话未读`, `${unread} unread`),
@@ -460,18 +459,6 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       document.querySelector<HTMLButtonElement>(`#${agentDetailsId} .context-head > button:last-child`)?.focus({ preventScroll: true });
     });
   }
-  async function shareChat() {
-    const id = w.id();
-    if (!id) return;
-    try {
-      const base = native ? `http://${p.endpoint}` : location.href;
-      await copyText(new URL(conversationPath(id), base).href);
-      setSharedChat(id);
-    } catch (error) {
-      w.report(error);
-    }
-  }
-
   const createMenu = () => <WorkspacePopover label={t("新建", "Create")} placement="bottom" trigger={<Plus size={18} aria-hidden="true" />}>
     {(close) => <>
       <button type="button" class="nav-row" onClick={() => { close(); newAgent(); }}>
@@ -495,13 +482,19 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         </Show>
         <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
           label={t("会话列表", "Chat list")} description={chatDescription()} trigger={<>
-            <Show when={chatCounts().running} fallback={<RefreshCw size={14} aria-hidden="true" />}>
-              <span class="chat-running-count"><ChatIndicator activity="running" />{chatCounts().running}</span>
+            <Messages size={16} aria-hidden="true" />
+            <span class="chat-active-count">{t("会话", "Chats")} {chatCounts().active}</span>
+            <Show when={chatCounts().running}>
+              <span class="chat-running-count"><ChatIndicator activity="running" /><span class="chat-count-label">{t("运行中", "Running")}</span>{chatCounts().running}</span>
             </Show>
-            <Show when={chatCounts().waiting}><ChatIndicator activity="waiting" /></Show>
-            <Show when={chatCounts().unread}><span class="chat-unread-count"><ChatIndicator activity="unread" />{chatCounts().unread}</span></Show>
+            <Show when={chatCounts().waiting}>
+              <span class="chat-waiting-count"><ChatIndicator activity="waiting" /><span class="chat-count-label">{t("待处理", "Waiting")}</span>{chatCounts().waiting}</span>
+            </Show>
+            <Show when={chatCounts().unread}>
+              <span class="chat-unread-count"><ChatIndicator activity="unread" /><span class="chat-count-label">{t("未读", "Unread")}</span>{chatCounts().unread}</span>
+            </Show>
           </>}>
-          {(close, mode) => <ConversationTabs agent={agent()} compact={mode() === "hover"}
+          {(close, mode) => <ConversationTabs agent={agent()} compact={mode() === "hover"} summary={chatDescription()}
           mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
           chats={[...w.chatsFor(agent().id).filter(({ id }) => !w.threadFor(id)?.archivedAt), ...w.archivedChats()]}
           selected={w.id()} pinned={pinned()} activity={chatActivity}
@@ -511,7 +504,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           pin={togglePin} create={() => { close(true); newChat(); }} />}
         </WorkspacePopover>
         <Show when={sideChat() && w.chat()?.title}>{(title) =>
-          <span class="chat-workspace-title" title={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
+          <span class="chat-workspace-title" data-hint={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
         }</Show>
         <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
           <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
@@ -523,9 +516,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined}
         onClick={toggleDetails}>
         <Avatar agent={agent()} size="tiny" state={w.avatarState(agent())} gaze={chatActive() ? "nearby" : undefined} />
-        <span class="chat-bot-title">{agent().name}</span>
+        <span class="chat-bot-title" data-hint={agent().name}>{agent().name}</span>
         <Show when={sideChat() && w.chat()?.title}>{(title) =>
-          <span class="chat-compact-workspace-title" title={title()}>{title()}</span>
+          <span class="chat-compact-workspace-title" data-hint={title()}>{title()}</span>
         }</Show>
         <Show when={connected(agent().id)} fallback={<>
           <i class="status-dot offline" aria-hidden="true" />
@@ -542,15 +535,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
           aria-haspopup="dialog" aria-expanded={runnerTarget()?.source === "chat"}
           onClick={(event) => openRunner(event.currentTarget, "chat")} disabled={chatRuntimeBusy()}
-          title={runtimeConversation() && !runtimeConversation()?.runtimeOverride
+          data-hint={runtimeConversation() && !runtimeConversation()?.runtimeOverride
             ? t("切换运行时 · 继承 Bot 默认", "Switch runtime · Inherits Bot default") : t("切换运行时", "Switch runtime")}>
           <RuntimeIcon kind={chatProvider()?.kind} size={14} />
           <span>{chatRuntime()?.modelName?.split("/").at(-1) ?? (chatProvider() ? runnerName(chatProvider()!) : t("运行时", "Runtime"))}
             {chatRuntime()?.reasoningEffort ? " · " + reasoningLabel(chatRuntime()!.reasoningEffort!) : ""}</span>
         </button>
-        <IconButton class="chat-share" icon={sharedChat() === w.id() ? Check : Link2}
-          label={sharedChat() === w.id() ? t("会话链接已复制", "Chat link copied") : t("分享会话", "Share chat")}
-          disabled={!w.id()} onClick={() => void shareChat()} />
       </div>
     </div>
   );
@@ -681,7 +671,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                           <span class="sidebar-agent-name">{agent()?.name}</span>
                           <span class="sidebar-agent-summary">
                             <Show when={host()}>{(device) => (
-                              <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} title={hostLabel()}>
+                              <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} data-hint={hostLabel()}>
                                 {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}
                               </span>
                             )}</Show>
@@ -909,7 +899,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   backToCreate={creatingAgent() ? closeSettings : undefined} />
               )}</Show>
               <Show when={current().page === "devices"}>
-                <div class="settings-daemon" title={p.endpoint}>
+                <div class="settings-daemon" data-hint={p.endpoint}>
                   <i class="status-dot" classList={{ online: w.online() }} aria-hidden="true" />
                   <span>{p.endpoint}</span>
                 </div>
@@ -947,6 +937,8 @@ export default function App() {
       theme() === "system" ? (systemDark() ? "dark" : "light") : theme();
     document.documentElement.dataset.motion = reduceMotion() ? "reduced" : "auto";
     save("language", language());
+    document.documentElement.dataset.replyBackground = replyBackground() ? "on" : "off";
+    save("replyBackground", replyBackground() ? "1" : "0");
     save("theme", theme());
     save("reduceMotion", reduceMotion() ? "1" : "0");
   });

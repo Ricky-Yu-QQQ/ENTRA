@@ -14,6 +14,6 @@ export function activityLabel(activity: ChatActivity) {
 export function ChatIndicator(p: { activity: ChatActivity }) {
   return <Show when={p.activity}>{(activity) =>
     <i class={activity() === "running" ? "chat-running-ring run-spinner" : activity() + "-dot"}
-      title={activityLabel(activity())} aria-hidden="true" />
+      data-hint={activityLabel(activity())} aria-hidden="true" />
   }</Show>;
 }
