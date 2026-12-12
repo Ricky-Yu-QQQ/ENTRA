@@ -62,7 +62,7 @@ const activePortraits = new Map<string, {
   image: HTMLCanvasElement; viewers: Set<HTMLCanvasElement>; frame: number;
 }>();
 
-function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasElement, create: () => Portrait) {
+function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasElement, model: Portrait, preview: boolean) {
   const existing = activePortraits.get(key);
   const shared = existing ?? { image: document.createElement("canvas"), viewers: new Set<HTMLCanvasElement>(), frame: 0 };
   const copy = (target: HTMLCanvasElement) => {
@@ -75,16 +75,24 @@ function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasEleme
   shared.viewers.add(canvas);
   if (existing) copy(canvas);
   else {
-    const model = create();
-    const period = 1000 / (model.software ? 12 : 24);
-    shared.image.width = shared.image.height = 128;
+    const period = 1000 / (model.software ? 12 : preview ? 30 : 24);
+    shared.image.width = shared.image.height = preview ? canvas.width : 128;
     let last = 0;
+    let next = 0;
     const draw = (now: number) => {
-      if (!last || now - last >= period - 1) {
-        const pose = model.paint(shared.image, state, last ? (now - last) / 1000 : 0);
+      if (now >= next) {
+        const start = performance.now();
+        const pose = model.paint(shared.image, state, last ? (now - last) / 1000 : 0, preview);
         shared.image.dataset.trick = pose.trick ?? "";
         shared.viewers.forEach(copy);
         last = now;
+        next = now + period - 1;
+        // On CPU-only machines a preview can take longer than its frame
+        // budget. Leave time for input before scheduling another readback.
+        if (model.software) {
+          const end = performance.now();
+          next = Math.max(next, end + (end - start));
+        }
       }
       shared.frame = requestAnimationFrame(draw);
     };
@@ -218,8 +226,10 @@ function StudioPortrait(p: {
     delete canvas.dataset.ready;
     let disposed = false;
     let frame = 0;
-    const group = animate && p.agentId && current !== "idle" && current !== "sleep"
-      ? JSON.stringify([p.agentId, p.design, color(), current]) : undefined;
+    // The create dialog can show the same animated preview twice.
+    const group = animate && large ? "preview:" + key
+      : animate && p.agentId && current !== "idle" && current !== "sleep"
+        ? JSON.stringify([p.agentId, p.design, color(), current]) : undefined;
     let unfollow: (() => void) | undefined;
     onCleanup(() => {
       disposed = true;
@@ -230,7 +240,10 @@ function StudioPortrait(p: {
     (renderer ??= import("../tools/bot-motion/portrait.js")).then(async ({ Portrait }) => {
       if (disposed) return;
       if (group) {
-        unfollow = followPortrait(group, current, canvas, () => new Portrait(p.design, color()));
+        const model = new Portrait(p.design, color());
+        await model.firstPaint(() => {
+          if (!disposed) unfollow = followPortrait(group, current, canvas, model, large);
+        });
         return;
       }
       if (!portrait || key !== previous) {
@@ -238,7 +251,7 @@ function StudioPortrait(p: {
         previous = key;
       }
       const model = portrait;
-      const period = 1000 / (model.software ? 12 : large ? 30 : 24);
+      const period = 1000 / (model.software ? 12 : 24);
       let last = 0;
       let lastMove = performance.now();
       function draw(now: number) {
