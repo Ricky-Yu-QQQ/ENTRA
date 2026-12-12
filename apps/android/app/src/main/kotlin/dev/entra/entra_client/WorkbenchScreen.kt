@@ -32,7 +32,7 @@ import okhttp3.HttpUrl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (HttpUrl) -> Boolean) {
+internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: (HttpUrl) -> Boolean) {
     val navigation = LocalWorkbenchNavigation.current
     var search by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableStateOf("chat") }
@@ -56,7 +56,8 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
         pageBack()
     }
     val notices = if (selected.notice != null) selected else model
-    LaunchedEffect(notices, notices.notice) {
+    LaunchedEffect(showNotices, notices, notices.notice) {
+        if (!showNotices) return@LaunchedEffect
         notices.notice?.let {
             snackbar.showSnackbar(it)
             notices.clearNotice()
@@ -65,8 +66,8 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     val update = model.updates.release
     val updateNotice = update?.let { stringResource(R.string.update_available, it.name) }
     val viewUpdate = stringResource(R.string.update_view)
-    LaunchedEffect(resumed, update?.code, settings, sheet) {
-        if (!resumed || sheet != null || update == null || updateNotice == null || settings != null ||
+    LaunchedEffect(showNotices, update?.code, settings, sheet) {
+        if (!showNotices || sheet != null || update == null || updateNotice == null || settings != null ||
             model.updates.announced == update.code) return@LaunchedEffect
         val result = snackbar.showSnackbar(updateNotice, viewUpdate, withDismissAction = true, duration = SnackbarDuration.Long)
         model.updates.announce(update.code)
