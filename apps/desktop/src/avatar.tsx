@@ -109,6 +109,7 @@ function StudioPortrait(p: {
   let canvas!: HTMLCanvasElement;
   const [visible, setVisible] = createSignal(false);
   const [hover, setHover] = createSignal(false);
+  const [blink, setBlink] = createSignal(false);
   const [reduced, setReduced] = createSignal(false);
   const [fallback, setFallback] = createSignal(false);
   const state = createMemo(() => p.state ?? "idle");
@@ -121,6 +122,7 @@ function StudioPortrait(p: {
     return p.classes.tiny ? 64 : 128;
   };
   const pointer = { x: 0, y: 0 };
+  let wakeGaze: (() => void) | undefined;
 
   onMount(() => {
     const scheme = matchMedia("(prefers-color-scheme: dark)");
@@ -152,7 +154,8 @@ function StudioPortrait(p: {
       const factor = Math.max(0, 1 - Math.hypot(dx, dy) / reach);
       pointer.x = Math.tanh(dx / 18) * factor;
       pointer.y = Math.tanh(dy / 24) * factor;
-      setHover(true);
+      setHover(factor > 0);
+      if (factor > 0) wakeGaze?.();
     };
     const leave = () => {
       pointer.x = pointer.y = 0;
@@ -167,6 +170,24 @@ function StudioPortrait(p: {
     });
   });
 
+  // Two reusable stills are enough for the occasional blink in the header
+  // and profile. A long, idle sidebar never schedules an animation loop.
+  createEffect(() => {
+    if (!visible() || fallback() || p.gaze !== "nearby" || state() !== "idle" ||
+      reduceMotion() || reduced() || hover() || p.design.glasses === "shades") return;
+    let reopen = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      setBlink(true);
+      reopen = window.setTimeout(() => setBlink(false), 135);
+    }, 4630);
+    onCleanup(() => {
+      clearInterval(timer);
+      clearTimeout(reopen);
+      setBlink(false);
+    });
+  });
+
   const config = createMemo(() => JSON.stringify([p.design, color(), p.classes["avatar-silhouette"], pixels()]));
   let portrait: Portrait | undefined;
   let previous = "";
@@ -175,12 +196,14 @@ function StudioPortrait(p: {
     const key = config();
     const current = state();
     const large = preview();
-    const animate = !reduceMotion() && !reduced() && (large || p.gaze === "nearby" || hover()
-      || (current !== "idle" && current !== "sleep"));
-    const cacheKey = key + current;
+    const tracking = !large && current === "idle" && hover();
+    const animate = !reduceMotion() && !reduced() && (large || tracking || (current !== "idle" && current !== "sleep"));
+    const poseState = !animate && current === "idle" && blink() ? "blink" : current;
+    const cacheKey = key + poseState;
     if (canvas.width !== pixels() || canvas.height !== pixels()) canvas.width = canvas.height = pixels();
-    const still = !animate && stills.get(cacheKey);
-    if (still) {
+    const restoreStill = () => {
+      const still = !animate && stills.get(cacheKey);
+      if (!still) return false;
       // A moved or rotated head can extend past the cached silhouette.
       const context = canvas.getContext("2d")!;
       context.clearRect(0, 0, canvas.width, canvas.height);
@@ -189,8 +212,10 @@ function StudioPortrait(p: {
       canvas.dataset.yaw = still.dataset.yaw;
       canvas.dataset.trick = "";
       canvas.dataset.ready = "true";
-      return;
-    }
+      return true;
+    };
+    if (restoreStill()) return;
+    delete canvas.dataset.ready;
     let disposed = false;
     let frame = 0;
     const group = animate && p.agentId && current !== "idle" && current !== "sleep"
@@ -199,9 +224,10 @@ function StudioPortrait(p: {
     onCleanup(() => {
       disposed = true;
       cancelAnimationFrame(frame);
+      wakeGaze = undefined;
       unfollow?.();
     });
-    (renderer ??= import("../tools/bot-motion/portrait.js")).then(({ Portrait }) => {
+    (renderer ??= import("../tools/bot-motion/portrait.js")).then(async ({ Portrait }) => {
       if (disposed) return;
       if (group) {
         unfollow = followPortrait(group, current, canvas, () => new Portrait(p.design, color()));
@@ -212,22 +238,35 @@ function StudioPortrait(p: {
         previous = key;
       }
       const model = portrait;
-      const period = 1000 / (model.software ? (large || hover() || current !== "idle" ? 12 : 6) : large ? 30 : 24);
+      const period = 1000 / (model.software ? 12 : large ? 30 : 24);
       let last = 0;
+      let lastMove = performance.now();
       function draw(now: number) {
         if (disposed) return;
+        frame = 0;
         if (!last || now - last >= period - 1) {
           const dt = last ? (now - last) / 1000 : 0;
-          const pose = model.paint(canvas, current, animate ? dt : null, large, pointer.x, pointer.y);
+          const pose = model.paint(canvas, poseState, animate ? dt : null, large, pointer.x, pointer.y);
           if (!canvas.dataset.ready) canvas.dataset.ready = "true";
           if (p.gaze === "row" || !animate) canvas.dataset.yaw = pose.yaw.toFixed(3);
           if (canvas.dataset.trick !== (pose.trick ?? "")) canvas.dataset.trick = pose.trick ?? "";
           last = now;
         }
-        if (animate) frame = requestAnimationFrame(draw);
+        if (animate && (!tracking || now - lastMove < 420)) frame = requestAnimationFrame(draw);
       }
-      draw(performance.now());
-      if (!animate) {
+      // Another visible row may have finished the same portrait while this
+      // one waited for the next frame.
+      await model.firstPaint(() => {
+        if (disposed || restoreStill()) return;
+        lastMove = performance.now();
+        draw(lastMove);
+      });
+      if (disposed) return;
+      if (tracking && animate) wakeGaze = () => {
+        lastMove = performance.now();
+        if (!frame) frame = requestAnimationFrame(draw);
+      };
+      if (!animate && !stills.has(cacheKey)) {
         const copy = document.createElement("canvas");
         copy.width = copy.height = canvas.width;
         copy.dataset.yaw = canvas.dataset.yaw;

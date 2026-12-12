@@ -1350,7 +1350,7 @@ test("keeps portrait proportions consistent across all avatar materials", async 
   for (const [shape, shapeId] of [["圆球", "orb"], ["猫头", "cat"]]) {
     await chooseLook(page, "形状", shape);
     await chooseLook(page, "材质", "纯色");
-    const flat = await measureJadePortrait(stage);
+    const flat = await measureJadePortrait(stage, "flat");
     if (shapeId === "orb") {
       const preview = (await stage.locator(".avatar-preview").boundingBox())!;
       expect(flat.width / preview.width).toBeCloseTo(0.71, 1);
@@ -1359,10 +1359,7 @@ test("keeps portrait proportions consistent across all avatar materials", async 
     await stage.screenshot({ path: info.outputPath(`${shapeId}-flat.png`), animations: "disabled" });
     for (const [material, materialId] of [["长绒", "plush"], ["短绒", "short"]]) {
       await chooseLook(page, "材质", material);
-      if (material === "长绒") {
-        await expect(stage.locator("[data-material=plush] canvas[data-ready]")).toBeVisible();
-      }
-      const size = await measureJadePortrait(stage);
+      const size = await measureJadePortrait(stage, materialId);
       expect(Math.abs(size.width - flat.width), `${shape} ${material} width`).toBeLessThanOrEqual(5);
       expect(Math.abs(size.height - flat.height), `${shape} ${material} height`).toBeLessThanOrEqual(5);
       await stage.screenshot({ path: info.outputPath(`${shapeId}-${materialId}.png`), animations: "disabled" });
@@ -1409,7 +1406,8 @@ test("uses the same pink felt in the texture and glasses previews", async ({ pag
   }
 });
 
-async function measureJadePortrait(stage: Locator) {
+async function measureJadePortrait(stage: Locator, material: string) {
+  await expect(stage.locator(`[data-material="${material}"] canvas[data-ready]`)).toBeVisible();
   const screenshot = (await stage.screenshot({ animations: "disabled" })).toString("base64");
   return stage.evaluate(async (_element, png) => {
     const image = new Image();

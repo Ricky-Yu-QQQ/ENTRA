@@ -102,6 +102,8 @@ try {
     const tint = { blue: blue / (patch.length / 4), chroma: (blue - red) / (patch.length / 4) };
     const old = { key: 'legacy', size: 80, design: base, state: 'idle', color: '#1d8cff', animate: false };
     const idle = render(old);
+    if (render({ ...old, state: 'blink' }) === idle || render(old) !== idle)
+      throw new Error('Blink did not restore the cached idle pose');
     for (const eyes of ['arc', 'glance', 'sparkle', 'classic']) {
       if (render({ ...old, key: eyes, design: { ...base, eyes } }) !== idle) throw new Error('Unexpected legacy eye style');
     }

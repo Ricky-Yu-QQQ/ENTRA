@@ -50,7 +50,7 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: Strin
         else -> 80
     }
     val active = state != "idle" && state != "sleep"
-    val frame = portraitFrame(look, hex, pixels, state, animate || active, botId.takeIf { active })
+    val frame = portraitFrame(look, hex, pixels, state, animate || active, botId)
     if (frame != null) {
         Image(frame, contentDescription = null, modifier = Modifier.size(size))
         return

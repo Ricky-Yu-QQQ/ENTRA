@@ -172,4 +172,17 @@ test("keeps the Bot in sync and the current step above the composer only while r
   await expect(row).toHaveAttribute("data-state", "success");
   await expect(row).toHaveAttribute("data-state", "idle");
   expect(await composer.boundingBox()).toEqual(before);
+  await page.mouse.move(1, 1);
+  const resting = header.locator("canvas[data-ready]");
+  await expect(resting).toBeVisible();
+  // A stopped task must not leave a continuous render loop behind.
+  const frames = await resting.evaluate(async (canvas: HTMLCanvasElement) => {
+    const samples = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      await new Promise(requestAnimationFrame);
+      samples.add(canvas.toDataURL());
+    }
+    return samples.size;
+  });
+  expect(frames).toBe(1);
 });

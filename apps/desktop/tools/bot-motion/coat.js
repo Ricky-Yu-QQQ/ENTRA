@@ -179,11 +179,21 @@ export function coat(group, count, software) {
   const ball = software ? new T.SphereGeometry(1, 64, 48) : new T.SphereGeometry(1, 128, 96);
   contours(ball, ball.attributes.position.array, T.BufferAttribute);
   add(ball, false);
-  const strands = fibres(count);
-  const fur = add(software ? batch(strands) : strands, true);
+  let fur;
   return ({ color, material, glasses, gear }, pose, size) => {
     const pile = { long: 0.125, short: 0.055, flat: 0 }[material];
-    fur.visible = !!pile;
+    if (pile && !fur) {
+      const strands = fibres(count);
+      fur = add(software ? batch(strands) : strands, true);
+    }
+    // The roots are uniformly shuffled. A smaller prefix covers list-sized
+    // portraits without pushing preview-resolution geometry through the GPU.
+    const visible = size <= 128 ? Math.min(count, software ? 3400 : 9000) : count;
+    if (fur) {
+      fur.visible = !!pile;
+      if (software) fur.geometry.setDrawRange(0, fur.geometry.index.count * visible / count);
+      else fur.geometry.instanceCount = visible;
+    }
     const dye = uniforms.dye.value.set(color).convertLinearToSRGB();
     const peak = Math.max(dye.r, dye.g, dye.b);
     const low = Math.min(dye.r, dye.g, dye.b);
@@ -201,7 +211,7 @@ export function coat(group, count, software) {
     uniforms.shape4.value.fromArray(pose.weights, 4);
     uniforms.shape8.value = pose.weights[8];
     uniforms.pile.value = pile;
-    uniforms.width.value = (material === 'long' ? 0.0044 : 0.0036) * Math.sqrt(80000 / count);
+    uniforms.width.value = (material === 'long' ? 0.0044 : 0.0036) * Math.sqrt(80000 / visible);
     uniforms.eyeSize.value = pose.eye;
     uniforms.eyeX.value = pose.eyeX;
     uniforms.oval.value = pose.expression === 'oval' ? 1 : 0;

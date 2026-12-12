@@ -6,6 +6,25 @@ import { trickIds } from './tricks.js';
 // returning control to the browser, while the WebGL drawing buffer is valid.
 const surface = document.createElement('canvas');
 let scene;
+let warmup;
+let frameStart = 0;
+let nextFrame;
+
+// A first synchronous readback stalls the UI while SwiftShader compiles
+// shaders. Submit a warm-up draw and let the window paint in the meantime.
+async function warmSoftwareRenderer(look, pose) {
+  scene.draw(look, pose, 128);
+  const gl = surface.getContext('webgl2');
+  const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!fence) return;
+  gl.flush();
+  try {
+    while (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED)
+      await new Promise(requestAnimationFrame);
+  } finally {
+    gl.deleteSync(fence);
+  }
+}
 
 export class Portrait {
   constructor(design, color, silhouette = false) {
@@ -28,8 +47,28 @@ export class Portrait {
     player.stop();
   }
 
+  // Only desktop uses this asynchronous path. Android requests one bitmap
+  // at a time. Limit first paints when a whole page of list rows appears.
+  async firstPaint(draw) {
+    if (this.software) {
+      warmup ??= warmSoftwareRenderer(this.look, this.motion.pose);
+      await warmup;
+    }
+    while (performance.now() - frameStart > 7) {
+      nextFrame ??= new Promise((done) => requestAnimationFrame(() => {
+        frameStart = performance.now();
+        nextFrame = undefined;
+        done();
+      }));
+      await nextFrame;
+    }
+    draw();
+  }
+
   paint(canvas, state, seconds, preview = false, x = 0, y = 0) {
     const motion = this.motion;
+    const blink = state === 'blink';
+    if (blink) state = 'idle';
     if (motion.state !== state) motion.setState(state);
     // An idle portrait can be resumed after a shared run. Keep the glance
     // visible instead of resuming an independent spin in each panel.
@@ -45,6 +84,7 @@ export class Portrait {
       for (let i = 0; i < steps; i++) motion.step(duration / steps);
     }
     const pose = motion.pose;
+    if (blink) pose.open = 0.04;
     const size = canvas.width;
     const radius = this.look.material === 'long' ? 1.075 : this.look.material === 'short' ? 1.035 : 1;
     const reach = this.look.gear === 'night' || this.look.gear === 'frost' ? 1.35 : 1.01;
