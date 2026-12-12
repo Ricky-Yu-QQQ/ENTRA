@@ -28,6 +28,7 @@ import { ChatIndicator, type ChatActivity } from "./chat-status";
 import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
+import { launchWorkspace } from "./launch/workspace";
 import { language, read, reduceMotion, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
@@ -931,6 +932,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
 }
 export default function App() {
   const desktopUpdates = createDesktopUpdates();
+  let dismissLaunch: (() => void) | undefined;
   const [scope, setScope] = createSignal(""),
     [ready, setReady] = createSignal(false),
     [busy, setBusy] = createSignal(false),
@@ -969,12 +971,14 @@ export default function App() {
     }
   }
   const unauthorized = () => {
+    dismissLaunch?.();
     setScope("");
     setToken("");
     setReady(true);
   };
   const media = (e: MediaQueryListEvent) => setSystemDark(e.matches);
   onMount(async () => {
+    dismissLaunch = launchWorkspace();
     mq.addEventListener("change", media);
     window.addEventListener("entra-unauthorized", unauthorized);
     try {
@@ -984,9 +988,12 @@ export default function App() {
     } catch (e) {
       setError(String(e));
       setReady(true);
+    } finally {
+      if (!scope()) dismissLaunch?.();
     }
   });
   onCleanup(() => {
+    dismissLaunch?.();
     mq.removeEventListener("change", media);
     window.removeEventListener("entra-unauthorized", unauthorized);
   });

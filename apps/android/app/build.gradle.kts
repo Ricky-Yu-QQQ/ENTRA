@@ -13,8 +13,18 @@ val bundleAvatars = tasks.register<Exec>("bundleAvatars") {
     commandLine("node", studio.resolve("build.mjs"), "--android", avatarPage.get().asFile)
 }
 
+val launchPage = layout.buildDirectory.file("generated/launch/launch.html")
+val bundleLaunch = tasks.register<Exec>("bundleLaunch") {
+    val script = file("../scripts/build-launch.mjs")
+    inputs.files(script, fileTree("../../desktop/src/launch"), file("../../desktop/src/wordmark.ts"),
+        file("../../../package-lock.json"))
+    outputs.file(launchPage)
+    commandLine("node", script, launchPage.get().asFile)
+}
+
 val syncMobileAssets = tasks.register<Sync>("syncMobileAssets") {
-    dependsOn(bundleAvatars)
+    dependsOn(bundleAvatars, bundleLaunch)
+    from(launchPage)
     from(avatarPage)
     from("../../client/assets") {
         include("fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")

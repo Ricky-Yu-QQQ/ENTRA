@@ -25,8 +25,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -48,6 +50,7 @@ class UpdateFileProvider : FileProvider()
 
 class NativeActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
+    private var launching by mutableStateOf(false)
 
     override fun onResume() {
         super.onResume()
@@ -55,6 +58,7 @@ class NativeActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        launching = false
         resumed = false
         super.onPause()
     }
@@ -64,6 +68,7 @@ class NativeActivity : ComponentActivity() {
         val diagnostics = (application as EntraApplication).startupDiagnostics
         if (diagnostics.failure.value == null) {
             try {
+                launching = savedInstanceState == null
                 openWorkbench()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -115,10 +120,18 @@ class NativeActivity : ComponentActivity() {
                     updates.installIncomplete()
                 }
             }
+            val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+            val showLaunch = launching && scale > 0f && model.issue == null
             SideEffect {
-                val bar = if (dark) SystemBarStyle.dark(SystemColor.TRANSPARENT)
+                if (launching && !showLaunch) launching = false
+                val bar = if (dark || showLaunch) SystemBarStyle.dark(SystemColor.TRANSPARENT)
                     else SystemBarStyle.light(SystemColor.TRANSPARENT, SystemColor.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
+            }
+            // WorkbenchViewModel is already restoring the workspace while the intro plays.
+            if (showLaunch) {
+                LaunchAnimation { launching = false }
+                return@setContent
             }
             CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
                 EntraTheme(dark) { PortraitHost(resumed) { Surface { WorkbenchScreen(model, resumed, ::openLogin) } } }
