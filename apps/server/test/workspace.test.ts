@@ -69,6 +69,7 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     expect(expiring.statusCode).toBe(202);
     expect((await phase(WorkspaceJoinAttemptSchema.parse(expiring.json()).id, "failed")).failure?.code).toBe("WORKSPACE_JOIN_EXPIRED");
 
+    const diagnostics = vi.spyOn(member.log, "info");
     const joining = await begin();
     await phase(joining, "login");
     await fixture.setStatus("NeedsMachineAuth");
@@ -77,6 +78,14 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     await fixture.failNextDial();
     await fixture.login();
     await phase(joining, "joined");
+    const stages = diagnostics.mock.calls.map(([entry]) => entry)
+      .filter((entry) => typeof entry === "object" && entry && "stage" in entry && entry.stage === "join");
+    expect(stages).toEqual(expect.arrayContaining(
+      ["direct", "starting", "connecting", "login", "approval", "identity", "listening", "redeeming", "joined"]
+        .map((outcome) => ({ stage: "join", outcome, durationMs: expect.any(Number) })),
+    ));
+    expect(JSON.stringify(stages)).not.toContain(fixtureLoginUrl);
+    diagnostics.mockRestore();
     const memberPort = new URL(memberOrigin).port;
     expect(await fixture.forwarding()).toEqual(["/entra/listen?port=" + memberPort]);
     const memberInvite = await inject(member, "workspace/invites", "POST", {});

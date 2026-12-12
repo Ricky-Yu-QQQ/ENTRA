@@ -404,25 +404,10 @@ pre {
 }
 .workspace-wordmark {
   display: block;
-  position: relative;
   width: 80px;
   height: 24px;
-  overflow: hidden;
-  mix-blend-mode: screen;
+  color: var(--inverse);
 }
-.workspace-wordmark img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transform: scale(1.18);
-  filter: contrast(1.25);
-}
-.workspace-wordmark .workspace-wordmark-light,
-:root[data-theme="light"] .workspace-wordmark-dark { display: none; }
-:root[data-theme="light"] .workspace-wordmark .workspace-wordmark-light { display: block; }
-:root[data-theme="light"] .workspace-wordmark { mix-blend-mode: multiply; }
 .workspace-account .workspace-popover-trigger:hover,
 .workspace-account .workspace-popover-trigger[aria-expanded="true"] { background: var(--hover); }
 .workspace-popover-panel {

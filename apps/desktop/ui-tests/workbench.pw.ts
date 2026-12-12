@@ -295,11 +295,20 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   try {
     await page.mouse.click(x, y);
     await expect(stop).toBeEnabled();
-    await expect(send).toBeDisabled();
+    await expect(send).toHaveCount(0);
     await screenshot(page, info, "send-pending");
   } finally { hold.resolve(); }
   await expect(stop).toBeEnabled();
+  const stopBox = await stop.boundingBox();
+  const fill = await stop.evaluate((button) => getComputedStyle(button).backgroundColor);
+  await editor.fill("继续");
+  await expect(stop).toHaveCount(0);
   await expect(send).toHaveAccessibleName("追加发送");
+  expect(await send.boundingBox()).toEqual(stopBox);
+  await expect(send).toHaveCSS("background-color", fill);
+  await editor.fill("");
+  await expect(stop).toBeEnabled();
+  await expect(send).toHaveCount(0);
   await screenshot(page, info, "send-stop-square");
   const approve = page.getByRole("button", { name: "批准", exact: true });
   await approve.click();
@@ -320,6 +329,8 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   await send.click();
   await expect(page.getByRole("alert")).toContainText("此主机暂不支持运行中追加，草稿已保留");
   await expect(editor).toHaveValue(retry);
+  await expect(stop).toHaveCount(0);
+  await editor.fill("");
   await expect(stop).toBeEnabled();
   const cancelled = page.waitForResponse(`**/api/conversations/${conversation.id}/cancel`);
   await stop.click();
@@ -327,6 +338,7 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   expect((await (await request.get(`/api/runs/${runId}/trace`)).json()).run.status).toBe("CANCELLED");
   await expect(send).toHaveAccessibleName("发送");
 
+  await editor.fill(retry);
   await page.route(promptPath, (route) => route.fulfill({ status: 503, json: { message: "暂时无法发送消息" } }), { times: 1 });
   await send.click();
   await expect(page.getByText("暂时无法发送消息", { exact: true })).toBeVisible();
@@ -650,10 +662,12 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const start = (await history(conversation.id)).find((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
     message.assistantInteraction?.workspaceActivity === "started");
   const source = feed.getByRole("button", { name: "查看发起消息", exact: true });
+  const pickerX = (await chatPicker(page).boundingBox())!.x;
   await openWorkspace();
   await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
   await expect(page.locator(".chat-workspace-title")).toHaveText("安装包验收");
   await expect(page.locator(".chat-workspace-title")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  expect((await chatPicker(page).boundingBox())!.x).toBe(pickerX);
   const assignment = feed.locator(".workspace-origin-message").filter({ hasText: "等待安装包验收确认。" });
   await expect(assignment.locator(".message-line")).toHaveCSS("flex-direction", "row-reverse");
   await expect(assignment.locator(".bubble")).toHaveCSS("background-color", "rgb(30, 30, 32)");

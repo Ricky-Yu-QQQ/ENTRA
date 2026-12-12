@@ -184,7 +184,8 @@ export function Chat(p: {
   }>();
   const [editing, setEditing] = createSignal<Message>();
   const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name);
-  const stop = w.canStop;
+  const hasContent = () => !!w.draft().trim() || w.attachments().length > 0;
+  const showStop = () => w.canStop() && (w.sendBusy() || w.stopping() || !hasContent());
   const stopLabel = () => w.stopping() ? t("正在停止", "Stopping") : t("停止生成", "Stop generating");
   const sendLabel = () => w.running() ? t("追加发送", "Send follow-up") : t("发送", "Send");
   const pins = () => w.messageMarks.pins(w.id());
@@ -810,7 +811,7 @@ export function Chat(p: {
       }>
       <form
         class="composer"
-        classList={{ "composer-can-stop": stop(), "composer-stacked": !!w.replyTo() || w.attachments().length > 0 }}
+        classList={{ "composer-stacked": !!w.replyTo() || w.attachments().length > 0 }}
         onSubmit={(e) => {
           e.preventDefault();
           follow = true;
@@ -900,11 +901,12 @@ export function Chat(p: {
         />
         <div class="composer-toolbar">
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
-          <button type="submit" class="send" aria-label={sendLabel()} title={sendLabel()}
-            disabled={(!w.draft().trim() && !w.attachments().length) || w.sendBusy() || !w.agent() || pendingConversation()}>
-            <ArrowUp size={17} aria-hidden="true" />
-          </button>
-          <Show when={stop()}>
+          <Show when={showStop()} fallback={
+            <button type="submit" class="send" aria-label={sendLabel()} title={sendLabel()}
+              disabled={!hasContent() || w.sendBusy() || !w.agent() || pendingConversation()}>
+              <ArrowUp size={17} aria-hidden="true" />
+            </button>
+          }>
             <button type="button" class="stop" aria-label={stopLabel()} title={stopLabel()} aria-busy={w.stopping() || undefined}
               disabled={w.stopping()} onClick={() => void w.cancel().catch(w.report)}>
               <Show when={w.stopping()} fallback={<Square size={17} aria-hidden="true" />}>

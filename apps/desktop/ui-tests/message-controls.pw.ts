@@ -119,7 +119,7 @@ test("opens an archived thread from the conversation menu and restores its draft
   await page.goto(`/#chat/${conversation.id}`);
   const tabs = page.getByRole("tablist", { name: `${name}的会话` });
   const main = tabs.getByRole("tab", { name, exact: true });
-  const picker = page.getByRole("button", { name: "切换会话", exact: true });
+  const picker = page.getByRole("button", { name: "会话列表", exact: true });
   await picker.press("ArrowDown");
   await expect(main).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");

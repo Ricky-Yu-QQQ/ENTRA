@@ -34,7 +34,7 @@ type Socket = ServerSocket | WebSocket;
 type Link = { id: string; socket: Socket; wire?: WorkspaceWire; mesh: boolean };
 type ReadyLink = Link & { wire: WorkspaceWire };
 type ConnectionDiagnostic = {
-  stage: "tailnet" | "socket" | "handshake" | "directory" | "roster";
+  stage: "join" | "tailnet" | "socket" | "handshake" | "directory" | "roster";
   outcome: string;
   durationMs: number;
   direction?: "inbound" | "outbound";
@@ -230,12 +230,24 @@ export class WorkspaceHosts {
     const attempt: JoinAttempt = { state: { id, phase: "checking" }, abort, completion: Promise.resolve() };
     this.attempt = attempt;
     let embedded = false;
+    let stage: string | undefined;
+    let started = performance.now();
+    const transition = (next: string) => {
+      if (stage === next) return;
+      if (stage) this.diagnostic("join", stage + "_end", started);
+      stage = next;
+      started = performance.now();
+      this.diagnostic("join", stage, started);
+    };
     attempt.completion = this.join(invite, { signal, switchTailnet, publish: (progress) => {
       if (progress.phase === "preparing_tailnet") embedded = true;
+      transition(progress.step ?? progress.phase);
       attempt.state = { id, ...progress };
     } }).then(() => {
+      transition("joined");
       attempt.state = { id, phase: "joined" };
     }, (error: unknown) => {
+      transition(abort.signal.aborted ? "cancelled" : "failed");
       if (abort.signal.aborted) { attempt.state = { id, phase: "cancelled" }; return; }
       if (error instanceof WorkspaceJoinError) logFailure(error);
       const expired = expiry.aborted || error instanceof InvalidPairingCodeError;
@@ -276,6 +288,7 @@ export class WorkspaceHosts {
     try {
       const dispatcher = await this.verifyJoinHost(endpoint, invite.serverPubKey, guided);
       const port = this.options.port();
+      if (dispatcher && port) guided?.publish({ phase: "checking", step: "listening" });
       const announced = dispatcher && port ? await this.options.tailnet?.expose?.(port) : undefined;
       guided?.signal.throwIfAborted();
       if (Date.parse(invite.expiresAt) <= Date.now()) throw new InvalidPairingCodeError();
@@ -335,6 +348,7 @@ export class WorkspaceHosts {
     const embedded = this.membership?.embedded_tailnet === 1;
     if (!guided) return verify(embedded ? tailnet?.dispatcher : undefined);
     if (!guided.switchTailnet && !embedded) {
+      guided.publish({ phase: "checking", step: "direct" });
       let direct = false;
       try {
         await verify();
@@ -350,7 +364,7 @@ export class WorkspaceHosts {
     }
     if (!tailnet) throw new ServiceError(400, "Embedded Tailscale is unavailable for this invitation");
     await tailnet.authorize(guided.signal, guided.publish, guided.switchTailnet);
-    guided.publish({ phase: "checking" });
+    guided.publish({ phase: "checking", step: "identity" });
     // Tailnet routing can take a moment to catch up after login. Retry the identity check while the invite is valid.
     const retryUntil = Date.now() + 16_000;
     for (;;) {

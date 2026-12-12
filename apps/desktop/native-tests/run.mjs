@@ -98,7 +98,7 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
   await win.key("\u001b", 53);
   await waitFor("focus restored to the runtime button", () => win.read(chat, "focused"));
 
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click("Runtime workspace", { root: ".workspace-popover-panel" });
   await win.text(chat, "codex-deep");
   await openPicker(chat);
@@ -322,17 +322,17 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const { agent, conversation } = await bot(host, "Native Workspace Bot");
   await prompt(host, conversation, "Prepare the workspace click test", "COMPLETED");
   await win.click(agent.name, { root: ".chat-list" });
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click("新建工作区", { root: ".workspace-popover-panel" });
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification");
   await win.click("创建工作区", { root: "dialog" });
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.text('.conversation-tab[aria-selected="true"]', "Package verification");
 
   const selected = '.conversation-tab[aria-selected="true"]';
   const workspaceId = (await win.read(selected, "id")).replace(/^conversation-tab-/, "");
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Check the desktop package");
   await win.key("\r", 36);
@@ -346,7 +346,7 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification alternate");
   await win.click("创建工作区", { root: "dialog" });
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.text(selected, "Package verification alternate");
   await win.text(".transcript", "Check the desktop package");
 
@@ -356,19 +356,19 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const archivedId = (await win.read(selected, "id")).replace(/^conversation-tab-/, "");
   const readThread = async () => (await host.api("conversations?threads=1")).threads.find(({ id }) => id === archivedId);
   assert.equal((await readThread()).workspaceOrigin, "user");
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click("归档工作区", { root: ".chat-header-leading" });
   await waitFor("the workspace to be archived", async () => (await readThread())?.archivedAt);
   await waitFor("the main chat to be selected after archiving", () => win.evaluate((id) =>
     location.hash === `#chat/${id}` && document.querySelector(".composer textarea") !== null, conversation.id));
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click("Package verification alternate", { selector: '[role="tab"]' });
   await win.click("恢复工作区");
   await waitFor("the same workspace to be restored", async () => (await readThread())?.archivedAt === null);
   await waitFor("the restored workspace composer", () => win.evaluate(() => document.querySelector(".composer textarea") !== null));
   await win.text(".transcript", "Check the desktop package");
   await win.screenshot("restored-workspace");
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click(agent.name, { selector: '[role="tab"]' });
   await win.text(".bot-details-toggle", agent.name);
   assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
@@ -386,7 +386,7 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click("批准", { root: mirrored });
   await win.text(mirrored, "已批准");
   await waitFor("the workbench inspection to finish", async () => (await host.api(`runs/${inspection}/trace`)).run.status === "COMPLETED");
-  await win.click("切换会话");
+  await win.click("会话列表");
   await win.click("Package verification", { selector: '[role="tab"]' });
   await win.text(mirrored, "已批准");
 });
