@@ -25,7 +25,7 @@ import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
 import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
-import { elapsedBetween, RunProcess, TraceDialog } from "./run-trace";
+import { elapsedBetween, runningStepLabel, RunProcess, TraceDialog } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
@@ -191,6 +191,27 @@ export function Chat(p: {
   const pins = () => w.messageMarks.pins(w.id());
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
+  const execution = createMemo<"thinking" | "working" | undefined>(() => {
+    const chat = w.chat();
+    if (!p.active || !chat || !w.running() || w.stopping()) return;
+    const state = w.avatarState(w.agent(), chat);
+    return state === "thinking" || state === "working" ? state : undefined;
+  });
+  const executionId = createMemo(() => w.run()?.id ?? w.chat()?.activeRunId);
+  const promptExcerpt = createMemo(() => {
+    const runId = executionId();
+    const prompt = runId && w.messages().findLast((item) => item.runId === runId && item.role === "user");
+    if (!prompt) return "";
+    return messageExcerpt(prompt.content, 36) || (prompt.artifacts.length ? t("处理附件", "Processing attachments") : "");
+  });
+  const executionLabel = createMemo(() => {
+    if (!execution()) return;
+    const run = w.run();
+    const step = run && runningStepLabel(run.steps);
+    const content = step ? messageExcerpt(step, 36) : promptExcerpt();
+    const phase = execution() === "thinking" ? t("思考中", "Thinking") : t("执行中", "Working");
+    return content ? phase + " · " + content : phase;
+  });
   const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
   const approvalMessageIds = createMemo(() => new Set(w.messages().flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? [])));
   const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
@@ -479,7 +500,7 @@ export function Chat(p: {
                   : t("正在读取会话…", "Loading conversation…")}</p>
               }>
                 <div class="chat-empty">
-                  <Avatar agent={w.agent()} gaze={p.active ? "nearby" : undefined} />
+                  <Avatar agent={w.agent()} state={w.avatarState(w.agent(), w.chat())} gaze={p.active ? "nearby" : undefined} />
                   <h2>{w.agent()?.name || "ENTRA"}</h2>
                   <p>{t("从一条消息开始对话", "Start with a message")}</p>
                 </div>
@@ -809,6 +830,12 @@ export function Chat(p: {
           </div>
         </Show>
       }>
+      <Show when={execution()}>{(state) =>
+        <div class="composer-activity" role="status">
+          <Avatar agent={w.agent()} size="tiny" state={state()} />
+          <span class="composer-activity-label">{executionLabel()}</span>
+        </div>
+      }</Show>
       <form
         class="composer"
         classList={{ "composer-stacked": !!w.replyTo() || w.attachments().length > 0 }}

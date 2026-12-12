@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -161,9 +160,9 @@ private fun AssistantProfileHeader(model: Workbench, bot: Bot) {
         else -> "空闲"
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); appearance = true }
+        Box(Modifier.clickable(role = Role.Button) { focus.clearFocus(); appearance = true }
             .semantics { contentDescription = "编辑助手形象" }) {
-            BotAvatar(bot, 64.dp)
+            BotAvatar(bot, 64.dp, model.avatarState(bot), animate = true)
         }
         EditableBotName(model, bot.id, bot.name)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

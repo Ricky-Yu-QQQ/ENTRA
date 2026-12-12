@@ -47,7 +47,7 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
     val hosts = model.chatWorkbenches
     val host = if (chosenHost == null) model.creationWorkbench else hosts.find { it.hostKey == chosenHost }
     var look by rememberSaveable(stateSaver = BotLook.saver) {
-        mutableStateOf(BotLook(color = "ocean", material = "flat", eyes = "toonDot"))
+        mutableStateOf(BotLook(color = "ocean"))
     }
     var runtime by rememberSaveable(host?.hostKey, stateSaver = RuntimeChoice.saver) { mutableStateOf(RuntimeChoice()) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -92,7 +92,7 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
         Box(Modifier.fillMaxWidth().heightIn(min = 88.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.clickable(enabled = !sending, role = Role.Button) { editAppearance = true }
                 .semantics { contentDescription = "更多助手形象设置" }) {
-                BotAvatar(look.color, look.design(), 58.dp)
+                BotAvatar(look.color, look.design(), 58.dp, animate = true)
             }
         }
         OutlinedTextField(name, { name = it.take(160) }, modifier = Modifier.fillMaxWidth()
@@ -155,35 +155,17 @@ private fun CompactAvatarPicker(look: BotLook, enabled: Boolean, change: (BotLoo
                     Box(Modifier.size(44.dp).border(1.dp, if (selected) colors.outline else Color.Transparent, CircleShape)
                         .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { change(look.copy(shape = shape)) })
                         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                        BotAvatar(look.color, look.copy(shape = shape).design(), 31.dp)
-                    }
-                }
-            }
-        }
-        Row(Modifier.background(colors.surfaceContainer, CircleShape).border(1.dp, colors.outlineVariant, CircleShape)
-            .padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for ((eyes, label) in listOf("classic" to "经典小眼", "toonDot" to "大眼", "sparkle" to "闪烁星眼")) {
-                val selected = eyes == look.eyes
-                Box(Modifier.size(width = 40.dp, height = 28.dp).background(
-                    if (selected) colors.surfaceContainerHigh else Color.Transparent, CircleShape)
-                    .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { change(look.copy(eyes = eyes)) })
-                    .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                    if (eyes == "sparkle") Text("✧", style = MaterialTheme.typography.titleMedium)
-                    else Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        repeat(2) {
-                            Box(Modifier.size(width = if (eyes == "classic") 3.dp else 5.dp, height = if (eyes == "classic") 7.dp else 5.dp)
-                                .background(colors.onSurface, CircleShape))
-                        }
+                        BotAvatar(look.color, BotLook(color = look.color, shape = shape, material = "flat", tint = look.tint).design(), 31.dp)
                     }
                 }
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             for ((tone, label) in swatchOrder) {
-                val selected = tone == look.color
+                val selected = look.tint == null && tone == look.color
                 val color = if (tone == "white") colors.inverseSurface else swatches.getValue(tone)
                 Box(Modifier.size(29.dp).border(1.dp, if (selected) colors.outline else Color.Transparent, CircleShape)
-                    .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { change(look.copy(color = tone)) })
+                    .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = { change(look.copy(color = tone, tint = null)) })
                     .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
                     Box(Modifier.size(24.dp).background(color, CircleShape).border(1.dp, colors.outlineVariant, CircleShape))
                 }

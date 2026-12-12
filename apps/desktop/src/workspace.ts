@@ -231,6 +231,37 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const current = live()[chat.id];
     return current ? !current.finished : Boolean(chat.activeRunId);
   };
+  const [reactions, setReactions] = createSignal<Record<string, "success" | "error">>({});
+  const reactionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function reactToRun(key: string, result?: "success" | "error") {
+    if (!result && !reactionTimers.has(key)) return;
+    clearTimeout(reactionTimers.get(key));
+    reactionTimers.delete(key);
+    setReactions((previous) => {
+      const next = { ...previous };
+      if (result) next[key] = result;
+      else delete next[key];
+      return next;
+    });
+    if (result) reactionTimers.set(key, setTimeout(() => reactToRun(key), 2450));
+  }
+
+  // The list, header and profile represent the assistant across chats. Only
+  // conversation-specific surfaces (such as the composer) pass a conversation.
+  function avatarState(owner = agent(), conversation?: Conversation) {
+    if (!owner || !online() || hostFor(owner.id)?.online === false || owner.status === "paused") return "sleep";
+    const items = conversation ? [conversation] : chatsFor(owner.id);
+    if (items.some(({ id }) => waitingChats().has(id))) return "waiting";
+    const outcome = reactions();
+    const active = items.find((item) => isRunning(item) && !outcome[item.id]);
+    if (active) {
+      const current = live()[active.id];
+      return current?.parts.size || current?.steps.length || current?.surfaces.length ? "working" : "thinking";
+    }
+    for (const item of items) if (outcome[item.id]) return outcome[item.id];
+    return "idle";
+  }
+
   const running = createMemo(() => {
     const current = run();
     return current ? !current.finished : Boolean(chat()?.activeRunId);
@@ -584,6 +615,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
   function clearHostRuns(id: string) {
     const fromAnotherHost = ([key]: [string, unknown]) => parseWorkspaceItemId(key)?.hostId !== id;
+    for (const key of reactionTimers.keys()) if (parseWorkspaceItemId(key)?.hostId === id) reactToRun(key);
     setLive((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
     setApprovals((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
     setApprovalDecisions((records) => Object.fromEntries(Object.entries(records).filter(fromAnotherHost)));
@@ -681,6 +713,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     if (type === "run_finished" || type === "run_failed" || type === "run_cancelled") {
       for (const approval of Object.values(approvals())) if (approval.runId === runId) removeApproval(approval.id);
       const current = live()[conversationId];
+      if (!replay && (!current || current.id === runId)) {
+        reactToRun(conversationId, type === "run_failed" ? "error" : type === "run_finished" ? "success" : undefined);
+      }
       if (!replay && conversationId === id() && current?.id === runId && current.parts.size) {
         // Keep the stream in place until the saved transcript replaces it in one render.
         setLive((previous) => ({ ...previous, [conversationId]: { ...current, finished: true } }));
@@ -698,6 +733,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), steps: [], surfaces: [] };
     switch (type) {
       case "run_started":
+        reactToRun(conversationId);
         break;
       case "message_delta": {
         if (typeof payload.delta !== "string" || !payload.delta) return;
@@ -779,6 +815,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         status: setOnline,
         reset() {
           batch(() => {
+            for (const key of reactionTimers.keys()) reactToRun(key);
             setLive({});
             setApprovals({});
             setApprovalDecisions({});
@@ -950,6 +987,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     disposed = true;
     stopJournal?.();
     clearTimeout(refreshTimer);
+    for (const timer of reactionTimers.values()) clearTimeout(timer);
     clearInterval(remoteTimer);
     for (const timer of historyNotices.values()) clearTimeout(timer);
     window.removeEventListener("storage", syncReadReplies);
@@ -978,6 +1016,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     unread,
     messageMarks,
     isRunning,
+    avatarState,
     waiting: (id: string) => waitingChats().has(id),
     markRead,
     id,

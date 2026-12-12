@@ -1,5 +1,22 @@
 package dev.entra.entra_client
 
+private val summaryWhitespace = Regex("\\s+")
+
+internal fun executionLabel(state: String, runId: String?, step: String?, messages: List<Message>): String? {
+    if (runId == null) return null
+    val phase = when (state) {
+        "thinking" -> "思考中"
+        "working" -> "执行中"
+        else -> return null
+    }
+    val prompt = messages.lastOrNull { it.mine && it.run == runId }
+    val text = step ?: prompt?.content?.ifBlank { if (prompt.artifacts.isEmpty()) "" else "处理附件" }.orEmpty()
+    val brief = text.trim().replace(summaryWhitespace, " ")
+    if (brief.isEmpty()) return phase
+    val excerpt = if (brief.length > 36) brief.take(35).trimEnd { it.isHighSurrogate() } + "…" else brief
+    return "$phase · $excerpt"
+}
+
 private val orderedItem = Regex("^([ \t]*)(\\d{1,9})([.)])([ \t]+)(.*)$")
 private val codeFence = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
 

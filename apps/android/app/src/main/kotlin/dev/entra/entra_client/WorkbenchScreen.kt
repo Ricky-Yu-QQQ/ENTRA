@@ -282,7 +282,7 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
         .clickable(role = Role.Button, onClick = open)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (row.bot != null) BotAvatar(row.bot, 40.dp) else GroupAvatar(row.owner.groupMembers(row.group), 40.dp)
+            if (row.bot != null) BotAvatar(row.bot, 40.dp, row.owner.avatarState(row.bot)) else GroupAvatar(row.owner.groupMembers(row.group), 40.dp)
             Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,

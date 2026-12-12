@@ -1,7 +1,13 @@
 package dev.entra.entra_client
 
+import androidx.core.graphics.toColorInt
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -12,9 +18,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
@@ -23,19 +31,40 @@ import kotlin.math.sin
 import org.json.JSONObject
 
 @Composable
-internal fun BotAvatar(bot: Bot?, size: Dp = 44.dp) {
-    BotAvatar(avatarTone(bot), bot?.design, size)
+internal fun BotAvatar(bot: Bot?, size: Dp = 44.dp, state: String = "idle", animate: Boolean = false) {
+    BotAvatar(avatarTone(bot), bot?.design, size, state, animate, bot?.id)
 }
 
 @Composable
-internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
+internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: String = "idle", animate: Boolean = false,
+                       botId: String? = null) {
     val palette = LocalWorkbenchNavigation.current.avatarColors
     val dark = LocalDarkAppearance.current
     val monochrome = tone == "white"
-    val base = if (monochrome && !dark) Color(0xFF111112) else palette[tone] ?: palette.getValue("iris")
-    val eyeColor = if (!dark) Color.White else Color(0xFF111112)
+    val look = remember(tone, design) { BotLook.from(tone, design) }
+    val base = look.tint?.let { Color(it.toColorInt()) }
+        ?: if (monochrome && !dark) Color(0xFF111112) else palette[tone] ?: palette.getValue("iris")
+    val hex = remember(base) { "#" + (base.toArgb() and 0xffffff).toString(16).padStart(6, '0') }
+    val pixels = when {
+        size >= 80.dp -> 256
+        size >= 36.dp -> 128
+        else -> 80
+    }
+    val active = state != "idle" && state != "sleep"
+    val frame = portraitFrame(look, hex, pixels, state, animate || active, botId)
+    if (frame != null) {
+        // Compose centers the oversized frame inside the original layout slot.
+        val frameSize = size * (frame.width.toFloat() / pixels)
+        Image(frame, contentDescription = null, modifier = Modifier.size(size).requiredSize(frameSize))
+        return
+    }
+    val eyeColor = if (base.luminance() < .1f) Color.White else Color(0xFF111112)
+    val glance = state == "idle"
     Canvas(Modifier.size(size)) {
-        scale(this.size.width / 64, this.size.height / 64, pivot = Offset.Zero) {
+        withTransform({
+            scale(this.size.width / 64, this.size.height / 64, pivot = Offset.Zero)
+            if (glance && look.glasses != "none") rotate(-16f, Offset(32f, 32f))
+        }) {
             val contour = Path().apply {
                 when (design?.text("shape")) {
                     "squircle", "square" -> addRoundRect(RoundRect(Rect(5f, 5f, 59f, 59f), CornerRadius(15f)))
@@ -81,16 +110,17 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
                     else -> addOval(Rect(0f, 0f, 64f, 64f))
                 }
             }
-            val material = design?.text("material").orEmpty().ifBlank { "flat" }
+            val material = look.material
+            val flat = material == "flat"
             clipPath(contour) {
                 drawRect(base, size = Size(64f, 64f))
-                if (material != "flat") {
+                if (!flat) {
                     drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .46f), Color.Transparent),
                         Offset(19f, 12f), 48f), size = Size(64f, 64f))
                     drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .22f)), 24f, 65f),
                         size = Size(64f, 64f))
                 }
-                if (material == "plush") {
+                if (material == "plush" || material == "short") {
                     for (dot in 0..420) {
                         val x = ((dot * 181 + (dot * dot) % 197) % 641) / 10f
                         val y = ((dot * 257 + (dot * dot) % 307) % 641) / 10f
@@ -98,20 +128,24 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
                             .35f, Offset(x, y))
                     }
                 }
-                for (x in listOf(24f, 40f)) {
-                    val arc = design?.text("eyes") == "arc" || (design?.text("eyes") == "wink" && x == 40f)
-                    when (design?.text("eyes")) {
-                        "toonDot", "focused" -> drawCircle(eyeColor, 3.1f, Offset(x, 33f))
-                        "cyber" -> drawLine(eyeColor, Offset(x - 3f, 32f), Offset(x + 3f, 33f), 2.3f)
-                        else -> drawRoundRect(eyeColor, Offset(x - 3f, if (arc) 31f else 26f),
-                            Size(6f, if (arc) 3f else 12f), CornerRadius(4f))
-                    }
-                    if (design?.text("eyes") in setOf("sparkle", "bright")) {
-                        drawCircle(Color.White, 1.1f, Offset(x + .4f, 31f))
-                    }
-                    if (design?.text("eyes") == "lashes") {
-                        val direction = if (x < 32f) -1f else 1f
-                        drawLine(eyeColor, Offset(x + direction * 2f, 30f), Offset(x + direction * 5f, 28f), 1.2f)
+                if (glance && look.glasses == "none") {
+                    val turn = if (look.shape == "orb" && look.accessory == "none") 1f else .68f
+                    drawContext.transform.translate(9f * turn, -11f * turn)
+                    drawContext.transform.rotate(-28f * turn, Offset(32f, 32f))
+                }
+                val framed = look.glasses != "none"
+                for (x in if (framed) listOf(19f, 45f) else listOf(24f, 40f)) {
+                    val radius = if (framed) 2.7f else 3.6f
+                    when (state) {
+                        "success" -> drawArc(eyeColor, 190f, 160f, false, Offset(x - 4f, 29f), Size(8f, 10f),
+                            style = Stroke(3.6f, cap = StrokeCap.Round))
+                        "sleep" -> drawArc(eyeColor, 10f, 160f, false, Offset(x - 4f, 30f), Size(8f, 4f),
+                            style = Stroke(2f, cap = StrokeCap.Round))
+                        "error" -> for (dy in listOf(-3f, 3f)) {
+                            drawLine(eyeColor, Offset(x - 3f, 32f - dy), Offset(x + 3f, 32f + dy), 2.4f, StrokeCap.Round)
+                        }
+                        else -> drawRoundRect(eyeColor, Offset(x - radius, 32f - radius * 2.15f),
+                            Size(2 * radius, 4.3f * radius), CornerRadius(radius))
                     }
                     when (design?.text("brows")) {
                         "raised" -> drawArc(eyeColor, 195f, 150f, false, Offset(x - 3.5f, 23f), Size(7f, 3.5f), style = Stroke(1.3f))
@@ -120,32 +154,35 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp) {
                     }
                 }
             }
-            val accessory = design?.text("accessory")
-            when {
-                accessory == "shades" || design?.text("glasses") == "shades" -> {
-                    for (x in listOf(17f, 33f)) drawRoundRect(eyeColor, Offset(x, 27f), Size(14f, 10f), CornerRadius(3f))
-                    drawLine(eyeColor, Offset(29f, 30f), Offset(35f, 30f), 2f)
+            val accessory = look.accessory
+            if (look.glasses != "none") {
+                val frameColor = when {
+                    !flat -> if (look.glasses == "tea") Color(0xFF793413) else Color(0xFF171821)
+                    look.glasses == "tea" -> if (eyeColor == Color.White) Color(0xFFFFB446) else Color(0xFF89330E)
+                    look.glasses == "shades" && eyeColor == Color.White -> Color(0xFF7381AD)
+                    else -> eyeColor
                 }
-                accessory == "glasses" || design?.text("glasses") == "round" -> {
-                    for (x in listOf(24f, 40f)) drawCircle(eyeColor, 7f, Offset(x, 33f), style = Stroke(1.8f))
-                    drawLine(eyeColor, Offset(31f, 32f), Offset(33f, 32f), 1.8f)
+                drawLine(frameColor, Offset(28f, 30f), Offset(36f, 30f), 2f)
+                for (x in listOf(19f, 45f)) {
+                    if (look.glasses == "round") drawCircle(frameColor, 9f, Offset(x, 32f), style = Stroke(2.3f))
+                    else drawRoundRect(frameColor, Offset(x - 9f, 24f), Size(18f, 16f), CornerRadius(5f),
+                        style = if (look.glasses == "shades") Fill else Stroke(2.5f))
+                    if (!flat) drawLine(Color.White.copy(alpha = .48f), Offset(x - 5f, 30f),
+                        Offset(x - 3f, 27.5f), 1.4f, StrokeCap.Round)
                 }
-                accessory == "headphones" -> {
-                    drawArc(eyeColor, 180f, 180f, false, Offset(7f, 5f), Size(50f, 50f), style = Stroke(3.5f))
-                    for (x in listOf(4f, 53f)) drawRoundRect(eyeColor, Offset(x, 29f), Size(7f, 15f), CornerRadius(4f))
+            }
+            when (accessory) {
+                "headphones", "frost" -> {
+                    val pale = accessory == "frost"
+                    val shell = if (pale) Color(0xFFFFF4D9) else Color(0xFF414665)
+                    val pad = if (pale) Color(0xFFA6ADD2) else Color(0xFF17182B)
+                    drawArc(if (pale) pad else shell, 180f, 180f, false,
+                        Offset(6f, 4f), Size(52f, 52f), style = Stroke(3.5f))
+                    for (side in listOf(-1, 1)) {
+                        drawRoundRect(pad, Offset(28f + side * 24, 22f), Size(8f, 20f), CornerRadius(4f))
+                        drawRoundRect(shell, Offset(29f + side * 28, 24f), Size(6f, 16f), CornerRadius(3f))
+                    }
                 }
-                accessory == "beret" -> drawOval(Color(0xFF4C3B6D), Offset(13f, 3f), Size(37f, 12f))
-                accessory == "sprout" -> {
-                    drawLine(Color(0xFF207655), Offset(32f, 11f), Offset(33f, 1f), 2f)
-                    drawOval(Color(0xFF45996B), Offset(33f, 1f), Size(10f, 5f))
-                }
-                accessory == "antenna" -> {
-                    drawLine(eyeColor, Offset(32f, 13f), Offset(32f, 4f), 2f)
-                    drawCircle(base, 4f, Offset(32f, 4f))
-                }
-                accessory == "bowtie" -> drawPath(Path().apply {
-                    moveTo(22f, 48f); lineTo(42f, 57f); lineTo(42f, 48f); lineTo(22f, 57f); close()
-                }, eyeColor)
             }
         }
     }

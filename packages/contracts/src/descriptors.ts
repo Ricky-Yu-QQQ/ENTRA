@@ -85,6 +85,9 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "eyes", type: "String" },
       { name: "glasses", type: "String", nullable: true },
       { name: "material", type: "String", nullable: true },
+      { name: "tint", type: "String", nullable: true },
+      { name: "tricks", type: "List<String>", nullable: true },
+      { name: "trickInterval", type: "String", nullable: true },
     ],
   },
   {

@@ -21,42 +21,51 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
+internal val avatarTricks = linkedMapOf(
+    "wink" to "眨单眼", "nod" to "点点头", "peek" to "探头看", "scan" to "左顾右盼",
+    "stretch" to "伸懒腰", "wobble" to "抖抖毛", "groove" to "踩节拍", "hop" to "连跳两下",
+    "dodge" to "闪身", "orbit" to "画个圈", "twirl" to "旋身", "flip" to "前空翻",
+    "roll" to "侧翻", "puff" to "鼓起来", "star" to "变星星", "ears" to "冒猫耳",
+)
+
 internal data class BotLook(
     val color: String = "white",
     val shape: String = "orb",
     val material: String = "plush",
     val accessory: String = "none",
     val glasses: String = "none",
-    val eyes: String = "classic",
     val brows: String = "none",
+    val tint: String? = null,
+    val tricks: List<String>? = null,
+    val trickInterval: String? = null,
 ) {
     fun design() = json("shape" to shape, "material" to material, "accessory" to accessory,
-        "glasses" to glasses, "eyes" to eyes, "brows" to brows)
+        "glasses" to glasses, "eyes" to "glance", "brows" to brows).apply {
+        tint?.let { put("tint", it) }
+        tricks?.let { put("tricks", org.json.JSONArray(it)) }
+        trickInterval?.let { put("trickInterval", it) }
+    }
 
     companion object {
-        private fun from(color: String, design: JSONObject?) = BotLook(
-            color, when (val shape = design?.text("shape").orEmpty()) {
+        fun from(color: String, design: JSONObject?) = if (design == null) BotLook(color) else BotLook(
+            color, when (val shape = design.text("shape")) {
                 "", "round" -> "orb"
                 "square" -> "squircle"
                 else -> shape
-            }, design?.text("material").orEmpty().ifBlank { "plush" },
-            when (val accessory = design?.text("accessory").orEmpty()) {
-                "", "glasses", "shades" -> "none"
-                "antenna" -> "sprout"
-                else -> accessory
+            }, design.text("material").takeIf { it == "plush" || it == "short" } ?: "flat",
+            when (val accessory = design.text("accessory")) {
+                "headphones", "frost" -> accessory
+                else -> "none"
             },
-            design?.string("glasses") ?: when (design?.text("accessory")) {
+            design.string("glasses") ?: when (design.text("accessory")) {
                 "glasses" -> "round"
                 "shades" -> "shades"
                 else -> "none"
             },
-            when (val eyes = design?.text("eyes").orEmpty()) {
-                "", "calm" -> "classic"
-                "bright" -> "sparkle"
-                "focused" -> "toonDot"
-                "wink" -> "arc"
-                else -> eyes
-            }, design?.text("brows").orEmpty().ifBlank { "none" },
+            design.text("brows").ifBlank { "none" },
+            design.string("tint")?.takeIf { it.matches(Regex("#[0-9a-fA-F]{6}")) },
+            design.optJSONArray("tricks")?.let { design.strings("tricks").filter(avatarTricks::containsKey).distinct() },
+            design.string("trickInterval")?.takeIf { it in listOf("often", "rare", "normal", "off") },
         )
 
         fun from(bot: Bot) = from(avatarTone(bot), bot.design)
@@ -76,36 +85,63 @@ internal fun AvatarPicker(look: BotLook, change: (BotLook) -> Unit) {
         "coral" to "珊瑚红", "tangerine" to "活力橙")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.Center) {
-            BotAvatar(look.color, look.design(), 96.dp)
+            BotAvatar(look.color, look.design(), 120.dp, animate = true)
         }
         Text("颜色", style = MaterialTheme.typography.labelLarge)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((id, color) in swatches) {
-                Box(Modifier.size(36.dp).border(1.dp, if (look.color == id) colors.onSurface else colors.outlineVariant, CircleShape)
-                    .background(color, CircleShape).selectable(look.color == id, role = Role.RadioButton,
-                        onClick = { change(look.copy(color = id)) }).semantics { contentDescription = names[id] ?: id },
+                Box(Modifier.size(36.dp).border(1.dp, if (look.tint == null && look.color == id) colors.onSurface else colors.outlineVariant, CircleShape)
+                    .background(color, CircleShape).selectable(look.tint == null && look.color == id, role = Role.RadioButton,
+                        onClick = { change(look.copy(color = id, tint = null)) }).semantics { contentDescription = names[id] ?: id },
                     contentAlignment = Alignment.Center) {
-                    if (look.color == id) MobileIcon(R.drawable.kubai_check, 18.dp, tint = Color(0xFF1B1A2C))
+                    if (look.tint == null && look.color == id) MobileIcon(R.drawable.kubai_check, 18.dp, tint = Color(0xFF1B1A2C))
                 }
             }
+        }
+        var editingTint by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { editingTint = !editingTint }) { Text(look.tint ?: "自定义颜色") }
+        if (editingTint) {
+            var tint by rememberSaveable { mutableStateOf(look.tint?.drop(1).orEmpty()) }
+            OutlinedTextField(value = tint, onValueChange = { input ->
+                tint = input.removePrefix("#").filter { it.digitToIntOrNull(16) != null }.take(6)
+                if (tint.length == 6) change(look.copy(tint = "#$tint"))
+            }, prefix = { Text("#") }, singleLine = true, label = { Text("六位色值") })
         }
         LookField("形状", listOf("orb" to "圆球", "squircle" to "圆角方形", "cloud" to "云朵", "ears" to "立耳",
             "cat" to "猫", "capsule" to "胶囊", "heart" to "爱心", "triangle" to "三角形", "drop" to "水滴", "star" to "星形"), look.shape) {
             change(look.copy(shape = it))
         }
-        LookField("材质", listOf("plush" to "毛毡", "flat" to "纯色", "toon" to "卡通"), look.material) {
+        LookField("材质", listOf("short" to "短绒", "plush" to "长绒", "flat" to "纯色"), look.material) {
             change(look.copy(material = it))
         }
-        LookField("配饰", listOf("none" to "无", "headphones" to "耳机", "beret" to "贝雷帽", "sprout" to "芽苗", "bowtie" to "领结"),
+        LookField("配饰", listOf("none" to "无", "headphones" to "石墨耳机", "frost" to "奶白耳机"),
             look.accessory) { change(look.copy(accessory = it)) }
-        LookField("眼镜", listOf("none" to "无", "round" to "圆框", "shades" to "墨镜"), look.glasses) {
+        LookField("眼镜", listOf("none" to "无", "round" to "黑色圆框", "tea" to "茶色方框", "shades" to "墨镜"), look.glasses) {
             change(look.copy(glasses = it))
         }
-        LookField("眼睛", listOf("classic" to "经典", "lashes" to "睫毛", "sparkle" to "闪亮", "toonDot" to "圆点",
-            "cyber" to "数码", "arc" to "弯弯眼"), look.eyes) { change(look.copy(eyes = it)) }
         LookField("眉毛", listOf("none" to "无", "raised" to "抬眉", "focused" to "专注"), look.brows) {
             change(look.copy(brows = it))
+        }
+        LookField("随机动作", listOf("off" to "关闭", "rare" to "偶尔", "normal" to "常规", "often" to "频繁"),
+            look.trickInterval ?: "normal") { change(look.copy(trickInterval = it)) }
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        val selected = look.tricks ?: avatarTricks.keys.toList()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ expanded = !expanded }) {
+                Text("动作库  ${selected.size} / ${avatarTricks.size}  " + if (expanded) "收起" else "展开")
+            }
+            if (expanded) TextButton({ change(look.copy(tricks = if (selected.isEmpty()) null else emptyList())) }) {
+                Text(if (selected.isEmpty()) "全选" else "清空")
+            }
+        }
+        if (expanded) for (line in avatarTricks.entries.chunked(3)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((key, name) in line) FilterChip(selected = key in selected, onClick = {
+                    val next = avatarTricks.keys.filter { (it in selected) != (it == key) }
+                    change(look.copy(tricks = next.takeUnless { it.size == avatarTricks.size }))
+                }, label = { Text(name) })
+            }
         }
     }
 }

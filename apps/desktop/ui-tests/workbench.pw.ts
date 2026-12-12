@@ -44,7 +44,7 @@ async function chooseChatCreate(page: Page, name: string) {
 
 async function chooseLook(page: Page, category: string, option: string, picker = form(page)) {
   const advanced = picker.locator(".create-avatar-advanced");
-  if (await advanced.count() && await advanced.getAttribute("open") === null) await advanced.locator("summary").click();
+  if (await advanced.count() && await advanced.getAttribute("open") === null) await advanced.locator(":scope > summary").click();
   await picker.getByRole("tab", { name: category, exact: true }).click();
   const choice = picker.getByRole("tabpanel", { name: category }).getByRole("button", { name: option, exact: true });
   await expect(choice.locator(".avatar")).toBeVisible();
@@ -101,36 +101,41 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
   await expect(form(page).getByRole("alert")).toContainText("选择一个模型");
   await expect(form(page).locator(".create-avatar-preview .avatar-preview")).toHaveAttribute("data-tone", "ocean");
-  const outline = (label: string) => form(page).getByRole("button", { name: label, exact: true }).locator("[data-role=bodyMain]").getAttribute("d");
+  const outline = (label: string) => form(page).getByRole("button", { name: label, exact: true })
+    .locator("canvas[data-ready]").evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
   expect(await outline("猫头")).not.toEqual(await outline("猫耳"));
   await chooseLook(page, "形状", "猫头");
-  await chooseLook(page, "眼睛", "星光眼");
+  await expect(form(page).getByRole("group", { name: "眼睛" })).toHaveCount(0);
+  await expect(form(page).getByRole("tab", { name: "眼睛" })).toHaveCount(0);
   await chooseLook(page, "眉毛", "皱眉");
-  await chooseLook(page, "眼镜", "圆框眼镜");
-  await chooseLook(page, "配饰", "耳机");
+  await chooseLook(page, "眼镜", "黑色圆框");
+  await chooseLook(page, "配饰", "石墨耳机");
   await form(page).getByRole("button", { name: "青蓝" }).click();
   const portrait = form(page).locator(".create-avatar-preview .avatar-preview");
   await expect(portrait).toHaveAttribute("data-shape", "cat");
-  await expect(portrait).toHaveAttribute("data-eyes", "sparkle");
+  await expect(portrait).toHaveAttribute("data-eyes", "glance");
   await expect(portrait).toHaveAttribute("data-glasses", "round");
   await expect(portrait).toHaveAttribute("data-accessory", "headphones");
-  await chooseLook(page, "纹理", "毛毡");
-  await expect(portrait.locator("svg image:not(.hidden)")).toHaveAttribute("href", /^data:image\/png;base64,/);
-  await chooseLook(page, "配饰", "耳机");
+  await chooseLook(page, "材质", "长绒");
+  await expect(portrait.locator("canvas[data-ready]")).toBeVisible();
+  await expect(portrait).toHaveAttribute("data-material", "plush");
+  await chooseLook(page, "配饰", "石墨耳机");
   const accessories = form(page).getByRole("tabpanel", { name: "配饰" });
-  await expect(accessories.getByRole("button", { name: "贝雷帽" }).locator(".avatar")).toHaveAttribute("data-shape", "cat");
-  await expect(accessories.getByRole("button", { name: "耳机" }).locator(".avatar")).toHaveAttribute("data-glasses", "round");
+  await expect(accessories.getByRole("button")).toHaveText(["无配饰", "石墨耳机", "奶白耳机"]);
+  await expect(accessories.getByRole("button", { name: "奶白耳机" }).locator(".avatar")).toHaveAttribute("data-shape", "cat");
+  await expect(accessories.getByRole("button", { name: "石墨耳机", exact: true }).locator(".avatar")).toHaveAttribute("data-glasses", "round");
   await screenshot(page, info, "avatar-accessories-dark");
   const shapeTab = form(page).getByRole("tab", { name: "形状" });
   await shapeTab.click();
   await screenshot(page, info, "avatar-builder-dark");
   await shapeTab.press("End");
-  const textures = form(page).getByRole("tab", { name: "纹理" });
+  const textures = form(page).getByRole("tab", { name: "材质" });
   await expect(textures).toBeFocused();
+  await expect(form(page).getByRole("tabpanel", { name: "材质" }).getByRole("button")).toHaveText(["短绒", "长绒", "纯色"]);
   await expect(textures).toHaveAttribute("aria-selected", "true");
-  await chooseLook(page, "纹理", "纯色");
-  await expect(portrait.locator("svg [data-role=bodyMain]")).toBeVisible();
-  await expect(portrait.locator("svg image")).toBeHidden();
+  await chooseLook(page, "材质", "纯色");
+  await expect(portrait.locator("canvas[data-ready]")).toBeVisible();
+  await expect(portrait).toHaveAttribute("data-material", "flat");
   await screenshot(page, info, "avatar-textures-dark");
 
   const picker = form(page).locator(".runtime-picker");
@@ -167,7 +172,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(name).toHaveValue("值班助手");
   await expect(portrait).toHaveAttribute("data-accessory", "headphones");
   await expect(portrait).toHaveAttribute("data-material", "flat");
-  await expect(form(page).getByRole("tabpanel", { name: "纹理" }).getByRole("button", { name: "纯色" })).toHaveAttribute("aria-pressed", "true");
+  await expect(form(page).getByRole("tabpanel", { name: "材质" }).getByRole("button", { name: "纯色" })).toHaveAttribute("aria-pressed", "true");
   await expect(picker.getByText("1.0.98 · grok")).toBeVisible();
   const modelSearch = picker.getByRole("searchbox", { name: "搜索模型" });
   await modelSearch.click();
@@ -212,7 +217,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   expect(agents).toEqual(expect.arrayContaining([expect.objectContaining({
     name: "值班助手", providerId: "grok-acp", modelName: "grok-deep",
     reasoningEffort: "high", avatarId: "lagoon",
-    avatarDesign: { shape: "cat", accessory: "headphones", brows: "focused", eyes: "sparkle", glasses: "round", material: "flat" },
+    avatarDesign: { shape: "cat", accessory: "headphones", brows: "focused", eyes: "glance", glasses: "round", material: "flat" },
   })]));
   await expect(page.locator(".sidebar-agent .avatar-studio")).toHaveAttribute("data-shape", "cat");
   await expect(detailsButton(page).locator(".avatar-studio")).toHaveAttribute("data-accessory", "headphones");
@@ -1113,22 +1118,26 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(trigger).toBeFocused();
 
   const portrait = mainBot.locator(".avatar");
-  const eye = portrait.locator("[data-role=faceLayer] ellipse").first();
-  const eyeX = async () => Number(await eye.getAttribute("cx"));
+  const eye = portrait.locator("canvas[data-ready]");
+  const yaw = async () => Number(await eye.getAttribute("data-yaw"));
   const box = (await portrait.boundingBox())!;
-  const rest = 138.7;
+  const rest = 0.45;
   await page.mouse.move(530, 300);
-  await expect.poll(eyeX).toBeCloseTo(rest, 1);
+  await expect.poll(yaw).toBeCloseTo(rest, 2);
+  const pixels = () => eye.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+  const restingPortrait = await pixels();
   await page.mouse.move(box.x + box.width + 28, box.y + box.height / 2);
-  await expect.poll(eyeX).toBeGreaterThan(rest + 15);
+  await expect.poll(yaw).toBeLessThan(rest - 0.08);
+  await expect.poll(yaw).toBeGreaterThan(0.1);
   await page.mouse.move(box.x + 1, box.y + box.height / 2);
-  await expect.poll(eyeX).toBeLessThan(rest - 5);
+  await expect.poll(yaw).toBeLessThan(-0.05);
   await page.mouse.move(530, 300);
-  await expect.poll(eyeX).toBe(rest);
+  await expect.poll(yaw).toBe(rest);
+  expect(await pixels() === restingPortrait).toBe(true);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.mouse.move(box.x + box.width + 28, box.y + box.height / 2);
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  expect(await eyeX()).toBe(rest);
+  await expect.poll(yaw).toBe(rest);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => localStorage.setItem("entra.theme", "light"));
@@ -1302,12 +1311,12 @@ test("uses the shared dropdown in light and dark layouts and keeps the mobile pi
   await chooseCreate(page, "新建助手");
   await expect(form(page).locator(".create-avatar-preview .avatar-preview")).toHaveAttribute("data-glasses", "round");
   await expect(form(page).locator(".create-avatar-preview .avatar-preview")).toHaveAttribute("data-material", "flat");
-  await chooseLook(page, "纹理", "毛毡");
+  await chooseLook(page, "材质", "长绒");
   await chooseLook(page, "形状", "猫头");
   await form(page).getByRole("button", { name: "翡翠" }).click();
-  await expect(form(page).locator(".create-avatar-preview .avatar-preview svg image:not(.hidden)")).toHaveAttribute("href", /^data:image\/png;base64,/);
+  await expect(form(page).locator(".create-avatar-preview [data-material=plush] canvas[data-ready]")).toBeVisible();
   await screenshot(page, info, "avatar-builder-light-narrow");
-  await chooseLook(page, "配饰", "贝雷帽");
+  await chooseLook(page, "配饰", "奶白耳机");
   await screenshot(page, info, "avatar-accessories-light-narrow");
   await chooseLook(page, "配饰", "无配饰");
   const picker = form(page).locator(".runtime-picker");
@@ -1332,27 +1341,25 @@ test("uses the shared dropdown in light and dark layouts and keeps the mobile pi
   expect(await page.locator("select").count()).toBe(0);
 });
 
-test("keeps portrait proportions consistent across all three avatar materials", async ({ page }, info) => {
+test("keeps portrait proportions consistent across all avatar materials", async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/#chat");
   await chooseCreate(page, "新建助手");
   await form(page).getByRole("button", { name: "翡翠", exact: true }).click();
   const stage = form(page).locator(".agent-look-stage");
   for (const [shape, shapeId] of [["圆球", "orb"], ["猫头", "cat"]]) {
     await chooseLook(page, "形状", shape);
-    await chooseLook(page, "纹理", "纯色");
-    const flat = await measureJadePortrait(stage);
+    await chooseLook(page, "材质", "纯色");
+    const flat = await measureJadePortrait(stage, "flat");
     if (shapeId === "orb") {
       const preview = (await stage.locator(".avatar-preview").boundingBox())!;
       expect(flat.width / preview.width).toBeCloseTo(0.71, 1);
       expect(flat.height / preview.height).toBeCloseTo(0.70, 1);
     }
     await stage.screenshot({ path: info.outputPath(`${shapeId}-flat.png`), animations: "disabled" });
-    for (const [material, materialId] of [["毛毡", "plush"], ["卡通", "toon"]]) {
-      await chooseLook(page, "纹理", material);
-      if (material === "毛毡") {
-        await expect(stage.locator("img.avatar-preview, svg image:not(.hidden)")).toBeVisible();
-      }
-      const size = await measureJadePortrait(stage);
+    for (const [material, materialId] of [["长绒", "plush"], ["短绒", "short"]]) {
+      await chooseLook(page, "材质", material);
+      const size = await measureJadePortrait(stage, materialId);
       expect(Math.abs(size.width - flat.width), `${shape} ${material} width`).toBeLessThanOrEqual(5);
       expect(Math.abs(size.height - flat.height), `${shape} ${material} height`).toBeLessThanOrEqual(5);
       await stage.screenshot({ path: info.outputPath(`${shapeId}-${materialId}.png`), animations: "disabled" });
@@ -1361,45 +1368,46 @@ test("keeps portrait proportions consistent across all three avatar materials", 
 });
 
 test("uses the same pink felt in the texture and glasses previews", async ({ page }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/#chat");
   await chooseCreate(page, "新建助手");
   const picker = form(page);
   await picker.getByRole("button", { name: "丁香", exact: true }).click();
   await chooseLook(page, "形状", "猫头");
-  const feltLayer = 'image[data-role="feltLayer"]:not(.hidden)';
+  const feltLayer = '[data-material="plush"] canvas[data-ready]';
   const stage = picker.locator(".agent-look-stage").locator(feltLayer);
 
   for (const [category, option, capture] of [
-    ["纹理", "毛毡", "pink-felt-texture"],
+    ["材质", "长绒", "pink-felt-texture"],
     ["眼镜", "无眼镜", "pink-felt-glasses"],
-    ["眼镜", "圆框眼镜", "pink-felt-round-glasses"],
+    ["眼镜", "黑色圆框", "pink-felt-round-glasses"],
   ]) {
     await chooseLook(page, category, option);
     const sample = picker.getByRole("tabpanel", { name: category })
       .getByRole("button", { name: option, exact: true }).locator(feltLayer);
     await expect(sample).toBeVisible();
     await expect(stage).toBeVisible();
-    expect(await stage.getAttribute("href") === await sample.getAttribute("href")).toBe(true);
+    const tint = (element: Locator) => element.evaluate((canvas: HTMLCanvasElement) => {
+      const width = canvas.width;
+      // Stay above the left rim in both the thumbnail and the larger preview.
+      const data = canvas.getContext("2d")!.getImageData(width * 0.29, width * 0.32, width * 0.11, width * 0.05).data;
+      const rgb = [0, 0, 0];
+      for (let i = 0; i < data.length; i += 4) {
+        for (let j = 0; j < 3; j++) rgb[j] += data[i+j] * 4 / data.length;
+      }
+      return rgb;
+    });
+    const [main, thumb] = await Promise.all([tint(stage), tint(sample)]);
+    for (let i = 0; i < 3; i++) expect(Math.abs(main[i] - thumb[i])).toBeLessThan(22);
+    const tintDelta = [main[0] - main[2], main[2] - main[1]];
     await screenshot(page, info, capture);
+    expect(tintDelta[0]).toBeGreaterThan(12);
+    expect(tintDelta[1]).toBeGreaterThan(10);
   }
-
-  const tint = await stage.evaluate(async (element) => {
-    const image = new Image();
-    image.src = element.getAttribute("href")!;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = image.width;
-    canvas.height = image.height;
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    const [red, green, blue] = context.getImageData(image.width / 2, image.height / 3, 1, 1).data;
-    return [red - blue, blue - green];
-  });
-  expect(tint[0]).toBeGreaterThan(12);
-  expect(tint[1]).toBeGreaterThan(10);
 });
 
-async function measureJadePortrait(stage: Locator) {
+async function measureJadePortrait(stage: Locator, material: string) {
+  await expect(stage.locator(`[data-material="${material}"] canvas[data-ready]`)).toBeVisible();
   const screenshot = (await stage.screenshot({ animations: "disabled" })).toString("base64");
   return stage.evaluate(async (_element, png) => {
     const image = new Image();
@@ -1514,8 +1522,8 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await action("编辑助手形象").click();
   await chooseLook(page, "形状", "猫头", look);
   await look.getByRole("button", { name: "翡翠", exact: true }).click();
-  await chooseLook(page, "纹理", "卡通", look);
-  await chooseLook(page, "配饰", "领结", look);
+  await chooseLook(page, "材质", "短绒", look);
+  await chooseLook(page, "配饰", "奶白耳机", look);
   await screenshot(page, info, "edit-bot-avatar");
   await look.getByRole("button", { name: "保存" }).click();
   await expect(look).toHaveCount(0);
@@ -1524,8 +1532,8 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   const emptyAvatar = page.locator(".chat-empty .avatar");
   for (const element of [sidebarAvatar, titleAvatar, emptyAvatar]) {
     await expect(element).toHaveAttribute("data-shape", "cat");
-    await expect(element).toHaveAttribute("data-material", "toon");
-    await expect(element).toHaveAttribute("data-accessory", "bowtie");
+    await expect(element).toHaveAttribute("data-material", "short");
+    await expect(element).toHaveAttribute("data-accessory", "frost");
   }
   await expect(sidebarAvatar).toHaveCSS("width", "40px");
   await expect(titleAvatar).toHaveCSS("width", "24px");
@@ -1533,7 +1541,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(detailsButton(page).locator(".bot-details-hint")).toBeHidden();
   const { agents } = await (await request.get("/api/agents")).json();
   expect(agents.find((row: { id: string }) => row.id === agent.id)).toMatchObject({
-    avatarId: "jade", avatarDesign: { shape: "cat", material: "toon", accessory: "bowtie", glasses: "round" },
+    avatarId: "jade", avatarDesign: { shape: "cat", material: "short", accessory: "frost", glasses: "round" },
   });
   const directories = panel.locator(".context-directories");
   const toggleDirectories = directories.locator("summary");
@@ -2462,7 +2470,9 @@ test("branches a conversation and manages a channel with directed messages from 
   await input.fill("收到群聊验收结果。");
   await input.press("Enter");
   await expect(feed.locator("article").filter({ hasText: "收到群聊验收结果。" }).first().locator(".message-reply")).toContainText("Codex fixture reply.");
-  await expect(botMessage).toContainText("Codex fixture reply.");
+  // The quoted text is visible before the Bot responds. A late reply would
+  // group with the next handoff and move its author and avatar.
+  await expect(feed.locator(".channel-bubble").filter({ hasText: "Codex fixture reply." })).toHaveCount(2);
   await input.fill("@群聊验收 发布前还需要复核哪些项？");
   await input.press("Enter");
   const handoff = feed.locator("article").filter({ hasText: "复核已分给另一位群成员，我继续检查安装包签名。" });
@@ -2589,4 +2599,89 @@ test("updates the open devices page when Android revokes and pairs again", async
   expect(next.device.id).toBe(first.device.id);
   await expect(row).toHaveCount(1);
   await expect(row.getByText("已授权", { exact: true })).toBeVisible();
+});
+
+test("saves the upward glance for legacy eyes across material changes", async ({ page, request }, info) => {
+  const result = await request.post("/api/agents", { data: {
+    name: "晴蓝", greetingLanguage: "zh-CN", providerId: "codex-app-server", modelName: "codex-fast", avatarId: "ocean",
+    avatarDesign: { shape: "orb", eyes: "arc", accessory: "beret", brows: "none", material: "toon" },
+  } });
+  await expect(result).toBeOK();
+  const { conversation } = await result.json();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`/#chat/${conversation.id}`);
+  const editor = page.getByRole("region", { name: "编辑助手形象" });
+  const open = async () => {
+    if (await detailsButton(page).getAttribute("aria-expanded") !== "true") await detailsButton(page).click();
+    await page.getByRole("button", { name: "编辑助手形象" }).click();
+  };
+  const save = async () => {
+    await editor.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(editor).toBeHidden();
+    await page.reload();
+  };
+  await open();
+  await expect(editor.locator(".avatar-preview")).toHaveAttribute("data-material", "flat");
+  await expect(editor.locator(".avatar-preview")).toHaveAttribute("data-accessory", "none");
+  await chooseLook(page, "材质", "短绒", editor);
+  await save();
+  await expect(detailsButton(page).locator("[data-material=short][data-accessory=none][data-eyes=glance] canvas[data-ready]")).toBeVisible();
+  await open();
+  await chooseLook(page, "材质", "纯色", editor);
+  await expect(editor.getByRole("tab", { name: "眼睛" })).toHaveCount(0);
+  await expect(editor.locator(".avatar-preview canvas[data-ready]")).toHaveAttribute("data-yaw", "0.450");
+  await screenshot(page, info, "solid-glance-editor");
+  await save();
+  const avatar = detailsButton(page).locator("[data-material=flat] canvas[data-ready]");
+  await expect(avatar).toHaveAttribute("data-yaw", "0.450");
+  await open();
+  await chooseLook(page, "材质", "长绒", editor);
+  await save();
+  await expect(detailsButton(page).locator("[data-material=plush][data-eyes=glance] canvas[data-ready]")).toHaveAttribute("data-yaw", "0.450");
+});
+
+test("saves the plush bot and only plays moves from its chosen pool", async ({ page, request }, info) => {
+  const result = await request.post("/api/agents", { data: {
+    name: "动效助手", greetingLanguage: "zh-CN", providerId: "codex-app-server", modelName: "codex-fast", avatarId: "ocean",
+    avatarDesign: { shape: "orb", eyes: "classic", accessory: "none", brows: "none" },
+  } });
+  await expect(result).toBeOK();
+  const { agent, conversation } = await result.json();
+  await page.goto(`/#chat/${conversation.id}`);
+  const look = page.getByRole("region", { name: "编辑助手形象" });
+  const open = async () => {
+    if (await detailsButton(page).getAttribute("aria-expanded") !== "true") await detailsButton(page).click();
+    await page.getByRole("button", { name: "编辑助手形象" }).click();
+  };
+  await open();
+  await chooseLook(page, "材质", "长绒", look);
+  await chooseLook(page, "眼镜", "茶色方框", look);
+  await chooseLook(page, "配饰", "奶白耳机", look);
+  await look.locator("input[type=color]").fill("#73befb");
+  await look.locator(".avatar-motion summary").click();
+  const choose = (name: string) => look.getByRole("button", { name, exact: true });
+  await choose("清空").click();
+  await choose("旋身").click();
+  await choose("频繁").click();
+  const avatar = look.locator(".avatar-preview canvas[data-ready]");
+  await avatar.scrollIntoViewIfNeeded();
+  await expect(avatar).toHaveAttribute("data-trick", "twirl", { timeout: 8000 });
+  await expect(avatar).toHaveAttribute("data-trick", "");
+  await screenshot(page, info, "bot-motion-editor");
+  await choose("保存").click();
+  await expect(look).toBeHidden();
+  const { agents } = await (await request.get("/api/agents")).json();
+  expect(agents.find((row: { id: string }) => row.id === agent.id).avatarDesign).toMatchObject({
+    eyes: "glance", glasses: "tea", accessory: "frost", material: "plush", tint: "#73befb", trickInterval: "often", tricks: ["twirl"],
+  });
+  await page.reload();
+  await expect(detailsButton(page).locator("[data-accessory=frost] canvas[data-ready]")).toBeVisible();
+  await open();
+  await look.locator(".avatar-motion summary").click();
+  await expect(choose("频繁")).toHaveAttribute("aria-pressed", "true");
+  await expect(choose("旋身")).toHaveAttribute("aria-pressed", "true");
+  await expect(choose("侧翻")).toHaveAttribute("aria-pressed", "false");
+  await expect(look.locator("input[type=color]")).toHaveValue("#73befb");
+  await look.locator(".avatar-speed").getByRole("button", { name: "关闭" }).click();
+  await expect(avatar).toHaveAttribute("data-trick", "");
 });

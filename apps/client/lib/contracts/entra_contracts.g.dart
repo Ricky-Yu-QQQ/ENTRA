@@ -233,6 +233,9 @@ class AgentAvatarDesign {
   final String eyes;
   final String? glasses;
   final String? material;
+  final String? tint;
+  final List<String>? tricks;
+  final String? trickInterval;
 
   const AgentAvatarDesign({
     required this.shape,
@@ -241,6 +244,9 @@ class AgentAvatarDesign {
     required this.eyes,
     this.glasses,
     this.material,
+    this.tint,
+    this.tricks,
+    this.trickInterval,
   });
 
   factory AgentAvatarDesign.fromJson(Map<String, dynamic> json) {
@@ -251,6 +257,9 @@ class AgentAvatarDesign {
       eyes: (json['eyes'] as String?) ?? '',
       glasses: json['glasses'] as String?,
       material: json['material'] as String?,
+      tint: json['tint'] as String?,
+      tricks: (json['tricks'] as List<dynamic>?)?.map((e) => e.toString()).toList(),
+      trickInterval: json['trickInterval'] as String?,
     );
   }
 
@@ -262,6 +271,9 @@ class AgentAvatarDesign {
       'eyes': eyes,
       'glasses': glasses,
       'material': material,
+      'tint': tint,
+      'tricks': tricks,
+      'trickInterval': trickInterval,
     };
   }
 }

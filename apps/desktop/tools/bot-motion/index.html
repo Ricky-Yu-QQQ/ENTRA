@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Bot Studio · ENTRA</title>
+    <!-- style -->
+  </head>
+  <body>
+    <header>
+      <h1>
+        <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+          <path fill="currentColor" d="M1 22C1 12 7 6 17 6c11 0 17 8 17 17s-6 14-16 14C8 37 1 32 1 22" />
+          <g fill="white" transform="rotate(8 18 22)">
+            <ellipse cx="13" cy="22" rx="2.5" ry="4.8" />
+            <ellipse cx="23" cy="22" rx="2.5" ry="4.8" />
+          </g>
+          <path
+            fill="#516bff"
+            stroke="white"
+            stroke-width="1.4"
+            d="M32 0Q33 7 40 8Q33 9 32 16Q31 9 24 8Q31 7 32 0"
+          /></svg
+        >Bot Studio
+      </h1>
+      <div class="toolbar">
+        <button id="shuffle" title="随机搭配" aria-label="随机搭配">
+          <i data-icon="shuffle"></i><span>随机搭配</span>
+        </button>
+        <button id="export"><i data-icon="download"></i>导出 PNG</button>
+      </div>
+    </header>
+    <main>
+      <section id="stage" aria-label="Bot 预览">
+        <div class="status" aria-live="polite"><b></b><span id="status"></span></div>
+        <div class="tools">
+          <button id="pause"></button>
+          <button id="theme"></button>
+          <button id="expand"></button>
+        </div>
+        <div id="viewport">
+          <div id="shadow"></div>
+          <canvas id="bot" tabindex="0" role="button" aria-label="轻点回弹，左右拖动旋转"></canvas>
+          <canvas id="fx" width="860" height="860" aria-hidden="true"></canvas>
+        </div>
+        <div id="presets" role="group" aria-label="预设搭配"></div>
+        <p id="warning" hidden>无法启动三维预览，请在启用 WebGL 2 的浏览器中打开。</p>
+      </section>
+      <section id="motion">
+        <div class="heading">
+          <h2>状态动效</h2>
+          <div class="playback">
+            <button id="random" role="switch" aria-checked="true">随机动作<span></span></button>
+            <button id="play"></button>
+          </div>
+        </div>
+        <div id="actions" role="group" aria-label="状态动效"></div>
+      </section>
+      <aside>
+        <div class="heading">
+          <div class="pages" role="group" aria-label="编辑内容">
+            <button id="appearance" aria-pressed="true">外观</button>
+            <button id="library" aria-pressed="false">动作库</button>
+          </div>
+          <button id="reset"><i data-icon="reset"></i>重置</button>
+          <button id="pickAll" hidden>清空</button>
+        </div>
+        <section id="tricks" hidden>
+          <div class="pool-heading">
+            <h3 id="selection"></h3>
+            <button id="next"><i data-icon="shuffle"></i>随机来一个</button>
+          </div>
+          <div id="pool"></div>
+          <h3>动作间隔</h3>
+          <div id="frequency" role="group" aria-label="动作间隔"></div>
+          <p id="hint"></p>
+        </section>
+        <div id="choices"></div>
+        <div id="scale">
+          <h3>尺寸预览</h3>
+          <div id="sizes">
+            <figure>
+              <canvas></canvas>
+              <figcaption>24 px</figcaption>
+            </figure>
+            <figure>
+              <canvas></canvas>
+              <figcaption>40 px</figcaption>
+            </figure>
+            <figure>
+              <canvas></canvas>
+              <figcaption>64 px</figcaption>
+            </figure>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <!-- script -->
+  </body>
+</html>

@@ -43,7 +43,21 @@ internal data class LiveReply(
     val id: String,
     val parts: Map<String, String> = emptyMap(),
     val surfaces: Map<String, JSONObject> = emptyMap(),
+    val working: Boolean = false,
+    val runningSteps: Map<String, String> = emptyMap(),
 ) {
+    fun updateSteps(payload: JSONObject): LiveReply {
+        val steps = runningSteps.toMutableMap()
+        val changed = if (payload.has("traceSteps")) payload.objects("traceSteps") else listOfNotNull(payload.optJSONObject("step"))
+        for (step in changed) {
+            val id = step.string("id") ?: continue
+            val label = step.text("label").trim()
+            if (step.string("status") == "running" && label.isNotEmpty()) steps[id] = label
+            else steps.remove(id)
+        }
+        return copy(working = true, runningSteps = steps)
+    }
+
     fun append(itemId: String?, delta: String): LiveReply {
         if (delta.isEmpty()) return this
         val key = itemId.orEmpty()
@@ -120,6 +134,7 @@ internal class Workbench(
     private val transcripts = mutableStateMapOf<ChatKey, Transcript>()
     private val drafts = mutableStateMapOf<String, String>()
     private val runs = mutableStateMapOf<String, LiveReply>()
+    private val reactions = mutableStateMapOf<String, Pair<String, String>>()
     private val opening = mutableSetOf<String>()
     private val pins = mutableStateMapOf<String, Boolean>()
     private val pinnedMessages = mutableStateMapOf<String, List<MessagePin>>()
@@ -331,7 +346,7 @@ internal class Workbench(
         peerEndpoint = endpoint
         connection = null
         connectionState = if (endpoint == null) WorkspaceConnection.Offline else WorkspaceConnection.Connecting
-        runs.clear()
+        clearRuns()
         val pairing = credentials ?: return
         eventsJob = scope.launch {
             restoreIndex()
@@ -359,7 +374,7 @@ internal class Workbench(
                     }
                     connection = null
                     connectionState = WorkspaceConnection.Offline
-                    runs.clear()
+                    clearRuns()
                     delay(2_500)
                     continue
                 }
@@ -409,7 +424,7 @@ internal class Workbench(
         socket = null
         connection = null
         connectionState = state
-        runs.clear()
+        clearRuns()
     }
 
     private fun scheduleReconnect() {
@@ -541,7 +556,7 @@ internal class Workbench(
         reconnects = 0
         indexRestored = false
         cursor = JournalCursor()
-        runs.clear()
+        clearRuns()
         pending.clear()
         approvalDecisions.clear()
         drafts.clear()
@@ -609,10 +624,15 @@ internal class Workbench(
         }
     }
 
+    private fun clearRuns() {
+        runs.clear()
+        reactions.clear()
+    }
+
     private fun resync() {
         pending.clear()
         approvalDecisions.clear()
-        runs.clear()
+        clearRuns()
         promptTasks.clear()
         if (topology == null) {
             resetRead()
@@ -634,7 +654,14 @@ internal class Workbench(
                 }
                 if (cursor.caughtUp) activeChat?.let { load(it) }
             }
-            "run_started" -> if (conversation != null && run != null) runs[conversation] = LiveReply(run)
+            "run_started" -> if (conversation != null && run != null) {
+                reactions.remove(conversation)
+                runs[conversation] = LiveReply(run)
+            }
+            "tool_call", "tool_update", "plan_updated" -> if (conversation != null) {
+                val current = runs[conversation]
+                if (current != null && current.id == run) runs[conversation] = current.updateSteps(data)
+            }
             "message_delta" -> if (conversation != null && run != null) {
                 val current = runs[conversation]?.takeIf { it.id == run } ?: LiveReply(run)
                 runs[conversation] = current.append(data.string("itemId"), data.text("delta"))
@@ -650,7 +677,17 @@ internal class Workbench(
                 runs[conversation] = current.copy(surfaces = surfaces)
             }
             "run_finished", "run_cancelled", "run_failed" -> {
-                if (runs[conversation]?.id == run) runs.remove(conversation)
+                if (conversation != null && run != null && runs[conversation]?.id == run) {
+                    runs.remove(conversation)
+                    if (cursor.caughtUp && event.type != "run_cancelled") {
+                        val reaction = run to if (event.type == "run_failed") "error" else "success"
+                        reactions[conversation] = reaction
+                        scope.launch {
+                            delay(2_450)
+                            if (reactions[conversation] === reaction) reactions.remove(conversation)
+                        }
+                    }
+                }
                 if (run != null) pending.values.filter { it.run == run }.forEach { pending.remove(it.id) }
                 if (event.type == "run_failed" && activeChat?.id == conversation && cursor.caughtUp) {
                     notice = data.string("message") ?: data.string("error") ?: "本次运行失败"
@@ -783,6 +820,18 @@ internal class Workbench(
         groups = groups.mapNotNull {
             if (it.id != group.id) it else group.takeIf { channel.string("archivedAt") == null }
         }
+    }
+
+    fun avatarState(bot: Bot?, chat: ChatKey? = null): String {
+        if (!connected || bot?.status == "paused") return "sleep"
+        val ids = if (chat != null) listOf(chat.id) else threads.filter { it.botId == bot?.id }.map { it.id }
+        if (pending.values.any { it.conversationId in ids }) return "waiting"
+        val active = ids.firstOrNull { reactions[it] == null && isRunning(ChatKey(it)) }
+        if (active != null) {
+            val current = runs[active]
+            return if (current != null && (current.working || current.parts.isNotEmpty() || current.surfaces.isNotEmpty())) "working" else "thinking"
+        }
+        return ids.firstNotNullOfOrNull { reactions[it]?.second } ?: "idle"
     }
 
     fun assistantRunning(botId: String): Boolean =

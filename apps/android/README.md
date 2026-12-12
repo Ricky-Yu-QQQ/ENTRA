@@ -4,7 +4,7 @@
 
 ## 构建与安装
 
-安装 JDK 17 或更新版本、Android SDK 36 和 Android NDK。在 Android Studio 打开本目录，或设置 `JAVA_HOME`、`ANDROID_HOME` 后从本目录执行。构建会准备内置 Tailnet 库，并可复用本机 Go 1.27.4 或更新版本。
+安装 JDK 17 或更新版本、Android SDK 36 和 Android NDK。先在仓库根目录用 Node 24 执行 `npm ci`。Gradle 会把桌面端共用的 Three.js 头像渲染器打包为离线资源。在 Android Studio 打开本目录，或设置 `JAVA_HOME`、`ANDROID_HOME` 后从本目录执行。构建会准备内置 Tailnet 库，并可复用本机 Go 1.27.4 或更新版本。
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug

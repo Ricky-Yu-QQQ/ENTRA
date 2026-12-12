@@ -2,13 +2,14 @@ export interface BotAppearance {
   shape: "orb" | "squircle" | "cloud" | "ears" | "cat" | "heart" | "triangle" | "drop" | "star" | "capsule";
   material: "toon" | "flat" | "plush";
   color: string;
-  eyeStyle: "classic" | "lashes" | "sparkle" | "toonDot" | "cyber" | "arc";
+  eyeStyle: "classic" | "glance" | "lashes" | "sparkle" | "toonDot" | "cyber" | "arc";
   eyeColor?: string;
+  state?: "idle" | "happy" | "sleepy";
   brows: boolean;
   browStyle?: "none" | "raised" | "focused";
   blush: boolean;
-  headphones: "none" | "studio";
-  glasses: "none" | "round" | "shades";
+  headphones: "none" | "studio" | "frost";
+  glasses: "none" | "round" | "tea" | "shades";
   hat: "none" | "beret" | "sprout" | "bowtie";
 }
 

@@ -121,7 +121,7 @@ class NativeActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
             CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
-                EntraTheme(dark) { Surface { WorkbenchScreen(model, resumed, ::openLogin) } }
+                EntraTheme(dark) { PortraitHost(resumed) { Surface { WorkbenchScreen(model, resumed, ::openLogin) } } }
             }
         }
     }
