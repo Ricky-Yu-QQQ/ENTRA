@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -52,7 +53,9 @@ internal fun BotAvatar(tone: String, design: JSONObject?, size: Dp, state: Strin
     val active = state != "idle" && state != "sleep"
     val frame = portraitFrame(look, hex, pixels, state, animate || active, botId)
     if (frame != null) {
-        Image(frame, contentDescription = null, modifier = Modifier.size(size))
+        // Compose centers the oversized frame inside the original layout slot.
+        val frameSize = size * (frame.width.toFloat() / pixels)
+        Image(frame, contentDescription = null, modifier = Modifier.size(size).requiredSize(frameSize))
         return
     }
     val eyeColor = if (base.luminance() < .1f) Color.White else Color(0xFF111112)

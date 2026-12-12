@@ -39,6 +39,9 @@ export class Portrait {
       brows: design.brows,
       silhouette,
     };
+    // Keep the same pixels per head radius. Headphones can extend beyond
+    // the layout box, including while the head tilts or changes shape.
+    this.frameScale = this.look.gear === 'none' ? 1 : 1.5;
     this.motion = new Motion(this.look);
     const player = this.motion.tricks;
     player.select(design.tricks ?? trickIds);
@@ -85,17 +88,16 @@ export class Portrait {
     }
     const pose = motion.pose;
     if (blink) pose.open = 0.04;
-    const size = canvas.width;
+    const size = canvas.width / this.frameScale;
     const radius = this.look.material === 'long' ? 1.075 : this.look.material === 'short' ? 1.035 : 1;
-    const reach = this.look.gear === 'night' || this.look.gear === 'frost' ? 1.35 : 1.01;
-    const padding = Math.max(reach, (preview ? 1.41 : this.look.shape === 'orb' ? 1.09 : 1.22) * radius);
-    const extent = Math.max(padding, Math.abs(pose.x) + pose.sx * Math.max(radius, reach),
-      Math.abs(pose.y) + pose.sy * Math.max(radius, reach));
+    const reach = Math.max(radius, 1.01);
+    const padding = (preview ? 1.41 : this.look.shape === 'orb' ? 1.09 : 1.22) * radius;
+    const extent = Math.max(padding, Math.abs(pose.x) + pose.sx * reach, Math.abs(pose.y) + pose.sy * reach);
     const scale = 1.78 / extent;
     scene.draw(this.look, pose, size <= 128 ? 128 : scene.software ? 288 : 384);
     const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, size, size);
-    const offset = size * (1 - scale) / 2;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const offset = (canvas.width - size * scale) / 2;
     ctx.drawImage(surface, offset, offset, size * scale, size * scale);
     return { yaw: pose.yaw, trick: motion.tricks.active };
   }

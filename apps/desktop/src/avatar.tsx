@@ -56,6 +56,12 @@ export function avatarSwatch(color: AgentAvatar) {
 const stills = new Map<string, HTMLCanvasElement>();
 let renderer: Promise<typeof import("../tools/bot-motion/portrait.js")> | undefined;
 
+function sizePortrait(canvas: HTMLCanvasElement, size: number, scale: number) {
+  const width = size * scale;
+  if (canvas.width !== width || canvas.height !== width) canvas.width = canvas.height = width;
+  canvas.style.transform = scale === 1 ? "" : `scale(${scale})`;
+}
+
 // One pose per active assistant and state. Resizing or opening the details
 // pane must not draw a new trick or restart an in-progress reaction.
 const activePortraits = new Map<string, {
@@ -76,7 +82,7 @@ function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasEleme
   if (existing) copy(canvas);
   else {
     const period = 1000 / (model.software ? 12 : preview ? 30 : 24);
-    shared.image.width = shared.image.height = preview ? canvas.width : 128;
+    shared.image.width = shared.image.height = preview ? canvas.width : 128 * model.frameScale;
     let last = 0;
     let next = 0;
     const draw = (now: number) => {
@@ -208,10 +214,11 @@ function StudioPortrait(p: {
     const animate = !reduceMotion() && !reduced() && (large || tracking || (current !== "idle" && current !== "sleep"));
     const poseState = !animate && current === "idle" && blink() ? "blink" : current;
     const cacheKey = key + poseState;
-    if (canvas.width !== pixels() || canvas.height !== pixels()) canvas.width = canvas.height = pixels();
+    const size = pixels();
     const restoreStill = () => {
       const still = !animate && stills.get(cacheKey);
       if (!still) return false;
+      sizePortrait(canvas, size, still.width / size);
       // A moved or rotated head can extend past the cached silhouette.
       const context = canvas.getContext("2d")!;
       context.clearRect(0, 0, canvas.width, canvas.height);
@@ -242,7 +249,9 @@ function StudioPortrait(p: {
       if (group) {
         const model = new Portrait(p.design, color());
         await model.firstPaint(() => {
-          if (!disposed) unfollow = followPortrait(group, current, canvas, model, large);
+          if (disposed) return;
+          sizePortrait(canvas, size, model.frameScale);
+          unfollow = followPortrait(group, current, canvas, model, large);
         });
         return;
       }
@@ -271,6 +280,7 @@ function StudioPortrait(p: {
       // one waited for the next frame.
       await model.firstPaint(() => {
         if (disposed || restoreStill()) return;
+        sizePortrait(canvas, size, model.frameScale);
         lastMove = performance.now();
         draw(lastMove);
       });
@@ -303,7 +313,7 @@ function StudioPortrait(p: {
       hat: "none",
     };
     const svg = new BotAvatar(holder, appearance, { animated: false });
-    const viewBox = accessory !== "none" || preview() ? "44 31 232 232" : shape === "orb" ? "77 75 166 166" : "63 61 194 194";
+    const viewBox = preview() ? "44 31 232 232" : shape === "orb" ? "77 75 166 166" : "63 61 194 194";
     holder.querySelector("svg")?.setAttribute("viewBox", viewBox);
     onCleanup(() => svg.destroy());
   });

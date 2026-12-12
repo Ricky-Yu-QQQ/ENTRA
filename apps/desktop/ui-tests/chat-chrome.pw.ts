@@ -128,6 +128,45 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   await expect(sidebar.locator(".chat-running-ring")).toHaveCount(0);
 });
 
+test("keeps the sidebar head at its original size under both headphones", async ({ page, request }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  for (const [accessory, name] of [["none", "无耳机"], ["headphones", "石墨耳机"], ["frost", "奶白耳机"]]) {
+    const created = await request.post("/api/agents", { data: {
+      name, providerId: "codex-app-server", modelName: "codex-fast", avatarId: "ocean",
+      avatarDesign: { shape: "orb", accessory, material: "plush", brows: "none", eyes: "glance", glasses: "none" },
+    } });
+    await expect(created).toBeOK();
+  }
+  await page.goto("/#chat");
+  const rows = page.locator(".sidebar-agent");
+  const dimensions = async (name: string) => rows.filter({ hasText: name }).locator("canvas[data-ready]").evaluate((canvas: HTMLCanvasElement) => {
+    const slot = canvas.parentElement!.getBoundingClientRect().width;
+    const n = canvas.width;
+    const scale = canvas.getBoundingClientRect().width / n;
+    const data = canvas.getContext("2d")!.getImageData(0, 0, n, n).data;
+    let radius = 0, edge = 0;
+    for (let i = 0; i < n * n; ++i) {
+      if (data[4 * i + 3] < 128) continue;
+      const x = i % n - n / 2, y = Math.floor(i / n) - n / 2;
+      // The centre line below the eyes is clear of both ear cups.
+      if (x === 0) radius = Math.max(radius, y + 1);
+      edge = Math.max(edge, Math.abs(x + 0.5));
+    }
+    return { slot, radius: radius * scale, edge: edge * scale };
+  });
+  const bare = await dimensions("无耳机");
+  expect(bare.radius).toBeGreaterThan(bare.slot * 0.43);
+  for (const name of ["石墨耳机", "奶白耳机"]) {
+    const worn = await dimensions(name);
+    await expect(rows.filter({ hasText: name }).locator(".avatar")).toHaveCSS("overflow", "visible");
+    expect(worn.slot).toBe(bare.slot);
+    expect(Math.abs(worn.radius - bare.radius)).toBeLessThan(1);
+    expect(worn.edge).toBeGreaterThan(bare.slot / 2);
+  }
+  await page.locator(".chat-list").screenshot({ path: info.outputPath("headphone-sizes.png") });
+});
+
 test("keeps the Bot in sync and the current step above the composer only while running", async ({ page, request }, info) => {
   await page.setViewportSize({ width: 1220, height: 760 });
   const created = await request.post("/api/agents", { data: {
@@ -154,6 +193,7 @@ test("keeps the Bot in sync and the current step above the composer only while r
   const portraits = [row, header.locator(".avatar"), profile, activity.locator(".avatar")];
   for (const avatar of portraits) {
     await expect(avatar).toHaveAttribute("data-state", "working");
+    await expect(avatar).toHaveCSS("overflow", "visible");
     await expect(avatar.locator("canvas[data-ready]")).toBeVisible();
   }
   expect(await composer.boundingBox()).toEqual(before);

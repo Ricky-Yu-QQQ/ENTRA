@@ -13,7 +13,8 @@ window.renderAvatar = ({ design, color, size, state, animate, key }) => {
   }
   portraits.delete(key);
   portraits.set(key, entry);
-  if (canvas.width !== size) canvas.width = canvas.height = size;
+  const width = size * entry.portrait.frameScale;
+  if (canvas.width !== width) canvas.width = canvas.height = width;
   entry.portrait.paint(canvas, state, animate ? (now - entry.time) / 1000 : null, size > 128);
   entry.time = now;
   const frame = canvas.toDataURL('image/png').split(',')[1];
