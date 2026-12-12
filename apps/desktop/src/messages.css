@@ -1308,6 +1308,20 @@ details[open].timeline-tasks > .timeline-link {
 }
 .chat-image-history:hover { color: var(--text); }
 .chat-image-history[aria-expanded="true"] > svg { rotate: 180deg; }
+/* Keep the history button under the pointer when an image stays open
+   and a run starts or finishes between mouse-down and mouse-up. */
+.chat-history-collapsed { --history-toggle-width: min(40%, 260px); }
+.chat-history-collapsed:has(.chat-dock > .composer-activity:first-child) > .chat-image-history {
+  max-width: var(--history-toggle-width);
+}
+.chat-history-collapsed .chat-image-history > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-history-collapsed .chat-dock > .composer-activity:first-child {
+  position: absolute;
+  bottom: 100%;
+  left: max(var(--chat-gutter), (100% - var(--chat-flow-width)) / 2);
+  width: calc((min(100% - 2 * var(--chat-gutter), var(--chat-flow-width)) - var(--history-toggle-width)) / 2);
+  padding-block: 4px;
+}
 .queued-chat-prompts {
   width: min(var(--chat-flow-width), calc(100% - 2 * var(--chat-gutter)));
   max-height: 76px;

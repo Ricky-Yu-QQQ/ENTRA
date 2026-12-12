@@ -2470,7 +2470,9 @@ test("branches a conversation and manages a channel with directed messages from 
   await input.fill("收到群聊验收结果。");
   await input.press("Enter");
   await expect(feed.locator("article").filter({ hasText: "收到群聊验收结果。" }).first().locator(".message-reply")).toContainText("Codex fixture reply.");
-  await expect(botMessage).toContainText("Codex fixture reply.");
+  // The quoted text is visible before the Bot responds. A late reply would
+  // group with the next handoff and move its author and avatar.
+  await expect(feed.locator(".channel-bubble").filter({ hasText: "Codex fixture reply." })).toHaveCount(2);
   await input.fill("@群聊验收 发布前还需要复核哪些项？");
   await input.press("Enter");
   const handoff = feed.locator("article").filter({ hasText: "复核已分给另一位群成员，我继续检查安装包签名。" });
