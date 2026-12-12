@@ -306,6 +306,15 @@ if (grok && process.argv[2] === "--version") {
           });
           break;
         }
+        if (lines.includes("请把这周的更新整理成一份周报。")) {
+          notify("turn/plan/updated", { ...scope, plan: [
+            { step: "收集本周的更新", status: "completed" },
+            { step: "整理本周的提交记录", status: "inProgress" },
+            { step: "保存周报", status: "pending" },
+          ] });
+          heldForSteer = { ...scope, complete };
+          break;
+        }
         if (lines.includes("Fixture hold for follow-up")) {
           heldForSteer = { ...scope, complete };
           break;

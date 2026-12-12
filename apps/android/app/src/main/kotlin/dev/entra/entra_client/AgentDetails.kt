@@ -163,7 +163,7 @@ private fun AssistantProfileHeader(model: Workbench, bot: Bot) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); appearance = true }
             .semantics { contentDescription = "编辑助手形象" }) {
-            BotAvatar(bot, 64.dp)
+            BotAvatar(bot, 64.dp, model.avatarState(bot), animate = true)
         }
         EditableBotName(model, bot.id, bot.name)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

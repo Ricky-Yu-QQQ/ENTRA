@@ -33,16 +33,19 @@ for (const scale of [1, 2]) {
       await editor.fill("Fixture hold for follow-up");
       await action.click();
       await expect(editor).toBeEmpty();
+      const activity = page.locator(".composer-activity");
       for (const theme of ["dark", "light"]) {
         await page.evaluate((value) => localStorage.setItem("entra.theme", value), theme);
         await page.reload();
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await expect(action).toHaveAccessibleName("停止生成");
+        await expect(activity).toHaveText("思考中 · Fixture hold for follow-up");
         const box = await action.boundingBox();
         const fill = avatarId === "ocean" ? "rgb(17, 109, 210)" : "rgb(120, 69, 215)";
         await expect(action).toHaveCSS("background-color", fill);
         await page.screenshot({ path: info.outputPath(`chat-${theme}-${scale}x.png`) });
         await editor.fill("继续");
+        await expect(activity).toHaveText("思考中 · Fixture hold for follow-up");
         await expect(action).toHaveAccessibleName("追加发送");
         await expect(action).toHaveCSS("background-color", fill);
         expect(await action.boundingBox()).toEqual(box);
@@ -51,6 +54,7 @@ for (const scale of [1, 2]) {
       }
       await action.click();
       await expect(action).toHaveAccessibleName("发送");
+      await expect(activity).toHaveCount(0);
     });
   });
 }
@@ -74,7 +78,12 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   const prompt = async (id: string, content: string) => {
     await expect(await request.post(`/api/conversations/${id}/prompt`, { data: { content } })).toBeOK();
   };
+  const avatar = page.getByRole("button", { name: "状态助手", exact: true }).locator(".avatar");
+  await expect(avatar).toHaveAttribute("data-state", "idle");
   await prompt(active, "Fixture hold for follow-up");
+  await expect(avatar).toHaveAttribute("data-state", /thinking|working/);
+  await expect(page.locator(".bot-details-toggle .avatar")).toHaveAttribute("data-state", /thinking|working/);
+  await expect(page.locator(".composer-activity")).toHaveCount(0);
   await expect(picker.locator(".chat-running-count")).toHaveText("1");
   await prompt(unread, "Fixture reply: 文档已检查");
   await expect(picker.locator(".chat-unread-count")).toHaveText("1");
@@ -106,12 +115,61 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   await page.keyboard.press("Escape");
   await page.mouse.move(0, 0);
   await prompt(active, "Fixture approval: 确认整理资料");
+  await expect(avatar).toHaveAttribute("data-state", "waiting");
+  await expect(page.locator(".bot-details-toggle .avatar")).toHaveAttribute("data-state", "waiting");
   await expect(sidebar.locator(".waiting-dot")).toHaveCSS("background-color", "rgb(255, 107, 26)");
   await picker.hover();
   await expect(menu.getByRole("tab", { name: "整理资料" }).locator(".waiting-dot")).toBeVisible();
   await page.screenshot({ path: info.outputPath("chat-waiting.png") });
   await menu.getByRole("tab", { name: "整理资料" }).click();
+  await expect(page.locator(".composer-activity")).toHaveCount(0);
   await page.getByRole("button", { name: "拒绝", exact: true }).click();
   await expect(picker.locator(".waiting-dot")).toHaveCount(0);
   await expect(sidebar.locator(".chat-running-ring")).toHaveCount(0);
+});
+
+test("keeps the Bot in sync and the current step above the composer only while running", async ({ page, request }, info) => {
+  await page.setViewportSize({ width: 1220, height: 760 });
+  const created = await request.post("/api/agents", { data: {
+    name: "小蓝", providerId: "codex-app-server", modelName: "codex-fast", avatarId: "ocean", greetingLanguage: "zh-CN",
+    avatarDesign: { shape: "orb", eyes: "large", accessory: "frost", glasses: "round", material: "plush",
+      brows: "none", tint: "#79bdff", trickInterval: "often", tricks: ["twirl"] },
+  } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  await page.goto(`/#chat/${conversation.id}`);
+  const activity = page.locator(".composer-activity");
+  const composer = page.locator("form.composer");
+  const header = page.locator(".bot-details-toggle");
+  const row = page.locator(".sidebar-agent.chosen > .avatar");
+  const profile = page.locator(".context-portrait-button .avatar");
+  await header.click();
+  await expect(profile).toBeVisible();
+  await expect(activity).toHaveCount(0);
+  await expect(row).toHaveCSS("outline-style", "none");
+  const before = await composer.boundingBox();
+  await composer.locator("textarea").fill("请把这周的更新整理成一份周报。");
+  await composer.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(activity).toHaveText("执行中 · 整理本周的提交记录");
+  const portraits = [row, header.locator(".avatar"), profile, activity.locator(".avatar")];
+  for (const avatar of portraits) {
+    await expect(avatar).toHaveAttribute("data-state", "working");
+    await expect(avatar.locator("canvas[data-ready]")).toBeVisible();
+  }
+  expect(await composer.boundingBox()).toEqual(before);
+  const above = (await activity.boundingBox())!;
+  expect(above.x).toBe(before!.x);
+  expect(above.y + above.height).toBeLessThanOrEqual(before!.y + 1);
+  await page.screenshot({ path: info.outputPath("bot-current-step.png") });
+  await expect.poll(() => page.locator(".sidebar-agent.chosen .avatar canvas, .bot-details-toggle .avatar canvas, " +
+    ".context-portrait-button .avatar canvas, .composer-activity .avatar canvas").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("data-trick"))), { timeout: 8000 }).toEqual(Array(4).fill("twirl"));
+  await composer.locator("textarea").fill("完成整理");
+  await composer.getByRole("button", { name: "追加发送", exact: true }).click();
+  await expect(activity).toHaveCount(0);
+  await expect(header.locator(".avatar")).toHaveAttribute("data-state", "success");
+  await expect(profile).toHaveAttribute("data-state", "success");
+  await expect(row).toHaveAttribute("data-state", "success");
+  await expect(row).toHaveAttribute("data-state", "idle");
+  expect(await composer.boundingBox()).toEqual(before);
 });

@@ -521,7 +521,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         aria-label={t("查看助手资料：" + agent().name, "View agent details: " + agent().name)}
         aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? agentDetailsId : undefined}
         onClick={toggleDetails}>
-        <Avatar agent={agent()} size="tiny" gaze={chatActive() ? "nearby" : undefined} />
+        <Avatar agent={agent()} size="tiny" state={w.avatarState(agent())} gaze={chatActive() ? "nearby" : undefined} />
         <span class="chat-bot-title">{agent().name}</span>
         <Show when={sideChat() && w.chat()?.title}>{(title) =>
           <span class="chat-compact-workspace-title" title={title()}>{title()}</span>
@@ -675,7 +675,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                           activity() === "running" ? t("有会话运行中", "Has running chats") : activity() === "unread" ? t("有未读会话", "Has unread chats") : "",
                         ].filter(Boolean).join(t("。", ". "))}
                         onClick={() => openChat(target()?.id || "", agentId)}>
-                        <Avatar agent={agent()} size="compact" gaze="row" />
+                        <Avatar agent={agent()} size="compact" state={w.avatarState(agent())} gaze="row" />
                         <span class="sidebar-agent-content">
                           <span class="sidebar-agent-name">{agent()?.name}</span>
                           <span class="sidebar-agent-summary">

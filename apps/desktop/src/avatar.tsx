@@ -1,25 +1,28 @@
-import { createEffect, createMemo, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { AgentAvatarSchema, type Agent, type AgentAvatar, type AgentAvatarDesign } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { BotAvatar, type BotAppearance } from "../tools/bot-avatar-studio/src/BotAvatar.js";
-import { reduceMotion } from "./preferences";
+import type { AvatarState, Portrait } from "../tools/bot-motion/portrait.js";
+import { reduceMotion, theme } from "./preferences";
 export const avatarColors: Record<AgentAvatar, string> = navigation.avatarColors;
 export const agentAvatars = Object.keys(avatarColors) as AgentAvatar[];
 const fallbackAvatars = ["iris", "lilac", "ocean", "jade", "ochre", "lagoon"] as const;
 export const defaultAvatarDesign = {
-  shape: "orb", accessory: "none", brows: "none", eyes: "classic", glasses: "none", material: "flat",
+  shape: "orb", accessory: "none", brows: "none", eyes: "glance", glasses: "none", material: "plush",
 } as const;
 
 export function studioDesign(design: AgentAvatarDesign) {
-  const { shape, accessory, brows, eyes, glasses, material } = design;
+  const { shape, accessory, brows, glasses, material } = design;
   return {
     shape: shape === "round" ? "orb" : shape === "square" ? "squircle" : shape,
-    accessory: accessory === "glasses" || accessory === "shades" ? "none" : accessory === "antenna" ? "sprout" : accessory,
+    accessory: accessory === "headphones" || accessory === "frost" ? accessory : "none",
     brows,
-    eyes: eyes === "bright" ? "sparkle" : eyes === "calm" ? "classic"
-      : eyes === "focused" ? "toonDot" : eyes === "wink" ? "arc" : eyes,
+    eyes: defaultAvatarDesign.eyes,
     glasses: glasses ?? (accessory === "glasses" ? "round" : accessory === "shades" ? "shades" : "none"),
-    material: material ?? defaultAvatarDesign.material,
+    material: material === "short" || material === "plush" ? material : "flat",
+    tint: design.tint ?? undefined,
+    tricks: design.tricks ?? undefined,
+    trickInterval: design.trickInterval ?? undefined,
   } as const;
 }
 
@@ -50,52 +53,214 @@ export function avatarSwatch(color: AgentAvatar) {
   return color === "white" ? "var(--avatar-mono)" : avatarColors[color];
 }
 
+const stills = new Map<string, HTMLCanvasElement>();
+let renderer: Promise<typeof import("../tools/bot-motion/portrait.js")> | undefined;
+
+// One pose per active assistant and state. Resizing or opening the details
+// pane must not draw a new trick or restart an in-progress reaction.
+const activePortraits = new Map<string, {
+  image: HTMLCanvasElement; viewers: Set<HTMLCanvasElement>; frame: number;
+}>();
+
+function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasElement, create: () => Portrait) {
+  const existing = activePortraits.get(key);
+  const shared = existing ?? { image: document.createElement("canvas"), viewers: new Set<HTMLCanvasElement>(), frame: 0 };
+  const copy = (target: HTMLCanvasElement) => {
+    const context = target.getContext("2d")!;
+    context.clearRect(0, 0, target.width, target.height);
+    context.drawImage(shared.image, 0, 0, target.width, target.height);
+    if (!target.dataset.ready) target.dataset.ready = "true";
+    if (target.dataset.trick !== shared.image.dataset.trick) target.dataset.trick = shared.image.dataset.trick;
+  };
+  shared.viewers.add(canvas);
+  if (existing) copy(canvas);
+  else {
+    const model = create();
+    const period = 1000 / (model.software ? 12 : 24);
+    shared.image.width = shared.image.height = 128;
+    let last = 0;
+    const draw = (now: number) => {
+      if (!last || now - last >= period - 1) {
+        const pose = model.paint(shared.image, state, last ? (now - last) / 1000 : 0);
+        shared.image.dataset.trick = pose.trick ?? "";
+        shared.viewers.forEach(copy);
+        last = now;
+      }
+      shared.frame = requestAnimationFrame(draw);
+    };
+    draw(performance.now());
+    activePortraits.set(key, shared);
+  }
+  return () => {
+    shared.viewers.delete(canvas);
+    if (!shared.viewers.size) {
+      cancelAnimationFrame(shared.frame);
+      activePortraits.delete(key);
+    }
+  };
+}
+
 function StudioPortrait(p: {
   color: AgentAvatar; design: StudioDesign; classes: Record<string, boolean>; gaze?: "row" | "nearby";
+  agentId?: string;
+  state?: AvatarState;
 }) {
   let holder!: HTMLSpanElement;
-  let portrait: BotAvatar | undefined;
-  createEffect(() => {
-    const { shape, accessory, brows, eyes, glasses, material } = p.design;
-    const appearance: BotAppearance = {
-      shape, material, color: avatarColors[p.color], eyeStyle: eyes, eyeColor: "var(--avatar-ink)",
-      brows: brows !== "none", browStyle: brows, blush: false,
-      headphones: accessory === "headphones" ? "studio" : "none",
-      glasses,
-      hat: accessory === "beret" || accessory === "sprout" || accessory === "bowtie" ? accessory : "none",
-    };
-    if (portrait) portrait.setConfig(appearance);
-    else portrait = new BotAvatar(holder, appearance, { animated: false });
-    const viewBox = accessory !== "none" || p.classes["avatar-preview"] ? "44 31 232 232"
-      : shape === "orb" ? "77 75 166 166" : "63 61 194 194";
-    holder.querySelector("svg")?.setAttribute("viewBox", viewBox);
+  let canvas!: HTMLCanvasElement;
+  const [visible, setVisible] = createSignal(false);
+  const [hover, setHover] = createSignal(false);
+  const [reduced, setReduced] = createSignal(false);
+  const [fallback, setFallback] = createSignal(false);
+  const state = createMemo(() => p.state ?? "idle");
+  const preview = () => p.classes["avatar-preview"];
+  const [dark, setDark] = createSignal(matchMedia("(prefers-color-scheme: dark)").matches);
+  const color = () => p.color === "white" && (theme() === "light" || (theme() === "system" && !dark())) ? "#111112" : avatarColors[p.color];
+  const pixels = () => {
+    if (preview()) return 320;
+    if (p.classes["avatar-thumbnail"] && !p.classes["avatar-silhouette"]) return 256;
+    return p.classes.tiny ? 64 : 128;
+  };
+  const pointer = { x: 0, y: 0 };
+
+  onMount(() => {
+    const scheme = matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setDark(scheme.matches);
+    scheme.addEventListener("change", sync);
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduced(motion.matches);
+    update();
+    motion.addEventListener("change", update);
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(holder);
+    onCleanup(() => {
+      observer.disconnect();
+      scheme.removeEventListener("change", sync);
+      motion.removeEventListener("change", update);
+    });
   });
+
   createEffect(() => {
     const gaze = p.gaze;
-    if (!gaze || reduceMotion()) return;
-    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    if (!visible() || !gaze || reduceMotion() || reduced()) return;
     const region = gaze === "row" ? holder.parentElement! : document.documentElement;
     const reach = gaze === "row" || p.classes.tiny ? 96 : 136;
     const follow = (event: PointerEvent) => {
-      if (event.pointerType === "mouse" && !motion.matches)
-        portrait?.trackClientPoint(event.clientX, event.clientY, reach);
+      if (event.pointerType !== "mouse") return;
+      const rect = holder.getBoundingClientRect();
+      const dx = event.clientX - rect.left - rect.width / 2;
+      const dy = event.clientY - rect.top - rect.height / 2;
+      const factor = Math.max(0, 1 - Math.hypot(dx, dy) / reach);
+      pointer.x = Math.tanh(dx / 18) * factor;
+      pointer.y = Math.tanh(dy / 24) * factor;
+      setHover(true);
     };
-    const leave = () => portrait?.clearPointer();
-    const reset = () => portrait?.clearPointer(true);
+    const leave = () => {
+      pointer.x = pointer.y = 0;
+      setHover(false);
+    };
     region.addEventListener("pointermove", follow, { passive: true });
     region.addEventListener("pointerleave", leave);
-    motion.addEventListener("change", reset);
     onCleanup(() => {
       region.removeEventListener("pointermove", follow);
       region.removeEventListener("pointerleave", leave);
-      motion.removeEventListener("change", reset);
-      reset();
+      leave();
     });
   });
-  onCleanup(() => portrait?.destroy());
+
+  const config = createMemo(() => JSON.stringify([p.design, color(), p.classes["avatar-silhouette"], pixels()]));
+  let portrait: Portrait | undefined;
+  let previous = "";
+  createEffect(() => {
+    if (!visible() || fallback()) return;
+    const key = config();
+    const current = state();
+    const large = preview();
+    const animate = !reduceMotion() && !reduced() && (large || p.gaze === "nearby" || hover()
+      || (current !== "idle" && current !== "sleep"));
+    const cacheKey = key + current;
+    if (canvas.width !== pixels() || canvas.height !== pixels()) canvas.width = canvas.height = pixels();
+    const still = !animate && stills.get(cacheKey);
+    if (still) {
+      // A moved or rotated head can extend past the cached silhouette.
+      const context = canvas.getContext("2d")!;
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(still, 0, 0);
+      portrait = undefined;
+      canvas.dataset.yaw = still.dataset.yaw;
+      canvas.dataset.trick = "";
+      canvas.dataset.ready = "true";
+      return;
+    }
+    let disposed = false;
+    let frame = 0;
+    const group = animate && p.agentId && current !== "idle" && current !== "sleep"
+      ? JSON.stringify([p.agentId, p.design, color(), current]) : undefined;
+    let unfollow: (() => void) | undefined;
+    onCleanup(() => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      unfollow?.();
+    });
+    (renderer ??= import("../tools/bot-motion/portrait.js")).then(({ Portrait }) => {
+      if (disposed) return;
+      if (group) {
+        unfollow = followPortrait(group, current, canvas, () => new Portrait(p.design, color()));
+        return;
+      }
+      if (!portrait || key !== previous) {
+        portrait = new Portrait(p.design, color(), p.classes["avatar-silhouette"]);
+        previous = key;
+      }
+      const model = portrait;
+      const period = 1000 / (model.software ? (large || hover() || current !== "idle" ? 12 : 6) : large ? 30 : 24);
+      let last = 0;
+      function draw(now: number) {
+        if (disposed) return;
+        if (!last || now - last >= period - 1) {
+          const dt = last ? (now - last) / 1000 : 0;
+          const pose = model.paint(canvas, current, animate ? dt : null, large, pointer.x, pointer.y);
+          if (!canvas.dataset.ready) canvas.dataset.ready = "true";
+          if (p.gaze === "row" || !animate) canvas.dataset.yaw = pose.yaw.toFixed(3);
+          if (canvas.dataset.trick !== (pose.trick ?? "")) canvas.dataset.trick = pose.trick ?? "";
+          last = now;
+        }
+        if (animate) frame = requestAnimationFrame(draw);
+      }
+      draw(performance.now());
+      if (!animate) {
+        const copy = document.createElement("canvas");
+        copy.width = copy.height = canvas.width;
+        copy.dataset.yaw = canvas.dataset.yaw;
+        copy.getContext("2d")!.drawImage(canvas, 0, 0);
+        if (stills.size >= 64) stills.delete(stills.keys().next().value!);
+        stills.set(cacheKey, copy);
+      }
+    }).catch(() => setFallback(true));
+  });
+
+  createEffect(() => {
+    if (!fallback()) return;
+    const { shape, accessory, brows, eyes, glasses, material, tint } = p.design;
+    const appearance: BotAppearance = {
+      state: state() === "success" ? "happy" : state() === "sleep" ? "sleepy" : "idle",
+      shape, material: material === "flat" ? "flat" : "plush",
+      color: tint || color(), eyeStyle: eyes, eyeColor: "var(--avatar-ink)",
+      brows: brows !== "none", browStyle: brows, blush: false,
+      headphones: accessory === "frost" ? "frost" : accessory === "headphones" ? "studio" : "none",
+      glasses,
+      hat: "none",
+    };
+    const svg = new BotAvatar(holder, appearance, { animated: false });
+    const viewBox = accessory !== "none" || preview() ? "44 31 232 232" : shape === "orb" ? "77 75 166 166" : "63 61 194 194";
+    holder.querySelector("svg")?.setAttribute("viewBox", viewBox);
+    onCleanup(() => svg.destroy());
+  });
+
   return <span ref={holder} class="avatar avatar-studio" classList={p.classes} aria-hidden="true"
     data-shape={p.design.shape} data-tone={p.color} data-accessory={p.design.accessory} data-brows={p.design.brows} data-eyes={p.design.eyes}
-    data-glasses={p.design.glasses} data-material={p.design.material} />;
+    data-state={state()} data-glasses={p.design.glasses} data-material={p.design.material}>
+    <canvas ref={canvas} hidden={fallback()} />
+  </span>;
 }
 
 export function Avatar(p: {
@@ -104,6 +269,7 @@ export function Avatar(p: {
   design?: AgentAvatarDesign;
   size?: "tiny" | "compact" | "preview" | "thumbnail";
   silhouette?: boolean;
+  state?: AvatarState;
   gaze?: "row" | "nearby";
 }) {
   const color = () => resolveAvatarColor(p.avatarId ?? p.agent?.avatarId, p.agent?.id);
@@ -112,5 +278,5 @@ export function Avatar(p: {
     "avatar-thumbnail": p.size === "thumbnail", "avatar-silhouette": Boolean(p.silhouette),
   });
   const design = createMemo(() => studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign));
-  return <StudioPortrait color={color()} design={design()} classes={classes()} gaze={p.gaze} />;
+  return <StudioPortrait color={color()} design={design()} classes={classes()} agentId={p.agent?.id} gaze={p.gaze} state={p.state} />;
 }

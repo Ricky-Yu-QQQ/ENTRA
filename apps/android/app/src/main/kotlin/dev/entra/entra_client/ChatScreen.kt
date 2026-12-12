@@ -288,6 +288,22 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     Text("${requests.size} 项待处理 · ${item.summary}", maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            if (running && !stopBusy && runtimeBot != null) {
+                                val state = model.avatarState(runtimeBot, chat)
+                                val run = model.live(chat)
+                                val runId = run?.id ?: thread?.runId
+                                val label = remember(state, runId, run?.runningSteps, rows) {
+                                    executionLabel(state, runId, run?.runningSteps?.values?.lastOrNull(), rows)
+                                }
+                                if (label != null) {
+                                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        BotAvatar(runtimeBot, 20.dp, state)
+                                        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
                             val shape = RoundedCornerShape(24.dp)
                             val elevation = if (LocalDarkAppearance.current) 0.dp else 2.dp
                             Column(Modifier.fillMaxWidth().shadow(elevation, shape)
@@ -482,7 +498,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (workspace == null) {
-                                    if (chat.group) GroupAvatar(model.groupMembers(group), 76.dp) else BotAvatar(model.bot(chat), 84.dp)
+                                    if (chat.group) GroupAvatar(model.groupMembers(group), 76.dp) else BotAvatar(model.bot(chat), 84.dp, model.avatarState(model.bot(chat), chat), animate = true)
                                     Text(model.title(chat), style = MaterialTheme.typography.titleLarge)
                                 } else {
                                     Box(Modifier.size(52.dp).background(colors.surfaceContainer, RoundedCornerShape(18.dp)),
@@ -628,7 +644,7 @@ private fun ChatHeader(
                 shape = CircleShape, color = pillColor, border = BorderStroke(1.dp, colors.outlineVariant)) {
                 Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp)
+                    if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp, model.avatarState(model.bot(chat)), animate = true)
                     val title = if (chat.group && members.isNotEmpty()) (listOf("你") + members.map(Bot::name)).joinToString("、")
                         else model.bot(chat)?.name ?: model.title(chat)
                     Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,

@@ -6,8 +6,10 @@ export function renderFaceAndBlush(dom, config, yaw, pitch, blinkVal, time, uid)
   const dark = getLuminance(config.color) < 0.28;
   const col = config.eyeColor ?? (dark ? '#f8fafc' : '#1e1b18');
   const sr = BASE_R * 0.78;
-  const lEye = projectSpherePoint(-0.34, -0.04, sr, yaw, pitch);
-  const rEye = projectSpherePoint(0.34, -0.04, sr, yaw, pitch);
+  const framed = config.eyeStyle === 'glance' && config.glasses !== 'none';
+  const eyeAngle = framed ? 0.42 : 0.34;
+  const lEye = projectSpherePoint(-eyeAngle, -0.04, sr, yaw, pitch);
+  const rEye = projectSpherePoint(eyeAngle, -0.04, sr, yaw, pitch);
 
   if (config.blush) {
     const lb = projectSpherePoint(-0.56, 0.18, sr, yaw, pitch);
@@ -24,14 +26,19 @@ export function renderFaceAndBlush(dom, config, yaw, pitch, blinkVal, time, uid)
   let html = '';
 
   [{ p: lEye, side: -1 }, { p: rEye, side: 1 }].forEach(({ p, side }) => {
-    const w = (config.eyeColor ? 8 : 9.5) * p.scaleX;
-    const h = (config.eyeColor ? 16 : 13.5) * open;
-    if (happy || config.eyeStyle === 'arc') {
+    const w = (framed ? 6 : config.eyeColor ? 8 : 9.5) * p.scaleX;
+    const h = (framed ? 12 : config.eyeColor ? 16 : 13.5) * open;
+    if (happy && config.eyeStyle === 'glance') {
+      const reach = 10 * p.scaleX;
+      html += `<path d="M ${p.x-reach} ${p.y+5} Q ${p.x} ${p.y-18} ${p.x+reach} ${p.y+5}" fill="none" stroke="${col}" stroke-width="9" stroke-linecap="round"/>`;
+    } else if (happy || config.eyeStyle === 'arc') {
       const aw = 11 * p.scaleX, ah = happy ? 11 : 8;
       html += `<path d="M ${p.x - aw} ${p.y + 2} Q ${p.x} ${p.y - ah} ${p.x + aw} ${p.y + 2}" fill="none" stroke="${col}" stroke-width="3.6" stroke-linecap="round"/>`;
     } else if (sleepy) {
       const aw = 10 * p.scaleX;
       html += `<path d="M ${p.x - aw} ${p.y} Q ${p.x} ${p.y + 6} ${p.x + aw} ${p.y}" fill="none" stroke="${col}" stroke-width="3.2" stroke-linecap="round"/>`;
+    } else if (config.eyeStyle === 'glance') {
+      html += `<rect x="${p.x - w}" y="${p.y - h}" width="${2*w}" height="${2*h}" rx="${w}" fill="${col}"/>`;
     } else if (config.eyeStyle === 'cyber') {
       const cw = 9 * p.scaleX;
       html += side === -1
@@ -69,7 +76,10 @@ export function renderFaceAndBlush(dom, config, yaw, pitch, blinkVal, time, uid)
   dom.faceLayer.innerHTML = html;
 }
 
-function headphonesMarkup({ crownY, radiusAt }, yaw, pitch, state, time) {
+function headphonesMarkup({ crownY, radiusAt }, yaw, pitch, config, time) {
+  const { state, material, headphones } = config;
+  const flat = material === 'flat', pale = headphones === 'frost';
+  const shell = pale ? '#fff4d9' : '#414665', pad = pale ? '#a6add2' : '#17182b';
   const sideAngle = 0.15;
   const left = projectSpherePoint(-Math.PI / 2, sideAngle, radiusAt(Math.PI - sideAngle) + 4, yaw, pitch);
   const right = projectSpherePoint(Math.PI / 2, sideAngle, radiusAt(sideAngle) + 4, yaw, pitch);
@@ -79,7 +89,7 @@ function headphonesMarkup({ crownY, radiusAt }, yaw, pitch, state, time) {
     C ${left.x - 3} ${topY + 21}, ${centerX + (left.x - centerX) * 0.58} ${topY}, ${centerX} ${topY}
     C ${centerX + (right.x - centerX) * 0.58} ${topY}, ${right.x + 3} ${topY + 21}, ${right.x} ${right.y - 17}`;
   // Draw the band behind the crown so its sides can pass behind pointed ears.
-  let back = `<g fill="none" stroke-linecap="round">
+  let back = flat ? `<path d="${band}" fill="none" stroke="${pale ? pad : shell}" stroke-width="9" stroke-linecap="round"/>` : `<g fill="none" stroke-linecap="round">
     <path d="${band}" stroke="#202630" stroke-width="10"/>
     <path d="${band}" stroke="#5d6878" stroke-width="6"/>
     <path d="${band}" stroke="#a2aabb" stroke-opacity=".34" stroke-width="1.7"/>
@@ -89,7 +99,11 @@ function headphonesMarkup({ crownY, radiusAt }, yaw, pitch, state, time) {
   const accent = state === 'vibe' ? '#38bdf8' : '#9faec0';
   for (const [side, point] of [[-1, left], [1, right]]) {
     const widthScale = (1 + Math.abs(point.z) * 0.24) * pulse;
-    const cup = `<g transform="translate(${point.x} ${point.y}) rotate(${side * 5}) scale(${side * widthScale} ${pulse})">
+    const transform = `translate(${point.x} ${point.y}) rotate(${side * 5}) scale(${side * widthScale} ${pulse})`;
+    const cup = flat ? `<g transform="${transform}">
+      <rect x="-12" y="-21" width="16" height="42" rx="8" fill="${pad}"/>
+      <rect x="0" y="-18" width="14" height="36" rx="7" fill="${shell}"/>
+    </g>` : `<g transform="${transform}">
       <path d="M 0 -24 L -2 -13" stroke="#687484" stroke-width="6" stroke-linecap="round"/>
       <rect x="-11" y="-19" width="22" height="39" rx="10" fill="#4d5a6b" stroke="#242b35" stroke-width="2"/>
       <rect x="-10" y="-16" width="15" height="33" rx="7" fill="#2b3441"/>
@@ -102,17 +116,30 @@ function headphonesMarkup({ crownY, radiusAt }, yaw, pitch, state, time) {
   return { back, front };
 }
 
-function glassesMarkup(style, yaw, pitch, uid) {
+function glassesMarkup(config, yaw, pitch, uid) {
+  const style = config.glasses;
+  const angle = config.eyeStyle === 'glance' ? 0.405 : 0.35;
+  const flat = config.material === 'flat', dark = getLuminance(config.color) < 0.32;
+  const ink = dark ? (style === 'shades' ? '#7381ad' : '#fcfbf4') : '#101119';
+  const color = style === 'tea' ? (dark ? '#ffb446' : '#89330e') : ink;
   const radius = BASE_R * 0.78 + 4;
-  const left = projectSpherePoint(-0.35, -0.03, radius, yaw, pitch);
-  const right = projectSpherePoint(0.35, -0.03, radius, yaw, pitch);
-  const round = style === 'round';
+  const left = projectSpherePoint(-angle, -0.03, radius, yaw, pitch);
+  const right = projectSpherePoint(angle, -0.03, radius, yaw, pitch);
+  const round = style === 'round' || (!flat && style === 'tea');
   const edge = round ? 17 : 20;
   const bridgeX = (left.x + right.x) * 0.5, bridgeY = (left.y + right.y) * 0.5;
   let markup = `<path d="M ${left.x + edge * left.scaleX} ${left.y - 3}
     Q ${bridgeX} ${bridgeY - 8} ${right.x - edge * right.scaleX} ${right.y - 3}"
-    fill="none" stroke="#222a33" stroke-width="3.5" stroke-linecap="round"/>`;
+    fill="none" stroke="${flat ? color : '#222a33'}" stroke-width="3.5" stroke-linecap="round"/>`;
   for (const [side, point] of [[-1, left], [1, right]]) {
+    if (flat) {
+      markup += `<g transform="translate(${point.x} ${point.y}) scale(${side * point.scaleX} 1)"
+          fill="${style === 'shades' ? color : 'none'}" stroke="${color}" stroke-width="4">
+        <path d="M ${edge} -3 h 7" stroke-linecap="round"/>
+        ${round ? '<circle r="18"/>' : '<rect x="-20" y="-16" width="40" height="32" rx="9"/>'}
+      </g>`;
+      continue;
+    }
     markup += `<g transform="translate(${point.x} ${point.y}) scale(${side * point.scaleX} 1)">
       <path d="M ${edge - 1} -3 L ${edge + 5} -7" stroke="#303946" stroke-width="3.2" stroke-linecap="round"/>
       ${round
@@ -129,10 +156,10 @@ function glassesMarkup(style, yaw, pitch, uid) {
 export function renderAccessories(dom, config, outline, yaw, pitch, hatLag, time, uid) {
   let back = '', front = '';
   const { radiusAt } = outline;
-  if (config.headphones === 'studio') {
-    ({ back, front } = headphonesMarkup(outline, yaw, pitch, config.state, time));
+  if (config.headphones === 'studio' || config.headphones === 'frost') {
+    ({ back, front } = headphonesMarkup(outline, yaw, pitch, config, time));
   }
-  if (config.glasses !== 'none') front += glassesMarkup(config.glasses, yaw, pitch, uid);
+  if (config.glasses !== 'none') front += glassesMarkup(config, yaw, pitch, uid);
 
   if (config.hat === 'beret') {
     const angle = -Math.PI / 2 - 0.29;

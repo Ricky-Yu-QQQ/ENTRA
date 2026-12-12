@@ -76,6 +76,10 @@ export function TraceElapsed(p: { ms: number; detailed?: boolean }) {
   </Show>;
 }
 
+export function runningStepLabel(steps: TraceStep[]) {
+  return steps.findLast(({ status }) => status === "running")?.label.trim();
+}
+
 export function RunProcess(p: {
   steps: TraceStep[];
   metrics?: TraceMetrics | null;
@@ -93,9 +97,8 @@ export function RunProcess(p: {
   });
   const duration = () => p.active && p.startedAt
     ? elapsedBetween(p.startedAt, new Date(now()).toISOString()) : p.durationMs ?? p.metrics?.durationMs;
-  const activeStep = () => p.steps.findLast(({ status }) => status === "running");
   const title = () => p.waitingApproval ? t("等待批准", "Awaiting approval")
-    : p.active ? activeStep()?.label ?? t("正在运行", "Running") : t("运行过程", "Run activity");
+    : p.active ? runningStepLabel(p.steps) || t("正在运行", "Running") : t("运行过程", "Run activity");
   return (
     <Show when={p.steps.length > 0 || p.metrics || p.active}>
       <details class="run-process">

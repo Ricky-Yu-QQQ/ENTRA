@@ -3,12 +3,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
+val avatarPage = layout.buildDirectory.file("generated/avatars/avatars.html")
+val bundleAvatars = tasks.register<Exec>("bundleAvatars") {
+    val studio = file("../../desktop/tools/bot-motion")
+    inputs.files(fileTree(studio) { include("*.js", "build.mjs") },
+        file("../../desktop/tools/bot-avatar-studio/src/shapes.js"),
+        file("../../desktop/tools/bot-avatar-studio/src/springs.js"), file("../../../package-lock.json"))
+    outputs.file(avatarPage)
+    commandLine("node", studio.resolve("build.mjs"), "--android", avatarPage.get().asFile)
+}
+
 val syncMobileAssets = tasks.register<Sync>("syncMobileAssets") {
+    dependsOn(bundleAvatars)
+    from(avatarPage)
     from("../../client/assets") {
         include("fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")
     }
     from("../../desktop/src/assets") { include("entra-wordmark-dark.jpeg", "entra-wordmark-light.jpeg") }
-    from("../../desktop/public") { include("THIRD-PARTY-ICONS.txt") }
+    from("../../desktop/public") { include("THIRD-PARTY-ICONS.txt", "THIRD-PARTY-AVATARS.txt") }
     from("../../../packages/contracts/workbench.json")
     into(layout.buildDirectory.dir("generated/mobile-assets"))
 }

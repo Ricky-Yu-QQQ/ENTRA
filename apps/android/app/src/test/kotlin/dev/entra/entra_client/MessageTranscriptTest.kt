@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessageTranscriptTest {
+    @Test fun composerTracksOnlyActiveStepsAndMessagesFromThisRun() {
+        val messages = listOf(
+            Message("request", "整理\n  本周周报", mine = true, run = "current"),
+            Message("reply", "尚未完成", mine = false, run = "current"),
+            Message("other", "另一个任务", mine = true, run = "other"),
+        )
+        fun step(id: String, label: String, status: String = "running") =
+            json("id" to id, "label" to label, "status" to status, "detail" to "不展示执行参数")
+        var live = LiveReply("current")
+        fun label(state: String) = executionLabel(state, live.id, live.runningSteps.values.lastOrNull(), messages)
+        assertEquals("思考中 · 整理 本周周报", label("thinking"))
+        live = live.updateSteps(json("traceSteps" to JSONArray(listOf(step("plan", "核对进度"), step("later", "保存", "waiting")))))
+        live = live.updateSteps(json("step" to step("tool", "读取记录")))
+        assertEquals("执行中 · 读取记录", label("working"))
+        live = live.updateSteps(json("step" to step("tool", "读取记录", "completed")))
+        assertEquals("执行中 · 核对进度", label("working"))
+        live = live.updateSteps(json("step" to step("plan", "核对进度", "completed")))
+        assertEquals("执行中 · 整理 本周周报", label("working"))
+        for (state in listOf("idle", "sleep", "waiting", "error", "success")) assertEquals(null, label(state))
+        assertEquals("思考中", executionLabel("thinking", "new", null, messages))
+        assertEquals("执行中 · " + "长".repeat(35) + "…", executionLabel("working", live.id, "长".repeat(80), messages))
+    }
+
     @Test fun legacyBubblesHaveDistinctKeysAndQuoteTheSelectedPart() {
         val history = json(
             "messages" to JSONArray(listOf(

@@ -6,7 +6,9 @@ type Marks = { pins?: MessagePin[]; unread?: string };
 
 export function messageExcerpt(content: string, limit = 120): string {
   const compact = content.replace(/\s+/gu, " ").trim();
-  return compact.length > limit ? compact.slice(0, limit - 1) + "…" : compact;
+  if (compact.length <= limit) return compact;
+  const end = limit - 1;
+  return compact.slice(0, /[\uD800-\uDBFF]/u.test(compact[end - 1] ?? "") ? end - 1 : end) + "…";
 }
 
 export function createMessageMarks(scope: string) {

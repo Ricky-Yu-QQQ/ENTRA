@@ -20,7 +20,8 @@
     "kubai-icons-solid": "0.21.0",
     "markdown-it": "^14.3.3",
     "qrcode": "^1.5.4",
-    "solid-js": "^1.9.20"
+    "solid-js": "^1.9.20",
+    "three": "0.180.0"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

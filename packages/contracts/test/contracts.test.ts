@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  AgentSchema,
+  AgentSchema, AgentAvatarDesignSchema, avatarTricks,
   ApprovalSchema,
   ConversationSchema,
   DART_CONTRACT_MODELS,
@@ -15,6 +15,20 @@ import {
 } from "../src/index.js";
 
 describe("@entra/contracts", () => {
+  it("preserves legacy avatars and validates each optional motion setting", () => {
+    const legacy = { shape: "round", eyes: "classic", accessory: "glasses", brows: "none" };
+    expect(AgentAvatarDesignSchema.parse(legacy)).toEqual(legacy);
+    const glance = { ...legacy, shape: "orb", accessory: "none", eyes: "glance", material: "flat" };
+    expect(AgentAvatarDesignSchema.parse(glance)).toEqual(glance);
+    const avatar = { ...legacy, eyes: "large", accessory: "frost", glasses: "tea", material: "short",
+      tint: "#Fe8Eaa", tricks: [...avatarTricks], trickInterval: "often" };
+    expect(AgentAvatarDesignSchema.parse(avatar)).toEqual(avatar);
+    expect(AgentAvatarDesignSchema.parse({ ...avatar, tricks: [] }).tricks).toEqual([]);
+    for (const fields of [{ tricks: ["flip", "flip"] }, { tricks: ["spin!"] }, { trickInterval: "fast" }, { tint: "red" }]) {
+      expect(AgentAvatarDesignSchema.safeParse({ ...avatar, ...fields }).success).toBe(false);
+    }
+  });
+
   it("validates core M1-M5 schemas", () => {
     const now = new Date().toISOString();
     expect(

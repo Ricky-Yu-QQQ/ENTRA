@@ -94,13 +94,22 @@ export type RunnerLogin = z.infer<typeof RunnerLoginSchema>;
 
 export const AgentAvatarSchema = z.enum(["iris", "lilac", "ocean", "jade", "ochre", "lagoon", "white", "coral", "tangerine"]);
 export type AgentAvatar = z.infer<typeof AgentAvatarSchema>;
+export const avatarTricks = [
+  "wink", "nod", "peek", "scan", "stretch", "wobble", "groove", "hop",
+  "dodge", "orbit", "twirl", "flip", "roll", "puff", "star", "ears",
+] as const;
+export type AvatarTrick = typeof avatarTricks[number];
 export const AgentAvatarDesignSchema = z.object({
   shape: z.enum(["orb", "squircle", "cloud", "ears", "cat", "heart", "triangle", "drop", "star", "round", "square", "capsule"]),
-  accessory: z.enum(["none", "glasses", "shades", "headphones", "beret", "sprout", "bowtie", "antenna"]),
+  accessory: z.enum(["none", "glasses", "shades", "headphones", "frost", "beret", "sprout", "bowtie", "antenna"]),
   brows: z.enum(["none", "raised", "focused"]),
-  eyes: z.enum(["classic", "lashes", "sparkle", "toonDot", "cyber", "arc", "bright", "calm", "focused", "wink"]),
-  glasses: z.enum(["none", "round", "shades"]).nullish(),
-  material: z.enum(["plush", "flat", "toon"]).nullish(),
+  eyes: z.enum(["classic", "large", "glance", "lashes", "sparkle", "toonDot", "cyber", "arc", "bright", "calm", "focused", "wink"]),
+  glasses: z.enum(["none", "round", "shades", "tea"]).nullish(),
+  material: z.enum(["plush", "short", "smooth", "flat", "toon"]).nullish(),
+  tint: z.string().regex(/^#[0-9a-fA-F]{6}$/u).nullish(),
+  tricks: z.array(z.enum(avatarTricks)).max(avatarTricks.length)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate avatar trick").nullish(),
+  trickInterval: z.enum(["normal", "often", "rare", "off"]).nullish(),
 });
 export type AgentAvatarDesign = z.infer<typeof AgentAvatarDesignSchema>;
 

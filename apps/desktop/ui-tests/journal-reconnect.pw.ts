@@ -104,6 +104,8 @@ test("recovers an ahead journal cursor and returns to the same conversation afte
   await send.click();
   const alert = page.getByRole("alert");
   await expect(alert).toContainText(failure);
+  const portrait = page.locator(".bot-details-toggle .avatar");
+  await expect(portrait).toHaveAttribute("data-state", "error");
   await expect(send).toBeVisible();
   await page.screenshot({ path: info.outputPath("runner-failed-after-journal-recovery.png"), animations: "disabled" });
   await alert.getByRole("button", { name: "关闭提示", exact: true }).click();
@@ -111,5 +113,7 @@ test("recovers an ahead journal cursor and returns to the same conversation afte
   await draft.fill("Fixture reply: 本次核对已完成。");
   await send.click();
   await expect(page.locator("article[data-message-id]").getByText("本次核对已完成。", { exact: true })).toBeVisible();
+  await expect(portrait).toHaveAttribute("data-state", "success");
+  await expect(portrait).toHaveAttribute("data-state", "idle");
   await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`, "u"));
 });

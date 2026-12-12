@@ -184,7 +184,6 @@ export function EditAgentAvatar(p: {
   const openedAt = performance.now();
   const initialColor = resolveAvatarColor(p.agent.avatarId, agentId);
   const initialDesign = studioDesign(p.agent.avatarDesign ?? defaultAvatarDesign);
-  const designFields = Object.keys(initialDesign) as (keyof StudioDesign)[];
   const [color, setColor] = createSignal(initialColor);
   const [design, setDesign] = createSignal(initialDesign);
   const [busy, setBusy] = createSignal(false);
@@ -220,7 +219,7 @@ export function EditAgentAvatar(p: {
     p.close();
     if (restoreFocus && p.trigger.isConnected) p.trigger.focus();
   }
-  const changedDesign = () => designFields.some((field) => design()[field] !== initialDesign[field]);
+  const changedDesign = () => JSON.stringify(design()) !== JSON.stringify(initialDesign);
   const changed = () => changedDesign() || color() !== initialColor;
   async function submit(event: SubmitEvent) {
     event.preventDefault();

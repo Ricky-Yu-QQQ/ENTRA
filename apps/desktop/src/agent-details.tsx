@@ -102,7 +102,7 @@ function AgentProfileHeader(p: {
     <div class="context-profile">
       <button type="button" class="context-portrait-button" aria-expanded={p.editingAvatar}
         aria-label={editLabel()} title={editLabel()} onClick={(event) => p.toggleAvatar(event.currentTarget)}>
-        <Avatar agent={p.agent} gaze="nearby" />
+        <Avatar agent={p.agent} state={p.w.avatarState(p.agent)} gaze="nearby" />
         <span class="context-portrait-pencil"><Pencil size={12} aria-hidden="true" /></span>
       </button>
       <AgentProfileName agent={p.agent} save={p.w.updateAgentProfile} report={p.w.report} />

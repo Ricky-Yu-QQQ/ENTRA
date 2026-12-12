@@ -252,10 +252,15 @@ export class BotAvatar {
 
   _renderPose() {
     const { dom, springs: s } = this;
-    dom.rigRoot.setAttribute('transform', `translate(0, ${s.bobY.value.toFixed(2)}) translate(${CX}, ${CY}) rotate(${s.tilt.value.toFixed(2)}) scale(${s.scaleX.value.toFixed(3)}, ${s.scaleY.value.toFixed(3)}) translate(${-CX}, ${-CY})`);
-    renderFaceAndBlush(dom, this.config, s.yaw.value, s.pitch.value, s.blink.value, this.simTime, this.uid);
+    const glance = !this.animated && this.config.eyeStyle === 'glance' && this.config.state === 'idle' && !this.pointer.active;
+    const turn = glance ? (this.config.glasses === 'none' && this.config.shape === 'orb' ? 1 : 0.65) : 0;
+    const yaw = s.yaw.value + turn * 0.53;
+    const pitch = s.pitch.value - turn * 0.23;
+    const tilt = s.tilt.value - turn * 28;
+    dom.rigRoot.setAttribute('transform', `translate(0, ${s.bobY.value.toFixed(2)}) translate(${CX}, ${CY}) rotate(${tilt.toFixed(2)}) scale(${s.scaleX.value.toFixed(3)}, ${s.scaleY.value.toFixed(3)}) translate(${-CX}, ${-CY})`);
+    renderFaceAndBlush(dom, this.config, yaw, pitch, s.blink.value, this.simTime, this.uid);
     renderAccessories(dom, this.config, { crownY: this.crownY, radiusAt: angle => this.getRadiusAt(angle) },
-      s.yaw.value, s.pitch.value, s.hatLag.value, this.simTime, this.uid);
+      yaw, pitch, s.hatLag.value, this.simTime, this.uid);
     renderHandsAndFX(dom, this.config, s.yaw.value, this.simTime);
   }
 

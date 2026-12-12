@@ -295,6 +295,7 @@
 .artifact-audio { display: block; max-width: 100%; margin-bottom: 10px; }
 .artifact-video { width: 100%; max-height: 60vh; background: var(--bg-sidebar); }
 .chat-dock > .composer,
+.chat-dock > .composer-activity,
 .composer-reply,
 .chat-main > .message-pins,
 .channel-compose,
@@ -328,6 +329,17 @@
   color: var(--text-secondary);
 }
 .history-sync small { display: block; margin-top: 2px; color: var(--text-secondary); }
+.composer-activity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 10px 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.composer-activity .avatar.tiny { width: 20px; height: 20px; }
+.composer-activity-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer,
 .channel-compose {
   flex: none;
