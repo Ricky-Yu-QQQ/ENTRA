@@ -31,6 +31,8 @@ for (const scale of [1, 2]) {
         await expect(page.getByRole("tooltip")).toContainText(workspace.title);
         await page.keyboard.press("Escape");
         await expect(page.getByRole("tooltip")).toBeHidden();
+        // The two title rectangles overlap. Re-enter from outside after dismissing the hint.
+        await page.mouse.move(0, 0);
         expect((await picker.boundingBox())!.x).toBe(x);
       }
 
@@ -194,6 +196,9 @@ test("keeps the Bot in sync and the current step above the composer only while r
   await expect(profile).toBeVisible();
   await expect(activity).toHaveCount(0);
   await expect(row).toHaveCSS("outline-style", "none");
+  // Sidebar portraits only paint while visible, and earlier tests can fill the list.
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
   const before = await composer.boundingBox();
   await composer.locator("textarea").fill("请把这周的更新整理成一份周报。");
   await composer.getByRole("button", { name: "发送", exact: true }).click();
