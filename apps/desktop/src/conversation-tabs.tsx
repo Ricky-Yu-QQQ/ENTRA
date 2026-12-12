@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type { Agent, Conversation } from "@entra/contracts";
 import { Archive, Check, Pin, Plus, Search, Waypoints } from "./icons";
 import { language, t } from "./preferences";
+import { activityLabel, ChatIndicator, type ChatActivity } from "./chat-status";
 import { Avatar, IconButton } from "./ui";
 
 export const conversationTabId = (id: string) => id ? "conversation-tab-" + encodeURIComponent(id) : "new-conversation-tab";
@@ -22,8 +23,7 @@ export function ConversationTabs(p: {
   selected: string;
   pinned: string;
   open(id: string): void;
-  unread(id: string): boolean;
-  running(chat: Conversation): boolean;
+  activity(chat: Conversation): ChatActivity;
   archiveAction(id: string): {
     archived: boolean; disabled: boolean; run(): void; autoArchive?: { enabled: boolean; toggle(): void };
   } | undefined;
@@ -47,20 +47,20 @@ export function ConversationTabs(p: {
       id: chat.id,
       title: chat.id === p.mainId ? p.agent.name : chat.title,
       preview: p.preview(chat.id),
-      running: p.running(chat),
+      activity: p.activity(chat),
       pinned: p.pinned === chat.id,
       archivedAt: p.archivedAt(chat.id),
     }));
     if (!selected()) rows.unshift({
       id: "", title: p.mainId ? t("新对话", "New chat") : p.agent.name,
-      preview: undefined, running: false, pinned: false, archivedAt: undefined,
+      preview: undefined, activity: undefined, pinned: false, archivedAt: undefined,
     });
     return rows;
   });
   type Entry = ReturnType<typeof entries>[number];
   const byId = createMemo(() => new Map(entries().map((entry) => [entry.id, entry])));
   const matchesFilter = (entry: Entry, value: Filter) => value === "all" ||
-    (value === "running" && entry.running) || (value === "pinned" && entry.pinned) ||
+    (value === "running" && (entry.activity === "running" || entry.activity === "waiting")) || (value === "pinned" && entry.pinned) ||
     (value === "archived" && !!entry.archivedAt);
   const visible = createMemo(() => {
     const term = query().trim().toLocaleLowerCase();
@@ -120,13 +120,12 @@ export function ConversationTabs(p: {
     const current = () => selected() === id;
     const action = () => p.archiveAction(id);
     const origin = () => p.originLabel(id);
-    const unread = () => id && p.unread(id);
     return <Show when={byId().get(id)}>{(entry) => <div class="conversation-option-row" classList={{ chosen: current(), archived: !!entry().archivedAt }}>
       <button type="button" class="conversation-tab" role="tab" id={conversationTabId(id)}
         aria-controls="active-conversation" aria-selected={current()} tabIndex={current() ? 0 : -1}
         data-popover-initial-focus={current() ? "" : undefined}
         aria-label={entry().title} aria-haspopup={action() ? "menu" : undefined}
-        aria-description={[origin(), entry().running ? t("运行中", "Running") : unread() ? t("未读", "Unread") : undefined]
+        aria-description={[origin(), activityLabel(entry().activity)]
           .filter(Boolean).join(" · ") || undefined}
         title={entry().title} onClick={() => p.open(id)} onContextMenu={(event) => {
           if (openActions(id)) event.preventDefault();
@@ -148,8 +147,9 @@ export function ConversationTabs(p: {
           </Show>
           <Show when={p.compact && id === p.mainId}><small> · {t("主聊天", "Main chat")}</small></Show>
         </span>
-        <Show when={entry().running} fallback={<Show when={unread()}><i class="unread-dot" aria-hidden="true" /></Show>}>
-          <span class="conversation-running">{t("运行中", "Running")}</span>
+        <ChatIndicator activity={entry().activity} />
+        <Show when={!p.compact && (entry().activity === "running" || entry().activity === "waiting")}>
+          <span class="conversation-running">{activityLabel(entry().activity)}</span>
         </Show>
       </button>
       <Show when={id && !entry().archivedAt}>

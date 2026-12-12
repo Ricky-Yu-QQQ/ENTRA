@@ -669,6 +669,13 @@ export const migrations: readonly Migration[] = [
     `,
   },
   { version: 24, sql: `ALTER TABLE conversations ADD COLUMN runtime_override TEXT;` },
+  {
+    version: 25,
+    sql: `
+      CREATE INDEX IF NOT EXISTS messages_workspace_input_idx ON messages(json_extract(assistant_interaction, '$.taskId'))
+      WHERE json_extract(assistant_interaction, '$.taskNeedsUserInput') = 1;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

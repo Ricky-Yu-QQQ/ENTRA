@@ -59,7 +59,7 @@ const emptyHistory: ChatHistory = { messages: [] };
 const historyCurrentDuration = 2200;
 type ChatPreview = { content: string; attachmentCount: number };
 type ChatIndex = {
-  conversations: Conversation[]; threads?: ConversationThread[]; replySeqs?: Record<string, number>;
+  conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
 type HistorySync = "saved" | "refreshing" | "retrying" | "failed" | "current";
@@ -189,6 +189,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }: ChatHistory) => setHistoryState(reconcile({ messages, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
+  const [inputRequests, setInputRequests] = createSignal(new Set<string>());
+  const waitingChats = createMemo(() => new Set([
+    ...inputRequests(), ...Object.values(approvals()).map((item) => item.conversationId),
+  ]));
   const [approvalDecisions, setApprovalDecisions] = createSignal<Record<string, Exclude<Approval["status"], "pending"> | undefined>>({});
   const storedApprovals = createMemo(() => new Map(historyState.approvals?.map((item) => [item.id, item])));
   const approvalFor = (id: string) => storedApprovals().get(id) ?? approvals()[id];
@@ -559,6 +563,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     }
     setChats(conversations);
     setThreads(nextThreads);
+    setInputRequests(new Set(indexes.flatMap((index) => index.waitingConversationIds ?? [])));
     setPreviews(Object.assign({}, ...indexes.map(({ previews }) => previews ?? {})));
     if (!indexes[0]?.replySeqs || (!settled && !readReplies())) return;
     const replies = Object.assign({}, ...indexes.map(({ replySeqs }) => replySeqs ?? {})) as Record<string, number>;
@@ -973,6 +978,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     unread,
     messageMarks,
     isRunning,
+    waiting: (id: string) => waitingChats().has(id),
     markRead,
     id,
     chat,

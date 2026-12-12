@@ -1132,7 +1132,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (query.attachmentLimits === "1") return { maxChatAttachments };
         return {
           conversations: conversations.listConversations(),
-          ...(query.threads === "1" ? { threads: database!.listThreads() } : {}),
+          ...(query.threads === "1" ? { threads: database!.listThreads(), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
           ...(query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
           ...(query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),

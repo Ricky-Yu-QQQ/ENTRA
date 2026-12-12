@@ -613,7 +613,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await editor.press("Enter");
   await expect(feed.getByText("我先验收安装包，结果出来告诉你。", { exact: true })).toBeVisible();
   const runningMenu = await openChatPicker(page);
-  await expect(workspace).toHaveAttribute("aria-description", "Bot 发起 · 运行中");
+  await expect(workspace).toHaveAttribute("aria-description", "Bot 发起 · 等待操作");
   await expect(main).toHaveAttribute("aria-selected", "true");
   await expect(main).toHaveAttribute("title", agentName);
   const options = runningMenu.getByRole("button", { name: "安装包验收的操作" });
@@ -889,9 +889,12 @@ test("approves and rejects workbench requests from the main Bot chat and restore
     expect(id).toBeTruthy();
     const workerCard = worker.locator(`[data-approval-id="${id}"]`);
     await expect(workerCard.getByRole("button", { name: action, exact: true })).toBeEnabled();
+    await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
+    await expect(chatPicker(page).locator(".chat-running-ring")).toHaveCount(0);
     if (index === 0) await screenshot(page, info, "main-bot-approval");
     await button.click();
     await expect(mainCard).toContainText(state);
+    await expect(chatPicker(page).locator(".waiting-dot")).toHaveCount(0);
     await expect(workerCard).toContainText(state);
     await expect(workerCard.getByRole("button")).toHaveCount(0);
     const { runId } = await queued.json();
@@ -928,6 +931,9 @@ test("asks for missing task information through the main Bot and continues the e
   const original = (await tasks()).find(({ title }: { title: string }) => title === "核对签名证书");
   const threads = async () => (await (await request.get("/api/conversations?threads=1")).json()).threads;
   expect((await threads()).find(({ id }: { id: string }) => id === original.conversationId)?.archivedAt).toBeNull();
+  await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
+  await page.reload();
+  await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
   await screenshot(page, info, "main-bot-asks-for-task-input");
   await editor.fill("用发行签名证书。");
   await editor.press("Enter");
@@ -935,6 +941,7 @@ test("asks for missing task information through the main Bot and continues the e
   await expect(feed.getByText("已按发行签名证书完成验收。", { exact: true })).toBeVisible();
   await expect(feed.getByText("采用发行签名证书继续核对。", { exact: true })).toHaveCount(0);
   expect(await tasks()).toEqual(expect.arrayContaining([expect.objectContaining({ id: original.id, status: "COMPLETED" })]));
+  await expect(chatPicker(page).locator(".waiting-dot")).toHaveCount(0);
   expect(await tasks()).toHaveLength(2);
 });
 

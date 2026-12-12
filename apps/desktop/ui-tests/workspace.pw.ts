@@ -858,6 +858,8 @@ test("restores read peer history after reopening while the host is offline", asy
     await expect(transcript(reopened)).toContainText(latest);
     await expect(header(reopened)).toContainText("离线");
     await expect(header(reopened).locator(".status-dot.online")).toHaveCount(0);
+    await expect(header(reopened).locator(".status-dot.offline")).toBeVisible();
+    await expect(botButton(reopened, "Mac 开发 Bot").locator(".status-dot.offline")).toBeVisible();
     await expect(reopened.getByRole("status").filter({ hasText: "正在显示已保存的消息" })).toBeVisible();
     await expectCachedPreview(reopened);
     await reopened.getByRole("textbox", { name: "消息", exact: true }).fill("Keep this remote draft");
@@ -947,6 +949,7 @@ test("drops a settled remote approval after reconnect and restores an approval s
     await expect(owner.tab).toHaveURL(new RegExp(`${linux.conversationId}$`, "u"));
     await expect(deepLink.getByRole("tabpanel", { name: "Linux 测试 Bot" })).toBeVisible();
     await deepLink.close();
+    const waiting = owner.tab.locator(".conversation-switcher .waiting-dot");
     const card = owner.tab.locator(".chat-approval");
     const prompt = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/prompt`, {
       data: { content: "Request approval for the fixture inspection" },
@@ -954,6 +957,7 @@ test("drops a settled remote approval after reconnect and restores an approval s
     expect(prompt.status()).toBe(202);
     const { runId, taskId } = await prompt.json();
     await expect(card.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+    await expect(waiting).toBeVisible();
     const { events } = await (await peer.context.request.get(linux.url + `/api/tasks/${taskId}/events`)).json();
     const approval = events.find((event: { type: string }) => event.type === "approval_requested").payload.approvalId;
 
@@ -964,6 +968,7 @@ test("drops a settled remote approval after reconnect and restores an approval s
     offline = true;
     await announceHostChange("Offline fixture marker");
     await expect(card.getByRole("button", { name: "批准", exact: true })).toBeDisabled();
+    await expect(waiting).toHaveCount(0);
     const resolved = await peer.context.request.post(linux.url + `/api/approvals/${approval}/resolve`, { data: { approved: false } });
     await expect(resolved).toBeOK();
     await expect.poll(async () => (await (await peer.context.request.get(linux.url + `/api/runs/${runId}/trace`)).json()).run.status)
@@ -987,9 +992,11 @@ test("drops a settled remote approval after reconnect and restores an approval s
     await expect(card).toHaveCount(0);
     await owner.tab.getByRole("button", { name: "Linux 持续审批 Bot", exact: true }).click();
     await expect(card.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+    await expect(waiting).toBeVisible();
     await owner.tab.screenshot({ path: info.outputPath("reconnected-pending-approval.png") });
     await card.getByRole("button", { name: "批准", exact: true }).click();
     await expect(card).toHaveCount(0);
+    await expect(waiting).toHaveCount(0);
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();

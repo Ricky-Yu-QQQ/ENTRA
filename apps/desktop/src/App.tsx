@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
+import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   Archive,
   ArrowLeft,
@@ -24,6 +24,7 @@ import { ApiError, api, connect, connectionInfo, native } from "./api";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
+import { ChatIndicator, type ChatActivity } from "./chat-status";
 import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
@@ -138,9 +139,33 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     const conversation = runtimeConversation();
     return conversation ? w.isRunning(conversation) : defaultRuntimeBusy();
   };
-  const runningWorkspaces = createMemo(() => w.chatsFor(w.agent()?.id ?? "")
-    .filter((chat) => w.threadFor(chat.id)?.kind === "side" && w.isRunning(chat)).length);
-  const unreadWorkspaces = createMemo(() => w.chatsFor(w.agent()?.id ?? "").filter((chat) => w.unread(chat.id)).length);
+  const connected = (agentId: string) => w.online() && w.hostFor(agentId)?.online !== false;
+  function chatActivity(chat: Conversation): ChatActivity {
+    if (connected(chat.agentId)) {
+      if (w.waiting(chat.id)) return "waiting";
+      if (w.isRunning(chat)) return "running";
+    }
+    return w.unread(chat.id) ? "unread" : undefined;
+  }
+  function countChats(agentId: string) {
+    const counts = { running: 0, waiting: 0, unread: 0 };
+    for (const chat of w.chatsFor(agentId)) {
+      const activity = chatActivity(chat);
+      if (activity === "waiting" || activity === "running") counts[activity]++;
+      // A chat can receive an unread reply while another turn is still running.
+      if (w.unread(chat.id)) counts.unread++;
+    }
+    return counts;
+  }
+  const chatCounts = createMemo(() => countChats(w.agent()?.id ?? ""));
+  const chatDescription = () => {
+    const { running, waiting, unread } = chatCounts();
+    return [
+      running && t(`${running} 个会话运行中`, `${running} running`),
+      waiting && t(`${waiting} 个会话等待操作`, `${waiting} needing attention`),
+      unread && t(`${unread} 个会话未读`, `${unread} unread`),
+    ].filter(Boolean).join(" · ") || undefined;
+  };
   const showCreateAgent = (show: boolean) => {
     setCreatingAgent(show);
     save(p.scope + ".creatingAgent", show ? "1" : null);
@@ -468,16 +493,18 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")} onClick={() => route("chat")} />
         </Show>
         <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
-          label={t("会话列表", "Chat list")} trigger={<>
-            <RefreshCw size={14} aria-hidden="true" />
-            <Show when={runningWorkspaces()}><span>{runningWorkspaces()}</span></Show>
-            <Show when={unreadWorkspaces()}><span class="chat-unread-count"><i class="unread-dot" />{unreadWorkspaces()}</span></Show>
+          label={t("会话列表", "Chat list")} description={chatDescription()} trigger={<>
+            <Show when={chatCounts().running} fallback={<RefreshCw size={14} aria-hidden="true" />}>
+              <span class="chat-running-count"><ChatIndicator activity="running" />{chatCounts().running}</span>
+            </Show>
+            <Show when={chatCounts().waiting}><ChatIndicator activity="waiting" /></Show>
+            <Show when={chatCounts().unread}><span class="chat-unread-count"><ChatIndicator activity="unread" />{chatCounts().unread}</span></Show>
           </>}>
           {(close, mode) => <ConversationTabs agent={agent()} compact={mode() === "hover"}
           mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
           chats={[...w.chatsFor(agent().id).filter(({ id }) => !w.threadFor(id)?.archivedAt), ...w.archivedChats()]}
-          selected={w.id()} pinned={pinned()} unread={w.unread}
-          running={w.isRunning} open={(id) => { close(true); openChat(id); }} archiveAction={archiveAction}
+          selected={w.id()} pinned={pinned()} activity={chatActivity}
+          open={(id) => { close(true); openChat(id); }} archiveAction={archiveAction}
           archivedAt={(id) => w.threadFor(id)?.archivedAt ?? undefined} originLabel={workspaceOriginLabel}
           preview={(id) => w.previewFor(id)?.content}
           pin={togglePin} create={() => { close(true); newChat(); }} />}
@@ -499,10 +526,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Show when={sideChat() && w.chat()?.title}>{(title) =>
           <span class="chat-compact-workspace-title" title={title()}>{title()}</span>
         }</Show>
-        <Show when={w.hostFor(agent().id)} fallback={w.online() && <i class="status-dot online" aria-label={t("在线", "Online")} />}>
-          {(host) => <Show when={host().online} fallback={<small class="chat-host-status">{hostConnectionLabel(host())}</small>}>
-            <i class="status-dot online" aria-label={currentAgentRunning() ? t("运行中", "Running") : t("在线", "Online")} />
-          </Show>}
+        <Show when={connected(agent().id)} fallback={<>
+          <i class="status-dot offline" aria-hidden="true" />
+          <small class="chat-host-status">
+            <Show when={w.online() && w.hostFor(agent().id)} fallback={t("离线", "Offline")}>
+              {(host) => hostConnectionLabel(host())}
+            </Show>
+          </small>
+        </>}>
+          <i class="status-dot online" aria-label={t("在线", "Online")} />
         </Show>
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>
@@ -620,8 +652,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                       const device = host();
                       return device ? `${device.name} · ${hostStatusLabel(device, w.directory()?.hostId)}` : "";
                     };
-                    const running = () => agentRunning(agentId);
-                    const unread = () => w.chatsFor(agentId).some((chat) => w.unread(chat.id));
+                    const activity = createMemo<ChatActivity>(() => {
+                      const { waiting, running, unread } = countChats(agentId);
+                      return waiting ? "waiting" : running ? "running" : unread ? "unread" : undefined;
+                    });
                     const target = createMemo(() => sidebarChat(agentId));
                     const preview = () => {
                       const latest = w.previewFor(target()?.id || "");
@@ -637,7 +671,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                         aria-description={[
                           hostLabel(),
                           preview(),
-                          running() ? t("有会话运行中", "Has running chats") : unread() ? t("有未读会话", "Has unread chats") : "",
+                          activity() === "waiting" ? t("有会话等待操作", "Chats need attention") :
+                          activity() === "running" ? t("有会话运行中", "Has running chats") : activity() === "unread" ? t("有未读会话", "Has unread chats") : "",
                         ].filter(Boolean).join(t("。", ". "))}
                         onClick={() => openChat(target()?.id || "", agentId)}>
                         <Avatar agent={agent()} size="compact" gaze="row" />
@@ -659,8 +694,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                           </time>
                         )}</Show>
                         <span class="sidebar-agent-status" aria-hidden="true">
-                          <Show when={running()} fallback={<Show when={unread()}><i class="unread-dot" aria-hidden="true" /></Show>}>
-                            <i class="status-dot online" aria-hidden="true" />
+                          <Show when={connected(agentId)} fallback={<i class="status-dot offline" />}>
+                            <ChatIndicator activity={activity()} />
                           </Show>
                         </span>
                       </button>

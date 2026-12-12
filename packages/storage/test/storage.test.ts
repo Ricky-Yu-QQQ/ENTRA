@@ -185,6 +185,21 @@ describe("EntraDatabase", () => {
     ]);
   });
 
+  it("indexes pre-existing workspace input notices on upgrade without changing messages", () => {
+    const { agent, conversation, task } = seedRun(db);
+    db.sqlite.exec("DROP INDEX messages_workspace_input_idx; PRAGMA user_version = 24;");
+    db.upsertMessage({
+      id: "input", conversationId: conversation.id, role: "system", content: "Which package?", createdAt: now,
+      assistantInteraction: { requestId: "request", kind: "reply", peerAgentId: agent.id, peerName: agent.name,
+        taskId: task.id, taskNeedsUserInput: true },
+    });
+    db.close();
+    db = new EntraDatabase(filename);
+    expect(db.workspaceInputTaskIds()).toEqual([task.id]);
+    expect(db.getMessage("input")?.content).toBe("Which package?");
+    expect(db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE name = 'messages_workspace_input_idx'").get()).toBeDefined();
+  });
+
   it("upgrades a version 1 database and indexes memories already on disk", () => {
     const legacyPath = join(directory, "legacy.db");
     const legacy = new DatabaseSync(legacyPath);

@@ -141,6 +141,7 @@ pre {
   background: var(--reconnecting);
   flex: none;
 }
+.status-dot.offline { background: var(--text-secondary); }
 .status-dot.online {
   background: var(--status-online);
 }
@@ -735,7 +736,18 @@ pre {
 .conversation-compact :is(.side-thread-icon, .conversation-pin, .conversation-options-button, .conversation-restore, .conversation-current) {
   display: none;
 }
-.conversation-compact .conversation-running {
+.waiting-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--brand-orange);
+  border-radius: 50%;
+}
+.waiting-dot + .conversation-running { color: var(--text-primary); }
+.chat-running-ring {
+  display: inline-block;
+  flex: none;
   width: 14px;
   height: 14px;
   overflow: hidden;
@@ -803,8 +815,8 @@ pre {
 }
 .conversation-switcher .workspace-popover-trigger:hover,
 .conversation-switcher .workspace-popover-trigger[aria-expanded="true"] { background: var(--bg-surface-hover); }
-.chat-unread-count { display: inline-flex; align-items: center; gap: 4px; color: var(--green); }
-.chat-unread-count > i { background: var(--status-online); }
+.chat-running-count,
+.chat-unread-count { display: inline-flex; align-items: center; gap: 4px; }
 .chat-header-tools {
   display: flex;
   align-items: center;
