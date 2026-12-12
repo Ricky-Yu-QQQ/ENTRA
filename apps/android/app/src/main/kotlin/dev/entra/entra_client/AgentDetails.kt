@@ -67,11 +67,12 @@ internal fun ProfilePage(
     val title = capability ?: if (chat.group) "群聊资料" else "助手工作区"
     val selectedEntries = assistantCapabilities.firstOrNull { it.first == capability }?.second
     val canChangeRuntime = bot != null && model.connected && !model.assistantRunning(bot.id)
+    val planning = capability in listOf("任务", "目标", "自动化")
     BackHandler(onBack = back)
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            Box(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (!planning) Box(Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 HeaderButton("返回", back, Modifier.align(Alignment.CenterStart)) {
                     MobileIcon(R.drawable.kubai_arrow_left, 20.dp)
                 }
@@ -117,7 +118,7 @@ internal fun ProfilePage(
                     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (entries.size > 1) CompactTabs(entries, selected.id, { capabilityTab = it }, Modifier.padding(vertical = 4.dp))
                         key(selected.id) {
-                            AssistantResourcePage(model, bot, selected.id, pendingRecord) { owner, target, messageId ->
+                            AssistantResourcePage(model, bot, selected.id, pendingRecord, back) { owner, target, messageId ->
                                 capability = null
                                 owner.openResult(target, messageId)
                                 close()

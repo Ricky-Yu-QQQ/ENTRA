@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SkillEngine } from "@entra/cognition";
 import type { Task, TaskEvent, TaskRun } from "@entra/contracts";
@@ -45,7 +46,7 @@ function setup(runner: TaskRunner = () => undefined) {
 }
 
 async function setupConversation() {
-  const directory = mkdtempSync(join(import.meta.dirname, ".entra-task-"));
+  const directory = mkdtempSync(join(tmpdir(), "entra-task-"));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const files = new LocalFileStore(join(directory, "data"));
   const workspace = join(directory, "workspace");
@@ -197,6 +198,20 @@ describe("TaskEngine", () => {
     await expect(engine.cancelTask(task.id)).rejects.toMatchObject({ statusCode: 409 });
     expect(() => engine.retryTask(task.id)).toThrow(expect.objectContaining({ statusCode: 409 }));
     expect(runner).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses only the final assistant reply for the task result", async () => {
+    const { db, engine } = setup(() => ({ status: "COMPLETED" }));
+    const task = engine.createTask({ ...request, autoStart: true });
+    await waitForStatus(engine, task.id, "COMPLETED");
+    const [run] = db.listTaskRuns(task.id);
+    for (const content of ["Checking files", "Signed both installers"]) {
+      db.upsertMessage({ id: content, role: "assistant", content, conversationId: run.conversationId,
+        runId: run.id, createdAt: now });
+    }
+    expect(engine.taskResult(task.id)).toMatchObject({
+      summary: "Signed both installers", messageId: "Signed both installers",
+    });
   });
 
   it("records rejected callbacks and retries up to the persisted attempt limit", async () => {

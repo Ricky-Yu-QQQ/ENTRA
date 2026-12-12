@@ -56,7 +56,7 @@ test("recovers from a startup failure and opens an old task link only while it i
   await expect(draft).toHaveValue("旧链接打开前的草稿。");
 
   await page.goto(`/#tasks/${task.id}`);
-  const details = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const details = page.locator(".planning-page");
   await expect(details.getByRole("heading", { name: task.title, exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`#chat/${target.id}$`, "u"));
   await page.screenshot({ path: info.outputPath("legacy-task-link.png"), animations: "disabled" });

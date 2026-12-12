@@ -300,7 +300,7 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   const { agent, conversation } = await seedChat(request, "入库检查助手", "入库检查对话");
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
-  const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const panel = page.locator(".context, .planning-page");
   const goalTitle = "跟踪发布包入库";
   const automationTitle = "校验新入库的发布包";
   await panel.getByRole("button", { name: "目标", exact: true }).click();
@@ -316,8 +316,7 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   expect(outcomes).toContainEqual(expect.objectContaining({ title: goalTitle, agentId: agent.id }));
 
   const backToOverview = async () => {
-    await panel.getByRole("button", { name: "返回列表", exact: true }).click();
-    await panel.getByRole("button", { name: "返回助手资料", exact: true }).click();
+    await page.getByRole("button", { name: /返回对话/u }).click();
   };
   await backToOverview();
   await panel.getByRole("button", { name: "自动化", exact: true }).click();
@@ -343,31 +342,28 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   await expect(page.locator(".transcript")).toContainText("入库发布包校验通过。");
 });
 
-test("starts, filters and cancels an approval task and retries it from its activity panel", async ({ page, request }) => {
+test("starts, collapses and cancels an approval task and retries it from its activity panel", async ({ page, request }) => {
   const { agent, conversation } = await seedChat(request, "任务回归助手", "任务审批入口");
   const { task: seeded } = await post<{ task: Task }>(request, "tasks", {
     agentId: agent.id, title: "等待审批的验收", description: "Fixture approval: 确认发布条件", maxAttempts: 2,
   });
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
-  const details = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const details = page.locator(".context, .planning-page");
   await details.getByRole("button", { name: "任务", exact: true }).click();
-  const search = details.getByRole("searchbox", { name: "搜索任务", exact: true });
-  await search.fill("不匹配的任务");
-  await expect(details.getByRole("button", { name: /等待审批的验收/u })).toHaveCount(0);
-  await details.getByRole("button", { name: "清除筛选", exact: true }).click();
-  await details.getByRole("button", { name: /等待审批的验收/u }).click();
+  await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
   const task = details.locator(".context-record");
   await expect(task.locator(".task-state")).toHaveText("待开始");
   await task.getByRole("button", { name: "开始", exact: true }).click();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
-  await expect(task.locator(".task-timeline")).toContainText("发起审批");
+  await expect(task.getByRole("button", { name: "处理审批" })).toBeVisible();
+  await expect(task.locator(".task-timeline")).toHaveCount(0);
   await expect(task.getByRole("button", { name: "恢复", exact: true })).toBeVisible();
   await task.getByRole("button", { name: "取消任务", exact: true }).click();
   await expect(task.locator(".task-state")).toHaveText("已取消");
-  await details.getByRole("button", { name: "返回列表", exact: true }).click();
-  await details.getByRole("button", { name: /已结束\s+1/u }).click();
-  await details.getByRole("button", { name: /等待审批的验收/u }).click();
+  await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
+  await expect(task).toBeHidden();
+  await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
   await task.getByRole("button", { name: "重试", exact: true }).click();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
   await task.getByRole("button", { name: "取消任务", exact: true }).click();

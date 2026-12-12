@@ -11,14 +11,14 @@ import {
   CirclePlay,
   Clock3,
   Flag,
-  ListChecks,
+  ChevronDown,
   Pause,
   Pencil,
   Play,
   Plus,
   Repeat2,
 } from "./icons";
-import type { Outcome, Routine, RoutineRun, Task, TaskEvent, TaskResult, TaskStatus } from "@entra/contracts";
+import type { Outcome, Routine, RoutineRun, Task, TaskResult, TaskStatus } from "@entra/contracts";
 import { parseWorkspaceItemId } from "@entra/contracts";
 import { ApiError, RemoteHostConnectionError, api, apiAt } from "./api";
 import { language, t } from "./preferences";
@@ -91,84 +91,50 @@ function State(p: { id: TaskStatus }) {
   );
 }
 
-const eventLabels: Record<string, readonly [string, string]> = {
-  task_updated: ["任务状态更新", "Task updated"],
-  run_started: ["开始运行", "Run started"],
-  run_finished: ["运行完成", "Run finished"],
-  run_failed: ["运行失败", "Run failed"],
-  run_cancelled: ["运行已取消", "Run cancelled"],
-  approval_requested: ["发起审批", "Approval requested"],
-  approval_resolved: ["审批已有结果", "Approval resolved"],
-  human_interrupt: ["等待人工处理", "Input needed"],
-  tool_call: ["调用工具", "Tool called"],
-  tool_update: ["工具状态更新", "Tool updated"],
-  message_delta: ["回复片段", "Message chunk"],
-  plan_updated: ["计划更新", "Plan updated"],
-  mode_changed: ["运行模式切换", "Mode changed"],
-  trace_metrics: ["用量已记录", "Usage recorded"],
-  a2ui_surface: ["交互卡片更新", "Surface updated"],
-};
-function eventName(e: TaskEvent) {
-  const state = (e.payload.task as Task | undefined)?.status;
-  if (e.type === "task_updated" && state && Object.hasOwn(status, state)) return stateText(state);
-  const label = eventLabels[e.type];
-  return label ? t(...label) : e.type;
+function PlanningList<T extends { id: string; title: string }>(p: {
+  rows: T[];
+  title: string;
+  hint: string;
+  selected?: string;
+  label(row: T): string;
+  detail?(row: T): string;
+  tone(row: T): string;
+  open(id: string): void;
+}) {
+  const summary = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of p.rows) {
+      const label = p.label(row);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return Array.from(counts, ([label, count]) => count + " " + label).join(" · ");
+  });
+  return <>
+    <h1 aria-label={p.title}>{p.title} ({p.rows.length})</h1>
+    <p class="muted">{p.hint}</p>
+    <Show when={p.rows.length} fallback={<p class="muted">{t("还没有", "No ")}{p.title}</p>}>
+      <p class="planning-summary">{summary()}</p>
+      <section class="planning-list" aria-label={p.title}>
+        <For each={p.rows}>{row =>
+          <button aria-expanded={p.selected === row.id} onClick={() => p.open(row.id)}>
+            <i class={"plan-dot " + p.tone(row)} />
+            <strong>{row.title}</strong>
+            <small>{p.detail?.(row) ?? p.label(row)}</small>
+            <Dynamic component={p.selected === row.id ? ChevronDown : ChevronRight} size={15} />
+          </button>}
+        </For>
+      </section>
+    </Show>
+    <Show when={p.selected}><small class="muted">{p.title}{t("详情", " details")}</small></Show>
+  </>;
 }
-function TaskTimeline(p: { id: string; w: Workspace }) {
-  const [all, setAll] = createSignal(false);
-  return (
-    <section class="task-timeline">
-      <div class="detail-heading">
-        <h3>{t("执行记录", "Activity")}</h3>
-        <label>
-          <input type="checkbox" checked={all()} onChange={(e) => setAll(e.currentTarget.checked)} />
-          {t("全部事件", "All events")}
-        </label>
-      </div>
-      <Read
-        source={() => p.id + "/" + p.w.revision()}
-        load={async () =>
-          (await api<{ events: TaskEvent[] }>("tasks/" + encodeURIComponent(p.id) + "/events")).events
-        }
-      >
-        {(events) => (
-          <ol>
-            <For
-              each={events()
-                .filter((e) => all() || !["message_delta", "trace_metrics", "tool_update"].includes(e.type))
-                .slice()
-                .reverse()}
-              fallback={<li>{t("暂无事件", "No events yet")}</li>}
-            >
-              {(e) => (
-                <li>
-                  <span class="timeline-dot" />
-                  <span>
-                    {eventName(e)}
-                    <Show when={all()}>
-                      <small>{e.type}</small>
-                    </Show>
-                  </span>
-                  <time>{date(e.createdAt)}</time>
-                </li>
-              )}
-            </For>
-          </ol>
-        )}
-      </Read>
-    </section>
-  );
-}
+
 export function AgentTasks(p: AgentSectionProps) {
-  const groups = [
-    ["todo", "待处理", "To do"],
-    ["running", "执行中", "In progress"],
-    ["closed", "已结束", "Closed"],
-  ] as const;
   async function createTask() {
+    const selectedId = p.recordId;
     const agentId = p.agent.id;
     const { outcomes } = await hostResource<{ outcomes: Outcome[] }>("outcomes", agentId);
-    if (!p.isViewing()) return;
+    if (!p.isViewing(selectedId)) return;
     p.show({
       title: t("新建任务", "New task"),
       fields: [
@@ -189,7 +155,7 @@ export function AgentTasks(p: AgentSectionProps) {
       submit: async (values) => {
         const { task } = await api<{ task: Task }>("tasks", "POST", { ...values, agentId, outcomeId: values.outcomeId || null });
         p.w.changed();
-        if (p.isViewing()) p.open("tasks", task.id);
+        if (p.isViewing(selectedId)) p.open("tasks", task.id);
       },
     });
   }
@@ -199,17 +165,15 @@ export function AgentTasks(p: AgentSectionProps) {
       p.w.changed();
     });
   type TaskDetails = { task: Task; workspaceTitle?: string; waitingForWorkspaceInput?: boolean;
-    updates: { id: string; description: string; status: TaskStatus; createdAt: string }[]; results: TaskResult[] };
+    progress?: string[]; updates: { id: string; kind?: string; description: string; status: TaskStatus; createdAt: string }[]; results: TaskResult[] };
   return (
     <>
-      <Show when={!p.recordId}>
-        <div class="context-section-actions">
+      <div class="context-section-actions">
           <button type="button" class="primary compact" disabled={p.busy} onClick={() => p.act(createTask)}>
             <Plus size={15} />
             {t("新建任务", "New task")}
           </button>
-        </div>
-      </Show>
+      </div>
       <Read source={() => `${p.w.revision()}/${p.recordId ?? ""}`} load={async () => {
         const id = p.recordId;
         const [{ tasks }, record] = await Promise.all([
@@ -220,41 +184,22 @@ export function AgentTasks(p: AgentSectionProps) {
         ]);
         return { tasks, record: record?.task.agentId === p.agent.id ? record : undefined };
       }}>
-        {(data, loading) => (
-          <>
-            <div hidden={!!p.recordId}>
-              <Collection rows={data().tasks} groups={groups.map(([id, zh, en]) => ({
-                id, label: t(zh, en), include: (task: Task) => taskGroup(task.status) === id,
-              }))}
-                text={(task) => [task.title, task.description, stateText(task.status), task.status].join(" ")}
-                searchLabel={t("搜索任务", "Search tasks")} empty={t("还没有任务", "No tasks yet")} icon={ListChecks}>
-                {(visible) => (
-                  <div class="library-list">
-                    <For each={visible()}>
-                      {(task) => (
-                        <button type="button" class="library-row context-task-row" onClick={() => p.open("tasks", task.id)}>
-                          <span class="library-copy">
-                            <strong>{task.title}</strong>
-                            <small><time dateTime={task.updatedAt}>{date(task.updatedAt)}</time></small>
-                          </span>
-                          <State id={task.status} />
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                )}
-              </Collection>
-            </div>
-            <PanelRecord id={p.recordId} rows={data().record ? [data().record!.task] : data().tasks} loading={loading()} title={(task) => task.title}>
+        {(data, loading) => {
+          const current = () => data().record?.task.id === p.recordId ? data().record : undefined;
+          return <>
+            <PlanningList rows={data().tasks} title={t("任务", "Tasks")} hint={t("跟踪独立派出的工作，补充要求与重试沿用同一项任务。", "Track assignments, follow-ups and retries together.")}
+              selected={p.recordId} label={row => row.status === "CREATED" ? t("待处理", "Pending")
+                : row.status === "RUNNING" ? t("进行中", "In progress") : stateText(row.status)}
+              tone={row => status[row.status][3]} open={id => p.open("tasks", id === p.recordId ? undefined : id)} />
+            <PanelRecord id={p.recordId} rows={current() ? [current()!.task] : data().tasks} loading={loading()} title={(task) => task.title}>
               {(task) => (
                 <>
                   <div class="detail-meta">
                     <State id={task().status} />
-                    <span>
-                      {t("优先级", "Priority")} · {priorityText(task().priority)}
-                    </span>
                   </div>
-                  <p class="detail-copy">{task().description}</p>
+                  <Show when={task().description && task().description !== task().title}>
+                    <details><summary>{t("原始要求", "Original request")}</summary><p class="detail-copy">{task().description}</p></details>
+                  </Show>
                   <Show when={task().errorMessage}>
                     <p class="error">{task().errorMessage}</p>
                   </Show>
@@ -280,7 +225,7 @@ export function AgentTasks(p: AgentSectionProps) {
                     </Show>
                     <Show
                       when={
-                        (task().status.startsWith("WAITING_") && !data().record?.waitingForWorkspaceInput) ||
+                        (task().status.startsWith("WAITING_") && !current()?.waitingForWorkspaceInput) ||
                         (task().attemptCount < task().maxAttempts &&
                           ["QUEUED", "RETRYING"].includes(task().status))
                       }
@@ -296,8 +241,8 @@ export function AgentTasks(p: AgentSectionProps) {
                     </Show>
                     <Show when={task().status !== "WAITING_APPROVAL" && task().conversationId}>
                       {(id) => (
-                        <button title={data().record?.workspaceTitle} onClick={() => p.openChat(id())}>
-                          {t("打开工作台", "Open workspace")}
+                        <button title={current()?.workspaceTitle} onClick={() => p.openChat(id())}>
+                          {t("执行工作台", "Workspace")} · {current()?.workspaceTitle || t("打开工作台", "Open workspace")}
                         </button>
                       )}
                     </Show>
@@ -310,17 +255,20 @@ export function AgentTasks(p: AgentSectionProps) {
                       )}
                     </Show>
                   </div>
-                  <Show when={data().record?.updates.length}>
-                    <h3>{t("进展记录", "Updates")}</h3>
+                  <Show when={current()?.progress?.length}>
+                    <h3>{t("进展记录", "Progress")}</h3>
+                    <ul class="outcome-notes"><For each={current()?.progress}>{step => <li>{step}</li>}</For></ul>
+                  </Show>
+                  <Show when={current()?.updates.length}>
                     <ul class="outcome-notes">
-                      <For each={data().record?.updates}>{(update) => <li>{update.description}
+                      <For each={current()?.updates}>{(update) => <li><strong>{update.kind === "change" ? t("变更", "Change") : t("补充", "Addition")}</strong> · {update.description}
                         <Show when={update.status === "QUEUED"}><small class="muted"> · {stateText(update.status)}</small></Show>
                       </li>}</For>
                     </ul>
                   </Show>
-                  <Show when={data().record?.results.length}>
+                  <Show when={current()?.results.length}>
                     <h3>{t("交付结果", "Results")}</h3>
-                    <For each={data().record?.results}>{(result) => <div class="work-result">
+                    <For each={current()?.results}>{(result) => <div class="work-result">
                       <Show when={result.summary}><p class="detail-copy">{result.summary}</p></Show>
                       <button type="button" onClick={() => p.openChat(result.conversationId, result.messageId)}>
                         {result.artifacts.map(({ name }) => name).join(" · ") || t("查看结果", "View result")}
@@ -328,12 +276,11 @@ export function AgentTasks(p: AgentSectionProps) {
                       </button>
                     </div>}</For>
                   </Show>
-                  <TaskTimeline id={task().id} w={p.w} />
                 </>
               )}
             </PanelRecord>
-          </>
-        )}
+          </>;
+        }}
       </Read>
     </>
   );
@@ -351,19 +298,19 @@ function OutcomeDetails(p: { outcome: Outcome; tasks: Task[]; routines: Routine[
         <ul class="outcome-notes"><For each={items}>{(item) => <li>{item}</li>}</For></ul>
       </Show>}
     </For>
-    <h3>{t("关联任务", "Linked tasks")}</h3>
+    <h3>{p.inline ? t("关联工作", "Linked work") : t("关联任务", "Linked tasks")}</h3>
     <div class="linked-records">
-      <For each={p.tasks} fallback={<small>{t("暂无关联任务", "No linked tasks")}</small>}>
+      <For each={p.tasks} fallback={!p.inline && <small>{t("暂无关联任务", "No linked tasks")}</small>}>
         {(task) => <a href={agentPath(task.agentId, "tasks", task.id)}>
           <span>{task.title}</span><State id={task.status} /><ChevronRight size={14} />
         </a>}
       </For>
     </div>
-    <h3>{t("关联自动化", "Linked automations")}</h3>
+    <Show when={!p.inline}><h3>{t("关联自动化", "Linked automations")}</h3></Show>
     <div class="linked-records">
-      <For each={p.routines} fallback={<small>{t("暂无关联自动化", "No linked automations")}</small>}>
+      <For each={p.routines} fallback={!p.inline && <small>{t("暂无关联自动化", "No linked automations")}</small>}>
         {(routine) => <a href={p.inline ? agentPath(routine.agentId, "automations", routine.id) : path("routines", routine.id)}>
-          <span>{routine.title}</span><ChevronRight size={14} />
+          <span>{routine.title}</span><Show when={p.inline}><small aria-hidden="true">{scheduleText(routine)}</small></Show><ChevronRight size={14} />
         </a>}
       </For>
     </div>
@@ -376,6 +323,7 @@ function OutcomeDetails(p: { outcome: Outcome; tasks: Task[]; routines: Routine[
 export function editOutcome(p: ManagementProps | AgentSectionProps, outcome?: Outcome) {
   const panel = "agent" in p ? p : undefined;
   const agentId = panel?.agent.id;
+  const selectedId = panel?.recordId;
   const lines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
   p.show({
     title: outcome ? t("编辑目标", "Edit outcome") : t("新建目标", "New outcome"),
@@ -391,7 +339,7 @@ export function editOutcome(p: ManagementProps | AgentSectionProps, outcome?: Ou
       const { outcome: saved } = await api<{ outcome: Outcome }>(outcome ? `outcomes/${encodeURIComponent(outcome.id)}` : "outcomes",
         outcome ? "PATCH" : "POST", { ...fields, needs: lines(needs), results: lines(results), ...(!outcome && agentId && { agentId }) });
       p.w.changed();
-      if (!outcome && panel?.isViewing()) panel.open("outcomes", saved.id);
+      if (!outcome && panel?.isViewing(selectedId)) panel.open("outcomes", saved.id);
     },
   });
 }
@@ -407,26 +355,15 @@ async function agentPlanningRecords(agentId: string) {
 
 export function AgentOutcomes(p: AgentSectionProps) {
   return <>
-    <Show when={!p.recordId}>
-      <div class="context-section-actions">
+    <div class="context-section-actions">
         <button class="primary compact" type="button" onClick={() => editOutcome(p)}><Plus size={15} />{t("新建目标", "New outcome")}</button>
-      </div>
-    </Show>
+    </div>
     <Read source={p.w.revision} load={() => agentPlanningRecords(p.agent.id)}>
       {(data, loading) => <>
-        <div hidden={!!p.recordId}>
-          <Collection rows={data().outcomes} groups={[]} text={(outcome) => [outcome.title, outcome.aim].join(" ")}
-            searchLabel={t("搜索目标", "Search outcomes")} empty={t("还没有目标", "No outcomes yet")} icon={Flag}>
-            {(visible) => <div class="library-list"><For each={visible()}>{(outcome) =>
-              <button type="button" class="library-row" onClick={() => p.open("outcomes", outcome.id)}>
-                <Flag size={16} aria-hidden="true" />
-                <span class="library-copy"><strong>{outcome.title}</strong><small>{outcomeText(outcome.status)}</small></span>
-                <ChevronRight size={14} />
-              </button>
-            }</For></div>}
-          </Collection>
-        </div>
-        <PanelRecord id={p.recordId} rows={data().outcomes} loading={loading()} title={(outcome) => outcome.title}>
+        <PlanningList rows={data().outcomes} title={t("目标", "Outcomes")} hint={t("跟踪希望达成的成果，点击条目查看达成条件与关联工作。", "Select an outcome to see its criteria and linked work.")}
+              selected={p.recordId} label={row => row.status === "completed" ? t("已达成", "Achieved") : outcomeText(row.status)}
+              tone={row => row.status === "completed" ? "done" : row.status === "active" ? "running" : "pending"} open={id => p.open("outcomes", id === p.recordId ? undefined : id)} />
+            <PanelRecord id={p.recordId} rows={data().outcomes} loading={loading()} title={(outcome) => outcome.title}>
           {(outcome) => <OutcomeDetails outcome={outcome()} inline edit={() => editOutcome(p, outcome())}
             tasks={data().tasks.filter((task) => task.outcomeId === outcome().id || outcome().taskIds.includes(task.id))}
             routines={data().routines.filter((routine) => routine.outcomeId === outcome().id || outcome().routineIds.includes(routine.id))} />}
@@ -586,9 +523,10 @@ const nextRun = (routine: Routine) => routine.enabled
 async function editRoutine(p: ManagementProps | AgentSectionProps, routine?: Routine) {
   const panel = "agent" in p ? p : undefined;
   const agentId = panel?.agent.id;
+  const selectedId = panel?.recordId;
   const outcomes = routine ? [] : agentId ? (await hostResource<{ outcomes: Outcome[] }>("outcomes", agentId)).outcomes
     : await workspaceRecords<Outcome>(p.w, "outcomes");
-  if (panel && !panel.isViewing(routine?.id)) return;
+  if (panel && !panel.isViewing(selectedId)) return;
   const [scheduleKind, setScheduleKind] = createSignal(routine?.schedule?.kind ?? "interval");
   const [owner, setOwner] = createSignal(agentId ?? p.w.agent()?.id ?? p.w.agents()[0]?.id ?? "");
   const [goal, setGoal] = createSignal("");
@@ -634,7 +572,7 @@ async function editRoutine(p: ManagementProps | AgentSectionProps, routine?: Rou
         ? await api<{ routine: Routine }>(`routines/${encodeURIComponent(routine.id)}`, "PATCH", fields)
         : await api<{ routine: Routine }>("routines", "POST", { ...fields, agentId: agentId ?? selectedAgent, outcomeId: outcomeId || null });
       p.w.changed();
-      if (!routine && panel?.isViewing()) panel.open("automations", saved.id);
+      if (!routine && panel?.isViewing(selectedId)) panel.open("automations", saved.id);
     },
   });
 }
@@ -726,14 +664,13 @@ function RoutineDetails(p: { workbench: ManagementProps | AgentSectionProps; rou
 export function AgentRoutines(p: AgentSectionProps) {
   return (
     <>
-      <Show when={!p.recordId}>
-        <div class="context-section-actions">
+      <div class="context-section-actions">
+          <a href="#routines">{t("全部规则", "All rules")}</a>
           <button type="button" class="primary compact" disabled={p.busy} onClick={() => p.act(() => editRoutine(p))}>
             <Plus size={15} />
             {t("新建自动化", "New automation")}
           </button>
-        </div>
-      </Show>
+      </div>
       <Read source={p.w.revision} load={async () => {
         const id = p.agent.id;
         const { routines } = await api<{ routines: Routine[] }>("routines?agentId=" + encodeURIComponent(id));
@@ -741,29 +678,9 @@ export function AgentRoutines(p: AgentSectionProps) {
       }}>
         {(rows, loading) => (
           <>
-            <div hidden={!!p.recordId}>
-              <Collection rows={rows()} groups={routineGroups()}
-                text={(routine) => [routine.title, routine.prompt].join(" ")}
-                searchLabel={t("搜索自动化任务", "Search automations")}
-                empty={t("还没有自动化", "No automations yet")} icon={CalendarClock}>
-                {(visible) => (
-                  <div class="library-list">
-                    <For each={visible()}>
-                      {(routine) => (
-                        <button type="button" class="library-row" onClick={() => p.open("automations", routine.id)}>
-                          <span class="schedule-icon" aria-hidden="true"><Repeat2 size={16} /></span>
-                          <span class="library-copy">
-                            <strong>{routine.title}</strong>
-                            <small>{scheduleText(routine)} · {nextRun(routine)}</small>
-                          </span>
-                          <ChevronRight size={14} aria-hidden="true" />
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                )}
-              </Collection>
-            </div>
+            <PlanningList rows={rows()} title={t("自动化", "Automations")} hint={t("管理当前助手的定时与触发规则，点击条目查看执行指令与运行结果。", "Select a rule to see instructions and run results.")}
+              selected={p.recordId} label={row => row.enabled ? t("已启用", "Enabled") : t("已暂停", "Paused")}
+              detail={row => row.enabled ? scheduleText(row) : t("已暂停", "Paused")} tone={row => row.enabled ? "enabled" : "pending"} open={id => p.open("automations", id === p.recordId ? undefined : id)} />
             <PanelRecord id={p.recordId} rows={rows()} loading={loading()} title={(routine) => routine.title}>
               {(routine) => <RoutineDetails workbench={p} routine={routine()} />}
             </PanelRecord>
@@ -793,17 +710,12 @@ export function RoutinesPage(p: ManagementProps) {
               searchLabel={t("搜索自动化", "Search automations")} empty={t("还没有自动化", "No automations yet")} icon={CalendarClock}>
               {(visible) => (
                 <div class="schedule-list">
-                  <div class="schedule-columns list-columns">
-                    <span>{t("规则", "Rule")}</span>
-                    <span>{t("下次运行", "Next run")}</span>
-                    <span>{t("调度", "Schedule")}</span>
-                  </div>
                   <For each={visible()}>
                     {(r) => (
-                      <div class="schedule-columns schedule-row">
+                      <div class="schedule-row rule-card">
                         <div class="schedule-rule">
                           <a class="schedule-title" href={path("routines", r.id)}>
-                            <span class="schedule-icon"><Repeat2 size={18} /></span>
+
                             <span class="plan-identity">
                               <strong>{r.title}</strong>
                               <small>{scheduleText(r)} · {agentName(p.w, r.agentId)}</small>
@@ -818,7 +730,7 @@ export function RoutinesPage(p: ManagementProps) {
                             <a href={path("routines", r.id)}>{t("运行历史", "Run history")}</a>
                           </div>
                         </div>
-                        <span class="next-run">{nextRun(r)}</span>
+                        <span class="next-run">{t("下次运行", "Next run")} · {nextRun(r)}</span>
                         <button type="button" role="switch" aria-checked={r.enabled}
                           aria-label={t("调度", "Schedule") + " · " + r.title}
                           class="routine-switch" disabled={p.busy} onClick={() => toggleRoutine(p, r)}>

@@ -140,7 +140,7 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
                     topBar = {
                         if (page == "chat") {
                             HomeHeader(openDrawer) { newMenu = true }
-                        } else {
+                        } else if (page !in setOf("routines", "outcomes")) {
                             val title = when (page) {
                                 "a2ui" -> navigation.settings.first { it.id == "a2ui" }.label
                                 else -> navigation.workspace.find { it.id == page }?.label.orEmpty()
@@ -163,8 +163,8 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
                             when (page) {
                                 "chat" -> AssistantList(model, active, search.trim())
                                 "a2ui" -> MobileInterfaceCatalog()
-                                "routines" -> RoutinesPage(model, openChat = openPlanningResult)
-                                "outcomes" -> OutcomesPage(model, openChat = openPlanningResult)
+                                "routines" -> RoutinesPage(model, back = pageBack, openChat = openPlanningResult)
+                                "outcomes" -> OutcomesPage(model, back = pageBack, openChat = openPlanningResult)
                                 else -> EmptyState("此页面不可用", "")
                             }
                         }

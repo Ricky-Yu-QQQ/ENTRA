@@ -1,6 +1,13 @@
 package dev.entra.entra_client
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -14,11 +21,11 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 @Composable
-internal fun AssistantResourcePage(model: Workbench, bot: Bot, section: String, recordId: String? = null, openChat: (Workbench, String, String?) -> Unit) {
+internal fun AssistantResourcePage(model: Workbench, bot: Bot, section: String, recordId: String? = null, back: () -> Unit, openChat: (Workbench, String, String?) -> Unit) {
     when (section) {
-        "outcomes" -> OutcomesPage(model, bot, recordId, openChat)
-        "tasks" -> AssistantTasks(model, bot, recordId) { target, messageId -> openChat(model, target, messageId) }
-        "automations" -> RoutinesPage(model, bot, recordId, openChat)
+        "outcomes" -> OutcomesPage(model, bot, recordId, back, openChat)
+        "tasks" -> AssistantTasks(model, bot, recordId, back) { target, messageId -> openChat(model, target, messageId) }
+        "automations" -> RoutinesPage(model, bot, recordId, back, openChat)
         "memory" -> AssistantMemory(model, bot)
         "dream" -> MemoryConsolidation(model, bot)
         "skills" -> AssistantSkills(model, bot)
@@ -33,39 +40,89 @@ internal fun RecordList(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, openChat: (String, String?) -> Unit) {
+internal fun PlanningPage(title: String, bot: Bot?, summary: String, back: () -> Unit, enabled: Boolean,
+    create: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            HeaderButton("返回", R.drawable.kubai_arrow_left, back)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            IconButton(create, enabled = enabled, colors = IconButtonDefaults.filledTonalIconButtonColors()) {
+                MobileIcon(R.drawable.kubai_plus, contentDescription = "新建" + title.substringBefore(" ("))
+            }
+        }
+        RecordList {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (bot != null) BotAvatar(bot, 32.dp)
+                Column {
+                    if (bot != null) Text(bot.name, style = MaterialTheme.typography.titleSmall)
+                    Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, selected: Boolean, click: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(4.dp, 2.dp)
+        .background(if (selected) colors.surfaceContainerHighest else Color.Transparent, RoundedCornerShape(10.dp))
+        .clickable(onClick = click).padding(10.dp, 12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (item.text("status")) {
+            "RUNNING", "RETRYING", "active" -> WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
+            "COMPLETED", "completed" -> Box(Modifier.size(8.dp).background(Color(0xff18c964), CircleShape))
+            else -> Box(Modifier.size(8.dp).background(colors.onSurfaceVariant, CircleShape))
+        }
+        Text(item.text("title"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium)
+        Text(state, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        Box(Modifier.rotate(if (selected) 90f else 0f)) { MobileIcon(R.drawable.kubai_chevron_right, 14.dp) }
+    }
+}
+
+internal fun planningSummary(labels: List<String>) =
+    labels.groupingBy { it }.eachCount().entries.joinToString(" · ") { (label, count) -> "$count $label" }
+
+private fun taskLabel(task: JSONObject) = when (val status = task.text("status")) {
+    "CREATED", "QUEUED" -> "待处理"
+    "RUNNING", "RETRYING" -> "进行中"
+    else -> statusText(status)
+}
+
+@Composable
+private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, back: () -> Unit, openChat: (String, String?) -> Unit) {
     var selected by rememberSaveable(recordId) { mutableStateOf(recordId) }
     var creating by rememberSaveable { mutableStateOf(false) }
-    var filter by rememberSaveable { mutableStateOf("全部") }
-    val finished = setOf("COMPLETED", "FAILED", "CANCELLED")
     val tasks = rememberResource(model, "api/tasks", query = mapOf("agentId" to bot.id))
-    val allTasks = tasks.data?.objects("tasks") ?: model.tasks.filter { it.text("agentId") == bot.id }
-    val records = allTasks.filter {
-        when (filter) {
-            "进行中" -> it.text("status") !in finished
-            "已结束" -> it.text("status") in finished
-            else -> true
-        }
-    }.sortedByDescending { it.text("updatedAt") }
-    RecordList {
-        Button({ creating = true }, enabled = model.connected) { Text("新建任务") }
-        CompactTabs(listOf("全部", "进行中", "已结束").map { WorkbenchEntry(it, it) }, filter, { filter = it })
+    val records = (tasks.data?.objects("tasks") ?: model.tasks.filter { it.text("agentId") == bot.id })
+        .sortedByDescending { it.text("updatedAt") }
+    PlanningPage("任务 (${records.size})", bot, planningSummary(records.map(::taskLabel)), back, model.connected,
+        { creating = true }) {
         ResourceFeedback(tasks)
         if (records.isEmpty()) EmptyState("暂无任务", "")
         else Panel {
-            for ((index, task) in records.withIndex()) {
-                if (index > 0) PanelDivider()
-                DetailRow(task.text("title"), statusText(task.text("status"))) { selected = task.text("id") }
+            records.forEach { task ->
+                val id = task.text("id")
+                PlanningRow(model, task, taskLabel(task), selected == id) { selected = if (selected == id) null else id }
+            }
+        }
+        records.find { it.text("id") == selected }?.let { task ->
+            Panel {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("任务详情", style = MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(task.text("title"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Text(taskLabel(task), style = MaterialTheme.typography.labelMedium)
+                    }
+                    key(task.text("id")) { TaskContent(model, task, openChat) }
+                }
             }
         }
     }
     if (creating) CreateTaskSheet(model, bot) { creating = false }
-    allTasks.find { it.text("id") == selected }?.let { task ->
-        TaskSheet(model, task, { selected = null }) { target, messageId ->
-            selected = null
-            openChat(target, messageId)
-        }
-    }
 }
 
 @Composable
@@ -76,47 +133,87 @@ internal fun planningResources(model: Workbench, bot: Bot?, path: String): List<
 }
 
 @Composable
-internal fun RoutinesPage(model: Workbench, bot: Bot? = null, recordId: String? = null, openChat: (Workbench, String, String?) -> Unit) {
+internal fun RoutinesPage(model: Workbench, bot: Bot? = null, recordId: String? = null, back: () -> Unit, openChat: (Workbench, String, String?) -> Unit) {
     val resources = planningResources(model, bot, "api/routines")
+    var historyOnly by rememberSaveable { mutableStateOf(false) }
     var edit by rememberSaveable(recordId) { mutableStateOf(recordId) }
     var editHost by rememberSaveable(recordId) { mutableStateOf(if (bot == null) null else model.hostKey) }
     val records = resources.flatMap { (owner, resource) -> resource.data?.objects("routines").orEmpty().map { owner to it } }
         .sortedBy { (_, rule) -> rule.string("nextRunAt") ?: rule.text("title") }
     val hosts = resources.map { it.first }.filter { it.connected }
-    RecordList {
-        Button({ edit = "new" }, enabled = hosts.any { it.bots.isNotEmpty() }) {
-            Text("新建自动化")
-        }
+    val summary = listOfNotNull(hosts.singleOrNull()?.displayHost, "${records.size} 条规则").joinToString(" · ")
+    PlanningPage("自动化", bot, summary, back, hosts.any { it.bots.isNotEmpty() }, { edit = "new" }) {
         resources.forEach { (_, resource) -> ResourceFeedback(resource) }
         if (resources.all { !it.second.loading } && records.isEmpty()) EmptyState("暂无自动化", "")
-        if (records.isNotEmpty()) Panel {
-            for ((index, entry) in records.withIndex()) {
-                val (owner, routine) = entry
-                if (index > 0) PanelDivider()
-                val details = listOfNotNull(
-                    owner.bots.find { bot == null && it.id == routine.text("agentId") }?.name,
-                    scheduleLabel(routine),
-                    if (routine.optBoolean("enabled")) routine.string("nextRunAt")?.let(::shortTime) ?: "等待事件" else "已暂停",
-                ).joinToString(" · ")
-                DetailRow(routine.text("title"), details) { editHost = owner.hostKey; edit = routine.text("id") }
+        records.forEach { (owner, routine) ->
+            val id = routine.text("id")
+            val enabled = routine.optBoolean("enabled")
+            val inspect = {
+                editHost = owner.hostKey
+                edit = id
+            }
+            val agent = owner.bots.find { it.id == routine.text("agentId") }
+            key(owner.hostKey, id) {
+                var saving by remember { mutableStateOf(false) }
+                Panel {
+                    Column(Modifier.clickable(onClick = inspect).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(routine.text("title"), style = MaterialTheme.typography.titleMedium)
+                                if (agent != null) Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    BotAvatar(agent, 16.dp)
+                                    Text(agent.name, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            Switch(enabled, { value ->
+                                saving = true
+                                owner.mutate("api/routines/$id", json("enabled" to value), "PATCH",
+                                    done = { saving = false }) { resources.find { it.first == owner }?.second?.retry() }
+                            }, enabled = owner.connected && !saving,
+                                colors = SwitchDefaults.colors(checkedTrackColor = Color(0xff18c964), checkedThumbColor = Color.White))
+                        }
+                        Text(routine.text("prompt"), style = MaterialTheme.typography.bodyMedium, maxLines = 3,
+                            overflow = TextOverflow.Ellipsis)
+                        val next = if (!enabled) "已暂停" else routine.string("nextRunAt")?.let { "下次 " + shortTime(it) } ?: "等待事件"
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(scheduleLabel(routine) + " · " + next, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton({ historyOnly = true; inspect() }, colors = ButtonDefaults.textButtonColors(contentColor = Color(0xff10995a))) {
+                                Text("运行历史")
+                                MobileIcon(R.drawable.kubai_chevron_right, 14.dp)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
     val selected = records.find { (owner, rule) -> owner.hostKey == editHost && rule.text("id") == edit }
     if (edit == "new" || selected != null) {
         val (owner, rule) = selected ?: (model to null)
-        RoutineSheet(owner, bot, rule, { target, messageId -> edit = null; openChat(owner, target, messageId) }, hosts) { edit = null }
+        val close = { historyOnly = false; edit = null }
+        val open = { target: String, messageId: String? -> close(); openChat(owner, target, messageId) }
+        if (historyOnly && rule != null) {
+            val runs = rememberResource(owner, "api/routines/${rule.text("id")}/runs")
+            Sheet("运行历史", close) {
+                Text(rule.text("title"), style = MaterialTheme.typography.titleMedium)
+                RunHistory(runs, open)
+            }
+        } else RoutineSheet(owner, bot, rule, open, hosts, close)
     }
 }
 
 private val weekdays = listOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
 
-private fun scheduleLabel(routine: JSONObject): String {
+internal fun scheduleLabel(routine: JSONObject): String {
     val schedule = routine.optJSONObject("schedule")
     return when (schedule?.string("kind")) {
         "weekly" -> "每${weekdays.getOrNull(schedule.optInt("weekday")) ?: "周"} ${schedule.text("time") }"
         "event" -> "事件触发"
-        else -> "每 ${routine.optLong("intervalMinutes")} 分钟"
+        else -> routine.optLong("intervalMinutes").let { minutes ->
+            if (minutes > 0 && minutes % 60 == 0L) "每 ${minutes / 60} 小时" else "每 $minutes 分钟"
+        }
     }
 }
 
@@ -206,22 +303,27 @@ internal fun RoutineSheet(model: Workbench, bot: Bot?, routine: JSONObject?, ope
         }
         if (id != null) {
             Text("运行历史", style = MaterialTheme.typography.titleMedium)
-            if (runs.status != 404) ResourceFeedback(runs)
-            val history = runs.data?.objects("runs").orEmpty()
-            if (runs.data != null && history.isEmpty()) Text("尚未运行")
-            history.forEach { run ->
-                HorizontalDivider()
-                val task = run.optJSONObject("task")
-                val result = run.optJSONObject("result")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatusLabel(task?.text("status").orEmpty())
-                    Text(shortTime(task?.text("createdAt").orEmpty()))
-                }
-                (result?.string("summary")?.takeIf(String::isNotBlank) ?: task?.string("errorMessage"))?.let { Text(it) }
-                (result?.string("conversationId") ?: task?.string("conversationId"))?.let { target ->
-                    TextButton({ openChat(target, result?.string("messageId")) }) { Text(if (result == null) "打开运行会话" else "查看结果") }
-                }
-            }
+            RunHistory(runs, openChat)
+        }
+    }
+}
+
+@Composable
+private fun RunHistory(runs: Resource, openChat: (String, String?) -> Unit) {
+    if (runs.status != 404) ResourceFeedback(runs)
+    val history = runs.data?.objects("runs").orEmpty()
+    if (runs.data != null && history.isEmpty()) Text("尚未运行")
+    history.forEach { run ->
+        HorizontalDivider()
+        val task = run.optJSONObject("task")
+        val result = run.optJSONObject("result")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatusLabel(task?.text("status").orEmpty())
+            Text(shortTime(task?.text("createdAt").orEmpty()))
+        }
+        (result?.string("summary")?.takeIf(String::isNotBlank) ?: task?.string("errorMessage"))?.let { Text(it) }
+        (result?.string("conversationId") ?: task?.string("conversationId"))?.let { target ->
+            TextButton({ openChat(target, result?.string("messageId")) }) { Text(if (result == null) "打开运行会话" else "查看结果") }
         }
     }
 }

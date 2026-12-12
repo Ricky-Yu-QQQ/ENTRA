@@ -573,7 +573,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       sharedWorkspaceTurn.resolve();
       await vi.waitFor(async () => expect(await state(first.taskId)).toBe("COMPLETED"));
       const clarification = await callTool(maintenance, "message_workspace", {
-        threadId: manual.id, taskId: first.taskId, message: "Include the macOS checksum.",
+        threadId: manual.id, taskId: first.taskId, message: "Replace the checksum with SHA256.",
       });
       expect(clarification).toMatchObject({ trackedTaskId: first.taskId, threadId: manual.id });
       expect(await callTool(maintenance, "message_workspace", { threadId: manual.id, taskId: kept.taskId, message: "Wrong workspace" }))
@@ -588,8 +588,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await api("GET", `/api/tasks/${first.taskId}`)).toMatchObject({
           workspaceTitle: "Review",
           updates: [
-            { id: userUpdate.updateId, description: userNote.message, status: "COMPLETED" },
-            { id: clarification.taskId, description: "Include the macOS checksum.", status: "COMPLETED" },
+            { id: userUpdate.updateId, description: userNote.message, kind: "supplement", status: "COMPLETED" },
+            { id: clarification.taskId, description: "Replace the checksum with SHA256.", kind: "change", status: "COMPLETED" },
           ],
           results: [{ messageId: expect.any(String) }, { messageId: expect.any(String) }, { messageId: expect.any(String) }],
         });

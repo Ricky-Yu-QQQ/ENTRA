@@ -84,10 +84,6 @@
   font-size: 16px;
   font-weight: 600;
 }
-.context-record .task-timeline li time {
-  white-space: normal;
-  text-align: right;
-}
 .library-row:focus-visible,
 .skill-tile:focus-visible,
 .usage-table a:focus-visible,

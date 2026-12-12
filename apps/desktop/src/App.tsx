@@ -19,7 +19,7 @@ import {
   X,
 } from "./icons";
 import { CreateAgentPane } from "./agent-create";
-import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
+import { AgentSectionContent, AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
 import { ApiError, api, connect, connectionInfo, native } from "./api";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
@@ -413,13 +413,17 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     setDetail({ agentId, section, recordId });
     revealDetails();
   }
+  const planningView = createMemo(() => {
+    const view = activeDetail();
+    return detailsOpen() && view && ["tasks", "outcomes", "automations"].includes(view.section) ? view : undefined;
+  });
   function backDetail() {
     const view = activeDetail();
     if (view?.recordId) openDetail(view.section);
     else setDetail(undefined);
   }
   function openChatFromDetails(id: string, messageId?: string) {
-    if (innerWidth <= 880) closeDetails(false);
+    if (planningView() || innerWidth <= 880) closeDetails(false);
     if (messageId) openMessage({ conversationId: id, messageId, requestId: messageId, kind: "reply" });
     else openChat(id);
   }
@@ -745,10 +749,23 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                 focus={messageFocus()} clearFocus={() => setMessageFocus(undefined)} branch={addSideThread} identity={chatHeader(agent)} />
             )}
           </Show>
+          <Show when={planningView()}>{(view) =>
+            <main class="planning-page">
+              <div class="planning-body">
+                <header>
+                  <button onClick={() => innerWidth <= 880 ? closeDetails() : setDetail(undefined)}>
+                    <ArrowLeft size={16} /> {t("返回对话", "Back to chat")}
+                  </button>
+                  <strong>{w.agent()?.name}</strong>
+                </header>
+                <AgentSectionContent w={w} agent={w.agent()!} view={view()} open={openDetail} openChat={openChatFromDetails} />
+              </div>
+            </main>}
+          </Show>
           <Show when={detailsOpen() && w.agent()}>
             {(agent) => (
               <AgentDetails w={w} agent={agent()} provider={provider()}
-                running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
+                running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={planningView() ? undefined : activeDetail()}
                 close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
                 switchRunner={(trigger) => openRunner(trigger, "details")} runnerOpen={runnerTarget()?.source === "details"} />
             )}

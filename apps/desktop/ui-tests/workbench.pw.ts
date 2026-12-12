@@ -636,7 +636,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
 
   const started = feed.getByRole("button", { name: "派发任务 安装包验收", exact: true });
   const progress = feed.getByRole("button", { name: /收到任务更新.*安装包验收/ }).first();
-  const task = page.getByRole("complementary", { name: "助手资料", exact: true }).locator(".context-record");
+  const task = page.locator(".planning-page .context-record");
   const openWorkspace = async () => {
     await openChatPicker(page);
     await workspace.click();
@@ -733,9 +733,9 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await screenshot(page, info, "main-chat-workspace-completed-mobile");
   await updated.click();
   await expect(task.getByRole("heading", { name: "安装包验收", exact: true })).toBeVisible();
-  await expect(task).toContainText("复核校验和。");
   await expect(task.getByRole("heading", { name: "交付结果" })).toBeVisible();
-  await expect(task.locator(".task-timeline")).toContainText("运行完成");
+  await expect(task).toContainText("补充 · 复核校验和。");
+  await expect(task.locator(".task-timeline")).toHaveCount(0);
   await screenshot(page, info, "workspace-task-detail-mobile");
   await page.keyboard.press("Escape");
   await page.setViewportSize(size);
@@ -950,7 +950,7 @@ test("opens the named task from each dispatch card when two tasks share a worksp
   await editor.fill("Fixture assign two release tasks");
   await editor.press("Enter");
   const feed = page.locator(".transcript");
-  const task = page.getByRole("complementary", { name: "助手资料", exact: true }).locator(".context-record");
+  const task = page.locator(".planning-page .context-record");
   const installer = feed.getByRole("button", { name: "派发任务 核对安装包签名", exact: true });
   const notes = feed.getByRole("button", { name: "派发任务 撰写发布说明", exact: true });
   await expect(notes).toBeVisible();
@@ -1168,7 +1168,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await page.goto(`/#chat/${chat.id}`);
   const transcript = page.locator(".transcript");
   const editor = composer(page).getByRole("textbox");
-  const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const panel = page.locator(".context, .planning-page");
   const panelButton = (name: string | RegExp) => panel.getByRole("button", { name, exact: typeof name === "string" });
   const record = panel.locator(".context-record");
   const hash = new RegExp(`#chat/${chat.id}$`);
@@ -1176,7 +1176,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   const untouched = async () => {
     await expect(page).toHaveURL(hash);
     await expect(transcript).toContainText(prompt);
-    await expect(editor).toHaveValue(draft);
+    await expect(page.locator(".composer textarea")).toHaveValue(draft);
     await expect(page.locator(".page-scroller")).toHaveCount(0);
   };
   await editor.fill(draft);
@@ -1192,7 +1192,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await untouched();
   await panelButton("取消任务").click();
   await expect(record.locator(".task-state")).toHaveText("已取消");
-  await panelButton("返回列表").click();
+  await panelButton(/整理本周资料/u).click();
   await expect(panelButton(/整理本周资料/u)).toBeVisible();
   await expect(panelButton(/其他 Bot 的任务/u)).toHaveCount(0);
   await panelButton("新建任务").click();
@@ -1204,6 +1204,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await untouched();
 
+  await panelButton(/返回对话/u).click();
   await transcript.getByRole("button", { name: /记忆.*已保存/u }).click();
   await expect(record.getByRole("heading", { name: "简报习惯" })).toBeVisible();
   await panelButton("编辑记忆").click();
@@ -1443,7 +1444,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
     await route.fulfill({ response, json: snapshot });
   });
   const instructions = `agents/${agent.id}/instructions`;
-  const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
+  const panel = page.locator(".context, .planning-page");
   const action = (name: string | RegExp) => panel.getByRole("button", { name, exact: typeof name === "string" });
   const record = panel.locator(".context-record");
   const draft = composer(page).getByRole("textbox");
@@ -1629,6 +1630,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(panel.getByRole("heading", { name: "自动化", exact: true })).toBeVisible();
   await expect(record.getByRole("heading", { name: "定时生成周报" })).toBeVisible();
   await expect(record.locator(".task-state")).toHaveText("已完成");
+  await action(/返回对话/u).click();
   await expect(page).toHaveURL(hash);
   await expect(draft).toHaveValue("这条对话草稿要保留");
 
