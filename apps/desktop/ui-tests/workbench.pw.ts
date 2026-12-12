@@ -2624,6 +2624,9 @@ test("saves the upward glance for legacy eyes across material changes", async ({
   await expect(editor.locator(".avatar-preview")).toHaveAttribute("data-material", "flat");
   await expect(editor.locator(".avatar-preview")).toHaveAttribute("data-accessory", "none");
   await chooseLook(page, "材质", "短绒", editor);
+  await save();
+  await expect(detailsButton(page).locator("[data-material=short][data-accessory=none][data-eyes=glance] canvas[data-ready]")).toBeVisible();
+  await open();
   await chooseLook(page, "材质", "纯色", editor);
   await expect(editor.getByRole("tab", { name: "眼睛" })).toHaveCount(0);
   await expect(editor.locator(".avatar-preview canvas[data-ready]")).toHaveAttribute("data-yaw", "0.450");
