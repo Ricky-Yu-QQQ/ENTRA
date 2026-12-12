@@ -35,6 +35,7 @@ export const WorkspaceTailnetLoginUrlSchema = z.string().max(2048)
 export const WorkspaceJoinAttemptSchema = z.object({
   id: z.string().uuid(),
   phase: z.enum(["checking", "preparing_tailnet", "login", "approval", "redeeming", "joined", "failed", "cancelled"]),
+  step: z.enum(["direct", "starting", "connecting", "identity", "listening"]).optional(),
   loginUrl: WorkspaceTailnetLoginUrlSchema.optional(),
   failure: z.object({ status: z.number().int(), message: z.string(), code: z.string().optional() }).optional(),
   canSwitchTailnet: z.boolean().optional(),

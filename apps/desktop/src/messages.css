@@ -17,17 +17,15 @@
   --chat-avatar-gap: 8px;
 }
 .chat-main,
-.channel-room {
-  --chat-send-fill: var(--chat-user-fill);
-  --chat-send-ink: #fff;
-}
-.chat-main { --chat-user-fill: color-mix(in srgb, var(--bot-color, var(--accent-primary)) 58%, #111112); }
-.channel-room { --chat-user-fill: var(--user-bubble-purple); }
+.channel-room { --chat-send-ink: #fff; }
+.chat-main { --chat-user-fill: var(--chat-send-fill); }
+.channel-room { --chat-user-fill: var(--user-bubble-purple); --chat-send-fill: var(--chat-user-fill); }
 .chat-main[data-bot-tone="white"] { --chat-user-fill: var(--user-bubble-neutral); --chat-send-fill: var(--inverse); --chat-send-ink: var(--on-inverse); }
-.chat-main[data-bot-tone="ocean"] { --chat-user-fill: var(--user-bubble-blue); }
-.chat-main[data-bot-tone="iris"] { --chat-user-fill: var(--user-bubble-purple); }
-:root[data-theme="light"] :is(.chat-main, .channel-room) {
-  --chat-user-fill: var(--user-bubble-neutral);
+.chat-main { --chat-send-fill: color-mix(in srgb, var(--bot-color, var(--accent-primary)) 58%, #111112); }
+.chat-main[data-bot-tone="ocean"] { --chat-send-fill: var(--user-bubble-blue); }
+.chat-main[data-bot-tone="iris"] { --chat-send-fill: var(--user-bubble-purple); }
+:root[data-theme="light"] :is(.chat-main, .channel-room) { --chat-user-fill: var(--user-bubble-neutral); }
+:root[data-theme="light"] .channel-room {
   --chat-send-fill: var(--inverse);
   --chat-send-ink: var(--on-inverse);
 }
@@ -379,12 +377,10 @@
 .composer-toolbar { display: contents; }
 .composer .plus { grid-area: 2 / 1; }
 .composer textarea { grid-area: 2 / 2; }
-.composer-toolbar > .send { grid-area: 2 / 3; }
-.composer-can-stop { grid-template-columns: auto minmax(0, 1fr) auto auto; }
-.composer-toolbar > .stop { grid-area: 2 / 4; }
+.composer-toolbar > :is(.send, .stop) { grid-area: 2 / 3; }
 
-:is(.composer-toolbar, .channel-composer-row) > .send { background: var(--chat-send-fill); color: var(--chat-send-ink); }
-:is(.composer-toolbar, .channel-composer-row) > .send:not(:disabled):hover { background: var(--chat-send-fill); filter: brightness(1.15); }
+:is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop) { background: var(--chat-send-fill); color: var(--chat-send-ink); }
+:is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop):not(:disabled):hover { background: var(--chat-send-fill); filter: brightness(1.15); }
 .composer-files {
   display: flex;
   align-items: center;

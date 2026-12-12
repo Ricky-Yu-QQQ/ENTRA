@@ -161,8 +161,13 @@ function joinError(error: unknown, viaEmbeddedTailnet = false): string {
   return reason ? `${stage} ${reason}` : error.message;
 }
 
-function joinProgressLabel(phase: WorkspaceJoinAttempt["phase"] | undefined) {
-  switch (phase) {
+function joinProgressLabel(progress: WorkspaceJoinAttempt | undefined) {
+  switch (progress?.step ?? progress?.phase) {
+    case "direct": return t("正在尝试直连并校验邀请主机…", "Checking the invitation host over a direct connection…");
+    case "starting": return t("正在启动 ENTRA 内置 Tailscale…", "Starting Tailscale inside ENTRA…");
+    case "connecting": return t("正在连接 Tailnet…", "Connecting to the Tailnet…");
+    case "identity": return t("已加入 Tailnet，正在校验邀请主机身份…", "Connected to the Tailnet. Verifying the invitation host…");
+    case "listening": return t("正在准备工作区主机连接…", "Preparing workspace host connections…");
     case "preparing_tailnet": return t("正在准备 ENTRA 内置 Tailscale…", "Preparing Tailscale inside ENTRA…");
     case "login": return t("在浏览器登录 Tailscale 并选择邀请主机所在的 Tailnet。入网后会自动继续。",
       "Sign in to Tailscale in the browser and select the invitation host’s Tailnet. Pairing continues automatically.");
@@ -347,7 +352,7 @@ export function JoinWorkspace(p: { close(): void; joined(): void }) {
         </div>
       }</Show>
       <Show when={!choosing()}>
-        <Show when={busy() && invite()}><p role="status">{joinProgressLabel(progress()?.phase)}</p></Show>
+        <Show when={busy() && invite()}><p role="status">{joinProgressLabel(progress())}</p></Show>
         <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
         <div class="form-footer">
           <button type="button" disabled={cancelling() || progress()?.phase === "redeeming"} onClick={() => void close()}>

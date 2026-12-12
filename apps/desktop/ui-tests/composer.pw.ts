@@ -489,7 +489,7 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await editor.fill("Fixture hold for follow-up");
   await editor.press("Enter");
   const followUp = page.getByRole("button", { name: "追加发送", exact: true });
-  await expect(followUp).toBeVisible();
+  await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
   await expect(editor).toBeEmpty();
   await editor.fill("大图打开时的实时追加");
   await followUp.click();

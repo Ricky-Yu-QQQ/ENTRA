@@ -740,7 +740,7 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await live.press("Enter");
     await expect(live).toBeEmpty();
     const follow = owner.tab.getByRole("button", { name: "追加发送", exact: true });
-    await expect(follow).toBeVisible();
+    await expect(owner.tab.getByRole("button", { name: "停止生成" })).toBeVisible();
     const remotePrompt = owner.tab.waitForResponse((response) =>
       response.url().endsWith("/relay") && response.request().postDataJSON().resource?.endsWith("/prompt"));
     await live.fill("Remote steer reached the current turn");
@@ -1124,13 +1124,21 @@ test("reports expired invitations and allows the host to generate a fresh invita
         return route.fulfill({ status: 202, json: { id, phase: "preparing_tailnet" } });
       }, { times: 1 });
       let cancelAttempts = 0;
+      const steps = [
+        { phase: "preparing_tailnet", step: "starting" },
+        { phase: "preparing_tailnet", step: "connecting" },
+        { phase: "checking", step: "identity" },
+      ];
       await guest.tab.route(`**/api/workspace/join/attempts/${id}`, (route) => {
-        if (route.request().method() === "GET") return route.fulfill({ json: { id, phase: "approval" } });
+        if (route.request().method() === "GET") return route.fulfill({ json: { id, ...(steps.shift() ?? { phase: "approval" }) } });
         if (++cancelAttempts === 1) return route.fulfill({ status: 503, json: { message: "暂时无法取消加入" } });
         return route.fulfill({ status: 204 });
       });
       await signIn.click();
       await expect(join.getByRole("status")).toHaveText("正在准备 ENTRA 内置 Tailscale…");
+      await expect(join.getByRole("status")).toContainText("正在启动 ENTRA 内置 Tailscale");
+      await expect(join.getByRole("status")).toContainText("正在连接 Tailnet");
+      await expect(join.getByRole("status")).toContainText("正在校验邀请主机身份");
       await expect(join.getByRole("status")).toContainText("正在等待 Tailnet 管理员批准这台电脑");
       const cancel = join.getByRole("button", { name: "取消加入" });
       await cancel.click();

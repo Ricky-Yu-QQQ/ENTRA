@@ -50,7 +50,7 @@ child.on('error', () => finish(1));
 child.on('exit', (code) => finish(code ?? 0));
 `;
 
-type PhaseUpdate = Pick<WorkspaceJoinAttempt, "phase" | "loginUrl">;
+type PhaseUpdate = Pick<WorkspaceJoinAttempt, "phase" | "loginUrl" | "step">;
 export class WorkspaceTailnetError extends ServiceError {
   constructor(readonly code: "WORKSPACE_TAILNET_DOWNLOAD" | "WORKSPACE_TAILNET_START" | "WORKSPACE_TAILNET_LOGIN" | "WORKSPACE_TAILNET_SERVE",
     status: number, message: string, cause?: unknown) {
@@ -99,12 +99,13 @@ export class UserspaceTailnet implements WorkspaceTailnet {
   }
 
   async authorize(signal: AbortSignal, publish: (progress: PhaseUpdate) => void, switchTailnet: boolean): Promise<void> {
-    publish({ phase: "preparing_tailnet" });
+    publish({ phase: "preparing_tailnet", step: "starting" });
     const runtime = await this.start(signal);
     signal.throwIfAborted();
     const initial = await status(runtime.socket, signal);
     if (initial.BackendState === "Running" && !switchTailnet) return;
 
+    publish({ phase: "preparing_tailnet", step: "connecting" });
     const loginSignal = AbortSignal.any([signal, this.shutdown.signal]);
     try {
       await command(runtime.socket, "/entra/login?switch=" + switchTailnet, loginSignal);
@@ -128,7 +129,7 @@ export class UserspaceTailnet implements WorkspaceTailnet {
         publish({ phase: "login", loginUrl: url.data });
       } else if (!waitingForAccount && Date.now() >= startupDeadline) {
         throw new WorkspaceTailnetError("WORKSPACE_TAILNET_LOGIN", 504, "The embedded Tailscale node did not become ready.");
-      } else publish({ phase: "preparing_tailnet" });
+      } else publish({ phase: "preparing_tailnet", step: "connecting" });
       await delay(750, undefined, { signal: loginSignal });
     }
   }

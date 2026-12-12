@@ -463,15 +463,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Show when={mobile()}>
           <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")} onClick={() => route("chat")} />
         </Show>
-        <Show when={sideChat() && w.chat()?.title}>{(title) =>
-          <span class="chat-workspace-title" title={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
-        }</Show>
-        <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
-          <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
-            disabled={action().disabled} onClick={() => action().run()} />
-        }</Show>
         <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
-          label={t("切换会话", "Switch chat")} trigger={<>
+          label={t("会话列表", "Chat list")} trigger={<>
             <RefreshCw size={14} aria-hidden="true" />
             <Show when={runningWorkspaces()}><span>{runningWorkspaces()}</span></Show>
             <Show when={unreadWorkspaces()}><span class="chat-unread-count"><i class="unread-dot" />{unreadWorkspaces()}</span></Show>
@@ -485,6 +478,13 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           preview={(id) => w.previewFor(id)?.content}
           pin={togglePin} create={() => { close(true); newChat(); }} />}
         </WorkspacePopover>
+        <Show when={sideChat() && w.chat()?.title}>{(title) =>
+          <span class="chat-workspace-title" title={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
+        }</Show>
+        <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
+          <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
+            disabled={action().disabled} onClick={() => action().run()} />
+        }</Show>
       </div>
       <button type="button" ref={detailsTrigger} class="bot-details-toggle"
         aria-label={t("查看助手资料：" + agent().name, "View agent details: " + agent().name)}
