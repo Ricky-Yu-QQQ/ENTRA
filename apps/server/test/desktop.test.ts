@@ -1263,6 +1263,13 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     const path = url.hostname + url.pathname;
     requests.push({ path, method: init?.method, auth: new Headers(init?.headers).get("authorization"), body: init?.body });
     switch (path) {
+      case "api.github.com/repos/team/approved/contents/src/main.ts":
+        return Response.json({ type: "file", name: "main.ts", path: "src/main.ts", sha: "e".repeat(40), size: 5,
+          content: Buffer.from("hello").toString("base64"), encoding: "base64" });
+      case "api.github.com/repos/team/approved/commits/main/check-runs":
+        return Response.json({ total_count: 1, check_runs: [{ id: 42, name: "Build", status: "completed", conclusion: "success" }] });
+      case "api.github.com/repos/team/approved/pulls": return Response.json({ number: 8, title: "Fixture PR" });
+      case "api.github.com/repos/team/approved/pulls/8/merge": return Response.json({ sha: "a".repeat(40), merged: true });
       case "api.github.com/user": return Response.json({ id: 214, login: "entra-test" });
       case "oauth2.googleapis.com/token": return Response.json({ access_token: "gmail-fixture-token", refresh_token: "gmail-fixture-refresh",
         expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send" });
@@ -1350,6 +1357,13 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect(tools).toContain("github_read_issues");
     expect(tools).not.toContain("github_write_issue");
     expect(tools).not.toContain("outlook_search");
+    expect(tools).not.toContain("github_write_pull_request");
+    expect(tools).not.toContain("github_git_push");
+    const target = { connectionId: github.id, repository: "team/approved" };
+    expect(await call("github_repository", { ...target, action: "file", path: "../secret" })).toMatchObject({ isError: true });
+    expect(await call("github_repository", { ...target, action: "file", path: "src/main.ts" })).toMatchObject({ text: "hello" });
+    expect(await call("github_repository", { ...target, action: "checks", ref: "main" }))
+      .toMatchObject({ check_runs: [{ conclusion: "success" }] });
     expect(wire.mock.calls).toContainEqual(expect.arrayContaining(["thread/start", expect.objectContaining({
       config: expect.objectContaining({ features: expect.objectContaining({ apps: false }) }),
     })]));
@@ -1405,6 +1419,33 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     await api("POST", "approvals/" + rejected.id + "/resolve", { approved: false });
     expect(await outlookSend).toMatchObject({ isError: true });
     expect(requests.some(({ path }) => path.endsWith("/sendMail"))).toBe(false);
+    const prTool = "github_write_pull_request";
+    const openPr = { ...target, action: "create", title: "Fixture PR", head: "fix/test", base: "main" };
+    expect(await call(prTool, { ...openPr, repository: "team/reference" })).toMatchObject({ isError: true });
+    const pr = call(prTool, openPr);
+    const prApproval = await nextApproval(5);
+    expect(prApproval.commandOrArgs).toContain("fix/test");
+    expect(requests.some(r => r.path.endsWith("/pulls"))).toBe(false);
+    await api("POST", "approvals/" + prApproval.id + "/resolve", { approved: true });
+    expect(await pr).toMatchObject({ number: 8 });
+    const mergeArgs = { ...target, action: "merge", number: 8, sha: "b".repeat(40), method: "squash" };
+    const merge = call(prTool, mergeArgs);
+    const mergeApproval = await nextApproval(6);
+    expect(mergeApproval.commandOrArgs).toContain(mergeArgs.sha);
+    await api("DELETE", "connectors/grants/" + github.id + "/" + agent.id);
+    await grant(github.id, "write", [target.repository]);
+    await api("POST", "approvals/" + mergeApproval.id + "/resolve", { approved: true });
+    expect(await merge).toMatchObject({ isError: true });
+    expect(requests.some(r => r.path.endsWith("/merge"))).toBe(false);
+    const corrected = { ...mergeArgs, sha: "c".repeat(40) };
+    const approvedMerge = call(prTool, corrected);
+    const duplicateMerge = call(prTool, corrected);
+    const finalApproval = await nextApproval(7);
+    await api("POST", "approvals/" + finalApproval.id + "/resolve", { approved: true });
+    expect(await Promise.all([approvedMerge, duplicateMerge])).toMatchObject([{ merged: true }, { merged: true }]);
+    expect(requests.filter(r => r.path.endsWith("/merge"))).toMatchObject([
+      { method: "PUT", body: JSON.stringify({ sha: corrected.sha, merge_method: "squash" }) },
+    ]);
     const audit = JSON.stringify(await api("GET", "connectors/activity"));
     expect(audit).toContain("gmail_send");
     expect(audit).not.toContain("Approval fixture.");

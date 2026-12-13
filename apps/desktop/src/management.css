@@ -1070,3 +1070,42 @@ button.danger-text {
   .connector-entry small { font-size: 12px; }
   .connector-account-line > .library-copy { flex-basis: 100%; }
 }
+
+.gh-repos summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 12px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.gh-repos summary::-webkit-details-marker { display: none; }
+.gh-repos[open] summary svg { transform: rotate(90deg); }
+.gh-repos .connector-search { height: 34px; margin-block: 12px 6px; }
+.gh-repo-list { max-height: 220px; overflow: auto; margin-bottom: 8px; }
+.gh-repo-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  text-align: start;
+  background: transparent;
+}
+.gh-repo-list button span { flex: 1; overflow-wrap: anywhere; }
+.gh-repo-list button:hover, .gh-repo-list button[aria-pressed="true"] { background: var(--control); }
+.gh-repo-list button[aria-pressed="false"] svg { visibility: hidden; }
+.gh-repo-list svg { color: var(--accent); }
+.gh-rules { display: grid; gap: 8px; padding-top: 6px; }
+.gh-repo-list small, .gh-rules small { color: var(--text-secondary); font-size: 12px; }
+.gh-rules > button { background: transparent; color: var(--accent); padding-inline: 0; justify-self: start; }
+.gh-rule-dialog form { display: grid; gap: 14px; font-size: 13px; }
+.gh-rule-dialog fieldset { display: flex; flex-wrap: wrap; min-width: 0; border: 0; margin: 0; padding: 0; gap: 6px; }
+.gh-rule-dialog legend { margin-bottom: 6px; color: var(--text-secondary); }
+.gh-rule-dialog fieldset button { border-radius: 16px; background: var(--control); overflow-wrap: anywhere; max-width: 100%; }
+.gh-rule-dialog button[aria-pressed="true"] { background: var(--inverse); color: var(--on-inverse); }
+.gh-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.gh-filters label:not(.field) { display: flex; align-items: center; gap: 5px; }
+.gh-filters input[type="checkbox"] { width: auto; min-height: 0; }

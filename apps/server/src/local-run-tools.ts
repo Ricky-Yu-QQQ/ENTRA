@@ -64,7 +64,13 @@ export function createRunToolServer(
     return { conversationId: threadId, floor: context.readThreadHistory(threadId) };
   };
   registerPlanningTools(mcp, context, database, reply);
-  if (connectors) registerConnectorTools(mcp, context, connectors, reply);
+  if (connectors) registerConnectorTools(mcp, context, connectors, reply,
+    run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
+      const message = database.getMessage(messageId);
+      return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
+        message.artifacts.some(item => item.id === artifactId) &&
+        !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId);
+    });
 
   mcp.registerTool("history_search", {
     description: "Search earlier messages in this thread. Use a threadId from history_threads to search another available private thread.",

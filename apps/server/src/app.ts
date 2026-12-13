@@ -12,7 +12,8 @@ import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
-import { ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema } from "@entra/contracts";
+import { registerGitHubWebhook } from "./github-events.js";
+import { ConnectorRepositorySchema, GitHubRuleSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema } from "@entra/contracts";
 import {
   type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
@@ -601,6 +602,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     registerAndroidUpdateRoutes(routes, files.dataDir, requireAdmin, ({ applicationId, versionCode }) =>
       publishResource("android_update_published", { applicationId, versionCode }));
   });
+  app.register(async routes => {
+    registerGitHubWebhook(routes, () => connectors!, (id, agentId, title, description) => {
+      const agent = database!.getAgent(agentId);
+      if (database!.getTask(id) || !agent || agent.status === "paused") return false;
+      tasks.createTask({ agentId, title, description, source: "automation", autoStart: true }, { id, outcomeActor: "scheduler" });
+      return true;
+    });
+  });
   const webDir = options.webDir ?? process.env.ENTRA_WEB_DIR;
   if (webDir) {
     const root = resolve(webDir);
@@ -638,6 +647,39 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/connectors/activity", (request) => {
       requireAdmin(request);
       return { entries: connectors!.recentActivity() };
+    });
+    // Paired devices can only inspect and reduce grants explicitly shared by an administrator.
+    routes.get("/api/connectors/github/mobile", () => {
+      const deliveries = connectors!.settings().github!.deliveries;
+      return { grants: connectors!.mobileGrants().map(grant => ({
+        ...grant, name: database!.getAgent(grant.agentId)?.name ?? grant.agentId,
+        events: deliveries.filter(d => d.agentId === grant.agentId && d.connectionId === grant.connectionId)
+          .map(d => ({ ...d, status: database!.getTask(d.taskId)?.status })),
+      })) };
+    });
+    routes.post("/api/connectors/github/mobile/revoke", (request, reply) => {
+      const { connectionId, agentId, repository } = parseBody(ConnectorGrantSchema.pick({ connectionId: true, agentId: true })
+        .extend({ repository: ConnectorRepositorySchema }).strict(), request.body);
+      connectors!.removeMobileRepository(connectionId, agentId, repository);
+      return reply.code(204).send();
+    });
+    routes.get("/api/connectors/github/:id/repositories", (request) => {
+      requireAdmin(request);
+      const { id } = parseBody(loginId, request.params);
+      const { page, q } = parseBody(z.object({ page: z.coerce.number().int().min(1).max(10000).default(1),
+        q: ConnectorRepositorySchema.or(z.string().max(100).regex(/^[a-z0-9_.-]+$/iu)).optional() }).strict(), request.query);
+      return connectors!.repositories(id, page, AbortSignal.timeout(20_000), q);
+    });
+    routes.post("/api/connectors/github/rules", (request, reply) => {
+      requireAdmin(request);
+      const rule = parseBody(GitHubRuleSchema, request.body);
+      if (!database!.getAgent(rule.agentId)) throw new ServiceError(404, "Bot not found on this host.");
+      return reply.code(201).send(connectors!.addRule(rule));
+    });
+    routes.delete("/api/connectors/github/rules/:id", (request, reply) => {
+      requireAdmin(request);
+      connectors!.removeRule(parseBody(loginId, request.params).id);
+      return reply.code(204).send();
     });
     routes.post("/api/connectors/github/token", async (request, reply) => {
       requireAdmin(request);
