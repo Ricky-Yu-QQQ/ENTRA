@@ -1725,6 +1725,7 @@ describe("Entra server", () => {
       .toBe(403);
     expect((await app.inject({ method: "PATCH", url: "/api/providers/opencode-acp/executable", headers: deviceHeaders,
       payload: { command: "/usr/bin/fixture" } })).statusCode).toBe(403);
+    expect((await app.inject({ url: "/api/providers/codex-app-server/quota", headers: deviceHeaders })).statusCode).toBe(403);
     expect((await app.inject({ url: "/api/providers/local-auth", headers: deviceHeaders })).statusCode).toBe(403);
     expect((await app.inject({ method: "POST", url: "/api/providers/grok-acp/import", headers: deviceHeaders })).statusCode)
       .toBe(403);

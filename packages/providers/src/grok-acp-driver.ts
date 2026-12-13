@@ -2,6 +2,8 @@ import { execFile, spawn } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
+import { grokQuota } from "./quota.js";
+import { record } from "./stdio-rpc.js";
 import { AcpDriver } from "./acp-driver.js";
 import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device-login.js";
 import type { DeviceLogin, InitializeResult, NativeForkPoint, SessionConfig, StdioProviderOptions } from "./types.js";
@@ -28,6 +30,14 @@ export class GrokAcpDriver extends AcpDriver {
         ? (home) => ["agent", "stdio", "--leader-socket", join(home, "leader.sock")]
         : undefined,
     }, true);
+  }
+
+  readQuota() {
+    return this.withClient(async (rpc) => {
+      if ((await this.probe(rpc)).authStatus !== "ready") return { status: "auth_required" as const, windows: [] };
+      const info = await rpc.request("_x.ai/auth/info", {}, 5_000).catch(() => undefined);
+      return grokQuota(await rpc.request("_x.ai/billing", {}, 30_000), record(info).email);
+    });
   }
 
   forkSession(point: NativeForkPoint, config: SessionConfig) {

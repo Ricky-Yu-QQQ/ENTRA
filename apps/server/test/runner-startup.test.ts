@@ -266,3 +266,44 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("reads account windows from authorized runtimes without exposing provider responses", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-quota-")));
+  const app = createEntraServer({ ...options, dataDir: join(root, "data") });
+  try {
+    const bin = await fixtureEnvironment(root);
+    for (const name of ["codex", "grok", "agy"]) await writeFile(join(bin, name), fixtureExecutable(), { mode: 0o700 });
+    for (const path of ["host-codex/auth.json", "host-grok/auth.json", "host-xdg-data/agy-fixture.json"]) {
+      const file = join(root, path);
+      await mkdir(dirname(file));
+      await writeFile(file, '{"fixture":true}', { mode: 0o600 });
+    }
+    await app.ready();
+    expect((await app.inject({ url: "/api/providers/grok-acp/quota" })).statusCode).toBe(401);
+    expect((await request(app, "providers/opencode-acp/quota")).statusCode).toBe(400);
+    const read = async (id: string) => {
+      const response = await request(app, "providers/" + id + "/quota");
+      expect(response.headers["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    expect((await read("codex-app-server")).windows).toEqual([
+      { pool: "codex", minutes: 10080, remainingPercent: 91, resetsAt: new Date(1900000000000).toISOString() },
+    ]);
+    expect(await read("grok-acp")).toEqual({ status: "ready", account: "f•••@example.test", windows: [
+      { pool: "grok", minutes: 10080, remainingPercent: 79, resetsAt: "2030-02-01T12:00:00.000Z" },
+    ] });
+    expect((await read("antigravity-acp")).windows).toMatchObject([
+      { pool: "gemini", minutes: 10080, remainingPercent: 23 },
+      { pool: "gemini", minutes: 300, remainingPercent: 76 },
+      { pool: "claude_gpt", minutes: 10080, remainingPercent: 100 },
+      { pool: "claude_gpt", minutes: 300, remainingPercent: 0 },
+    ]);
+    await rm(join(root, "host-xdg-data", "agy-fixture.json"));
+    expect(await read("antigravity-acp")).toEqual({ status: "failed", windows: [] });
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});

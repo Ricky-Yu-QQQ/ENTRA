@@ -7,7 +7,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { installedSkillIds } from "@entra/cognition";
-import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RuntimeModel } from "@entra/contracts";
+import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RunnerQuota, RuntimeModel } from "@entra/contracts";
 import {
   AcpDriver, AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver,
   ensureIsolatedHome, hostRunnerHome, isExecutable, protectedHostPaths, RunnerStartupError,
@@ -110,6 +110,7 @@ export class AgentService {
   private readonly runnerLogins = new Map<string, RunnerLoginAttempt>();
   private readonly runnerChecks = new Map<string, Promise<ProviderProfile>>();
   private readonly configuringRunners = new Set<string>();
+  private readonly quotaReads = new Map<AgentProvider, Promise<RunnerQuota>>();
   private readonly modelCatalogs = new Map<string, { version: string; expires: number; result: Promise<RuntimeModel[]> }>();
   private initialization?: Promise<void>;
 
@@ -337,6 +338,21 @@ export class AgentService {
       throw new ServiceError(503, `Provider ${id} is unavailable`);
     }
     return provider;
+  }
+
+  async readRunnerQuota(id: string): Promise<RunnerQuota> {
+    const profile = this.nativeRunner(id);
+    if (profile.status !== "ready") {
+      return { status: profile.status === "auth_required" ? "auth_required" : "unavailable", windows: [] };
+    }
+    const provider = this.getProvider(id);
+    if (!provider.readQuota) return { status: "unsupported", windows: [] };
+    const pending = this.quotaReads.get(provider);
+    if (pending) return pending;
+    const result = provider.readQuota().catch((): RunnerQuota => ({ status: "failed", windows: [] }))
+      .finally(() => this.quotaReads.delete(provider));
+    this.quotaReads.set(provider, result);
+    return result;
   }
 
   async listProviderModels(id: string): Promise<RuntimeModel[]> {

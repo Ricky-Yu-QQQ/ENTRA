@@ -7,6 +7,7 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
+import { QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
@@ -722,6 +723,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       parseBody(emptyBody, request.body);
       void runnerUpdates.start(id).catch(() => undefined);
       return reply.header("Cache-Control", "no-store").code(202).send({ accepted: true });
+    });
+    routes.get("/api/providers/:id/quota", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      const { id } = parseBody(idParams.extend({ id: QuotaProviderSchema }), request.params);
+      return RunnerQuotaSchema.parse(await agents.readRunnerQuota(id));
     });
     routes.get("/api/providers/:id/models", async (request, reply) => {
       const { id } = parseBody(idParams, request.params);

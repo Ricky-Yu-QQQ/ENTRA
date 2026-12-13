@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { stripVTControlCharacters } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
+import { antigravityQuota } from "./quota.js";
 import { deviceLoginTimeoutMs, deviceLoginUrl } from "./device-login.js";
 import { AcpDriver } from "./acp-driver.js";
 import { record, RpcError, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
@@ -20,6 +21,18 @@ export class AntigravityAcpDriver extends AcpDriver {
     super({ ...options, providerEnv: { ...options.providerEnv, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
       id: options.id ?? defaults.id, name: defaults.name,
       command: options.command ?? defaults.command, args: options.args ?? defaults.args });
+  }
+
+  async readQuota() {
+    const { target, hostCwd, env, cleanup } = await this.prepareProcess(undefined, () => ["usage", "--json"]);
+    try {
+      const { stdout } = await promisify(execFile)(target.command, target.args, {
+        cwd: hostCwd, env, timeout: 35_000, maxBuffer: 128 * 1024, killSignal: "SIGKILL",
+      });
+      return antigravityQuota(JSON.parse(stdout));
+    } finally {
+      await cleanup?.();
+    }
   }
 
   async startLogin(): Promise<AntigravityLogin> {

@@ -24,6 +24,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Runtime identification marks
+Antigravity: Google Antigravity mark adapted from the official favicon. https://antigravity.google/favicon.svg
 Codex: OpenAI Blossom, used to identify the Codex runtime. https://openai.com/brand/
 Grok: Grok mark from the official favicon. https://grok.com/images/favicon.svg
 OpenCode: OpenCode mark from its official brand assets. https://opencode.ai/brand/

@@ -16,6 +16,23 @@ export interface DartModelSpec {
 
 export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
+    name: "QuotaWindow",
+    fields: [
+      { name: "pool", type: "String" },
+      { name: "minutes", type: "int" },
+      { name: "remainingPercent", type: "double" },
+      { name: "resetsAt", type: "String", nullable: true },
+    ],
+  },
+  {
+    name: "RunnerQuota",
+    fields: [
+      { name: "status", type: "String" },
+      { name: "account", type: "String", nullable: true },
+      { name: "windows", type: "List<QuotaWindow>" },
+    ],
+  },
+  {
     name: "DailyTokenUsage",
     fields: [
       { name: "day", type: "String" },

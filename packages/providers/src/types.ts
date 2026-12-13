@@ -1,4 +1,4 @@
-import type { A2uiSurface, ApprovalAnswer, ApprovalInteraction, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RuntimeModel, TraceMetrics } from "@entra/contracts";
+import type { A2uiSurface, ApprovalAnswer, ApprovalInteraction, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RunnerQuota, RuntimeModel, TraceMetrics } from "@entra/contracts";
 import type { DockerRunOptions, DockerSandboxOptions } from "./docker-sandbox.js";
 
 export interface SessionConfig {
@@ -125,6 +125,7 @@ export class SteerUnavailableError extends Error {}
 export interface AgentProvider {
   readonly id: string;
   initialize(): Promise<InitializeResult>;
+  readQuota?(): Promise<RunnerQuota>;
   listModels?(): Promise<RuntimeModel[]>;
   createSession(config: SessionConfig): Promise<AgentSessionHandle>;
   /** Open a separate native session and verify that its history ends at this point. */

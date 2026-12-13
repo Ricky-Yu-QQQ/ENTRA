@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { RuntimeModelSchema, type ApprovalAnswer, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
+import { codexQuota } from "./quota.js";
 import { deviceLoginTimeoutMs, deviceLoginUrl, isDeviceUserCode } from "./device-login.js";
 import { codexQuestions, elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TerminalEvent, type TokenUsage } from "./provider-run.js";
@@ -67,6 +68,13 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
 
   async readAccount(refreshToken = false): Promise<RpcRecord> {
     return this.withClient((rpc) => this.requestAccount(rpc, refreshToken));
+  }
+
+  readQuota() {
+    return this.withClient(async (rpc) => {
+      const { account } = await this.requestAccount(rpc, false);
+      return codexQuota(await rpc.request("account/rateLimits/read", {}, 30_000), record(account).email);
+    });
   }
 
   listModels(): Promise<RuntimeModel[]> {

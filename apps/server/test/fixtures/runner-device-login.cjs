@@ -6,7 +6,8 @@ const { createInterface } = require("node:readline");
 
 const agy = basename(process.argv[1]) === "agy";
 const agyLogin = agy && process.argv.slice(2).join(" ") === "acp --login";
-if (agy && !agyLogin && process.argv.slice(2).join(" ") !== "acp --include-default-customizations=false") process.exit(2);
+const agyUsage = agy && process.argv.slice(2).join(" ") === "usage --json";
+if (agy && !agyLogin && !agyUsage && process.argv.slice(2).join(" ") !== "acp --include-default-customizations=false") process.exit(2);
 const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
@@ -49,7 +50,15 @@ function whenAuthorized(complete) {
   }, 15);
 }
 
-if (agyLogin) {
+if (agyUsage) {
+  if (!isAuthorized()) process.exit(1);
+  process.stdout.write(JSON.stringify({ status: "SUCCESS", response: [
+    "Gemini Models\tWeekly Limit Remaining\t23%\t2030-02-01T12:00:00Z",
+    "Gemini Models\tFive Hour Limit Remaining\t76%\t2030-01-30T12:00:00Z",
+    "Claude and GPT models\tWeekly Limit Remaining\t100%\t",
+    "Claude and GPT models\tFive Hour Limit Remaining\t0%\t2030-01-30T15:00:00Z",
+  ].join("\n") }));
+} else if (agyLogin) {
   if (!process.env.SSH_CONNECTION || process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") process.exit(2);
   process.stderr.write("https://accounts.google.com.invalid/o/oauth2/auth\n");
   process.stderr.write("  https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&code_challenge_method=S256&code_challenge=fixture\n");
@@ -142,6 +151,15 @@ if (agyLogin) {
           agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
           authMethods: [{ id: "grok.com" }, ...(existsSync(auth) ? [{ id: "cached_token" }] : [])],
         } : { userAgent: "codex/0.171.0 (fixture)" });
+        break;
+      case "account/rateLimits/read":
+        reply({ rateLimits: { primary: { windowDurationMins: 10080, usedPercent: 9, resetsAt: 1900000000 } } });
+        break;
+      case "_x.ai/auth/info":
+        reply({ email: "fixture@example.test", principalId: "private" });
+        break;
+      case "_x.ai/billing":
+        reply({ config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", end: "2030-02-01T12:00:00Z" }, creditUsagePercent: 21 } });
         break;
       case "account/read":
         reply({ account: isAuthorized() ? { type: "chatgpt" } : null, requiresOpenaiAuth: true });

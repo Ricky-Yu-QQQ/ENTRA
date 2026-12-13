@@ -375,3 +375,73 @@ test("starts, collapses and cancels an approval task and retries it from its act
     return tasks.find(({ id }) => id === seeded.id)?.attemptCount;
   }).toBe(2);
 });
+
+test.describe("Quota display", () => {
+  test.use({ timezoneId: "Asia/Shanghai" });
+
+  test("shows account limits by device with separate Google pools and missing windows", async ({ page }, info) => {
+    const remote = "b".repeat(64);
+    await page.route("**/api/workspace?cached=1", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.hosts.push({ id: remote, name: "Linux fixture", online: true, agents: [] },
+        { id: "c".repeat(64), name: "Offline fixture", online: false, agents: [] });
+      return route.fulfill({ response, json: data });
+    });
+    let refresh = false;
+    function response(id: string, peer = false) {
+      const row = (pool: string, minutes: number, remainingPercent: number, resetsAt: string) =>
+        ({ pool, minutes, remainingPercent, resetsAt });
+      if (id === "antigravity-acp") return { status: "ready", windows: [
+        row("gemini", 300, 70, "2030-01-30T06:14:32Z"), row("gemini", 10080, 29, "2030-01-30T08:40:44Z"), row("claude_gpt", 300, 0, "2030-01-30T06:25:06Z"), row("claude_gpt", 10080, 100, "2030-02-05T16:05:06Z"),
+      ] };
+      if (id === "grok-acp") return refresh ? { status: "failed", windows: [] }
+        : { status: "ready", account: "x•••@example.test", windows: [row("grok", 10080, 85, "2030-02-04T14:13:22Z")] };
+      return { status: "ready", account: peer ? "b•••@example.test" : "a•••@example.test",
+        windows: [row("codex", 300, peer ? 35 : 97, "2030-01-30T07:00:00Z"), row("codex", 10080, peer ? 12 : 81, "2030-02-05T19:35:18Z")] };
+    }
+    await page.route("**/api/providers/*/quota", (route) =>
+      route.fulfill({ json: response(route.request().url().split("/").at(-2)!) }));
+    await page.route("**/api/workspace/hosts/" + remote + "/relay", (route) => {
+      const path = route.request().postDataJSON().resource;
+      return route.fulfill({ json: path.endsWith("/quota") ? response(path.split("/")[1], true) : { conversations: [], threads: [] } });
+    });
+    await page.goto("/#chat");
+    const settings = await openUsage(page);
+    await settings.getByRole("button", { name: "账号额度" }).click();
+    const local = settings.locator(".quota-device").first();
+    const peer = settings.locator(".quota-device").nth(1);
+    await expect(local).toContainText("a•••@example.test");
+    await expect(peer).toContainText("b•••@example.test");
+    await expect(peer).toContainText("35%");
+    await expect(settings.getByText("设备离线", { exact: true })).toBeVisible();
+    await expect(local.getByRole("group", { name: "Grok" })).toContainText("未提供");
+    const agy = local.getByRole("group", { name: "Antigravity" });
+    await expect(agy.getByText("Antigravity", { exact: true })).toHaveCount(1);
+    const logo = agy.locator(".runtime-logo img:visible");
+    await expect(logo).toHaveCount(1);
+    await expect.poll(() => logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await expect(agy.locator(".quota-pool")).toHaveText(["Gemini", "Claude / GPT"]);
+    await expect(settings.locator(".usage-scope")).toContainText("Asia/Shanghai");
+    await expect(agy.locator("time")).toHaveText([
+      "1/30 14:14 重置", "1/30 16:40 重置", "1/30 14:25 重置", "2/6 00:05 重置",
+    ]);
+    await expect(agy.locator(".quota-cell strong")).toHaveText(["70%", "29%", "0%", "100%"]);
+    await expect(local.locator(".quota-cell strong")).toHaveText(["97%", "81%", "85%", "70%", "29%", "0%", "100%"]);
+    await page.screenshot({ path: info.outputPath("account-limits.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await local.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(local.locator(".runtime-logo img:visible")).toHaveCount(3);
+    await page.screenshot({ path: info.outputPath("account-limits-mobile.png") });
+    await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+    await expect(agy.locator("img.runtime-logo-light")).toBeVisible();
+    await page.screenshot({ path: info.outputPath("account-limits-light.png") });
+    refresh = true;
+    await settings.getByRole("button", { name: "刷新用量" }).click();
+    await expect(local).toContainText("读取失败");
+    await expect(local).not.toContainText("85%");
+    await expect(local).toContainText("70%");
+    await settings.getByRole("button", { name: "Token 用量" }).click();
+    await expect(settings.locator(".usage-totals")).toBeVisible();
+  });
+});
