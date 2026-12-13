@@ -424,6 +424,7 @@
 
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop) { background: var(--chat-send-fill); color: var(--chat-send-ink); }
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop):not(:disabled):hover { background: var(--chat-send-fill); filter: brightness(1.15); }
+:is(.composer-toolbar, .channel-composer-row) > .send:disabled { background: var(--bg-surface-hover); color: var(--text-secondary); opacity: 1; }
 .composer-files {
   display: flex;
   align-items: center;
@@ -448,6 +449,11 @@
   outline: none;
   font-size: var(--chat-body-size);
   line-height: var(--chat-body-leading);
+}
+.composer textarea::placeholder,
+.channel-compose textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
 }
 .composer textarea:focus-visible,
 .channel-compose textarea:focus-visible { outline: none; }

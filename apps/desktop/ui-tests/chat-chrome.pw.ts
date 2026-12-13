@@ -36,6 +36,19 @@ for (const scale of [1, 2]) {
         expect((await picker.boundingBox())!.x).toBe(x);
       }
 
+      const desktop = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByRole("button", { name: "返回对话列表", exact: true })).toBeVisible();
+      await expect(page.locator(".chat-compact-workspace-title")).toBeVisible();
+      const archive = page.getByRole("button", { name: "归档工作区", exact: true });
+      await expect(archive).toBeVisible();
+      await expect.poll(() => archive.evaluate((button) => {
+        const identity = button.closest(".chat-header-controls")!.querySelector(".bot-details-toggle")!;
+        return identity.getBoundingClientRect().left - button.getBoundingClientRect().right;
+      })).toBeGreaterThan(0);
+      await page.setViewportSize(desktop);
+      await expect(page.locator(".chat-workspace-title")).toBeVisible();
+
       const editor = page.getByRole("textbox", { name: "消息", exact: true });
       const action = page.locator(".composer-toolbar > :is(.send, .stop)");
       await editor.fill("Fixture hold for follow-up");

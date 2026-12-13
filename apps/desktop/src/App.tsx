@@ -571,7 +571,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         keywords: t("群聊", "channel"), icon: <ChannelAvatar channel={channel} agents={w.agents()} />,
         open: () => route("channels", channel.id) })),
       ...w.agents().flatMap((agent) => w.chatsFor(agent.id).filter((chat) => chat.id !== w.mainChatFor(agent.id)?.id).map((chat) => ({
-        id: `chat/${chat.id}`, label: w.chatTitle(chat), keywords: agent.name,
+        id: `chat/${chat.id}`, label: w.chatTitle(chat), meta: agent.name, keywords: agent.name,
         icon: w.threadFor(chat.id)?.kind === "side" ? <Waypoints size={17} aria-hidden="true" /> : <Avatar agent={agent} size="tiny" />,
         open: () => openChat(chat.id),
       }))),

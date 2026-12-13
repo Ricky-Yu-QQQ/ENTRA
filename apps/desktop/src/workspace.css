@@ -871,9 +871,56 @@ pre {
   .chat-header-controls { --chat-header-gutter: 10px; }
   .chat-header-leading { gap: 1px; }
   .chat-header-controls > .bot-details-toggle { max-width: calc(100cqw - 212px); }
-  .chat-workspace-title,
-  .bot-details-toggle:has(> .chat-compact-workspace-title) > .chat-bot-title { display: none; }
-  .chat-compact-workspace-title { display: block; }
+  /* Let long titles borrow space on the runtime side before they overlap navigation. */
+  .chat-header-controls:has(.chat-header-leading > button:last-child) {
+    grid-template-columns: minmax(110px, 1fr) auto minmax(40px, 1fr);
+  }
+  .chat-header-leading:has(> button:last-child) + .bot-details-toggle {
+    max-width: min(calc(100cqw - 170px), max(150px, 100cqw - 240px));
+  }
+  .chat-workspace-title { display: none; }
+  .bot-details-toggle:has(> .chat-compact-workspace-title) {
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    align-content: center;
+    justify-items: start;
+    text-align: start;
+    column-gap: 8px;
+    row-gap: 1px;
+  }
+  .bot-details-toggle:has(> .chat-compact-workspace-title) > .avatar {
+    grid-column: 1;
+    grid-row: 1 / -1;
+  }
+  .bot-details-toggle:has(> .chat-compact-workspace-title) > .chat-bot-title {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 1.15;
+  }
+  .bot-details-toggle:has(> .chat-compact-workspace-title) > .chat-compact-workspace-title {
+    display: block;
+    grid-column: 2;
+    grid-row: 2;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.15;
+    color: var(--text-secondary);
+  }
+  .bot-details-toggle:has(> .chat-compact-workspace-title) > .chat-host-status {
+    grid-column: 3;
+    grid-row: 1 / -1;
+    max-width: 52px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 @container (max-width: 600px) {
   .chat-header-tools > .runner { justify-content: center; }
@@ -1933,6 +1980,10 @@ dialog::backdrop {
   color: var(--text);
   font-size: 15px;
 }
+.workspace-search-field input::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
+}
 .workspace-search-results {
   overflow: auto;
   max-height: calc(min(78dvh, 710px) - 57px);
@@ -1946,12 +1997,30 @@ dialog::backdrop {
 }
 .workspace-search-results .nav-row { min-height: 42px; color: var(--text); }
 .workspace-search-results .nav-row > .avatar.tiny { width: 25px; height: 25px; }
-.workspace-search-results .nav-row > span:last-child {
+.workspace-search-results .nav-row > .workspace-search-label {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: start;
+}
+.workspace-search-results .nav-row > .workspace-search-meta {
+  flex: 0 1 auto;
+  max-width: 40%;
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 .workspace-search-results > p { padding: 12px; }
+.workspace-search-results .nav-row.chosen {
+  background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-surface-hover));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 42%, transparent);
+}
 .workspace-settings-dialog {
   width: min(1024px, calc(100vw - 36px));
   height: min(632px, calc(100dvh - 52px));
