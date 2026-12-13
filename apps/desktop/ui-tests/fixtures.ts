@@ -14,7 +14,18 @@ export async function openChatPicker(page: Page) {
   return page.locator(".conversation-switcher > .workspace-popover-panel");
 }
 
+export function returningTab() {
+  sessionStorage.setItem("entra.launched", "1");
+}
+
 export const test = playwright.extend({
+  context: async ({ context }, use, info) => {
+    // Most scenarios exercise a workspace after its first launch in this tab.
+    if (!info.tags.includes("@launch")) {
+      await context.addInitScript(returningTab);
+    }
+    await use(context);
+  },
   baseURL: async ({ baseURL }, use, info) => {
     if (!info.tags.includes("@fresh-daemon")) return use(baseURL);
 

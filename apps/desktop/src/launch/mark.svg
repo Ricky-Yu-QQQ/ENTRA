@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 4 80 14" fill="currentColor" aria-hidden="true">
+    <defs>
+      <linearGradient id="launch-streak">
+        <stop stop-color="#315be9"/><stop offset=".28" stop-color="#258dff"/>
+        <stop offset=".67" stop-color="#ff8c45"/><stop offset="1" stop-color="#ffa566"/>
+      </linearGradient>
+    </defs>
+    <path/>
+    <path fill="url(#launch-streak)" d="M50 17Q60 6 80 5Q61 8 53 17Z"/>
+  </svg>

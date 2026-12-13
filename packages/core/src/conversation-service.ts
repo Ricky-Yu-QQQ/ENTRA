@@ -44,7 +44,10 @@ interface MemoryForgetRequest {
   forget(): void;
 }
 
-interface PendingMemoryForget extends MemoryForgetRequest {
+type LocalApproval = Pick<Approval, "toolName" | "summary" | "commandOrArgs" | "riskLevel">;
+
+interface PendingLocalApproval {
+  memory?: MemoryForgetRequest;
   resolve(approved: boolean): void;
 }
 
@@ -54,6 +57,7 @@ export interface RunMcpContext {
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
   requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
+  requestConnectorApproval(request: LocalApproval, signal: AbortSignal): Promise<boolean>;
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
@@ -80,6 +84,7 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
+  runtimeConnectorsDisabled?: (providerId: string) => boolean;
   workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
   workspaceInteraction?: (run: TaskRun) => AssistantInteraction | undefined;
   onConversationReleased?: (conversationId: string) => void;
@@ -168,7 +173,7 @@ interface Execution {
   toolSkillReads?: Set<string>;
   mcpSkillReads?: Map<string, Skill>;
   mcp?: RunMcpBinding;
-  memoryApprovals?: Map<string, PendingMemoryForget>;
+  localApprovals?: Map<string, PendingLocalApproval>;
   approvalDelivery?: { id: string; events: ProviderEvent[]; promise: Promise<Approval> };
   assistantRequest?: AssistantMessageRecord;
   channelDelivery?: ChannelDelivery;
@@ -895,24 +900,27 @@ export class ExecutionCoordinator {
   getMemoryApprovalPreview(id: string) {
     const approval = this.database.getApproval(id);
     const request = approval?.status === "pending"
-      ? this.active.get(approval.runId)?.memoryApprovals?.get(approval.idempotencyKey)
+      ? this.active.get(approval.runId)?.localApprovals?.get(approval.idempotencyKey)?.memory
       : undefined;
     if (!request) throw new ServiceError(404, "No pending memory approval was found.");
     return request.preview();
   }
 
-  private async requestForgetMemory(execution: Execution, request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean> {
+  hasActiveProviderRuns(providerId: string): boolean {
+    return [...this.active.values()].some(({ provider }) => provider.id === providerId);
+  }
+
+  private async requestLocalApproval(execution: Execution, request: LocalApproval, signal: AbortSignal,
+    memory?: MemoryForgetRequest): Promise<boolean> {
     if (signal.aborted) return false;
     const approvalId = randomUUID();
     const key = `${execution.run.id}:${approvalId}`;
     let resolve!: (approved: boolean) => void;
     const decision = new Promise<boolean>((complete) => { resolve = complete; });
-    const requests = execution.memoryApprovals ??= new Map();
-    requests.set(key, { ...request, resolve });
+    const requests = execution.localApprovals ??= new Map();
+    requests.set(key, { memory, resolve });
     try {
-      const approval = this.requestApproval(execution, {
-        approvalId, toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
-      }, new Date().toISOString());
+      const approval = this.requestApproval(execution, { ...request, approvalId }, new Date().toISOString());
       if (!approval) return false;
       const abort = () => {
         try {
@@ -953,13 +961,13 @@ export class ExecutionCoordinator {
     }
 
     const decision = approved ? "approved" : "rejected";
-    if (previous.toolName === forgetMemoryApprovalTool) {
-      const request = execution.memoryApprovals?.get(previous.idempotencyKey);
-      if (!request) throw new ServiceError(409, "The memory approval is no longer available.");
-      const approval = this.settleApproval(execution, previous, decision, note, {}, approved ? request.forget : undefined);
-      request.resolve(approved);
+    const local = execution.localApprovals?.get(previous.idempotencyKey);
+    if (local) {
+      const approval = this.settleApproval(execution, previous, decision, note, {}, approved ? local.memory?.forget : undefined);
+      local.resolve(approved);
       return approval;
     }
+    if (previous.toolName === forgetMemoryApprovalTool) throw new ServiceError(409, "The memory approval is no longer available.");
 
     const { interaction } = previous;
     if (approved && interaction?.type === "blocked") throw new ServiceError(422, interaction.reason);
@@ -1087,6 +1095,7 @@ export class ExecutionCoordinator {
       const config: SessionConfig = {
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
+        disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
       };
       const mountMcp = () => {
         execution.mcp?.revoke();
@@ -1107,7 +1116,10 @@ export class ExecutionCoordinator {
             }),
           }),
           authorize: (call) => this.canUseRun(execution, accessKey, call),
-          requestForgetMemory: (request, signal) => this.requestForgetMemory(execution, request, signal),
+          requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {
+            toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
+          }, signal, request),
+          requestConnectorApproval: (request, signal) => this.requestLocalApproval(execution, request, signal),
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
           },
@@ -1537,7 +1549,7 @@ export class ExecutionCoordinator {
       append(runEvent(run, type, { message, content, artifacts, error, stopReason, ...(replyPosition && { replyPosition }) }, now));
       this.database.afterCommit(() => {
         this.active.delete(run.id);
-        for (const request of execution.memoryApprovals?.values() ?? []) request.resolve(false);
+        for (const request of execution.localApprovals?.values() ?? []) request.resolve(false);
         execution.settled?.();
         this.closeSession(execution, keepSession);
         try {

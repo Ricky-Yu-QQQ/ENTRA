@@ -539,6 +539,21 @@ export class EntraDatabase {
     `);
   }
 
+  listWorkspaceTaskReports(task: Task): MessageRecord[] {
+    if (!task.conversationId) return [];
+    const { messages, assistantMessages: mail, taskRuns: runs } = schema;
+    return this.messages.query(sql`
+      SELECT ${messages}.* FROM ${messages}
+      JOIN ${mail} ON ${mail.id} = json_extract(${messages.assistantInteraction}, '$.requestId')
+      JOIN ${runs} ON ${runs.id} = ${mail.senderRunId}
+      WHERE ${messages.conversationId} = ${task.conversationId}
+        AND json_extract(${messages.assistantInteraction}, '$.workspaceActivity') = 'progress'
+        AND ${mail.route} = 'task' AND ${runs.agentId} = ${task.agentId}
+        AND (${mail.taskId} = ${task.id} OR ${mail.targetTaskId} = ${task.id})
+      ORDER BY ${messages.seq}
+    `);
+  }
+
   listRunReplies(runId: string): MessageRecord[] {
     const { messages } = schema;
     return this.messages.list(and(eq(messages.runId, runId), eq(messages.role, "assistant")), [asc(messages.seq)]);

@@ -52,7 +52,8 @@ function darkBody(color) {
   return pigment.r * 0.2126 + pigment.g * 0.7152 + pigment.b * 0.0722 < 0.32;
 }
 
-const ball = new T.SphereGeometry(1, 48, 32);
+// These are only the tiny hinge pins, headphone ports and rounded tube ends.
+const ball = new T.SphereGeometry(1, 16, 10);
 
 export function group(parent, x = 0, y = 0, z = 0) {
   const obj = new T.Group();
@@ -72,7 +73,7 @@ function ellipse(parent, mat, x, y, z, w, h, d) {
   return obj;
 }
 function box(parent, mat, x, y, z, w, h, d, r) {
-  return mesh(parent, new RoundedBoxGeometry(w, h, d, 4, r), mat, x, y, z);
+  return mesh(parent, new RoundedBoxGeometry(w, h, d, 2, r), mat, x, y, z);
 }
 function tube(parent, mat, r, points, closed = false) {
   const curve = new T.CatmullRomCurve3(
@@ -112,7 +113,7 @@ export function eyes(head) {
     return { anchor, pupil, smile, sleep, cross, side, brow };
   });
   return (look, pose) => {
-    ink.color.set(darkBody(look.color) ? '#fcfbf4' : '#101119');
+    ink.color.set(look.lightEyes || darkBody(look.color) ? '#fcfbf4' : '#101119');
     for (const { anchor, pupil, smile, sleep, cross, side, brow } of pair) {
       anchor.visible = !look.silhouette;
       anchor.position.set(side * pose.eyeX, 0, pose.faceZ);
@@ -296,12 +297,14 @@ function headphones(head, pale, flat) {
 }
 
 function wardrobe(head, flat) {
-  const frames = {
-    round: glasses(head, 'round', flat), tea: glasses(head, 'tea', flat), shades: glasses(head, 'shades', flat),
-  };
-  const gear = { night: headphones(head, false, flat), frost: headphones(head, true, flat) };
+  const frames = new Map();
+  const gear = new Map();
   return (look, pose) => {
-    for (const [id, { frame, acetate }] of Object.entries(frames)) {
+    if (look.glasses !== 'none' && !frames.has(look.glasses))
+      frames.set(look.glasses, glasses(head, look.glasses, flat));
+    if (look.gear !== 'none' && !gear.has(look.gear))
+      gear.set(look.gear, headphones(head, look.gear === 'frost', flat));
+    for (const [id, { frame, acetate }] of frames) {
       frame.visible = id === look.glasses;
       if (!frame.visible) continue;
       frame.position.z = pose.faceZ + 0.106;
@@ -311,7 +314,7 @@ function wardrobe(head, flat) {
         acetate.color.set(id === 'tea' ? (dark ? '#ffb446' : '#89330e') : (dark ? lightInk : '#101119'));
       }
     }
-    for (const [id, obj] of Object.entries(gear)) {
+    for (const [id, obj] of gear) {
       obj.visible = id === look.gear;
       if (!obj.visible) continue;
       obj.scale.set(pose.span, Math.max(0.94, pose.height), 1);

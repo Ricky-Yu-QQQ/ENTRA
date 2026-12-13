@@ -21,12 +21,33 @@ for (const scale of [1, 2]) {
       for (const width of [900, 1200]) {
         await page.setViewportSize({ width, height: 820 });
         await page.goto(`/#chat/${conversation.id}`);
-        await expect(picker).toHaveAttribute("title", "会话列表");
+        await expect(picker).toHaveAccessibleDescription("2 个活跃会话");
+        await expect(picker).toContainText("会话 2");
         const x = (await picker.boundingBox())!.x;
         await page.goto(`/#chat/${workspace.id}`);
-        await expect(page.locator(".chat-workspace-title")).toBeVisible();
+        const title = page.locator(".chat-workspace-title");
+        await expect(title).toBeVisible();
+        await title.hover();
+        await expect(page.getByRole("tooltip")).toContainText(workspace.title);
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("tooltip")).toBeHidden();
+        // The two title rectangles overlap. Re-enter from outside after dismissing the hint.
+        await page.mouse.move(0, 0);
         expect((await picker.boundingBox())!.x).toBe(x);
       }
+
+      const desktop = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByRole("button", { name: "返回对话列表", exact: true })).toBeVisible();
+      await expect(page.locator(".chat-compact-workspace-title")).toBeVisible();
+      const archive = page.getByRole("button", { name: "归档工作区", exact: true });
+      await expect(archive).toBeVisible();
+      await expect.poll(() => archive.evaluate((button) => {
+        const identity = button.closest(".chat-header-controls")!.querySelector(".bot-details-toggle")!;
+        return identity.getBoundingClientRect().left - button.getBoundingClientRect().right;
+      })).toBeGreaterThan(0);
+      await page.setViewportSize(desktop);
+      await expect(page.locator(".chat-workspace-title")).toBeVisible();
 
       const editor = page.getByRole("textbox", { name: "消息", exact: true });
       const action = page.locator(".composer-toolbar > :is(.send, .stop)");
@@ -84,11 +105,13 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   await expect(avatar).toHaveAttribute("data-state", /thinking|working/);
   await expect(page.locator(".bot-details-toggle .avatar")).toHaveAttribute("data-state", /thinking|working/);
   await expect(page.locator(".composer-activity")).toHaveCount(0);
-  await expect(picker.locator(".chat-running-count")).toHaveText("1");
+  await expect(picker.locator(".chat-running-count")).toContainText("1");
+  await expect(picker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await prompt(unread, "Fixture reply: 文档已检查");
-  await expect(picker.locator(".chat-unread-count")).toHaveText("1");
+  await expect(picker.locator(".chat-unread-count")).toContainText("1");
   await picker.hover();
   const menu = page.locator(".conversation-compact");
+  await expect(picker).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const ring = menu.getByRole("tab", { name: "整理资料" }).locator(".chat-running-ring");
   for (const icon of [ring, picker.locator(".chat-running-ring"), sidebar.locator(".chat-running-ring")]) {
     await expect(icon).toHaveCSS("animation-name", "run-spin");
@@ -97,7 +120,7 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   const blue = "rgb(29, 140, 255)";
   await expect(menu.getByRole("tab", { name: "检查文档" }).locator(".unread-dot")).toHaveCSS("background-color", blue);
   await expect(picker.locator(".unread-dot")).toHaveCSS("background-color", blue);
-  await expect(picker).toHaveAttribute("title", "会话列表 · 1 个会话运行中 · 1 个会话未读");
+  await expect(picker).toHaveAccessibleDescription("3 个活跃会话 · 1 个会话运行中 · 1 个会话未读");
   await page.screenshot({ path: info.outputPath("chat-activity.png"), animations: "disabled" });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(ring).toHaveCSS("animation-name", "none");
@@ -128,6 +151,45 @@ test("distinguishes live, unread and waiting chats and honors reduced motion", a
   await expect(sidebar.locator(".chat-running-ring")).toHaveCount(0);
 });
 
+test("keeps the sidebar head at its original size under both headphones", async ({ page, request }, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  for (const [accessory, name] of [["none", "无耳机"], ["headphones", "石墨耳机"], ["frost", "奶白耳机"]]) {
+    const created = await request.post("/api/agents", { data: {
+      name, providerId: "codex-app-server", modelName: "codex-fast", avatarId: "ocean",
+      avatarDesign: { shape: "orb", accessory, material: "plush", brows: "none", eyes: "glance", glasses: "none" },
+    } });
+    await expect(created).toBeOK();
+  }
+  await page.goto("/#chat");
+  const rows = page.locator(".sidebar-agent");
+  const dimensions = async (name: string) => rows.filter({ hasText: name }).locator("canvas[data-ready]").evaluate((canvas: HTMLCanvasElement) => {
+    const slot = canvas.parentElement!.getBoundingClientRect().width;
+    const n = canvas.width;
+    const scale = canvas.getBoundingClientRect().width / n;
+    const data = canvas.getContext("2d")!.getImageData(0, 0, n, n).data;
+    let radius = 0, edge = 0;
+    for (let i = 0; i < n * n; ++i) {
+      if (data[4 * i + 3] < 128) continue;
+      const x = i % n - n / 2, y = Math.floor(i / n) - n / 2;
+      // The centre line below the eyes is clear of both ear cups.
+      if (x === 0) radius = Math.max(radius, y + 1);
+      edge = Math.max(edge, Math.abs(x + 0.5));
+    }
+    return { slot, radius: radius * scale, edge: edge * scale };
+  });
+  const bare = await dimensions("无耳机");
+  expect(bare.radius).toBeGreaterThan(bare.slot * 0.43);
+  for (const name of ["石墨耳机", "奶白耳机"]) {
+    const worn = await dimensions(name);
+    await expect(rows.filter({ hasText: name }).locator(".avatar")).toHaveCSS("overflow", "visible");
+    expect(worn.slot).toBe(bare.slot);
+    expect(Math.abs(worn.radius - bare.radius)).toBeLessThan(1);
+    expect(worn.edge).toBeGreaterThan(bare.slot / 2);
+  }
+  await page.locator(".chat-list").screenshot({ path: info.outputPath("headphone-sizes.png") });
+});
+
 test("keeps the Bot in sync and the current step above the composer only while running", async ({ page, request }, info) => {
   await page.setViewportSize({ width: 1220, height: 760 });
   const created = await request.post("/api/agents", { data: {
@@ -147,6 +209,9 @@ test("keeps the Bot in sync and the current step above the composer only while r
   await expect(profile).toBeVisible();
   await expect(activity).toHaveCount(0);
   await expect(row).toHaveCSS("outline-style", "none");
+  // Sidebar portraits only paint while visible, and earlier tests can fill the list.
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
   const before = await composer.boundingBox();
   await composer.locator("textarea").fill("请把这周的更新整理成一份周报。");
   await composer.getByRole("button", { name: "发送", exact: true }).click();
@@ -154,6 +219,7 @@ test("keeps the Bot in sync and the current step above the composer only while r
   const portraits = [row, header.locator(".avatar"), profile, activity.locator(".avatar")];
   for (const avatar of portraits) {
     await expect(avatar).toHaveAttribute("data-state", "working");
+    await expect(avatar).toHaveCSS("overflow", "visible");
     await expect(avatar.locator("canvas[data-ready]")).toBeVisible();
   }
   expect(await composer.boundingBox()).toEqual(before);
@@ -172,4 +238,17 @@ test("keeps the Bot in sync and the current step above the composer only while r
   await expect(row).toHaveAttribute("data-state", "success");
   await expect(row).toHaveAttribute("data-state", "idle");
   expect(await composer.boundingBox()).toEqual(before);
+  await page.mouse.move(1, 1);
+  const resting = header.locator("canvas[data-ready]");
+  await expect(resting).toBeVisible();
+  // A stopped task must not leave a continuous render loop behind.
+  const frames = await resting.evaluate(async (canvas: HTMLCanvasElement) => {
+    const samples = new Set<string>();
+    for (let i = 0; i < 16; i++) {
+      await new Promise(requestAnimationFrame);
+      samples.add(canvas.toDataURL());
+    }
+    return samples.size;
+  });
+  expect(frames).toBe(1);
 });

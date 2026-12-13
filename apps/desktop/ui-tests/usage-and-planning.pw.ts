@@ -75,6 +75,12 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   await expect(olderDay).toBeInViewport();
   await expect(chart.getByRole("button").last()).toBeInViewport({ ratio: 0.98 });
   expect(await chart.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(chart.getByRole("button").last()).toBeInViewport({ ratio: 0.98 });
+  expect(await chart.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await expect(usage.getByRole("cell", { name: "25%" })).toBeInViewport({ ratio: 0.98 });
+  await page.screenshot({ path: info.outputPath("usage-narrow.png") });
+  await page.setViewportSize({ width: 990, height: 865 });
   const bar = chart.getByRole("button", { name: /输入 240.*输出 80/u });
   await bar.click();
   await expect(bar).toHaveAttribute("aria-pressed", "true");
@@ -136,15 +142,16 @@ test("keeps all usage columns readable beside long workspace titles", async ({ p
   await page.route((url) => url.pathname === "/api/usage", async (route) => {
     const response = await route.fetch();
     const report = await response.json() as { usage: DailyTokenUsage[] };
-    await route.fulfill({ response, json: { ...report, usage: report.usage.filter((row) =>
-      chats.some(({ id }) => id === row.conversationId)) } });
+    const usage = report.usage.filter((row) => chats.some(({ id }) => id === row.conversationId))
+      .map((row) => ({ ...row, inputTokens: 2_400_000, cachedInputTokens: 600_000, outputTokens: 800_000 }));
+    await route.fulfill({ response, json: { ...report, usage } });
   });
   await page.goto(`/#chat/${main.id}`);
   const usage = await openUsage(page);
   await expect(usage.locator(".usage-scope")).toHaveText("统计范围 · 当前主机 · Desktop fixture");
   const report = usage.locator(".usage-table-wrap");
   await expect(report.locator("tbody tr")).toHaveCount(2);
-  for (const width of [650, 1200]) {
+  for (const width of [360, 390, 650, 1200]) {
     await page.setViewportSize({ width, height: 865 });
     expect(await report.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
     for (const title of titles) {
@@ -152,8 +159,10 @@ test("keeps all usage columns readable beside long workspace titles", async ({ p
       await expect(link).toHaveAttribute("title", title);
       const label = link.locator(".usage-row-title");
       expect(await label.evaluate((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth)).toBe(true);
-      const cells = link.locator("xpath=../..").getByRole("cell");
-      await expect(cells).toHaveText(["240", "60", "80", "320", "25%"]);
+      const row = link.locator("xpath=../..");
+      await row.scrollIntoViewIfNeeded();
+      const cells = row.getByRole("cell");
+      await expect(cells).toHaveText(["2,400,000", "600,000", "800,000", "3,200,000", "25%"]);
       await expect(cells.last()).toBeInViewport({ ratio: 0.98 });
     }
     await page.screenshot({ path: info.outputPath(`long-usage-titles-${width}.png`) });

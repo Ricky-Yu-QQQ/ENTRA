@@ -1,0 +1,222 @@
+import { createHash } from "node:crypto";
+import { ConnectorRepositorySchema, type ConnectorKind } from "@entra/contracts";
+import { ServiceError } from "@entra/core";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import type { ConnectorService } from "./connectors.js";
+import type { LocalRunMcpContext } from "./local-mcp.js";
+
+export const connectorWriteTools = ["github_write_issue", "gmail_send", "outlook_send"];
+const connectionId = z.string().uuid();
+const readLimit = z.number().int().min(1).max(10).default(5);
+const issueNumber = z.number().int().min(1).safe();
+const line = z.string().trim().min(1).max(240).regex(/^[^\r\n]+$/u);
+const description = z.string().trim().min(1).max(4000);
+const readOnly = { readOnlyHint: true, openWorldHint: true };
+type Reply = (work: () => unknown | Promise<unknown>) => Promise<CallToolResult>;
+type Call = { id: string; kind: ConnectorKind; tool: string; signal: AbortSignal; repository?: string };
+type Delivery = { summary: string; exact: string; path: string; body: unknown; method?: string };
+
+function encode(value: string) { return encodeURIComponent(value); }
+
+export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpContext, service: ConnectorService, reply: Reply) {
+  const { agentId, id: runId } = context.run;
+  const permitted = service.forBot(agentId);
+  if (!permitted.length) return;
+  const read = <T>(call: Call, path: string) => service.request<T>(agentId, call.id, call.kind, false, call.repository,
+    path, undefined, call.signal, () => context.authorize(true));
+  function audit(call: Call, status: "completed" | "failed" | "denied") {
+    service.record({ agentId, runId, connectionId: call.id, tool: call.tool, status });
+  }
+  async function track<T>(call: Call, work: () => Promise<T>): Promise<T> {
+    let result: T;
+    try {
+      result = await work();
+    } catch (error) {
+      audit(call, error instanceof ServiceError && [403, 409].includes(error.statusCode) ? "denied" : "failed");
+      throw error;
+    }
+    audit(call, "completed");
+    return result;
+  }
+  function write(call: Call, delivery: Delivery) {
+    service.authorize(agentId, call.id, call.kind, true, call.repository);
+    const account = permitted.find(({ account }) => account.id === call.id)?.account;
+    if (!account) throw new ServiceError(403, "This connector account is not available.");
+    const key = createHash("sha256").update(JSON.stringify([call.id, call.tool, delivery.path, delivery.body, delivery.method])).digest("hex");
+    const attempts = context.connectorWrites;
+    const existing = attempts.get(key);
+    if (existing) return existing;
+    const action = track(call, async () => {
+      const approved = await context.requestConnectorApproval({
+        toolName: call.tool, summary: delivery.summary,
+        commandOrArgs: account.label + "\n" + delivery.exact, riskLevel: "high",
+      }, call.signal);
+      if (!approved || !context.authorize(true)) throw new ServiceError(403, "The connector operation was declined or cancelled.");
+      const value = await service.request(agentId, call.id, call.kind, true, call.repository,
+        delivery.path, delivery.body, call.signal, () => context.authorize(true), delivery.method);
+      return call.kind === "github" ? githubItem.parse(value) : { sent: true };
+    });
+    attempts.set(key, action);
+    return action;
+  }
+
+  mcp.registerTool("connector_accounts", {
+    description: "List the ENTRA-managed GitHub, Gmail, and Outlook accounts available to this Bot. Use their connection IDs and GitHub repository grants.",
+    inputSchema: z.object({}).strict(), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, () => reply(() => service.forBot(agentId).map(({ account, grant }) => ({
+    connectionId: account.id, service: account.kind, account: account.label,
+    access: grant.access, ...(grant.repositories.length && { repositories: grant.repositories }),
+    ...(grant.writeRepositories && { writeRepositories: grant.writeRepositories }),
+  }))));
+
+  const has = (kind: ConnectorKind, writing = false) => permitted.some(({ account, grant }) =>
+    account.kind === kind && (!writing || account.canWrite && grant.access === "write"));
+  if (has("github")) {
+    for (const [collection, tool, label] of [
+      ["issues", "github_read_issues", "Issues"], ["pulls", "github_read_pull_requests", "pull requests"],
+    ] as const) {
+      mcp.registerTool(tool, {
+        description: "List or read GitHub " + label + " in an approved repository. Use connector_accounts to find repositories.",
+        inputSchema: z.object({ connectionId, repository: ConnectorRepositorySchema, number: issueNumber.optional(), limit: readLimit }).strict(),
+        annotations: readOnly,
+      }, ({ connectionId: id, repository, number, limit }, { signal }) => {
+        const call: Call = { kind: "github", id, repository, tool, signal };
+        return reply(() => track(call, async () => {
+          const path = "/repos/" + repository + "/" + collection;
+          if (number) return githubItem.parse(await read(call, path + "/" + number));
+          const results = z.array(githubItem).parse(await read(call, path + "?state=all&per_page=" + limit));
+          return { items: results.slice(0, limit) };
+        }));
+      });
+    }
+    if (has("github", true)) {
+      const repo = { connectionId, repository: ConnectorRepositorySchema };
+      const tool = "github_write_issue";
+      mcp.registerTool(tool, {
+        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository. ENTRA asks for approval before sending the change.",
+        inputSchema: z.discriminatedUnion("action", [
+          z.object({ ...repo, action: z.literal("create"), title: line, body: description.optional() }).strict(),
+          z.object({ ...repo, action: z.literal("comment"), number: issueNumber, body: description }).strict(),
+          z.object({ ...repo, action: z.literal("close"), number: issueNumber }).strict(),
+        ]), annotations: { openWorldHint: true, destructiveHint: true },
+      }, (args, { signal }) => reply(() => {
+        const { connectionId: id, repository, action } = args;
+        const path = "/repos/" + repository + "/issues";
+        const call: Call = { kind: "github", id, repository, tool, signal };
+        if (action === "create") return write(call, { summary: "Create GitHub issue in " + repository,
+          exact: args.title + (args.body ? "\n\n" + args.body : ""), path, body: { title: args.title, body: args.body } });
+        const issue = repository + "#" + args.number;
+        if (action === "comment") return write(call, { summary: "Comment on " + issue,
+          exact: args.body, path: path + "/" + args.number + "/comments", body: { body: args.body } });
+        return write(call, { summary: "Close GitHub issue " + issue, exact: issue,
+          path: path + "/" + args.number, body: { state: "closed" }, method: "PATCH" });
+      }));
+    }
+  }
+  for (const kind of ["gmail", "outlook"] as const) {
+    if (!has(kind)) continue;
+    const gmail = kind === "gmail";
+    const label = gmail ? "Gmail" : "Outlook";
+    const searchTool = kind + "_search";
+    const readTool = kind + "_read";
+    const sendTool = kind + "_send";
+    mcp.registerTool(searchTool, {
+      description: "Find messages in an assigned " + label + " mailbox. Use the returned IDs with " + readTool + ".",
+      inputSchema: z.object({ connectionId, query: z.string().trim().max(300).default(""), limit: readLimit }).strict(),
+      annotations: readOnly,
+    }, ({ connectionId: id, query, limit }, { signal }) => {
+      const call: Call = { id, kind, tool: searchTool, signal };
+      return reply(() => track(call, async () => {
+        if (gmail) {
+          const items = gmailSearch.parse(await read(call, "/users/me/messages?" + new URLSearchParams({ q: query, maxResults: String(limit) })));
+          return { messages: items.messages.slice(0, limit) };
+        }
+        const params = new URLSearchParams({ $top: String(limit), $select: "id,subject,from,receivedDateTime,bodyPreview" });
+        if (query) params.set("$search", '"' + query.replace(/["\\]/gu, " ") + '"');
+        return { messages: outlookSearch.parse(await read(call, "/me/messages?" + params)).value.slice(0, limit) };
+      }));
+    });
+    mcp.registerTool(readTool, {
+      description: "Read a message by ID from the assigned " + label + " mailbox.",
+      inputSchema: z.object({ connectionId, messageId: z.string().min(1).max(512).regex(/^[a-z0-9_+=-]+$/iu) }).strict(),
+      annotations: readOnly,
+    }, ({ connectionId: id, messageId }, { signal }) => {
+      const call: Call = { id, kind, tool: readTool, signal };
+      return reply(() => track(call, async () => gmail
+        ? readGmail(await read(call, "/users/me/messages/" + encode(messageId) + "?format=full"))
+        : outlookMessage.parse(await read(call, "/me/messages/" + encode(messageId) + "?$select=id,subject,from,receivedDateTime,bodyPreview,body"))));
+    });
+    if (!has(kind, true)) continue;
+    mcp.registerTool(sendTool, {
+      description: "Send a plain-text " + label + " email from the assigned account. ENTRA requests approval showing the recipients, subject and body.",
+      inputSchema: z.object({ connectionId, to: z.array(z.string().trim().email().max(320)).min(1).max(10), subject: line, body: description }).strict(),
+      annotations: { openWorldHint: true, destructiveHint: true },
+    }, ({ connectionId: id, to, subject, body }, { signal }) => reply(() => {
+      const exact = to.join(", ") + "\n" + subject + "\n\n" + body;
+      const call: Call = { id, kind, tool: sendTool, signal };
+      if (gmail) {
+        const subjectHeader = mimeSubject(subject);
+        const text = Buffer.from(body).toString("base64").match(/.{1,76}/gu)?.join("\r\n");
+        const raw = Buffer.from(["To: " + to.join(",\r\n "), "Subject: " + subjectHeader, "MIME-Version: 1.0",
+          'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", text].join("\r\n")).toString("base64url");
+        return write(call, { summary: "Send Gmail message", exact, path: "/users/me/messages/send", body: { raw } });
+      }
+      const message = { subject, body: { contentType: "Text", content: body },
+        toRecipients: to.map((address) => ({ emailAddress: { address } })) };
+      return write(call, { summary: "Send Outlook message", exact, path: "/me/sendMail", body: { message } });
+    }));
+  }
+}
+
+function mimeSubject(subject: string): string {
+  const words: string[] = [];
+  let word = "";
+  for (const char of subject) {
+    if (Buffer.byteLength(word + char) > 45) {
+      words.push(word);
+      word = "";
+    }
+    word += char;
+  }
+  words.push(word);
+  return words.map((value) => "=?UTF-8?B?" + Buffer.from(value).toString("base64") + "?=").join("\r\n ");
+}
+
+const excerpt = z.string().transform((value) => value.slice(0, 6000));
+const githubItem = z.object({
+  id: z.number().optional(), number: z.number().optional(), title: excerpt.optional(), state: z.string().optional(),
+  html_url: z.string().optional(), body: excerpt.nullish(),
+});
+const gmailSearch = z.object({ messages: z.array(z.object({ id: z.string(), threadId: z.string() })).default([]) });
+const outlookMessage = z.object({
+  id: z.string(), subject: excerpt.nullish(), receivedDateTime: z.string().optional(),
+  from: z.object({ emailAddress: z.object({ name: z.string().optional(), address: z.string().optional() }) }).nullish(),
+  bodyPreview: excerpt.optional(), body: z.object({ content: excerpt }).optional(),
+});
+const outlookSearch = z.object({ value: z.array(outlookMessage) });
+const mimePart = z.object({
+  mimeType: z.string().optional(), body: z.object({ data: z.string().optional() }).optional(), parts: z.array(z.unknown()).optional(),
+});
+
+function plainText(payload: unknown, depth = 0): string | undefined {
+  if (depth > 6) return;
+  const parsed = mimePart.safeParse(payload);
+  if (!parsed.success) return;
+  const part = parsed.data;
+  if (part.mimeType === "text/plain" && part.body?.data) {
+    return Buffer.from(part.body.data, "base64url").toString("utf8").slice(0, 6000);
+  }
+  for (const child of part.parts ?? []) {
+    const text = plainText(child, depth + 1);
+    if (text) return text;
+  }
+}
+
+function readGmail(value: unknown) {
+  const message = z.object({ id: z.string(), threadId: z.string(), snippet: excerpt.optional(),
+    payload: mimePart.extend({ headers: z.array(z.object({ name: z.string(), value: excerpt })).default([]) }) }).parse(value);
+  const headers = message.payload.headers.filter(({ name }) => ["from", "to", "subject", "date"].includes(name.toLowerCase()));
+  return { id: message.id, threadId: message.threadId, headers, text: plainText(message.payload) ?? message.snippet ?? "" };
+}

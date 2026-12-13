@@ -4,8 +4,8 @@ import type { Agent, ArtifactRef, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
 import { AgentInstructions } from "./agent-instructions";
 import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
-import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Folder, Pencil, Settings, X } from "./icons";
+import { ArtifactPreview, AttachmentIcon, type PreviewArtifact } from "./artifact-preview";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Folder, Pencil, Settings, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
 import { AgentOutcomes, AgentRoutines, AgentTasks } from "./planning";
 import { t } from "./preferences";
@@ -74,10 +74,10 @@ function AgentFiles(p: { agentId: string; revision: number }) {
             }>
               {(item) => (
                 <li>
-                  <button type="button" class="context-file" title={item.name} onClick={() => setFile(item)}>
-                    <span class="context-file-icon"><FileText size={17} aria-hidden="true" /></span>
+                  <button type="button" class="context-file" data-hint={item.displayName || item.name} onClick={() => setFile(item)}>
+                    <AttachmentIcon item={item} />
                     <span>
-                      <strong>{item.name}</strong>
+                      <strong>{item.displayName || item.name}</strong>
                       <small>{item.conversationTitle} · {item.sizeBytes < 1024 ? `${item.sizeBytes} B` : `${Math.round(item.sizeBytes / 1024)} KiB`}</small>
                     </span>
                     <ChevronRight size={14} aria-hidden="true" />
@@ -88,7 +88,7 @@ function AgentFiles(p: { agentId: string; revision: number }) {
           </ul>
         </Show>
       </Show>
-      <Show when={file()} keyed>{(item) => <ArtifactPreview item={item} close={() => setFile(undefined)} />}</Show>
+      <Show when={file()} keyed>{(item) => <ArtifactPreview item={item} items={shown()} close={() => setFile(undefined)} />}</Show>
     </>
   );
 }

@@ -64,7 +64,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
     }
     val back: () -> Unit = { if (route.isEmpty()) close() else route = "" }
     BackHandler(onBack = back)
-    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    Scaffold(containerColor = MaterialTheme.colorScheme.surface,
         topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, close = route.isEmpty()) } }) { padding ->
         AnimatedContent(targetState = route, modifier = Modifier.fillMaxSize().padding(padding), label = "设置页面",
             transitionSpec = {
@@ -137,6 +137,12 @@ private fun AppearancePreferences(model: Workbench) {
             }
         }
         PhoneSection("显示与语言") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Bot 回复底色", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Switch(checked = model.replyBackground, onCheckedChange = model::chooseReplyBackground)
+            }
+            PanelDivider()
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

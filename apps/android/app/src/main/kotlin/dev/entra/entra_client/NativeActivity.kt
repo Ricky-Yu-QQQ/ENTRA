@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
@@ -20,15 +21,20 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -48,6 +54,7 @@ class UpdateFileProvider : FileProvider()
 
 class NativeActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
+    private var launching by mutableStateOf(false)
 
     override fun onResume() {
         super.onResume()
@@ -55,6 +62,7 @@ class NativeActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        launching = false
         resumed = false
         super.onPause()
     }
@@ -64,6 +72,7 @@ class NativeActivity : ComponentActivity() {
         val diagnostics = (application as EntraApplication).startupDiagnostics
         if (diagnostics.failure.value == null) {
             try {
+                launching = savedInstanceState == null
                 openWorkbench()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -115,13 +124,30 @@ class NativeActivity : ComponentActivity() {
                     updates.installIncomplete()
                 }
             }
+            val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+            val showLaunch = launching && scale > 0f && model.issue == null
             SideEffect {
-                val bar = if (dark) SystemBarStyle.dark(SystemColor.TRANSPARENT)
+                if (launching && !showLaunch) launching = false
+                val bar = if (dark || showLaunch) SystemBarStyle.dark(SystemColor.TRANSPARENT)
                     else SystemBarStyle.light(SystemColor.TRANSPARENT, SystemColor.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bar, navigationBarStyle = bar)
             }
-            CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark) {
-                EntraTheme(dark) { PortraitHost(resumed) { Surface { WorkbenchScreen(model, resumed, ::openLogin) } } }
+            val offlineBots by remember(model) {
+                derivedStateOf { model.chatWorkbenches.filterNot { it.connected }.flatMapTo(mutableSetOf()) { it.bots } }
+            }
+            // Keep the same workbench and avatar renderer mounted throughout startup.
+            Box {
+                CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark,
+                    LocalOfflineBots provides offlineBots) {
+                    EntraTheme(dark) {
+                        PortraitHost(resumed) {
+                            Surface(modifier = if (showLaunch) Modifier.clearAndSetSemantics {} else Modifier) {
+                                WorkbenchScreen(model, showNotices = resumed && !showLaunch, openLogin = ::openLogin)
+                            }
+                        }
+                    }
+                }
+                if (showLaunch) LaunchAnimation { launching = false }
             }
         }
     }

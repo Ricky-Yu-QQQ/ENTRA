@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { createContext, createEffect, createMemo, createSignal, onCleanup, onMount, useContext } from "solid-js";
 import { AgentAvatarSchema, type Agent, type AgentAvatar, type AgentAvatarDesign } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { BotAvatar, type BotAppearance } from "../tools/bot-avatar-studio/src/BotAvatar.js";
 import type { AvatarState, Portrait } from "../tools/bot-motion/portrait.js";
 import { reduceMotion, theme } from "./preferences";
 export const avatarColors: Record<AgentAvatar, string> = navigation.avatarColors;
+export const AvatarConnectivity = createContext<(id: string) => boolean>(() => true);
 export const agentAvatars = Object.keys(avatarColors) as AgentAvatar[];
 const fallbackAvatars = ["iris", "lilac", "ocean", "jade", "ochre", "lagoon"] as const;
 export const defaultAvatarDesign = {
@@ -56,13 +57,19 @@ export function avatarSwatch(color: AgentAvatar) {
 const stills = new Map<string, HTMLCanvasElement>();
 let renderer: Promise<typeof import("../tools/bot-motion/portrait.js")> | undefined;
 
+function sizePortrait(canvas: HTMLCanvasElement, size: number, scale: number) {
+  const width = size * scale;
+  if (canvas.width !== width || canvas.height !== width) canvas.width = canvas.height = width;
+  canvas.style.transform = scale === 1 ? "" : `scale(${scale})`;
+}
+
 // One pose per active assistant and state. Resizing or opening the details
 // pane must not draw a new trick or restart an in-progress reaction.
 const activePortraits = new Map<string, {
   image: HTMLCanvasElement; viewers: Set<HTMLCanvasElement>; frame: number;
 }>();
 
-function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasElement, create: () => Portrait) {
+function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasElement, model: Portrait, preview: boolean) {
   const existing = activePortraits.get(key);
   const shared = existing ?? { image: document.createElement("canvas"), viewers: new Set<HTMLCanvasElement>(), frame: 0 };
   const copy = (target: HTMLCanvasElement) => {
@@ -75,16 +82,24 @@ function followPortrait(key: string, state: AvatarState, canvas: HTMLCanvasEleme
   shared.viewers.add(canvas);
   if (existing) copy(canvas);
   else {
-    const model = create();
-    const period = 1000 / (model.software ? 12 : 24);
-    shared.image.width = shared.image.height = 128;
+    const period = 1000 / (model.software ? 12 : preview ? 30 : 24);
+    shared.image.width = shared.image.height = preview ? canvas.width : 128 * model.frameScale;
     let last = 0;
+    let next = 0;
     const draw = (now: number) => {
-      if (!last || now - last >= period - 1) {
-        const pose = model.paint(shared.image, state, last ? (now - last) / 1000 : 0);
+      if (now >= next) {
+        const start = performance.now();
+        const pose = model.paint(shared.image, state, last ? (now - last) / 1000 : 0, preview);
         shared.image.dataset.trick = pose.trick ?? "";
         shared.viewers.forEach(copy);
         last = now;
+        next = now + period - 1;
+        // On CPU-only machines a preview can take longer than its frame
+        // budget. Leave time for input before scheduling another readback.
+        if (model.software) {
+          const end = performance.now();
+          next = Math.max(next, end + (end - start));
+        }
       }
       shared.frame = requestAnimationFrame(draw);
     };
@@ -109,6 +124,7 @@ function StudioPortrait(p: {
   let canvas!: HTMLCanvasElement;
   const [visible, setVisible] = createSignal(false);
   const [hover, setHover] = createSignal(false);
+  const [blink, setBlink] = createSignal(false);
   const [reduced, setReduced] = createSignal(false);
   const [fallback, setFallback] = createSignal(false);
   const state = createMemo(() => p.state ?? "idle");
@@ -121,6 +137,7 @@ function StudioPortrait(p: {
     return p.classes.tiny ? 64 : 128;
   };
   const pointer = { x: 0, y: 0 };
+  let wakeGaze: (() => void) | undefined;
 
   onMount(() => {
     const scheme = matchMedia("(prefers-color-scheme: dark)");
@@ -152,7 +169,8 @@ function StudioPortrait(p: {
       const factor = Math.max(0, 1 - Math.hypot(dx, dy) / reach);
       pointer.x = Math.tanh(dx / 18) * factor;
       pointer.y = Math.tanh(dy / 24) * factor;
-      setHover(true);
+      setHover(factor > 0);
+      if (factor > 0) wakeGaze?.();
     };
     const leave = () => {
       pointer.x = pointer.y = 0;
@@ -167,6 +185,24 @@ function StudioPortrait(p: {
     });
   });
 
+  // Two reusable stills are enough for the occasional blink in the header
+  // and profile. A long, idle sidebar never schedules an animation loop.
+  createEffect(() => {
+    if (!visible() || fallback() || p.gaze !== "nearby" || state() !== "idle" ||
+      reduceMotion() || reduced() || hover() || p.design.glasses === "shades") return;
+    let reopen = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      setBlink(true);
+      reopen = window.setTimeout(() => setBlink(false), 135);
+    }, 4630);
+    onCleanup(() => {
+      clearInterval(timer);
+      clearTimeout(reopen);
+      setBlink(false);
+    });
+  });
+
   const config = createMemo(() => JSON.stringify([p.design, color(), p.classes["avatar-silhouette"], pixels()]));
   let portrait: Portrait | undefined;
   let previous = "";
@@ -175,12 +211,15 @@ function StudioPortrait(p: {
     const key = config();
     const current = state();
     const large = preview();
-    const animate = !reduceMotion() && !reduced() && (large || p.gaze === "nearby" || hover()
-      || (current !== "idle" && current !== "sleep"));
-    const cacheKey = key + current;
-    if (canvas.width !== pixels() || canvas.height !== pixels()) canvas.width = canvas.height = pixels();
-    const still = !animate && stills.get(cacheKey);
-    if (still) {
+    const tracking = !large && current === "idle" && hover();
+    const animate = !p.classes["avatar-offline"] && !reduceMotion() && !reduced() && (large || tracking || (current !== "idle" && current !== "sleep"));
+    const poseState = !animate && current === "idle" && blink() ? "blink" : current;
+    const cacheKey = key + poseState;
+    const size = pixels();
+    const restoreStill = () => {
+      const still = !animate && stills.get(cacheKey);
+      if (!still) return false;
+      sizePortrait(canvas, size, still.width / size);
       // A moved or rotated head can extend past the cached silhouette.
       const context = canvas.getContext("2d")!;
       context.clearRect(0, 0, canvas.width, canvas.height);
@@ -189,22 +228,32 @@ function StudioPortrait(p: {
       canvas.dataset.yaw = still.dataset.yaw;
       canvas.dataset.trick = "";
       canvas.dataset.ready = "true";
-      return;
-    }
+      return true;
+    };
+    if (restoreStill()) return;
+    delete canvas.dataset.ready;
     let disposed = false;
     let frame = 0;
-    const group = animate && p.agentId && current !== "idle" && current !== "sleep"
-      ? JSON.stringify([p.agentId, p.design, color(), current]) : undefined;
+    // The create dialog can show the same animated preview twice.
+    const group = animate && large ? "preview:" + key
+      : animate && p.agentId && current !== "idle" && current !== "sleep"
+        ? JSON.stringify([p.agentId, p.design, color(), current]) : undefined;
     let unfollow: (() => void) | undefined;
     onCleanup(() => {
       disposed = true;
       cancelAnimationFrame(frame);
+      wakeGaze = undefined;
       unfollow?.();
     });
-    (renderer ??= import("../tools/bot-motion/portrait.js")).then(({ Portrait }) => {
+    (renderer ??= import("../tools/bot-motion/portrait.js")).then(async ({ Portrait }) => {
       if (disposed) return;
       if (group) {
-        unfollow = followPortrait(group, current, canvas, () => new Portrait(p.design, color()));
+        const model = new Portrait(p.design, color());
+        await model.firstPaint(() => {
+          if (disposed) return;
+          sizePortrait(canvas, size, model.frameScale);
+          unfollow = followPortrait(group, current, canvas, model, large);
+        });
         return;
       }
       if (!portrait || key !== previous) {
@@ -212,22 +261,36 @@ function StudioPortrait(p: {
         previous = key;
       }
       const model = portrait;
-      const period = 1000 / (model.software ? (large || hover() || current !== "idle" ? 12 : 6) : large ? 30 : 24);
+      const period = 1000 / (model.software ? 12 : 24);
       let last = 0;
+      let lastMove = performance.now();
       function draw(now: number) {
         if (disposed) return;
+        frame = 0;
         if (!last || now - last >= period - 1) {
           const dt = last ? (now - last) / 1000 : 0;
-          const pose = model.paint(canvas, current, animate ? dt : null, large, pointer.x, pointer.y);
+          const pose = model.paint(canvas, poseState, animate ? dt : null, large, pointer.x, pointer.y);
           if (!canvas.dataset.ready) canvas.dataset.ready = "true";
           if (p.gaze === "row" || !animate) canvas.dataset.yaw = pose.yaw.toFixed(3);
           if (canvas.dataset.trick !== (pose.trick ?? "")) canvas.dataset.trick = pose.trick ?? "";
           last = now;
         }
-        if (animate) frame = requestAnimationFrame(draw);
+        if (animate && (!tracking || now - lastMove < 420)) frame = requestAnimationFrame(draw);
       }
-      draw(performance.now());
-      if (!animate) {
+      // Another visible row may have finished the same portrait while this
+      // one waited for the next frame.
+      await model.firstPaint(() => {
+        if (disposed || restoreStill()) return;
+        sizePortrait(canvas, size, model.frameScale);
+        lastMove = performance.now();
+        draw(lastMove);
+      });
+      if (disposed) return;
+      if (tracking && animate) wakeGaze = () => {
+        lastMove = performance.now();
+        if (!frame) frame = requestAnimationFrame(draw);
+      };
+      if (!animate && !stills.has(cacheKey)) {
         const copy = document.createElement("canvas");
         copy.width = copy.height = canvas.width;
         copy.dataset.yaw = canvas.dataset.yaw;
@@ -251,7 +314,7 @@ function StudioPortrait(p: {
       hat: "none",
     };
     const svg = new BotAvatar(holder, appearance, { animated: false });
-    const viewBox = accessory !== "none" || preview() ? "44 31 232 232" : shape === "orb" ? "77 75 166 166" : "63 61 194 194";
+    const viewBox = preview() ? "44 31 232 232" : shape === "orb" ? "77 75 166 166" : "63 61 194 194";
     holder.querySelector("svg")?.setAttribute("viewBox", viewBox);
     onCleanup(() => svg.destroy());
   });
@@ -273,10 +336,17 @@ export function Avatar(p: {
   gaze?: "row" | "nearby";
 }) {
   const color = () => resolveAvatarColor(p.avatarId ?? p.agent?.avatarId, p.agent?.id);
+  const connected = useContext(AvatarConnectivity);
+  const offline = createMemo(() => !!p.agent && !connected(p.agent.id));
   const classes = () => ({
+    "avatar-offline": offline(),
     tiny: p.size === "tiny", "avatar-compact": p.size === "compact", "avatar-preview": p.size === "preview",
     "avatar-thumbnail": p.size === "thumbnail", "avatar-silhouette": Boolean(p.silhouette),
   });
-  const design = createMemo(() => studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign));
-  return <StudioPortrait color={color()} design={design()} classes={classes()} agentId={p.agent?.id} gaze={p.gaze} state={p.state} />;
+  const design = createMemo(() => {
+    const original = studioDesign(p.design ?? p.agent?.avatarDesign ?? defaultAvatarDesign);
+    return offline() ? { ...original, tint: "#949494" } : original;
+  });
+  return <StudioPortrait color={color()} design={design()} classes={classes()} agentId={p.agent?.id}
+    gaze={offline() ? undefined : p.gaze} state={offline() ? "sleep" : p.state} />;
 }

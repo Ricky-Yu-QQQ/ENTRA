@@ -112,6 +112,28 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
   await win.text(chat, "codex-deep");
 });
 
+test("macOS opens connector settings and persists a runtime connector switch", async (t) => {
+  const host = await workspace(fixture, root + "/connectors", "Mac connector fixture");
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  await win.click("连接器", { root: ".workspace-account" });
+  await win.text(".connector-catalog", "Outlook");
+  await win.click("连接 Gmail", { root: ".connector-catalog" });
+  await win.text(".connector-sign-in", "此工作区尚未启用 Gmail 登录");
+  await win.screenshot("connector-setup-native");
+  await win.click("关闭", { root: ".connector-sign-in" });
+  const codex = '[role="switch"][aria-label="Codex 自带连接器"]';
+  await win.click(null, { selector: codex });
+  await waitFor("runtime connector disabled", async () => (await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
+  await win.text(codex, "已关闭");
+  await win.screenshot("connector-settings-native");
+  await win.click(null, { selector: codex });
+  await waitFor("runtime connector enabled", async () => !(await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
+  await win.click("关闭", { root: ".connectors-layout" });
+  await waitFor("connector dialog closed", async () => !await win.read(".connectors-dialog", "visible"));
+});
+
 test("macOS clicks focus and save Bot profile fields, isolate avatar changes and browse real attachments", async (t) => {
   const host = await workspace(fixture, `${root}/profile`, "Mac profile fixture");
   t.after(host.dispose);
@@ -135,14 +157,15 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await win.click("修改助手名称", { root: details });
   await win.replaceText(name, "Cancelled native edit");
   await win.key("\u001b", 53);
-  await win.text(details, "Renamed Native Bot");
+  await waitFor("Escape to return focus to the saved name", () => win.read(`${details} .context-name-trigger`, "focused"));
+  await win.text(`${details} .context-name-trigger`, "Renamed Native Bot");
   assert.equal(await win.evaluate(() => document.querySelector('#bot-details button[aria-label="修改描述"]') === null), true);
   await win.click("附件", { root: details });
   await win.text(`${details} .context-files`, "Workspace notes.diff");
   await win.click("媒体", { root: details });
   await win.text(details, "没有此类附件");
   await win.click("文件", { root: details });
-  await win.click(null, { root: details, selector: ".context-file[title='Workspace notes.diff']" });
+  await win.click(null, { root: details, selector: ".context-file[data-hint='Workspace notes.diff']" });
   await win.text("dialog", "Workspace notes.diff");
   await win.click("保存文件", { root: ".artifact-dialog" });
   await win.cancelFilePanel();
@@ -232,6 +255,15 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await win.click("下一张", { root: viewer });
   await waitFor("the whole portrait", () => canvasFits("Portrait.png", 0.25));
   await win.screenshot("native-chat-portrait");
+  await win.evaluate(() => {
+    const frame = document.querySelector(".image-viewport");
+    frame.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120 }));
+  });
+  await waitFor("wheel zoom", () => win.evaluate(() => {
+    const frame = document.querySelector(".image-viewport");
+    return frame.scrollHeight > frame.clientHeight;
+  }));
+  await win.click("适应窗口", { root: viewer });
   await win.click("放大", { root: viewer });
   await waitFor("the image to scroll when zoomed", () => win.evaluate(() => {
     const frame = document.querySelector(".image-viewport");
@@ -291,6 +323,15 @@ test("macOS creates a Bot on a peer and sends from the resulting main chat", asy
   const botName = "Native remote Bot";
   await win.click(null, { selector: name });
   await win.replaceText(name, botName);
+  await win.click("短绒", { root: form });
+  await win.click("自定义颜色", { root: form });
+  const tint = ".avatar-color-dialog input[aria-label='六位色值']";
+  await win.click(null, { selector: ".avatar-spectrum" });
+  await win.click(null, { selector: tint });
+  await win.replaceText(tint, "73befb");
+  await win.screenshot("native-avatar-color");
+  await win.click("确定", { root: ".avatar-color-dialog" });
+  await win.screenshot("native-avatar-material");
   await win.click("所在主机", { root: form, selector: '[role="combobox"]' });
   await win.click("Create target", { selector: '[role="option"]' });
   await win.click("运行时和模型", { root: form });
@@ -308,6 +349,8 @@ test("macOS creates a Bot on a peer and sends from the resulting main chat", asy
 
   const [created] = (await peer.api("agents")).agents.filter(({ name }) => name === botName);
   assert.equal(created?.providerId, "codex-app-server");
+  assert.equal(created.avatarDesign.material, "short");
+  assert.equal(created.avatarDesign.tint, "#73befb");
   assert.ok(!(await local.api("agents")).agents.some(({ name }) => name === botName));
   const [main] = (await peer.api("conversations")).conversations.filter(({ agentId }) => agentId === created.id);
   assert.ok((await peer.api(`conversations/${main.id}/messages`)).messages.some(({ content }) => content === "codex-deep:high"));
@@ -327,6 +370,8 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification");
   await win.click("创建工作区", { root: "dialog" });
+  await waitFor("workspace creation to finish", () => win.evaluate(() =>
+    !document.querySelector("dialog[open]") && !!document.querySelector(".chat-workspace-title")));
   await win.click("会话列表");
   await win.text('.conversation-tab[aria-selected="true"]', "Package verification");
 
@@ -346,6 +391,8 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click(null, { root: "dialog", selector: "input" });
   await win.replaceText("dialog input", "Package verification alternate");
   await win.click("创建工作区", { root: "dialog" });
+  await waitFor("workspace creation to finish", () => win.evaluate(() =>
+    !document.querySelector("dialog[open]") && !!document.querySelector(".chat-workspace-title")));
   await win.click("会话列表");
   await win.text(selected, "Package verification alternate");
   await win.text(".transcript", "Check the desktop package");
@@ -374,18 +421,36 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   assert.equal((await host.api(`conversations/${conversation.id}/messages`)).messages.some(({ content }) =>
     content.includes("Check the desktop package")), false);
   await win.screenshot("bot-workspaces");
+  async function waitForApproval(root) {
+    await win.text(root, "Allow the simulated workspace inspection?");
+    // The transcript follows new messages on the next frame. Avoid pressing a moving button.
+    let previous;
+    await waitFor("the approval button to settle in the transcript", async () => {
+      const position = await win.evaluate((root) => {
+        const button = document.querySelector(root + ' button[type="submit"]:enabled');
+        if (!button) return null;
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2)) ? [x, y] : null;
+      }, root);
+      const stable = position && previous && position[0] === previous[0] && position[1] === previous[1];
+      previous = position;
+      return stable;
+    });
+  }
   const runId = await prompt(host, conversation, "Request approval for the native workspace check", "WAITING_APPROVAL");
-  await win.text(".chat-approval", "Allow the simulated workspace inspection?");
+  await waitForApproval(".chat-approval");
   await win.click("批准", { root: ".chat-approval" });
   await waitFor("approved native workspace run", async () => (await host.api(`runs/${runId}/trace`)).run.status === "COMPLETED");
 
   const inspection = await prompt(host, { id: workspaceId }, "Request approval for package inspection", "WAITING_APPROVAL");
   const mirrored = ".task-approval-notice .chat-approval";
-  await win.text(mirrored, "Allow the simulated workspace inspection?");
+  await waitForApproval(mirrored);
   await win.screenshot("workbench-approval-in-main-chat");
   await win.click("批准", { root: mirrored });
   await win.text(mirrored, "已批准");
   await waitFor("the workbench inspection to finish", async () => (await host.api(`runs/${inspection}/trace`)).run.status === "COMPLETED");
+  await waitFor("the workspace approval to settle in the chat list", () => win.evaluate(() =>
+    !document.querySelector(".chat-running-count, .chat-waiting-count") && !!document.querySelector(".chat-unread-count")));
   await win.click("会话列表");
   await win.click("Package verification", { selector: '[role="tab"]' });
   await win.text(mirrored, "已批准");

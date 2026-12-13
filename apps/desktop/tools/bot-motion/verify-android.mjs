@@ -59,12 +59,14 @@ try {
       const image = await bitmap(request);
       const x = (i % 4) * 246;
       const y = Math.floor(i / 4) * 260;
-      ctx.drawImage(image, x + 7, y - 2, 232, 232);
+      const side = 232 * image.width / request.size;
+      ctx.drawImage(image, x + 123 - side / 2, y + 114 - side / 2, side, side);
       ctx.fillText(label, x + 123, y + 234);
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 256;
       const context = canvas.getContext('2d');
-      context.drawImage(image, 0, 0);
+      const margin = (request.size - image.width) / 2;
+      context.drawImage(image, margin, margin);
       const pixels = context.getImageData(0, 0, 256, 256).data;
       if (pixels[3] || !pixels[(128*256 + 128)*4 + 3]) throw new Error('Incorrect alpha channel');
       if (delta.eyes === 'glance' && delta.material === 'flat' && !delta.glasses) {
@@ -101,7 +103,43 @@ try {
     }
     const tint = { blue: blue / (patch.length / 4), chroma: (blue - red) / (patch.length / 4) };
     const old = { key: 'legacy', size: 80, design: base, state: 'idle', color: '#1d8cff', animate: false };
+    // Measure from the centre to the exposed bottom of the head. The
+    // headband and ear cups must fit in the transparent outer margin.
+    for (const material of ['short', 'plush', 'flat']) {
+      let bare;
+      for (const accessory of ['none', 'headphones', 'frost']) {
+        const image = await bitmap({ ...old, key: material + accessory, design: { ...base, material, accessory } });
+        const n = image.width;
+        const probe = new OffscreenCanvas(n, n).getContext('2d');
+        probe.drawImage(image, 0, 0);
+        image.close();
+        const pixels = probe.getImageData(0, 0, n, n).data;
+        let radius = 0, extent = 0;
+        for (let i = 0; i < n * n; ++i) {
+          if (pixels[i * 4 + 3] < 128) continue;
+          const x = i % n - n / 2, y = Math.floor(i / n) - n / 2;
+          if (x === 0) radius = Math.max(radius, y + 1);
+          extent = Math.max(extent, Math.abs(x + 0.5), Math.abs(y + 0.5));
+        }
+        if (accessory === 'none') bare = radius;
+        else if (bare < 33 || Math.abs(radius - bare) > 2 || extent <= old.size / 2 || extent >= n / 2 - 1)
+          throw new Error(`Bad headset framing: ${material} ${accessory} ${bare} ${radius} ${extent}`);
+      }
+    }
     const idle = render(old);
+    if (render({ ...old, state: 'blink' }) === idle || render(old) !== idle)
+      throw new Error('Blink did not restore the cached idle pose');
+    const light = await bitmap({ ...old, key: 'light-eyes', lightEyes: true });
+    sample.clearRect(0, 0, 80, 80);
+    sample.drawImage(light, 0, 0);
+    light.close();
+    const face = sample.getImageData(40, 8, 30, 31).data;
+    let white = 0;
+    for (let i = 0; i < face.length; i += 4) {
+      if (face[i] > 235 && face[i + 1] > 235 && face[i + 2] > 225 && face[i + 3] > 250) white++;
+    }
+    if (white < 24) throw new Error('Missing light theme eyes');
+    if (render(old) !== idle) throw new Error('Light theme eye color leaked into dark portrait');
     for (const eyes of ['arc', 'glance', 'sparkle', 'classic']) {
       if (render({ ...old, key: eyes, design: { ...base, eyes } }) !== idle) throw new Error('Unexpected legacy eye style');
     }
@@ -113,7 +151,8 @@ try {
       const request = { ...old, size: 256, key: 'gear-' + material, design: { ...outfit, material } };
       const image = await bitmap(request);
       const ctx = new OffscreenCanvas(256, 256).getContext('2d');
-      ctx.drawImage(image, 0, 0);
+      const margin = (request.size - image.width) / 2;
+      ctx.drawImage(image, margin, margin);
       image.close();
       const pixels = ctx.getImageData(0, 0, 256, 256).data;
       let lenses = 0, cups = 0;
@@ -174,7 +213,8 @@ try {
     }
     return { ratios, tint, shared, moving };
   });
-  assert(result.tint.blue > 200 && result.tint.chroma > 135, JSON.stringify(result.tint));
+  // The swatch is #79bdff (blue 255, blue minus red 134). Keep shading shallow and avoid oversaturation.
+  assert(result.tint.blue > 235 && result.tint.chroma > 135 && result.tint.chroma < 155, JSON.stringify(result.tint));
   assert(result.shared);
   assert(result.moving);
   assert(result.ratios.slice(-2).every((value) => Math.abs(value - 1) < 0.05));

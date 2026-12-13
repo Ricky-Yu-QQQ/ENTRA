@@ -146,10 +146,14 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (uri != null && id != null) model.saveArtifact(id, uri)
         artifactId = null
     }
-    val openArtifact: (JSONObject) -> Unit = {
+    var image by remember(chat) { mutableStateOf<JSONObject?>(null) }
+    val saveArtifact: (JSONObject) -> Unit = {
         artifactId = it.text("id")
         download.launch(it.text("name").ifBlank { "entra-attachment" })
     }
+
+    val openArtifact: (JSONObject) -> Unit = { if (it.previewImage()) image = it else saveArtifact(it) }
+    image?.let { file -> AttachmentViewer(model, file, { saveArtifact(file) }) { image = null } }
 
     exchange?.let { messageId ->
         AssistantExchange(model, chat, messageId, openArtifact) { exchange = null }
@@ -239,9 +243,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val archived = thread?.archived == true
     val parent = runtimeBot?.let { model.main(it.id) }
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerHeight = statusInset + if (workspace == null) 64.dp else 90.dp
-    val firstMessageInset = statusInset + if (workspace == null) 56.dp else 80.dp
-    val showConnection = model.workspaceConnection != WorkspaceConnection.Connected || transcript.error != null
+    // Keep the first timestamp below the opaque part of the scrim, including the workspace toolbar.
+    val headerHeight = statusInset + if (workspace == null) 84.dp else 132.dp
+    val showLoadError = model.connected && transcript.error != null
     val approvalIds = remember(rows) { rows.mapNotNull { it.assistantInteraction?.string("approvalId") }.toSet() }
     val requests = model.pending.values.filter { model.source(it.conversationId) == chat && it.id !in approvalIds }
     val sending = model.sending(chat)
@@ -275,6 +279,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                 snackbarHost = { SnackbarHost(snackbar) },
                 bottomBar = {
                     Column(Modifier.navigationBarsPadding().fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
+                        ChatConnectionNotice(model.workspaceConnection, model::reconnect)
                         if (archived) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -288,7 +293,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     Text("${requests.size} 项待处理 · ${item.summary}", maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (running && !stopBusy && runtimeBot != null) {
+                            if (model.connected && running && !stopBusy && runtimeBot != null) {
                                 val state = model.avatarState(runtimeBot, chat)
                                 val run = model.live(chat)
                                 val runId = run?.id ?: thread?.runId
@@ -396,9 +401,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                 },
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (showConnection) Column(Modifier.fillMaxWidth().padding(top = headerHeight)) {
-                        WorkspaceConnectionRow(model.workspaceConnection, model::reconnect)
-                        if (model.connected) transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
+                    if (showLoadError) Box(Modifier.fillMaxWidth().padding(top = headerHeight)) {
+                        transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         if (!transcript.loaded && transcript.working) {
@@ -411,7 +415,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         LazyColumn(
                             state = lazy, reverseLayout = true, modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
-                                top = if (showConnection) 6.dp else firstMessageInset, bottom = 12.dp),
+                                top = if (showLoadError) 6.dp else headerHeight, bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                         ) {
                             if (live != null || running) item("live") {
@@ -447,13 +451,15 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         row.quote?.let { quote ->
                                             val original = rowsById[quote.target.rowId] ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }
                                             if (original?.assistantInteraction?.optBoolean("taskNeedsUserInput") == true) return@let
-                                            val resultTask = original?.assistantInteraction?.takeIf { it.text("kind") == "reply" }?.string("taskId")
+                                            if (!row.mine && original?.assistantInteraction?.let {
+                                                    it.text("kind") == "reply" && it.string("taskId") != null
+                                                } == true) return@let
                                             val quoted = quote.content ?: original?.content
                                             Row(Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
-                                                Text(if (resultTask != null) "查看任务结果" else "引用 · " + quoted.orEmpty().ifBlank { "消息" },
+                                                Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
                                                     Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) {
-                                                        if (resultTask != null) openPlanningRecord("tasks", resultTask) else jumpTarget = quote.target.rowId
+                                                        jumpTarget = quote.target.rowId
                                                     }
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -540,8 +546,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         parent?.let { model.createWorkspace(ChatKey(it.id), NewWorkbenchTitle, done = { workspaceBusy = false }) }
                     }
                 }
-                if (runtimeBot != null) ChatMenuItem("模型 · " + runtimeBot.model.substringAfterLast('/').ifBlank { "默认" },
-                    R.drawable.kubai_zap, value = runtimeBot.reasoning?.let(::reasoningLabel), navigate = true,
+                if (runtimeBot != null) ChatMenuItem("模型与推理强度", R.drawable.kubai_zap,
+                    detail = runtimeBot.model.substringAfterLast('/').ifBlank { "默认" },
+                    value = runtimeBot.reasoning?.let(::reasoningLabel), navigate = true,
                     tint = colors.primary, enabled = model.connected && !model.assistantRunning(runtimeBot.id)) {
                     moreMenu = false
                     sheet = "runtime"
@@ -617,6 +624,28 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
 }
 
 @Composable
+private fun ColumnScope.ChatConnectionNotice(state: WorkspaceConnection, retry: () -> Unit) {
+    if (state == WorkspaceConnection.Connected) return
+    val colors = MaterialTheme.colorScheme
+    val offline = state == WorkspaceConnection.Offline
+    Surface(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp),
+        color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant,
+        shape = CircleShape, border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 2.dp) {
+        val action = if (offline) Modifier.clickable(role = Role.Button, onClick = retry) else Modifier
+        Row(action.heightIn(min = 36.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (offline) MobileIcon(R.drawable.kubai_wifi_off, 16.dp)
+            else CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
+            Text(stringResource(state.label), style = MaterialTheme.typography.labelMedium)
+            if (offline) {
+                Box(Modifier.width(1.dp).height(14.dp).background(colors.outline))
+                Text(stringResource(R.string.workspace_reconnect), color = colors.primary, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatHeader(
     model: Workbench, chat: ChatKey, workspace: Thread?, hasParent: Boolean, running: Boolean,
     back: () -> Unit, inspect: () -> Unit, menuOpen: Boolean, toggleMenu: () -> Unit, dismissMenu: () -> Unit,
@@ -626,7 +655,7 @@ private fun ChatHeader(
     val members = model.groupMembers(model.group(chat).takeIf { chat.group })
     val pillColor = colors.surfaceContainer.copy(alpha = .95f)
     Column(Modifier.fillMaxWidth().statusBarsPadding().background(Brush.verticalGradient(
-        0f to colors.surface, .3f to colors.surface, .65f to colors.surface.copy(alpha = .8f), 1f to Color.Transparent,
+        0f to colors.surface, .45f to colors.surface.copy(alpha = .96f), .8f to colors.surface.copy(alpha = .15f), 1f to Color.Transparent,
     )).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth()) {
@@ -650,7 +679,6 @@ private fun ChatHeader(
                     Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (chat.group) MobileIcon(R.drawable.kubai_chevron_right, 16.dp, colors.onSurfaceVariant)
-                    else ConnectionDot(model.connected)
                 }
             }
             Box(Modifier.align(Alignment.CenterEnd)) {
@@ -660,12 +688,12 @@ private fun ChatHeader(
                     border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 12.dp, content = actions)
             }
         }
-        if (workspace != null) Row(verticalAlignment = Alignment.CenterVertically,
+        if (workspace != null) Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             MobileIcon(R.drawable.kubai_waypoints, 15.dp, colors.onSurfaceVariant)
-            Text(workspace.title, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+            Text(workspace.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (running) WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
+            if (running && model.connected) WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
             if (!workspace.archived && !menuOpen) HeaderButton("归档工作台", { model.setWorkspaceArchive(chat, archived = true) },
                 filled = false, enabled = model.connected && !running && !model.sending(chat)) {
                 MobileIcon(R.drawable.kubai_archive, 16.dp, colors.onSurfaceVariant)
@@ -677,7 +705,7 @@ private fun ChatHeader(
 @Composable
 private fun ChatMenuItem(
     title: String, icon: Int, value: String? = null, navigate: Boolean = false, enabled: Boolean = true,
-    tint: Color = MaterialTheme.colorScheme.onSurface, action: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface, detail: String? = null, action: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val foreground = if (enabled) tint else colors.onSurfaceVariant.copy(alpha = .55f)
@@ -686,11 +714,14 @@ private fun ChatMenuItem(
         .heightIn(min = 40.dp).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MobileIcon(icon, 18.dp, foreground)
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-            color = if (enabled) colors.onSurface else foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) colors.onSurface else foreground, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail != null) MonoLabel(detail)
+        }
         if (value != null || navigate) Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            value?.let { MonoLabel(it) }
+            value?.let { MonoLabel(it, Modifier.widthIn(max = 72.dp)) }
             if (navigate) MobileIcon(R.drawable.kubai_chevron_right, 15.dp, colors.onSurfaceVariant)
         }
     }
@@ -777,11 +808,13 @@ private fun AssistantExchange(
                                 Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                             MonoLabel(shortTime(row.text("createdAt")))
                         }
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = ChatReplyColor(),
+                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp),
+                            color = if (model.replyBackground) ChatReplyColor() else Color.Transparent,
                             border = if (row.text("id") == focus) BorderStroke(1.dp, colors.outlineVariant) else null) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Column(if (model.replyBackground) Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                else Modifier.padding(4.dp)) {
                                 SelectionContainer { MessageText(row.text("content")) }
-                                for (file in row.objects("artifacts")) TextButton({ download(file) }) { Text(file.text("name")) }
+                                for (file in row.objects("artifacts")) MessageAttachment(model, file, download)
                             }
                         }
                     }
@@ -902,6 +935,11 @@ private fun MessageBubble(
     if (linkedThread != null) {
         if (kind == "received") {
             ChatActivity(openLinked) { Text(if (interaction.optBoolean("taskUpdateByUser")) "查看用户补充" else "查看发起消息") }
+        } else if (kind == "reply" && taskId == null && model.threads.any { it.id == chat.id && it.kind == "side" }) {
+            ChatActivity(openLinked) {
+                Text(if (interaction.string("workspaceActivity") == "progress") "已向主聊天更新" else "已回复主聊天")
+            }
+            if (content.isBlank() && message.artifacts.isEmpty()) return
         } else {
             val title = interaction.string("workspaceTitle")
                 ?: model.threads.find { it.id == linkedThread }?.title.orEmpty()
@@ -924,6 +962,7 @@ private fun MessageBubble(
             model.setMessagePin(chat, MessagePin(message.id, excerpt), !pinned)
         }
     } else null
+    val plainReply = !message.mine && (interaction == null || kind == "reply") && !model.replyBackground
     val groupReply = !message.mine && (chat.group || showAuthor)
     val author = model.bots.find { it.id == message.author }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
@@ -951,15 +990,16 @@ private fun MessageBubble(
                     Surface(
                         modifier = if (select == null) bubble else
                             bubble.clickable(interactionSource = null, indication = null, onClick = select),
-                        color = if (message.mine) userColor else ChatReplyColor(),
+                        color = if (plainReply) Color.Transparent else if (message.mine) userColor else ChatReplyColor(),
                         contentColor = if (message.mine && !dark) Color.White else colors.onSurface,
-                        border = if (dark && (chat.group || message.mine)) BorderStroke(1.dp, colors.outlineVariant) else null,
-                        shape = RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
+                        border = if (!plainReply && dark && (chat.group || message.mine)) BorderStroke(1.dp, colors.outlineVariant) else null,
+                        shape = if (plainReply) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
                             bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
                     ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
+                        Column(if (plainReply) Modifier.padding(vertical = 4.dp)
+                            else Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
                             if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors) }
-                            for (file in message.artifacts) TextButton({ download(file) }) { Text(file.text("name")) }
+                            for (file in message.artifacts) MessageAttachment(model, file, download)
                             for (surface in message.surfaces) key(surface.text("surfaceId")) {
                                 InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
                             }

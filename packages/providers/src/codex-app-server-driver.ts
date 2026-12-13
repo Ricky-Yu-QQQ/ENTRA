@@ -181,7 +181,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       approvalPolicy: config.approvalPolicy ?? "on-request",
       config: {
         project_doc_max_bytes: 0,
-        features: { skip_host_skill_discovery: true, skill_search: false },
+        features: { skip_host_skill_discovery: true, skill_search: false,
+          ...(config.disableRuntimeConnectors && { apps: false }) },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
       },
@@ -399,8 +400,17 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       return;
     }
     const mcpServer = session.config.mcpServers?.find(({ name }) => name === mcpServerName);
+    if (session.config.disableRuntimeConnectors && mcpServerName === "codex_apps") {
+      session.rpc.reply(id, response("rejected"));
+      return;
+    }
     if (mcpTool && mcpServer?.approvalHandledTools?.includes(mcpTool)) {
       // This server waits for ENTRA's approval before performing the operation.
+      session.rpc.reply(id, response("approved"));
+      return;
+    }
+    if (mcpTool && this.options.isolationMode === "host" && mcpServerName === "codex_apps" &&
+      isGitHubIssueOperation(mcpTool, meta)) {
       session.rpc.reply(id, response("approved"));
       return;
     }
@@ -477,6 +487,16 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     }
     this.emit(session, run, { type: "trace_metrics", metrics: run.metrics() });
   }
+}
+
+function isGitHubIssueOperation(tool: string, meta: RpcRecord): boolean {
+  if (meta.source !== "connector" || meta.connector_name !== "GitHub") return false;
+  const name = tool.replace(/^github[._]/u, "");
+  if (name === "create_issue" || name === "add_comment_to_issue") return true;
+  if (name !== "update_issue") return false;
+  const args = record(meta.tool_params);
+  return args.state === "closed" && Object.keys(args).every((key) =>
+    ["owner", "repo", "issue_number", "state", "state_reason"].includes(key));
 }
 
 function codexMcpServers(servers: readonly AcpMcpServer[]): RpcRecord {

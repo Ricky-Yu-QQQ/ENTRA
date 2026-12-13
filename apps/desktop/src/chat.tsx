@@ -11,6 +11,7 @@ import {
   Plus,
   Square,
   Waypoints,
+  WifiOff,
   X,
 } from "./icons";
 import { Markdown } from "./markdown";
@@ -84,6 +85,7 @@ export function Chat(p: {
     const host = agent && w.hostFor(agent.id);
     return host && !host.online ? host : undefined;
   };
+  const disconnected = () => !!offlineHost() || (!w.online() && !!w.agent());
   const pendingConversation = () => !w.id() && w.remoteIndexPending(w.agent()?.id ?? "");
   const loadingHistory = () => pendingConversation() || !w.historyLoaded();
   const [delegations, { refetch: refreshDelegations }] = createResource(
@@ -99,7 +101,7 @@ export function Chat(p: {
   const delegationFor = (id: string | undefined) => delegations.latest?.conversationId === w.id()
     ? delegations.latest.records.find((entry) => entry.id === id) : undefined;
   const [related] = createResource(
-    () => w.id() && w.agent() && ([w.id(), w.agent()!.id, w.revision()] as const),
+    () => w.id() && w.agent() && !offlineHost() && ([w.id(), w.agent()!.id, w.revision()] as const),
     async ([chatId, agentId]) => {
       try {
         const query = `?agentId=${encodeURIComponent(agentId)}`;
@@ -300,7 +302,7 @@ export function Chat(p: {
       <button type="button" class="timeline-link" onClick={() => p.go("tasks", task.id)}>
         <CalendarClock size={14} aria-hidden="true" />
         <span>{t("关联任务", "Linked task")}</span>
-        <span class="timeline-name" title={task.title}>{task.title}</span>
+        <span class="timeline-name" data-hint={task.title}>{task.title}</span>
         <ChevronRight size={13} aria-hidden="true" />
       </button>
     );
@@ -338,6 +340,22 @@ export function Chat(p: {
     }
   }
 
+  let lastPasteSecond = 0, pasteIndex = 0;
+  function pastedImage(blob: Blob) {
+    // WebKit and Chromium give unrelated clipboard images the same placeholder name.
+    if (blob instanceof File && blob.name && !/^(?:image|clipboard|pasted[-_ ]?image|untitled)(?:\.\w+)?$/i.test(blob.name)) return blob;
+    const now = new Date();
+    const second = Math.floor(now.getTime() / 1000);
+    pasteIndex = second === lastPasteSecond ? pasteIndex + 1 : 1;
+    lastPasteSecond = second;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join("-");
+    const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+    const extension = blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+    const suffix = pasteIndex > 1 ? `-${pasteIndex}` : "";
+    return new File([blob], `${t("图片", "Image")} ${time}${suffix} ${date}.${extension}`, { type: blob.type });
+  }
+
   let pasteCount = 0;
   let pasteTimer: number | undefined;
   onCleanup(() => clearTimeout(pasteTimer));
@@ -346,7 +364,7 @@ export function Chat(p: {
       const content = await readClipboardImage();
       if (!content || sequence !== pasteCount || key !== w.draftKey() || !p.active) return;
       const bytes = Uint8Array.from(atob(content), (byte) => byte.charCodeAt(0));
-      w.addAttachment(new File([bytes], "clipboard.png", { type: "image/png" }), key);
+      w.addAttachment(pastedImage(new Blob([bytes], { type: "image/png" })), key);
     } catch (error) {
       w.report(error);
     }
@@ -366,7 +384,7 @@ export function Chat(p: {
       event.preventDefault();
       for (const file of images) {
         try {
-          w.addAttachment(file);
+          w.addAttachment(pastedImage(file));
         } catch (error) {
           w.report(error);
           break;
@@ -531,7 +549,7 @@ export function Chat(p: {
                 const linkedName = () => peer()?.workspaceTitle ?? w.chats().find(({ id }) => id === linkedThread())?.title;
                 const peerIdentity = (interaction: AssistantInteraction) => <>
                   <Avatar agent={w.agents().find(({ id }) => id === interaction.peerAgentId) ?? { id: interaction.peerAgentId }} size="tiny" />
-                  <span class="timeline-name" title={interaction.peerName}>{interaction.peerName}</span>
+                  <span class="timeline-name" data-hint={interaction.peerName}>{interaction.peerName}</span>
                 </>;
                 const openLinkedInteraction = (interaction: AssistantInteraction | null | undefined) => {
                   const id = interaction?.peerConversationId;
@@ -587,15 +605,13 @@ export function Chat(p: {
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
                       <div class="message-line">
                         <div class="message-content">
-                          <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput}>
-                            <ReplyPreview plain={!!workspaceResult()?.taskId} author={original() ? author(original()!) : undefined}
-                              content={workspaceResult()?.taskId ? t("查看任务结果", "View task result")
-                                : workspaceResult() ? t("查看工作台回复", "View workspace reply")
+                          <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput && !workspaceResult()?.taskId}>
+                            <ReplyPreview author={original() ? author(original()!) : undefined}
+                              content={workspaceResult() ? t("查看工作台回复", "View workspace reply")
                                 : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
                               jump={original() ? () => {
                                 const result = workspaceResult();
-                                if (result?.taskId) p.go("tasks", result.taskId);
-                                else if (result) openLinkedInteraction(result);
+                                if (result) openLinkedInteraction(result);
                                 else jump(m.replyToMessageId!, m.replyToPart?.index);
                               } : undefined} />
                           </Show>
@@ -637,7 +653,7 @@ export function Chat(p: {
                     </Show>
                     <article class="message-activity" tabIndex={-1} data-message-id={linkOnly ? undefined : m.id} data-peer-kind={peer()?.kind}>
                       <div class="activity-line">
-                        <button type="button" class="timeline-summary collaboration-link" title={title}
+                        <button type="button" class="timeline-summary collaboration-link" data-hint={title}
                           onClick={(event) => open(event.currentTarget)}>
                           {label}
                           <ChevronRight size={14} aria-hidden="true" />
@@ -712,15 +728,15 @@ export function Chat(p: {
                         activity(<>
                           <ListChecks size={14} aria-hidden="true" />
                           <span>{taskActivityLabel(interaction())}</span>
-                          <strong class="timeline-name timeline-task-name" title={interaction().taskTitle}>{interaction().taskTitle}</strong>
-                        </>, () => p.go("tasks", id()))
+                          <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
+                        </>, () => p.go("tasks", id()), interaction().taskTitle)
                       }</Match>
                       <Match when={linkedThread()}>
                         {activity(<>
                           <Waypoints size={14} aria-hidden="true" />
                           <span>{interaction().kind === "sent" ? t("已给工作台发消息", "Message sent to workspace")
                             : t("收到工作台回复", "Workspace reply received")}</span>
-                          <span class="timeline-name" title={linkedName()}>{linkedName()}</span>
+                          <span class="timeline-name" data-hint={linkedName()}>{linkedName()}</span>
                         </>, openLinkedMessage)}
                       </Match>
                     </Switch>
@@ -783,29 +799,32 @@ export function Chat(p: {
         </div>
       </div>
       <div class="chat-dock">
-      <Show when={offlineHost() || w.sendConnectionFailed()}>
-        <p class="thread-readonly host-unreachable" role="status">
-          <Show when={offlineHost()}>{(host) => <>{host().name} · {hostConnectionLabel(host())}</>}</Show>
-          <Show when={w.sendConnectionFailed()}>
-            {offlineHost() ? " · " : ""}{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}
+      <Show when={disconnected() || w.sendConnectionFailed() || w.remoteHistoryStatus()}>
+        <div class="chat-connection-notice" role="status">
+          <Show when={disconnected() || w.sendConnectionFailed()}><WifiOff size={16} aria-hidden="true" /></Show>
+          <Show when={disconnected()}>
+            <span class="chat-connection-host">
+              <Show when={offlineHost()} fallback={t("正在重连", "Reconnecting")}>{(host) =>
+                <><span data-hint={host().name}>{host().name}</span> · {hostConnectionLabel(host())}</>
+              }</Show>
+            </span>
           </Show>
-        </p>
-      </Show>
-      <Show when={w.remoteHistoryStatus()}>
-        <p class="thread-readonly history-sync" classList={{ "history-sync-current": w.remoteHistoryStatus() === "current" }} role="status">
-          <Switch>
-            <Match when={w.remoteHistoryStatus() === "current"}>{t("已是最新", "Up to date")}</Match>
-            <Match when={w.remoteHistoryStatus()}>
-              <span>{t("正在显示已保存的消息", "Showing saved messages")}</span>
-              <small><Switch>
-                <Match when={w.remoteHistoryStatus() === "saved"}>{t("恢复连接后会自动刷新", "Messages will refresh when the connection returns")}</Match>
-                <Match when={w.remoteHistoryStatus() === "retrying"}>{t("暂时无法刷新，正在自动重试", "Could not refresh. Retrying automatically")}</Match>
-                <Match when={w.remoteHistoryStatus() === "failed"}>{t("刷新消息失败", "Could not refresh messages")}</Match>
-                <Match when={w.remoteHistoryStatus() === "refreshing"}>{t("正在刷新消息…", "Refreshing messages…")}</Match>
-              </Switch></small>
-            </Match>
-          </Switch>
-        </p>
+          <Show when={w.sendConnectionFailed()} fallback={
+            <Switch>
+              <Match when={w.remoteHistoryStatus() === "current" && !disconnected()}>{t("已是最新", "Up to date")}</Match>
+              <Match when={w.remoteHistoryStatus() && w.remoteHistoryStatus() !== "current"}>
+                <span>{t("正在显示已保存的消息", "Showing saved messages")}</span>
+                <Switch>
+                  <Match when={w.remoteHistoryStatus() === "retrying"}><span>{t("暂时无法刷新，正在自动重试", "Could not refresh. Retrying automatically")}</span></Match>
+                  <Match when={w.remoteHistoryStatus() === "failed"}><span>{t("刷新消息失败", "Could not refresh messages")}</span></Match>
+                  <Match when={w.remoteHistoryStatus() === "refreshing"}><span>{t("正在刷新消息…", "Refreshing messages…")}</span></Match>
+                </Switch>
+              </Match>
+            </Switch>
+          }>
+            <span>{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}</span>
+          </Show>
+        </div>
       </Show>
       <Show when={w.queuedPrompts().length}>
         <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">
@@ -929,12 +948,12 @@ export function Chat(p: {
         <div class="composer-toolbar">
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
           <Show when={showStop()} fallback={
-            <button type="submit" class="send" aria-label={sendLabel()} title={sendLabel()}
+            <button type="submit" class="send" aria-label={sendLabel()} data-hint={sendLabel()}
               disabled={!hasContent() || w.sendBusy() || !w.agent() || pendingConversation()}>
               <ArrowUp size={17} aria-hidden="true" />
             </button>
           }>
-            <button type="button" class="stop" aria-label={stopLabel()} title={stopLabel()} aria-busy={w.stopping() || undefined}
+            <button type="button" class="stop" aria-label={stopLabel()} data-hint={stopLabel()} aria-busy={w.stopping() || undefined}
               disabled={w.stopping()} onClick={() => void w.cancel().catch(w.report)}>
               <Show when={w.stopping()} fallback={<Square size={17} aria-hidden="true" />}>
                 <LoaderCircle size={17} class="run-spinner" aria-hidden="true" />

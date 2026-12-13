@@ -114,34 +114,50 @@ internal fun PortraitHost(resumed: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun portraitFrame(look: BotLook, color: String, size: Int, state: String, animate: Boolean, activeBot: String?): ImageBitmap? {
+internal fun portraitFrame(look: BotLook, color: String, size: Int, state: String, animate: Boolean, botId: String?,
+                           lightEyes: Boolean): ImageBitmap? {
     val engine = LocalPortraits.current ?: return null
-    val key = remember(look, color, size) { "$color/$size/${look.design()}" }
+    val key = remember(look, color, size, lightEyes) { "$color/$size/$lightEyes/${look.design()}" }
     var image by remember(key) { mutableStateOf(engine.stills.get("$key/$state")) }
     val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-    val moving = animate && scale > 0f
-    // The header and composer share the active Bot's pose. Pickers and idle portraits stay independent.
-    val instance = remember(key, activeBot) {
-        if (activeBot == null) portraitIds.incrementAndGet().toString() else "bot/$activeBot/$key"
+    val canAnimate = animate && scale > 0f
+    // Editor previews have no bot ID and can demonstrate tricks even at rest.
+    val moving = canAnimate && (botId == null || (state != "idle" && state != "sleep"))
+    val blink = canAnimate && !moving && state == "idle" && look.glasses != "shades"
+    val instance = remember(key, botId) {
+        if (botId == null) portraitIds.incrementAndGet().toString() else "bot/$botId/$key"
     }
     val enabled = engine.ready && engine.resumed
-    LaunchedEffect(enabled, instance, state, moving) {
+    LaunchedEffect(enabled, instance, state, moving, blink) {
         if (!enabled) return@LaunchedEffect
-        val cacheKey = "$key/$state"
-        if (!moving) engine.stills.get(cacheKey)?.let {
-            image = it
+        fun script(pose: String): String {
+            val request = json("design" to look.design(), "color" to color, "size" to size,
+                "lightEyes" to lightEyes, "state" to pose, "animate" to moving, "key" to if (moving) instance else key)
+            return "window.renderAvatar(JSON.parse(${JSONObject.quote(request.toString())}))"
+        }
+        if (!moving) {
+            suspend fun still(pose: String): ImageBitmap? {
+                val cacheKey = "$key/$pose"
+                return engine.stills.get(cacheKey) ?: engine.draw(script(pose))?.also { engine.stills.put(cacheKey, it) }
+            }
+            val rest = still(state) ?: return@LaunchedEffect
+            image = rest
+            // No PNG encoding, bridge traffic or decoding between blinks.
+            if (blink) {
+                delay(4_630L)
+                val closed = still("blink") ?: return@LaunchedEffect
+                while (isActive) {
+                    image = closed
+                    delay(135L)
+                    image = rest
+                    delay(4_495L)
+                }
+            }
             return@LaunchedEffect
         }
-        val request = json("design" to look.design(), "color" to color, "size" to size,
-            "state" to state, "animate" to moving, "key" to if (moving) instance else key)
-        val script = "window.renderAvatar(JSON.parse(${JSONObject.quote(request.toString())}))"
+        val draw = script(state)
         do {
-            val frame = engine.draw(script) ?: break
-            image = frame
-            if (!moving) {
-                engine.stills.put(cacheKey, frame)
-                break
-            }
+            image = engine.draw(draw) ?: break
             delay(if (size > 128) 45L else 65L)
         } while (isActive)
     }

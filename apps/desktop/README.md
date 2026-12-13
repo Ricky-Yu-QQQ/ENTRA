@@ -60,6 +60,32 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 
 从新建助手中的模型选择器打开「运行时」后，可以用「返回新建助手」继续填写原先的草稿。
 
+## 阅读聊天和任务
+
+左上角的会话数包含主聊天和未归档的工作台。悬停可查看运行中、待处理和未读的会话，单击可打开完整列表。设置中的「显示与语言」提供「Bot 回复底色」开关，默认关闭。这个选择保存在当前设备上。
+
+点击聊天中间的任务提示可打开详情。点击「任务输入」回到主聊天的派发消息，点击结果或更新的标题行可定位到工作台里的对应消息。尚未产生结果时可以先打开工作台。
+
+图片预览支持滚轮、触控板捏合和拖动。双击可切换放大与适应窗口，也可以用 `Ctrl` 或 `⌘` 加 `+`、`-`、`0` 调整或重置缩放。粘贴无文件名的截图时会按本地时间命名。
+
+悬停在 Markdown 链接上会先显示网址。继续停留时，守护进程会尝试访问公开的 HTTP 或 HTTPS 页面及其封面图，不附带用户的登录信息。无法获取预览时仍显示网址。
+
+## 连接 GitHub、Gmail 和 Outlook
+
+从桌面侧栏底部或工作区菜单打开「连接器」。点应用旁的「连接」，选择账号权限（默认只读）并确认，ENTRA 会打开服务商的授权页。Gmail 在浏览器中选择 Google 账号，GitHub 和 Outlook 按页面提示输入设备代码。如果浏览器没有自动打开，可以点「打开登录页」继续，也可以取消登录。
+
+已连接的应用点「管理 → 添加另一个账号」，可选填「工作」「个人」等标签。只有授权成功后才会保存新账号。标签可以修改，原始账号名会保留。重新授权时请选择原来的账号。
+
+连接后，在账号旁点「授权 Bot」为需要访问它的本机 Bot 单独设置权限。GitHub 用完整的 owner/repo 指定可读和可写仓库。GitHub 支持查看 Issue 和 PR、创建 Issue、评论和关闭 Issue。Gmail 和 Outlook 支持搜索、读取及发送邮件。写入前由 ENTRA 审批卡展示操作内容，批准后会再次检查 Bot 权限。
+
+- GitHub 可使用仅选中所需仓库的细粒度访问令牌。使用 GitHub App 登录时，在 App 中开启 Device Flow，将客户端 ID 设为守护进程的 ENTRA_GITHUB_CLIENT_ID。启用短期令牌刷新时另设 ENTRA_GITHUB_CLIENT_SECRET。[GitHub App Device Flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+- Gmail 需要在 Google Cloud 启用 Gmail API 并注册桌面 OAuth 客户端。将 ID 和密钥设为 ENTRA_GMAIL_CLIENT_ID、ENTRA_GMAIL_CLIENT_SECRET。在运行 ENTRA 守护进程的电脑上打开 Google 登录页，以便回到本机回环地址。发布使用受限 Gmail 权限的应用时，按 Google 的授权要求完成验证。[Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限](https://developers.google.com/workspace/gmail/api/auth/scopes)
+- Outlook 需要注册 Microsoft 应用、允许公用客户端流，并配置委托权限 User.Read、Mail.Read。允许发送时再配置 Mail.Send。将客户端 ID 设为 ENTRA_OUTLOOK_CLIENT_ID。ENTRA_OUTLOOK_TENANT 默认是 common，可指定租户或 consumers。登录页支持用设备代码授权。[Microsoft 设备代码登录](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code) · [Microsoft Graph 权限](https://learn.microsoft.com/en-us/graph/permissions-reference)
+
+每项服务首次启用浏览器登录前，管理员需在该主机上配置一次 OAuth 应用。可以从首次连接提示或应用详情的「连接设置 → 配置 OAuth」保存参数，也可以通过守护进程环境变量提供默认参数。GitHub 还可以从「连接设置 → 使用令牌」连接。页面保存的参数优先，修改它们后用新客户端重新登录。凭据和 Bot 授权保存在守护进程数据目录下的 connectors 加密文件中。操作记录可通过 /api/connectors/activity 查看。
+
+Codex 和 Grok Build 会话通过 ENTRA 的本地 MCP 使用这些连接。关闭「运行时自带连接器」会分别关闭 ENTRA 会话里的 Codex Apps 或 Grok Build 托管 MCP。空闲时可以切换，下一次打开或恢复会话时应用。此设置的范围是上述运行时的原生集成，项目和宿主机另行安装的自定义 MCP 由各自的配置管理。[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Grok Build 配置](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)
+
 ## 加入多机工作区
 
 各台电脑使用认证模式启动 ENTRA 守护进程。用同一个 Tailnet 连接这些电脑，并让每台电脑提供可达的 ENTRA 地址。任何在线成员都可以邀请其他电脑。

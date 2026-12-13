@@ -172,6 +172,18 @@
   background: var(--bg-bot-reply);
   color: var(--text-bot-reply);
 }
+:root[data-reply-background="off"] :is(
+  .message-turn.assistant:not(.workspace-origin-message) .bubble,
+  .channel-message:not(.channel-user) .channel-bubble,
+  .assistant-chat-bubble
+) {
+  padding: 3px 0;
+  background: transparent;
+  border-color: transparent;
+}
+:root[data-reply-background="off"] .message-turn.assistant.message-joined-previous {
+  margin-block-start: calc(8px - var(--chat-feed-gap));
+}
 .message-bot-mention {
   color: color-mix(in srgb, var(--mention-color) 70%, currentColor);
   font-weight: 550;
@@ -318,17 +330,36 @@
   background: linear-gradient(to top, var(--bg-canvas), transparent);
   pointer-events: none;
 }
-.chat-dock .history-sync { padding: 4px 20px 10px; }
-.chat-dock .history-sync-current {
+.chat-connection-notice {
   justify-self: center;
-  margin-bottom: 6px;
-  padding: 4px 12px;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 2 * var(--chat-gutter));
+  min-width: 0;
+  margin-bottom: 10px;
+  padding: 8px 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: 999px;
+  border-radius: 20px;
   background: var(--bg-surface);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 9%);
+  font-size: 12px;
+  line-height: 18px;
   color: var(--text-secondary);
 }
-.history-sync small { display: block; margin-top: 2px; color: var(--text-secondary); }
+.chat-connection-notice > svg { flex: none; margin-inline-end: 8px; }
+.chat-connection-notice > span + span {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 10px;
+  margin-inline-start: 10px;
+}
+.chat-connection-host { white-space: nowrap; color: var(--text); }
+.chat-connection-host span {
+  display: inline-block;
+  max-width: min(18cqw, 144px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
 .composer-activity {
   display: flex;
   align-items: center;
@@ -393,6 +424,7 @@
 
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop) { background: var(--chat-send-fill); color: var(--chat-send-ink); }
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop):not(:disabled):hover { background: var(--chat-send-fill); filter: brightness(1.15); }
+:is(.composer-toolbar, .channel-composer-row) > .send:disabled { background: var(--bg-surface-hover); color: var(--text-secondary); opacity: 1; }
 .composer-files {
   display: flex;
   align-items: center;
@@ -417,6 +449,11 @@
   outline: none;
   font-size: var(--chat-body-size);
   line-height: var(--chat-body-leading);
+}
+.composer textarea::placeholder,
+.channel-compose textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
 }
 .composer textarea:focus-visible,
 .channel-compose textarea:focus-visible { outline: none; }
@@ -718,7 +755,6 @@
   border-radius: inherit;
 }
 .message-reply-text:is(button):hover { color: var(--text-primary); background: transparent; }
-.message-reply-plain { background: transparent; }
 .message-reply-draft {
   width: fit-content;
   max-width: min(384px, 100%);
@@ -1308,6 +1344,20 @@ details[open].timeline-tasks > .timeline-link {
 }
 .chat-image-history:hover { color: var(--text); }
 .chat-image-history[aria-expanded="true"] > svg { rotate: 180deg; }
+/* Keep the history button under the pointer when an image stays open
+   and a run starts or finishes between mouse-down and mouse-up. */
+.chat-history-collapsed { --history-toggle-width: min(40%, 260px); }
+.chat-history-collapsed:has(.chat-dock > .composer-activity:first-child) > .chat-image-history {
+  max-width: var(--history-toggle-width);
+}
+.chat-history-collapsed .chat-image-history > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-history-collapsed .chat-dock > .composer-activity:first-child {
+  position: absolute;
+  bottom: 100%;
+  left: max(var(--chat-gutter), (100% - var(--chat-flow-width)) / 2);
+  width: calc((min(100% - 2 * var(--chat-gutter), var(--chat-flow-width)) - var(--history-toggle-width)) / 2);
+  padding-block: 4px;
+}
 .queued-chat-prompts {
   width: min(var(--chat-flow-width), calc(100% - 2 * var(--chat-gutter)));
   max-height: 76px;

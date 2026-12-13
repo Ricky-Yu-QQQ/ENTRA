@@ -281,7 +281,11 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
         assert.deepEqual(process.argv.slice(3), ["--sandbox-home", process.env.HOME]);
       }
       if (process.env.ACP_EXPECT_DEFAULT) {
-        assert.deepEqual(process.argv.slice(2), ["agent", "stdio", "--leader-socket", join(process.env.HOME, "leader.sock")]);
+        const managedOff = process.env.GROK_MANAGED_MCPS_ENABLED === "0";
+        const socket = managedOff ? "noapps.sock" : "leader.sock";
+        assert.deepEqual(process.argv.slice(2), ["agent", "stdio", "--leader-socket", join(process.env.HOME, socket)]);
+        if (managedOff) assert.equal(process.env.GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED, "0");
+        if (process.env.ACP_CONNECTOR_LOG) writeFileSync(process.env.ACP_CONNECTOR_LOG, socket);
         assert.equal(process.env.TMPDIR, join(process.env.HOME, "tmp"));
         assert.equal(process.env.GROK_CLAUDE_RULES_ENABLED, "0");
         assert.equal(process.env.GROK_CURSOR_RULES_ENABLED, "0");
@@ -866,10 +870,12 @@ describe("Codex app-server", () => {
 
 describe("Grok ACP", () => {
   it("launches agent stdio with a private leader socket and authenticates advertised methods", async () => {
+    const connectorLog = join(root, "connector-setting");
     const options = await fakeOptions("acp", {
       command: join(root, "acp.mjs"), args: undefined,
       providerEnv: {
-        ACP_EXPECT_DEFAULT: "1", ACP_AUTH: "1", XAI_API_KEY: "isolated-test-key", GROK_CLAUDE_SKILLS_ENABLED: "1",
+        ACP_EXPECT_DEFAULT: "1", ACP_AUTH: "1", ACP_CONNECTOR_LOG: connectorLog,
+        XAI_API_KEY: "isolated-test-key", GROK_CLAUDE_SKILLS_ENABLED: "1",
       },
     });
     const driver = keep(new GrokAcpDriver(options));
@@ -882,6 +888,11 @@ describe("Grok ACP", () => {
     await driver.authenticate("grok.com");
     expect(await driver.initialize()).toMatchObject({ authStatus: "ready" });
     expect(await driver.createSession({ workspacePath: workspace })).toMatchObject({ providerId: driver.id });
+    const restricted = await driver.createSession({ workspacePath: workspace, disableRuntimeConnectors: true });
+    expect(await readFile(connectorLog, "utf8")).toBe("noapps.sock");
+    expect(await driver.resume(restricted.id, { workspacePath: workspace, disableRuntimeConnectors: false }))
+      .toMatchObject({ id: restricted.id, providerId: driver.id });
+    expect(await readFile(connectorLog, "utf8")).toBe("leader.sock");
 
     const noCredentials = keep(new GrokAcpDriver({ ...options, providerEnv: { ACP_AUTH: "1" } }));
     await expect(noCredentials.authenticate("grok.com")).rejects.toThrow("Credentials required");

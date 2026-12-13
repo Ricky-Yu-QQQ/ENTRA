@@ -89,23 +89,16 @@ async function mockNativeBridge(page: Page) {
   });
 }
 
-test("copies a browser link to the selected chat from the native header", async ({ page, request, context, baseURL }) => {
+test("keeps conversation navigation in the native header without a share action", async ({ page, request }) => {
   const bot = await request.post("/api/agents", { data: {
-    name: "原生分享助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+    name: "原生会话助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
-  await expect(bot).toBeOK();
   const { conversation } = await bot.json();
-  const renderer = new URL(`/#chat/${conversation.id}`, baseURL);
-  renderer.hostname = "localhost";
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: renderer.origin });
   await page.exposeFunction("tryNativeConnect", () => undefined);
   await mockNativeBridge(page);
-  await page.goto(renderer.href);
-
-  await page.getByRole("button", { name: "分享会话", exact: true }).click();
-  await expect(page.getByRole("button", { name: "会话链接已复制", exact: true })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(`http://127.0.0.1:${renderer.port}/#chat/${conversation.id}`);
+  await page.goto(`/#chat/${conversation.id}`);
+  await expect(page.locator(".native-chat-header .conversation-switcher")).toBeVisible();
+  await expect(page.getByRole("button", { name: "分享会话" })).toHaveCount(0);
 });
 
 test("reconnects the native event stream and restores sign-in after token expiry", async ({ page }, info) => {
@@ -130,7 +123,8 @@ test("reconnects the native event stream and restores sign-in after token expiry
   const indicator = settings.locator(".settings-daemon .status-dot.online");
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await settings.getByRole("button", { name: "设备与配对", exact: true }).click();
-  await expect(settings.locator(".settings-daemon")).toContainText(`127.0.0.1:${daemonPort}`);
+  const endpoint = `127.0.0.1:${daemonPort}`;
+  await expect(settings.getByRole("status", { name: endpoint, exact: true })).toHaveText(endpoint);
   await expect(indicator).toHaveCount(1);
   await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.interruptStream());
   await expect(indicator).toHaveCount(0);
@@ -220,6 +214,39 @@ test("retries the native CLI picker and preserves its selection until the daemon
   expect(attempts).toEqual(Array(3).fill("选择 CLI 可执行文件"));
 });
 
+test("opens Gmail in the system browser and retries the same authorization after an opener failure",
+  { tag: "@fresh-daemon" }, async ({ page, request }) => {
+    await expect(await request.patch("/api/connectors/oauth/gmail", {
+      data: { clientId: "gmail-ui-fixture", secret: "fixture-only" },
+    })).toBeOK();
+    const opened: string[] = [];
+    await page.exposeFunction("tryNativeConnect", () => undefined);
+    await page.exposeFunction("openNativeUrl", (url: string) => {
+      opened.push(url);
+      return opened.length === 1 ? "系统浏览器暂不可用" : undefined;
+    });
+    await mockNativeBridge(page);
+    await page.goto("/#connectors");
+    await page.getByRole("button", { name: "连接 Gmail", exact: true }).click();
+    await page.getByRole("dialog", { name: "连接 Gmail" }).getByRole("button", { name: "连接", exact: true }).click();
+    const login = page.getByRole("dialog", { name: "登录 Gmail" });
+    await expect(login.getByRole("alert")).toContainText("浏览器未打开");
+    expect(new URL(opened[0]).origin).toBe("https://accounts.google.com");
+    await login.getByRole("link", { name: "打开登录页" }).click();
+    await expect(login.getByRole("alert")).toHaveCount(0);
+    expect(opened).toEqual([opened[0], opened[0]]);
+    let offline = true;
+    await page.route("**/api/connectors/logins/*", (route) =>
+      offline && route.request().method() === "DELETE" ? route.fulfill({ status: 503 }) : route.continue());
+    await login.getByRole("button", { name: "取消登录" }).click();
+    await expect(login.getByRole("alert")).toContainText("未能取消登录");
+    await expect(login.getByRole("button", { name: "仅关闭窗口" })).toBeVisible();
+    offline = false;
+    await login.getByRole("button", { name: "取消登录" }).click();
+    await expect(login).toBeHidden();
+    expect((await (await request.get("/api/connectors")).json()).accounts).toEqual([]);
+  });
+
 test("lets a native Grok device-code sign-in continue after clipboard and browser failures", async ({ page }, info) => {
   const login = { status: "pending", verificationUrl: "https://signin.example.test/device", userCode: "FIXTURE-CODE" };
   const opened: string[] = [];
@@ -301,6 +328,6 @@ test("uses the Linux clipboard bridge for an empty WebView paste without replaci
   await emptyPaste();
   await expect(page.getByRole("alert")).toContainText("读取剪贴板暂时失败");
   await editor.dispatchEvent("keydown", { key: "v", ctrlKey: true, bubbles: true });
-  await expect(page.getByRole("button", { name: "移除附件 clipboard.png" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^移除附件 图片 \d{2}-\d{2}-\d{2} \d{8}\.png$/ })).toBeVisible();
   await expect(editor).toHaveValue("保留文字");
 });

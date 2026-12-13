@@ -69,9 +69,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const savedConfig = existing?.config ?? config;
     if (!savedConfig) return Promise.reject(new Error(`No saved configuration for session: ${sessionId}`));
     const externalId = existing?.handle.externalSessionId ?? sessionId;
-    // Keep the native session settings, but replace the connection's scoped MCP credentials.
+    // Keep the native session settings and apply the current connector policy and MCP credentials.
     const mcpServers = config && "mcpServers" in config ? config.mcpServers : savedConfig.mcpServers;
-    const reopen = this.openSession({ ...savedConfig, mcpServers }, { externalId, existing })
+    const disableRuntimeConnectors = config?.disableRuntimeConnectors ?? savedConfig.disableRuntimeConnectors;
+    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;
@@ -175,7 +176,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     externalId?: string; existing?: LiveSession<Run, State>; fork?: NativeForkPoint;
   } = {}): Promise<AgentSessionHandle> {
     if (existing) await existing.rpc.close();
-    const { rpc, capabilities, home, cwd } = await this.connect(config.worktreePath ?? config.workspacePath);
+    const { rpc, capabilities, home, cwd } = await this.connect(config.worktreePath ?? config.workspacePath, config);
     try {
       if (externalId !== undefined && !capabilities.supportsResume) throw new Error("Native session resume is unavailable");
       const native = await this.openNativeSession(rpc, config, cwd, externalId, fork);
@@ -212,8 +213,15 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     }
   }
 
-  protected async connect(workspace?: string) {
-    const { target, hostCwd, env, cleanup, cwd, home, sandboxed, executableSource } = await this.prepareProcess(workspace);
+  protected sessionLaunch(_config: SessionConfig): {
+    providerEnv?: StdioProviderOptions["providerEnv"];
+    buildArgs?: (home: string) => readonly string[];
+  } { return {}; }
+
+  protected async connect(workspace?: string, config?: SessionConfig) {
+    const launch = config && this.sessionLaunch(config);
+    const { target, hostCwd, env, cleanup, cwd, home, sandboxed, executableSource } =
+      await this.prepareProcess(workspace, launch?.buildArgs, launch?.providerEnv);
     const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000,
       sandboxed, cleanup);
     try {
@@ -225,7 +233,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     }
   }
 
-  protected async prepareProcess(workspace?: string, buildArgs?: (home: string) => readonly string[]) {
+  protected async prepareProcess(workspace?: string, buildArgs?: (home: string) => readonly string[],
+    providerEnv?: StdioProviderOptions["providerEnv"]) {
     const mode = this.options.isolationMode ?? "l1-home";
     const hostMode = mode === "host";
     const home = hostMode ? await ensureRunnerStateDirectory(this.options.isolatedHomeDir)
@@ -234,7 +243,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const hostCwd = workspace === undefined ? home : await realpath(workspace);
     const provider = this.provider === "acp" ? undefined : this.provider;
     const providerHome = mode === "l3-docker" ? dockerIsolatedHome : home;
-    const envOptions = { provider, providerEnv: this.options.providerEnv };
+    const envOptions = { provider, providerEnv: { ...this.options.providerEnv, ...providerEnv } };
     let env = hostMode ? buildHostRunnerEnv(envOptions) : buildIsolatedEnv(home, envOptions);
     if (hostMode && this.options.legacyHostAuth) {
       env[this.options.legacyHostAuth.variable] = this.options.legacyHostAuth.directory;

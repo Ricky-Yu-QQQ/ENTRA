@@ -10,8 +10,9 @@ import {
 import { QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
-  TaskSchema, canAccessSkill, type Agent, type Skill, type TaskEvent,
+  TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
+import { ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema } from "@entra/contracts";
 import {
   type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
@@ -27,9 +28,12 @@ import { z } from "zod";
 import serverPackage from "../package.json" with { type: "json" };
 import { A2uiActionJournal } from "./a2ui-actions.js";
 import { registerAndroidUpdateRoutes } from "./android-updates.js";
+import { ConnectorOAuth, configuredConnectorOAuth, OAuthApplicationSchema, type ConnectorOAuthOptions } from "./connector-auth.js";
+import { ConnectorService } from "./connectors.js";
 import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeRelayAdapterOptions, type EdgeRelayTaskMap } from "./edge-relay-adapter.js";
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
+import { createLinkPreview } from "./link-preview.js";
 import { LocalRunMcp } from "./local-mcp.js";
 import { RunnerUpdates } from "./runner-updates.js";
 import { WorkspaceDelegations } from "./workspace-delegations.js";
@@ -60,6 +64,7 @@ export interface EntraServerOptions {
   workspaceName?: string;
   workspaceTailnet?: WorkspaceTailnet;
   runnerFetch?: typeof fetch;
+  connectors?: ConnectorOAuthOptions;
 }
 
 declare module "fastify" {
@@ -318,6 +323,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
   let memories: MemoryService;
   let localMcp: LocalRunMcp | undefined;
+  let connectors: ConnectorService | undefined;
   let dream: DreamAgent;
   let dreamTimer: NodeJS.Timeout | undefined;
   const dreamJobs = new Map<string, Promise<AuditedDreamRun>>();
@@ -411,7 +417,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       dream.reconcileInterruptedRuns();
       const dreamOnRunFinished = options.dreamOnRunFinished ?? process.env.ENTRA_DREAM_ON_RUN_FINISHED === "1";
       skills = new SkillEngine(database, files, (skill) => publishResource("skill_updated", { skill }));
-      const mcp = localMcp = new LocalRunMcp(database, memories, skills);
+      const integrations = connectors = new ConnectorService(files, new ConnectorOAuth({
+        ...configuredConnectorOAuth(), ...options.connectors,
+      }));
+      const mcp = localMcp = new LocalRunMcp(database, memories, skills, integrations);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
       assistantMessaging = new AssistantMessaging(database, journal, files, (reply) => tasks.respondToAssistantReply(reply));
       workspaceHosts = new WorkspaceHosts(database, pairing, {
@@ -432,6 +441,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       channels = new ChannelService(database, journal, () => tasks);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
+        runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
         workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
         summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
@@ -492,6 +502,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
     } catch (error) {
+      connectors?.close();
       await workspaceHosts?.stop();
       await workspaceDelegations?.stop();
       tasks?.stop();
@@ -514,6 +525,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
+    connectors?.close();
     await edgeRelay.stop();
     clearInterval(dreamTimer);
     try {
@@ -545,6 +557,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       throw new ServiceError(403, "Local debug requires a loopback connection to this port");
     if (!request.url.startsWith("/") && request.url !== "*") throw new ServiceError(400, "Invalid request path");
     const path = requestPath(request.url);
+    if (path === "/api/connectors" || path.startsWith("/api/connectors/")) reply.header("Cache-Control", "no-store");
     const route = request.routeOptions.url ?? "";
     if ((route === redeemPairingPath || route === redeemWorkspacePath) && request.method === "POST") {
       reply.header("Cache-Control", "no-store");
@@ -611,6 +624,85 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
 
   app.register(async (routes) => {
+    const previewLink = createLinkPreview();
+    routes.post("/api/link-preview", { bodyLimit: 8192 }, async (request, reply) => {
+      requireAdmin(request);
+      const { url } = parseBody(z.object({ url: z.string().max(4096).url().regex(/^https?:\/\//i) }).strict(), request.body);
+      reply.header("Cache-Control", "no-store");
+      return previewLink(url);
+    });
+    routes.get("/api/connectors", (request) => {
+      requireAdmin(request);
+      return connectors!.settings();
+    });
+    routes.get("/api/connectors/activity", (request) => {
+      requireAdmin(request);
+      return { entries: connectors!.recentActivity() };
+    });
+    routes.post("/api/connectors/github/token", async (request, reply) => {
+      requireAdmin(request);
+      const { token, write } = parseBody(z.object({
+        token: z.string().trim().max(512).regex(/^github_pat_[a-z\d_]+$/iu), write: z.boolean().default(false),
+      }).strict(), request.body);
+      return reply.code(201).send(await connectors!.connect("github", { access: token }, write, AbortSignal.timeout(20_000)));
+    });
+    routes.patch("/api/connectors/oauth/:kind", (request) => {
+      requireAdmin(request);
+      const { kind } = parseBody(z.object({ kind: ConnectorKindSchema }), request.params);
+      connectors!.setApplication(kind, parseBody(OAuthApplicationSchema, request.body));
+      return connectors!.settings();
+    });
+    routes.post("/api/connectors/logins", async (request, reply) => {
+      requireAdmin(request);
+      const { kind, write, nickname, target } = parseBody(z.object({
+        kind: ConnectorKindSchema, write: z.boolean().default(false), nickname: ConnectorNicknameSchema.optional(),
+        target: z.union([z.literal("new"), z.string().uuid()]).optional(),
+      }).strict(), request.body);
+      return reply.code(201).send(await connectors!.begin(kind, write, { nickname, target }));
+    });
+    const loginId = z.object({ id: z.string().uuid() });
+    routes.get("/api/connectors/logins/:id", (request) => {
+      requireAdmin(request);
+      return connectors!.login(parseBody(loginId, request.params).id);
+    });
+    routes.delete("/api/connectors/logins/:id", (request) => {
+      requireAdmin(request);
+      return connectors!.abortLogin(parseBody(loginId, request.params).id);
+    });
+    routes.patch("/api/connectors/accounts/:id", (request) => {
+      requireAdmin(request);
+      const { nickname } = parseBody(z.object({ nickname: ConnectorNicknameSchema.nullable() }).strict(), request.body);
+      connectors!.rename(parseBody(loginId, request.params).id, nickname ?? undefined);
+      return connectors!.settings();
+    });
+    routes.delete("/api/connectors/accounts/:id", async (request, reply) => {
+      requireAdmin(request);
+      await connectors!.disconnect(parseBody(loginId, request.params).id);
+      return reply.code(204).send();
+    });
+    routes.patch("/api/connectors/grants", (request) => {
+      requireAdmin(request);
+      const grant = parseBody(ConnectorGrantSchema, request.body);
+      if (!database!.getAgent(grant.agentId)) throw new ServiceError(404, "Bot not found on this host.");
+      connectors!.setGrant(grant);
+      return connectors!.settings();
+    });
+    routes.delete("/api/connectors/grants/:connectionId/:agentId", (request) => {
+      requireAdmin(request);
+      const { connectionId, agentId } = parseBody(ConnectorGrantSchema.pick({ connectionId: true, agentId: true }), request.params);
+      connectors!.removeGrant(connectionId, agentId);
+      return connectors!.settings();
+    });
+    routes.patch("/api/connectors/runtimes/:id", (request) => {
+      requireAdmin(request);
+      const { id } = parseBody(z.object({ id: ConnectorRuntimeSchema }), request.params);
+      const { disabled } = parseBody(z.object({ disabled: z.boolean() }).strict(), request.body);
+      if (connectors!.runtimeDisabled(id) !== disabled) {
+        if (execution?.hasActiveProviderRuns(id)) throw new ServiceError(409, "Finish this runtime's active turns before changing its connector setting.");
+        connectors!.setRuntime(id, disabled);
+      }
+      return connectors!.settings();
+    });
     registerWorkspaceRoutes(routes, {
       hosts: () => workspaceHosts, delegations: () => workspaceDelegations, requireAdmin,
       pairDevice: (endpoint) => pairing.createSession({ tailnetEndpoint: endpoint }).pairing,
@@ -813,6 +905,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { agentId: owner };
     });
     function createAgentWithGreeting({ greetingLanguage, ...input }: z.output<typeof createAgentBody>, append: AppendEvent) {
+      if (isGrayAvatarTint(input.avatarDesign?.tint)) throw new ServiceError(400, "Gray is reserved for offline Bots.");
       const agent = agents.createAgent(input);
       if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
       if (!greetingLanguage) return { agent };
@@ -896,10 +989,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id } = parseBody(idParams, request.params);
       const task = tasks.taskSummary(id);
       const work = tasks.taskExecutions(id);
-      return { task, workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
+      const messages = assistantMessaging.taskMessages(task);
+      return { task, input: messages.input, reports: messages.reports,
+        workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
         waitingForWorkspaceInput: task.status === "WAITING_USER" && tasks.taskActionTarget(id).status !== "WAITING_USER",
-        updates: work.slice(1).map(({ id, description, status, createdAt }) => ({ id, description, status, createdAt, kind: requirementKind(description) })),
+        updates: work.slice(1).map(({ id, description, status, createdAt }) => ({
+          id, description, status, createdAt, kind: requirementKind(description), ...messages.update(id),
+        })),
         progress: work.flatMap(({ id }) => {
           const run = database!.listTaskRuns(id).at(-1);
           return run?.traceSteps.filter(step => step.kind === "thinking" && /^plan-\d+$/.test(step.id) &&
@@ -1138,7 +1235,28 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/agents/:agentId/artifacts", (request) => {
       const { agentId } = parseBody(agentIdObject, request.params);
       if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
-      return { artifacts: database!.listAgentArtifacts(agentId) };
+      const artifacts = database!.listAgentArtifacts(agentId);
+      // Keep the original filename for downloads. Number duplicates from oldest to newest.
+      const names = new Set(artifacts.map(file => file.name));
+      const counts = new Map<string, number>();
+      const listed = artifacts.reverse().map(file => {
+        if (!file.mimeType.startsWith("image/")) return file;
+        const { name } = file;
+        let index = counts.get(name) ?? 0;
+        if (!index) {
+          counts.set(name, 1);
+          return file;
+        }
+        const dot = name.lastIndexOf(".");
+        const stem = dot > 0 ? name.slice(0, dot) : name;
+        const extension = dot > 0 ? name.slice(dot) : "";
+        let displayName: string;
+        do { displayName = `${stem} (${++index})${extension}`; } while (names.has(displayName));
+        counts.set(name, index);
+        names.add(displayName);
+        return { ...file, displayName };
+      });
+      return { artifacts: listed.reverse() };
     });
     routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string; attachmentLimits?: string } }>(
       "/api/conversations", ({ query }) => {

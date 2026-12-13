@@ -16,12 +16,13 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   const href = token.attrGet("href") ?? "";
   if (fileReference(href)) {
     token.tag = "span";
-    token.attrs = [["class", "markdown-file-reference"], ["title", md.normalizeLinkText(href)]];
+    token.attrs = [["class", "markdown-file-reference"], ["data-hint", md.normalizeLinkText(href)]];
     // Keep the label and its inline formatting without navigating to a filesystem path.
     const end = tokens.findIndex((candidate, index) => index > i && candidate.type === "link_close" && candidate.level === token.level);
     if (end >= 0) tokens[end].tag = "span";
     return renderer.renderToken(tokens, i, opts);
   }
+  token.attrs = token.attrs?.filter(([key]) => key !== "title") ?? [];
   tokens[i].attrSet("target", "_blank");
   tokens[i].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, i, opts);

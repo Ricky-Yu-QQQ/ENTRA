@@ -32,7 +32,7 @@ import okhttp3.HttpUrl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (HttpUrl) -> Boolean) {
+internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: (HttpUrl) -> Boolean) {
     val navigation = LocalWorkbenchNavigation.current
     var search by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableStateOf("chat") }
@@ -56,7 +56,8 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
         pageBack()
     }
     val notices = if (selected.notice != null) selected else model
-    LaunchedEffect(notices, notices.notice) {
+    LaunchedEffect(showNotices, notices, notices.notice) {
+        if (!showNotices) return@LaunchedEffect
         notices.notice?.let {
             snackbar.showSnackbar(it)
             notices.clearNotice()
@@ -65,8 +66,8 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
     val update = model.updates.release
     val updateNotice = update?.let { stringResource(R.string.update_available, it.name) }
     val viewUpdate = stringResource(R.string.update_view)
-    LaunchedEffect(resumed, update?.code, settings, sheet) {
-        if (!resumed || sheet != null || update == null || updateNotice == null || settings != null ||
+    LaunchedEffect(showNotices, update?.code, settings, sheet) {
+        if (!showNotices || sheet != null || update == null || updateNotice == null || settings != null ||
             model.updates.announced == update.code) return@LaunchedEffect
         val result = snackbar.showSnackbar(updateNotice, viewUpdate, withDismissAction = true, duration = SnackbarDuration.Long)
         model.updates.announce(update.code)
@@ -135,7 +136,7 @@ internal fun WorkbenchScreen(model: Workbench, resumed: Boolean, openLogin: (Htt
             Row(Modifier.fillMaxSize()) {
                 Scaffold(
                     modifier = (if (splitChat) Modifier.width(332.dp) else Modifier.weight(1f)).imePadding(),
-                    containerColor = colors.surface,
+                    containerColor = if (page == "chat") colors.surfaceContainerLow else colors.surface,
                     snackbarHost = { if (active == null) SnackbarHost(snackbar) },
                     topBar = {
                         if (page == "chat") {
@@ -286,7 +287,7 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
             Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium)
+                        style = MaterialTheme.typography.titleSmall)
                     MonoLabel(shortTime(row.updated))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -296,7 +297,7 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
                     val status = when {
                         row.needsAttention -> "待处理" to colors.tertiary
                         row.unread -> "未读" to colors.primary
-                        row.running -> "运行中" to Color(0xFF18C964)
+                        row.running && row.owner.connected -> "运行中" to Color(0xFF18C964)
                         selected && row.owner.connected -> "在线" to Color(0xFF18C964)
                         else -> null
                     }
