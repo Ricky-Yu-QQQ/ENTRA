@@ -20,10 +20,16 @@ const app = createEntraServer({
   dreamIntervalMs: 0, routinePollIntervalMs: 0,
   runnerFetch: async () => new Response(null, { status: 404 }),
   connectors: {
-    githubClientId: undefined, gmailClientId: undefined, outlookClientId: undefined,
+    githubAppId: "123", githubPrivateKeyPath: join(root, "unused-test-key"), githubAppSlug: "entra-fixture",
+    githubWebhookSecret: "fixture-webhook-secret", githubClientId: undefined, gmailClientId: undefined, outlookClientId: undefined,
     fetch: async (input, init) => {
       const url = new URL(String(input));
       switch (url.hostname + url.pathname) {
+        case "api.github.com/search/repositories": return Response.json({ total_count: 1, items: [{ full_name: "open/sample", private: false }] });
+        case "api.github.com/user/repos": return Response.json([
+          { full_name: "Team/Approved", private: true, default_branch: "main" },
+          { full_name: "Team/Reference", private: false, default_branch: "dev" },
+        ]);
         case "api.github.com/user": return Response.json({ id: 123, login: "entra-browser-fixture" });
         case "oauth2.googleapis.com/token": return Response.json({
           access_token: new URLSearchParams(String(init?.body)).get("code") === "second-fixture" ? "fixture-b" : "fixture-a",

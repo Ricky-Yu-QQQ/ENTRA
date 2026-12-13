@@ -76,7 +76,7 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 
 已连接的应用点「管理 → 添加另一个账号」，可选填「工作」「个人」等标签。只有授权成功后才会保存新账号。标签可以修改，原始账号名会保留。重新授权时请选择原来的账号。
 
-连接后，在账号旁点「授权 Bot」为需要访问它的本机 Bot 单独设置权限。GitHub 用完整的 owner/repo 指定可读和可写仓库。GitHub 支持查看 Issue 和 PR、创建 Issue、评论和关闭 Issue。Gmail 和 Outlook 支持搜索、读取及发送邮件。写入前由 ENTRA 审批卡展示操作内容，批准后会再次检查 Bot 权限。
+连接后，在账号旁点「授权 Bot」为需要访问它的本机 Bot 单独设置权限。GitHub 用完整的 owner/repo 指定可读和可写仓库。GitHub 支持搜索仓库、读写文件、处理 Issue 和 PR、检查 CI，以及通过仓库事件触发任务。Gmail 和 Outlook 支持搜索、读取及发送邮件。写入前由 ENTRA 审批卡展示操作内容，批准后会再次检查 Bot 权限。
 
 - GitHub 可使用仅选中所需仓库的细粒度访问令牌。使用 GitHub App 登录时，在 App 中开启 Device Flow，将客户端 ID 设为守护进程的 ENTRA_GITHUB_CLIENT_ID。启用短期令牌刷新时另设 ENTRA_GITHUB_CLIENT_SECRET。[GitHub App Device Flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
 - Gmail 需要在 Google Cloud 启用 Gmail API 并注册桌面 OAuth 客户端。将 ID 和密钥设为 ENTRA_GMAIL_CLIENT_ID、ENTRA_GMAIL_CLIENT_SECRET。在运行 ENTRA 守护进程的电脑上打开 Google 登录页，以便回到本机回环地址。发布使用受限 Gmail 权限的应用时，按 Google 的授权要求完成验证。[Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限](https://developers.google.com/workspace/gmail/api/auth/scopes)
@@ -85,6 +85,14 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 每项服务首次启用浏览器登录前，管理员需在该主机上配置一次 OAuth 应用。可以从首次连接提示或应用详情的「连接设置 → 配置 OAuth」保存参数，也可以通过守护进程环境变量提供默认参数。GitHub 还可以从「连接设置 → 使用令牌」连接。页面保存的参数优先，修改它们后用新客户端重新登录。凭据和 Bot 授权保存在守护进程数据目录下的 connectors 加密文件中。操作记录可通过 /api/connectors/activity 查看。
 
 Codex 和 Grok Build 会话通过 ENTRA 的本地 MCP 使用这些连接。关闭「运行时自带连接器」会分别关闭 ENTRA 会话里的 Codex Apps 或 Grok Build 托管 MCP。空闲时可以切换，下一次打开或恢复会话时应用。此设置的范围是上述运行时的原生集成，项目和宿主机另行安装的自定义 MCP 由各自的配置管理。[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Grok Build 配置](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)
+
+### GitHub 仓库与自动化
+
+- 在「连接器 → GitHub → 浏览仓库」输入关键词过滤已加载列表，点「搜索 GitHub 公开仓库」才向 GitHub 发送关键词。选择仓库后点「授权所选仓库」并选择 Bot。可手动输入 owner/repo。可写范围必须在可读范围内。建仓时先手动授权目标名称，再以有建仓权限的用户身份提交审批。
+- 桌面打包可预置公开的 ENTRA_GITHUB_CLIENT_ID 和 ENTRA_GITHUB_APP_SLUG。默认使用连接账号。要使用 GitHub App 身份，在主机配置 ENTRA_GITHUB_APP_ID、ENTRA_GITHUB_APP_PRIVATE_KEY_FILE（受保护的 PEM 路径）和 ENTRA_GITHUB_APP_SLUG，重启服务并安装应用到指定仓库。在授权中切换「操作身份」。每次操作先检查用户权限，再为单个仓库签发[安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)。私钥应放在运行器不可读的位置。
+- 按需授予 Contents、Issues、Pull requests 权限，CI 查询用 Actions、Checks 和 Commit statuses 读权限。修改工作流文件另需 Workflows 写权限。评审和合并须提供提交 SHA。github_attach_file 可将当前会话可见的附件提交为仓库中的新文件，审批时展示文件名、大小、目标路径、分支及 SHA-256。将返回的链接发布到评论还需要单独审批。配置工作目录且主机安装 Git 后，可克隆、快进拉取或推送指定提交。本地检出变更和远程写入均需审批。安装 gh 后可通过 github_gh 查询仓库、Issue、PR 和工作流运行。ENTRA 使用本地 MCP，不向运行器下发令牌或开放任意 CLI 参数。
+- 自动化需要在主机设置独立随机密钥 ENTRA_GITHUB_WEBHOOK_SECRET。只对外反代 HTTPS 的 POST /hooks/github，保留原文和[签名头](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)，不要开放管理 API。GitHub Webhook 使用相同密钥和 JSON 格式，按需订阅 issues、issue_comment、pull_request、pull_request_review、check_suite。在授权项下点「添加自动化」，选择仓库和事件，填写任务要求。可按标题、来源及目标分支、标签、机器人和首次贡献者筛选。缺少对应字段的通知不会命中该筛选。通过「最近触发的任务」查看结果。撤销仓库权限会移除相关规则范围，已创建的任务保留。任务中的 GitHub 写入仍需审批。
+- 「已配对设备」默认不共享。管理员开启后，Android 设置可查看对应仓库、权限与近期任务状态，或确认撤销单个仓库。
 
 ## 加入多机工作区
 

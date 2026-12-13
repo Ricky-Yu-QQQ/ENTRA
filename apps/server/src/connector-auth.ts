@@ -6,6 +6,10 @@ import { ServiceError } from "@entra/core";
 import { z } from "zod";
 
 export interface ConnectorOAuthOptions {
+  githubAppId?: string;
+  githubPrivateKeyPath?: string;
+  githubAppSlug?: string;
+  githubWebhookSecret?: string;
   githubClientId?: string;
   githubClientSecret?: string;
   gmailClientId?: string;
@@ -52,9 +56,16 @@ const deviceResponse = z.object({
   interval: z.number().int().positive().max(60).optional(),
 });
 
+declare const __ENTRA_GITHUB_CLIENT_ID__: string;
+declare const __ENTRA_GITHUB_APP_SLUG__: string;
+
 export function configuredConnectorOAuth(): ConnectorOAuthOptions {
   return {
-    githubClientId: process.env.ENTRA_GITHUB_CLIENT_ID, githubClientSecret: process.env.ENTRA_GITHUB_CLIENT_SECRET,
+    githubAppId: process.env.ENTRA_GITHUB_APP_ID, githubPrivateKeyPath: process.env.ENTRA_GITHUB_APP_PRIVATE_KEY_FILE,
+    githubAppSlug: process.env.ENTRA_GITHUB_APP_SLUG ??
+      (typeof __ENTRA_GITHUB_APP_SLUG__ === "string" && __ENTRA_GITHUB_APP_SLUG__ || undefined), githubWebhookSecret: process.env.ENTRA_GITHUB_WEBHOOK_SECRET,
+    githubClientId: process.env.ENTRA_GITHUB_CLIENT_ID ??
+      (typeof __ENTRA_GITHUB_CLIENT_ID__ === "string" && __ENTRA_GITHUB_CLIENT_ID__ || undefined), githubClientSecret: process.env.ENTRA_GITHUB_CLIENT_SECRET,
     gmailClientId: process.env.ENTRA_GMAIL_CLIENT_ID, gmailClientSecret: process.env.ENTRA_GMAIL_CLIENT_SECRET,
     outlookClientId: process.env.ENTRA_OUTLOOK_CLIENT_ID, outlookTenant: process.env.ENTRA_OUTLOOK_TENANT,
   };
@@ -80,6 +91,12 @@ export class ConnectorOAuth {
       ? { clientId: this.options.githubClientId, secret: this.options.githubClientSecret }
       : kind === "gmail" ? { clientId: this.options.gmailClientId, secret: this.options.gmailClientSecret }
       : { clientId: this.options.outlookClientId, tenant: this.options.outlookTenant });
+  }
+
+  get github() {
+    const { githubAppId: id, githubPrivateKeyPath: keyPath, githubAppSlug: slug, githubWebhookSecret: secret } = this.options;
+    return { id, keyPath, slug, secret, bot: !!(id && /^\d+$/u.test(id) && keyPath),
+      installUrl: slug && /^[a-z\d-]+$/iu.test(slug) ? "https://github.com/apps/" + slug + "/installations/new" : undefined };
   }
 
   private get outlook(): string {
