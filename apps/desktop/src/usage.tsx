@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { RunnerQuotas } from "./runner-quotas";
 import { Select } from "./select";
 import { Activity, ChevronRight, RefreshCw } from "./icons";
 import type { Conversation, DailyTokenUsage, Message } from "@entra/contracts";
@@ -267,23 +268,33 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
 }
 export function UsagePage(p: WorkbenchProps) {
   const [days, setDays] = createSignal<Period>(30);
+  const [quota, setQuota] = createSignal(false);
+  const [revision, refreshQuota] = createSignal(0);
   const hostName = () => p.w.hostFor("")?.name;
   return (
     <>
       <PageHeading title={t("用量", "Usage")}>
-        <IconButton icon={RefreshCw} label={t("刷新用量", "Refresh usage")} onClick={p.w.changed} />
-        <Select class="period-select" label={t("统计周期", "Reporting period")} value={String(days())}
-          options={[7, 30, 90].map((n) => ({ value: String(n), label: t(`近 ${n} 天`, `Last ${n} days`) }))}
-          change={(value) => setDays(Number(value) as Period)} />
+        <IconButton icon={RefreshCw} label={t("刷新用量", "Refresh usage")} onClick={() => quota() ? refreshQuota((n) => n + 1) : p.w.changed()} />
+        <Show when={!quota()}>
+          <Select class="period-select" label={t("统计周期", "Reporting period")} value={String(days())}
+            options={[7, 30, 90].map((n) => ({ value: String(n), label: t(`近 ${n} 天`, `Last ${n} days`) }))}
+            change={(value) => setDays(Number(value) as Period)} />
+        </Show>
       </PageHeading>
-      <p class="usage-scope">{t("统计范围 · 当前主机", "Usage scope · Connected host")}
-        <Show when={hostName()}>{(name) => <> · {name()}</>}</Show>
-      </p>
-      <Read source={p.w.revision} load={loadReport}>
-        {(report) => (
-          <UsageReport w={p.w} report={report()} days={days()} />
-        )}
-      </Read>
+      <div class="view-tabs" role="group" aria-label={t("用量视图", "Usage view")}>
+        <button aria-pressed={!quota()} onClick={() => setQuota(false)}>{t("Token 用量", "Token usage")}</button>
+        <button aria-pressed={quota()} onClick={() => setQuota(true)}>{t("账号额度", "Account limits")}</button>
+      </div>
+      <Show when={!quota()} fallback={<RunnerQuotas w={p.w} revision={revision()} />}>
+        <p class="usage-scope">{t("统计范围 · 当前主机", "Usage scope · Connected host")}
+          <Show when={hostName()}>{(name) => <> · {name()}</>}</Show>
+        </p>
+        <Read source={p.w.revision} load={loadReport}>
+          {(report) => (
+            <UsageReport w={p.w} report={report()} days={days()} />
+          )}
+        </Read>
+      </Show>
     </>
   );
 }

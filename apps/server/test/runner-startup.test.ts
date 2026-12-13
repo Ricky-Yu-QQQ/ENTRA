@@ -13,7 +13,7 @@ import * as sandbox from "../../../packages/providers/src/sandbox.js";
 import { createEntraServer } from "../src/app.js";
 
 const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
-const runnerNames = { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode" } as const;
+const runnerNames = { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode", "antigravity-acp": "agy" } as const;
 const options = { simulatedProviders: false, worktrees: false, acpProviders: [],
   dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
 
@@ -22,7 +22,7 @@ function request(app: FastifyInstance, url: string, method: "GET" | "POST" | "PA
 }
 
 function fixtureExecutable(version?: string) {
-  return `#!${process.execPath}\n${version ? fixture.replace(/0\.171\.0|1\.0\.98|1\.19\.6/gu, version) : fixture}`;
+  return `#!${process.execPath}\n${version ? fixture.replace(/1\.5\.4|0\.171\.0|1\.0\.98|1\.19\.6/gu, version) : fixture}`;
 }
 
 async function fixtureEnvironment(root: string) {
@@ -63,7 +63,7 @@ it("migrates legacy L2 runners and keeps their Bot, conversation and authorizati
       .toContainEqual(expect.objectContaining({ role: "user", content: "Keep this conversation." })));
     await app.close();
 
-    for (const id of ManagedRunnerIdSchema.options) {
+    for (const id of ["codex-app-server", "grok-acp", "opencode-acp"]) {
       const home = join(dataDir, "homes", id, ".profile");
       await mkdir(home, { recursive: true });
       if (id !== "opencode-acp") await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
@@ -77,7 +77,7 @@ it("migrates legacy L2 runners and keeps their Bot, conversation and authorizati
     app = createEntraServer({ ...options, dataDir });
     await app.ready();
     const providers = (await request(app, "providers")).json().providers;
-    for (const id of ManagedRunnerIdSchema.options) {
+    for (const id of ["codex-app-server", "grok-acp", "opencode-acp"]) {
       expect(providers.find((profile: { id: string }) => profile.id === id)).toMatchObject({
         isolationMode: "host", status: "ready", diagnostic: null,
       });
@@ -98,7 +98,7 @@ it("migrates legacy L2 runners and keeps their Bot, conversation and authorizati
 }, 15_000);
 
 it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].includes(process.arch))(
-  "installs all three official package layouts, announces an update, and keeps the working runner after a bad download", async () => {
+  "installs all four official package layouts, announces an update, and keeps the working runner after a bad download", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "entra-runner-updates-")));
     const dataDir = join(root, "data");
     const { platform, arch } = process;
@@ -109,18 +109,20 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
     const codexAsset = `codex-package-${arch === "arm64" ? "aarch64" : "x86_64"}-${platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}.tar.gz`;
     async function release(id: ManagedRunnerId, version: string) {
       const packageRoot = await mkdtemp(join(root, "package-"));
-      const npm = id === "codex-app-server" ? undefined : npmPackages[id];
+      const agy = id === "antigravity-acp";
+      const npm = id === "codex-app-server" || agy ? undefined : npmPackages[id];
       const prefix = npm ? "package/" : "";
-      const member = `${prefix}bin/${runnerNames[id]}${id === "grok-acp" ? ".br" : ""}`;
+      const member = agy ? "antigravity" : `${prefix}bin/${runnerNames[id]}${id === "grok-acp" ? ".br" : ""}`;
       const manifest = npm ? "package/package.json" : "codex-package.json";
       const executable = join(packageRoot, member);
       const source = fixtureExecutable(version);
       await mkdir(dirname(executable), { recursive: true });
       await writeFile(executable, id === "grok-acp" ? brotliCompressSync(source) : source, { mode: 0o700 });
       await writeFile(join(packageRoot, manifest), JSON.stringify({ name: npm?.[0], version }));
-      const bytes = gzipSync(execFileSync("/usr/bin/tar", ["-cf", "-", "-C", packageRoot, member, manifest]));
+      const bytes = gzipSync(execFileSync("/usr/bin/tar", ["-cf", "-", "-C", packageRoot, member, ...(agy ? [] : [manifest])]));
       const digest = createHash(npm ? "sha512" : "sha256").update(bytes).digest(npm ? "base64" : "hex");
-      const url = npm ? `https://registry.npmjs.org/${npm[0]}/-/${npm[0].split("/")[1]}-${version}.tgz`
+      const url = agy ? `https://github.com/google-antigravity/antigravity-cli/releases/download/${version}/agy_cli_${platform === "darwin" ? "mac" : "linux"}_${arch}.tar.gz`
+        : npm ? `https://registry.npmjs.org/${npm[0]}/-/${npm[0].split("/")[1]}-${version}.tgz`
         : `https://github.com/openai/codex/releases/download/rust-v${version}/${codexAsset}`;
       return { version, bytes, digest, url, npm };
     }
@@ -137,7 +139,10 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
           if (id === "opencode-acp") await downloadGate;
           return new Response(corruptUpdate && id === "opencode-acp" ? "corrupt" : new Uint8Array(bytes));
         }
-        if (!npm && path === "/repos/openai/codex/releases/latest") {
+        if (id === "antigravity-acp" && path === "/repos/google-antigravity/antigravity-cli/releases/latest") {
+          return Response.json({ tag_name: version, assets: [{ name: artifact.url.split("/").pop(), size: bytes.length, digest: `sha256:${digest}` }] });
+        }
+        if (id === "codex-app-server" && path === "/repos/openai/codex/releases/latest") {
           return Response.json({ tag_name: `rust-v${version}`, assets: [{ name: codexAsset, size: bytes.length, digest: `sha256:${digest}` }] });
         }
         if (npm && path === `/${npm[1]}/latest`) {
@@ -209,3 +214,96 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
     }
   }, 25_000,
 );
+
+it("checks agy host login, cancels and retries Google authorization, then runs Hydrogen", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-agy-")));
+  const app = createEntraServer({ ...options, dataDir: join(root, "data") });
+  try {
+    const bin = await fixtureEnvironment(root);
+    await writeFile(join(bin, "agy"), fixtureExecutable(), { mode: 0o700 });
+    await app.ready();
+    const providerId = "antigravity-acp";
+    const modelName = "gemini-4-hydrogen";
+    const check = async () => (await request(app, "providers/antigravity-acp/check", "POST")).json().provider;
+    expect(await check()).toMatchObject({ status: "auth_required", version: "1.5.4" });
+    const auth = join(root, "host-xdg-data", "agy-fixture.json");
+    const endpoint = "providers/antigravity-acp/login";
+    const begin = async () => (await request(app, endpoint, "POST")).json();
+    const first = await begin();
+    expect(first.status).toBe("authorization");
+    expect(new URL(first.verificationUrl).hostname).toBe("accounts.google.com");
+    expect((await app.inject({ method: "DELETE", url: "/api/" + endpoint,
+      headers: { authorization: `Bearer ${app.authToken}` } })).json().status).toBe("idle");
+    const second = await begin();
+    const submit = (attemptId: string, code: string) => request(app, endpoint, "POST", { attemptId, code });
+    expect((await submit(first.attemptId, "4/fixture-only")).statusCode).toBe(409);
+    expect((await submit(second.attemptId, "bad\ninput")).statusCode).toBe(400);
+    expect((await submit(second.attemptId, "wrong")).json().status).toBe("starting");
+    await vi.waitFor(async () => expect((await request(app, endpoint)).json().status).toBe("failed"));
+    const third = await begin();
+    expect((await submit(third.attemptId, "4/fixture-only")).json().status).toBe("starting");
+    expect((await submit(third.attemptId, "4/fixture-only")).statusCode).toBe(409);
+    await vi.waitFor(async () => expect((await request(app, endpoint)).json().status).toBe("ready"));
+    expect(await check()).toMatchObject({ status: "ready", capabilities: { nativeSystemPrompt: true, supportsResume: true } });
+    const models = (await request(app, "providers/antigravity-acp/models")).json().models;
+    expect(models[1]).toMatchObject({ id: modelName, name: "Gemini 4 Hydrogen" });
+    const { agent } = (await request(app, "agents", "POST", {
+      name: "Probe", providerId, modelName, reasoningEffort: "high",
+    })).json();
+    const { conversation } = (await request(app, "conversations", "POST", { agentId: agent.id, title: "Probe" })).json();
+    const path = "conversations/" + conversation.id;
+    expect((await request(app, path + "/prompt", "POST", { content: "Report model" })).statusCode).toBe(202);
+    await vi.waitFor(async () => {
+      expect((await request(app, path + "/messages")).json().messages.at(-1))
+        .toMatchObject({ role: "assistant", content: modelName + ":high" });
+    });
+    await rm(auth);
+    expect(await check()).toMatchObject({ status: "auth_required" });
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reads account windows from authorized runtimes without exposing provider responses", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-quota-")));
+  const app = createEntraServer({ ...options, dataDir: join(root, "data") });
+  try {
+    const bin = await fixtureEnvironment(root);
+    for (const name of ["codex", "grok", "agy"]) await writeFile(join(bin, name), fixtureExecutable(), { mode: 0o700 });
+    for (const path of ["host-codex/auth.json", "host-grok/auth.json", "host-xdg-data/agy-fixture.json"]) {
+      const file = join(root, path);
+      await mkdir(dirname(file));
+      await writeFile(file, '{"fixture":true}', { mode: 0o600 });
+    }
+    await app.ready();
+    expect((await app.inject({ url: "/api/providers/grok-acp/quota" })).statusCode).toBe(401);
+    expect((await request(app, "providers/opencode-acp/quota")).statusCode).toBe(400);
+    const read = async (id: string) => {
+      const response = await request(app, "providers/" + id + "/quota");
+      expect(response.headers["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    expect((await read("codex-app-server")).windows).toEqual([
+      { pool: "codex", minutes: 10080, remainingPercent: 91, resetsAt: new Date(1900000000000).toISOString() },
+    ]);
+    expect(await read("grok-acp")).toEqual({ status: "ready", account: "f•••@example.test", windows: [
+      { pool: "grok", minutes: 10080, remainingPercent: 79, resetsAt: "2030-02-01T12:00:00.000Z" },
+    ] });
+    expect((await read("antigravity-acp")).windows).toMatchObject([
+      { pool: "gemini", minutes: 10080, remainingPercent: 23 },
+      { pool: "gemini", minutes: 300, remainingPercent: 76 },
+      { pool: "claude_gpt", minutes: 10080, remainingPercent: 100 },
+      { pool: "claude_gpt", minutes: 300, remainingPercent: 0 },
+    ]);
+    await rm(join(root, "host-xdg-data", "agy-fixture.json"));
+    expect(await read("antigravity-acp")).toEqual({ status: "failed", windows: [] });
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});

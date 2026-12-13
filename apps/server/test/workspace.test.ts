@@ -256,6 +256,9 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect(await api(first, relay, "POST", { method: "GET", resource: "conversations" })).toMatchObject({
       conversations: expect.arrayContaining([expect.objectContaining({ id: b.conversation.id, agentId: b.agent.id })]),
     });
+    expect(await api(first, relay, "POST", { method: "GET", resource: "providers/grok-acp/quota" }))
+      .toEqual({ status: "unavailable", windows: [] });
+    await api(first, relay, "POST", { method: "GET", resource: "providers/grok-acp/login" }, 403);
     await api(first, relay, "POST", { method: "POST", resource: "network/tailscale/serve" }, 403);
     await api(first, "workspace/selection", "POST", { hostId: secondId, conversationId: b.conversation.id }, 204);
     expect((await api(second, "workspace")).selection).toEqual({ hostId: secondId, conversationId: b.conversation.id });

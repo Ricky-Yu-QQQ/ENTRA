@@ -8,11 +8,13 @@ import grokDark from "./assets/runtimes/grok-dark.svg";
 import grokLight from "./assets/runtimes/grok-light.svg";
 import openCodeDark from "./assets/runtimes/opencode-dark.svg";
 import openCodeLight from "./assets/runtimes/opencode-light.svg";
+import antigravityLogo from "./assets/runtimes/antigravity.svg";
 
 const logos: Partial<Record<ProviderProfile["kind"], readonly [string, string]>> = {
   "codex-app-server": [codexDark, codexLight],
   "grok-acp": [grokDark, grokLight],
   "opencode-acp": [openCodeDark, openCodeLight],
+  "antigravity-acp": [antigravityLogo, antigravityLogo],
 };
 
 export function RuntimeIcon(p: { kind?: ProviderProfile["kind"]; size?: number }) {
@@ -30,7 +32,7 @@ export function RuntimeIcon(p: { kind?: ProviderProfile["kind"]; size?: number }
 }
 
 export const supportsDeviceLogin = (runner: ProviderProfile) =>
-  runner.kind === "codex-app-server" || runner.kind === "grok-acp";
+  runner.kind === "codex-app-server" || runner.kind === "grok-acp" || runner.kind === "antigravity-acp";
 
 export const runnerName = (runner: Pick<ProviderProfile, "kind" | "name">) =>
   runner.kind === "codex-app-server" ? "Codex"

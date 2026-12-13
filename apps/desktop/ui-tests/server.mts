@@ -12,7 +12,7 @@ const localGrok = join(root, "local-grok");
 const localCodex = join(root, "local-codex");
 const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
 const fixtureFile = new URL("../../server/test/fixtures/runner-device-login.cjs", import.meta.url);
-const runtimes = ["codex", "grok", "opencode"];
+const runtimes = ["codex", "grok", "opencode", "agy"];
 const port = Number(process.env.ENTRA_UI_TEST_PORT || "33727");
 const app = createEntraServer({
   dataDir, webDir, port, workspaceName: "Desktop fixture", localDebug: true, simulatedProviders: process.env.ENTRA_UI_TEST_SIMULATED === "1", acpProviders: [],

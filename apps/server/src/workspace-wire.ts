@@ -87,11 +87,14 @@ export class WorkspaceWire {
   async call(call: WorkspaceCall): Promise<unknown> {
     if (this.closed || this.pending.size >= 64) throw new ServiceError(503, "The host connection is unavailable");
     const id = crypto.randomUUID();
+    // A quota read can start a CLI and wait for the provider's network response.
+    const quota = call.action === "api" && typeof call.data === "object" && call.data !== null &&
+      "resource" in call.data && typeof call.data.resource === "string" && /^providers\/[\w-]+\/quota$/u.test(call.data.resource);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new ServiceError(503, "The host did not respond"));
-      }, 8_000).unref();
+      }, quota ? 45_000 : 8_000).unref();
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.write({ type: "request", id, call });

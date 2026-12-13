@@ -1420,7 +1420,7 @@ describe("Entra server", () => {
     const { http, connect } = await startTransport(app);
     expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: serverPackage.version });
     const providers = ProviderProfileSchema.array().parse((await http("/api/providers", 200)).providers);
-    expect(providers.map((profile) => profile.kind)).toEqual(["codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
+    expect(providers.map((profile) => profile.kind)).toEqual(["antigravity-acp", "codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
     expect(providers.find((profile) => profile.id === "simulated")?.status).toBe("ready");
     const agents = AgentSchema.array().parse((await http("/api/agents", 200)).agents);
     expect(agents).toEqual([]);
@@ -1725,6 +1725,7 @@ describe("Entra server", () => {
       .toBe(403);
     expect((await app.inject({ method: "PATCH", url: "/api/providers/opencode-acp/executable", headers: deviceHeaders,
       payload: { command: "/usr/bin/fixture" } })).statusCode).toBe(403);
+    expect((await app.inject({ url: "/api/providers/codex-app-server/quota", headers: deviceHeaders })).statusCode).toBe(403);
     expect((await app.inject({ url: "/api/providers/local-auth", headers: deviceHeaders })).statusCode).toBe(403);
     expect((await app.inject({ method: "POST", url: "/api/providers/grok-acp/import", headers: deviceHeaders })).statusCode)
       .toBe(403);

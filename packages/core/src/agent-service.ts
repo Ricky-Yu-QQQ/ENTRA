@@ -7,11 +7,11 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { installedSkillIds } from "@entra/cognition";
-import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RuntimeModel } from "@entra/contracts";
+import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RunnerQuota, RuntimeModel } from "@entra/contracts";
 import {
-  AcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver, ensureIsolatedHome, hostRunnerHome,
-  isExecutable, protectedHostPaths, RunnerStartupError,
-  type AgentProvider, type DeviceLogin, type StdioProviderOptions,
+  AcpDriver, AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver,
+  ensureIsolatedHome, hostRunnerHome, isExecutable, protectedHostPaths, RunnerStartupError,
+  type AgentProvider, type AntigravityLogin, type DeviceLogin, type StdioProviderOptions,
 } from "@entra/providers";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { ServiceError } from "./service-error.js";
@@ -38,7 +38,8 @@ export interface CreateAgentInput {
 export type AgentWithSkills = Agent & { readonly skillIds: string[] };
 
 interface RunnerLoginAttempt {
-  start: Promise<DeviceLogin>;
+  start: Promise<DeviceLogin | AntigravityLogin>;
+  submit?: (code: string) => void;
   state: RunnerLogin;
   done: Promise<void>;
 }
@@ -47,6 +48,7 @@ const DEFAULT_PROVIDERS = [
   { id: "codex-app-server", name: "Codex App Server", kind: "codex-app-server", command: "codex", args: ["app-server"] },
   { id: "grok-acp", name: "Grok ACP", kind: "grok-acp", command: "grok", args: ["agent", "stdio"] },
   { id: "opencode-acp", name: "OpenCode", kind: "opencode-acp", command: "opencode", args: ["acp"] },
+  { ...AntigravityAcpDriver.defaults, kind: "antigravity-acp" },
   { id: "simulated", name: "Simulated", kind: "simulated", command: "", args: [] },
 ] satisfies Pick<ProviderProfile, "id" | "name" | "kind" | "command" | "args">[];
 
@@ -108,6 +110,7 @@ export class AgentService {
   private readonly runnerLogins = new Map<string, RunnerLoginAttempt>();
   private readonly runnerChecks = new Map<string, Promise<ProviderProfile>>();
   private readonly configuringRunners = new Set<string>();
+  private readonly quotaReads = new Map<AgentProvider, Promise<RunnerQuota>>();
   private readonly modelCatalogs = new Map<string, { version: string; expires: number; result: Promise<RuntimeModel[]> }>();
   private initialization?: Promise<void>;
 
@@ -195,15 +198,20 @@ export class AgentService {
     if (profile.status === "ready") return { status: "ready" };
     const driver = this.registry.get(id);
     if (profile.status !== "auth_required"
-      || !(driver instanceof CodexAppServerDriver || driver instanceof GrokAcpDriver)) {
+      || !(driver instanceof CodexAppServerDriver || driver instanceof GrokAcpDriver || driver instanceof AntigravityAcpDriver)) {
       throw new ServiceError(409, "Check that the runner is installed and available before signing in");
     }
-    const start = driver.startDeviceLogin();
+    const start = driver instanceof AntigravityAcpDriver ? driver.startLogin() : driver.startDeviceLogin();
     const attempt: RunnerLoginAttempt = {
       start,
       state: { status: "starting" },
       done: start.then(async (login) => {
-        attempt.state = { status: "pending", verificationUrl: login.verificationUrl, userCode: login.userCode };
+        if ("submit" in login) {
+          attempt.submit = login.submit;
+          attempt.state = { status: "authorization", verificationUrl: login.verificationUrl, attemptId: randomUUID() };
+        } else {
+          attempt.state = { status: "pending", verificationUrl: login.verificationUrl, userCode: login.userCode };
+        }
         attempt.state = await login.completion
           && this.database.upsertProvider(await this.initializeProfile(profile)).status === "ready"
           ? { status: "ready" } : { status: "failed" };
@@ -211,6 +219,16 @@ export class AgentService {
     };
     this.runnerLogins.set(id, attempt);
     await start.catch(() => undefined);
+    return attempt.state;
+  }
+
+  submitRunnerLogin(id: string, attemptId: string, code: string): RunnerLogin {
+    const attempt = this.runnerLogins.get(id);
+    if (!attempt?.submit || attempt.state.status !== "authorization" || attempt.state.attemptId !== attemptId) {
+      throw new ServiceError(409, "This sign-in request is no longer active.");
+    }
+    attempt.state = { status: "starting" };
+    attempt.submit(code);
     return attempt.state;
   }
 
@@ -295,7 +313,7 @@ export class AgentService {
 
   private nativeRunner(id: string): ProviderProfile {
     const profile = this.database.getProvider(id);
-    if (!profile || !credentialPath(profile.kind)) {
+    if (!profile || !DEFAULT_PROVIDERS.some((preset) => preset.kind !== "simulated" && preset.kind === profile.kind)) {
       throw new ServiceError(404, "Native runner not found");
     }
     return profile;
@@ -320,6 +338,21 @@ export class AgentService {
       throw new ServiceError(503, `Provider ${id} is unavailable`);
     }
     return provider;
+  }
+
+  async readRunnerQuota(id: string): Promise<RunnerQuota> {
+    const profile = this.nativeRunner(id);
+    if (profile.status !== "ready") {
+      return { status: profile.status === "auth_required" ? "auth_required" : "unavailable", windows: [] };
+    }
+    const provider = this.getProvider(id);
+    if (!provider.readQuota) return { status: "unsupported", windows: [] };
+    const pending = this.quotaReads.get(provider);
+    if (pending) return pending;
+    const result = provider.readQuota().catch((): RunnerQuota => ({ status: "failed", windows: [] }))
+      .finally(() => this.quotaReads.delete(provider));
+    this.quotaReads.set(provider, result);
+    return result;
   }
 
   async listProviderModels(id: string): Promise<RuntimeModel[]> {
@@ -619,6 +652,7 @@ export class AgentService {
           || (args.length === 2 && args[0] === "agent" && args[1] === "stdio");
         return new GrokAcpDriver({ ...options, args: preset ? undefined : args });
       }
+      case "antigravity-acp": return new AntigravityAcpDriver(options);
       case "opencode-acp": return new AcpDriver({
         ...options, name: "OpenCode", offersUnauthenticatedModels: true,
         providerEnv: {
@@ -653,7 +687,7 @@ export class AgentService {
 }
 
 function loginInProgress(login: RunnerLogin): boolean {
-  return login.status === "starting" || login.status === "pending";
+  return login.status === "starting" || login.status === "pending" || login.status === "authorization";
 }
 
 function isRunnerAuthFile(stat: Stats): boolean {

@@ -7,6 +7,7 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
+import { QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
@@ -815,6 +816,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       void runnerUpdates.start(id).catch(() => undefined);
       return reply.header("Cache-Control", "no-store").code(202).send({ accepted: true });
     });
+    routes.get("/api/providers/:id/quota", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      const { id } = parseBody(idParams.extend({ id: QuotaProviderSchema }), request.params);
+      return RunnerQuotaSchema.parse(await agents.readRunnerQuota(id));
+    });
     routes.get("/api/providers/:id/models", async (request, reply) => {
       const { id } = parseBody(idParams, request.params);
       reply.header("Cache-Control", "no-store");
@@ -855,6 +862,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         requireAdmin(request);
         reply.header("Cache-Control", "no-store");
         const { id } = parseBody(idParams, request.params);
+        if (request.method === "POST" && request.body && Object.hasOwn(request.body, "attemptId")) {
+          const { attemptId, code } = parseBody(z.object({
+            attemptId: z.string().uuid(), code: z.string().trim().min(1).max(2048).regex(/^[A-Za-z0-9._~+\/=-]+$/u),
+          }).strict(), request.body);
+          return agents.submitRunnerLogin(id, attemptId, code);
+        }
         parseBody(emptyBody, request.body);
         if (request.method === "POST") return agents.startRunnerLogin(id);
         if (request.method === "DELETE") return agents.cancelRunnerLogin(id);

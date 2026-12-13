@@ -222,30 +222,41 @@ export function RunnerLoginDialog(p: {
   const resource = `providers/${encodeURIComponent(p.runner.id)}/login`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
+  const [code, setCode] = createSignal("");
   const pending = () => {
     const login = state();
-    return login.status === "pending" ? login : undefined;
+    return login.status === "pending" || login.status === "authorization" ? login : undefined;
   };
 
-  async function request(method: "GET" | "POST" | "DELETE") {
+  const deviceCode = () => {
+    const current = state();
+    return current.status === "pending" ? current.userCode : undefined;
+  };
+
+  async function request(method: "GET" | "POST" | "DELETE", submission?: { attemptId: string; code: string }) {
     clearTimeout(timer);
     const current = ++generation;
     if (method !== "GET") {
       setBusy(true);
       setError("");
       setCopied(false);
+      setCode("");
     }
     try {
-      const next = RunnerLoginSchema.parse(await api(resource, method));
+      const next = RunnerLoginSchema.parse(await api(resource, method, submission));
       if (current !== generation) return;
       if (method === "DELETE") {
         if (next.status === "ready") await p.refresh();
         p.close();
         return;
       }
+      const previous = state();
+      if (previous.status === "authorization" && (next.status !== "authorization" || previous.attemptId !== next.attemptId)) {
+        setCode("");
+      }
       setState(next);
       if (next.status === "ready") await p.refresh();
-      if (next.status === "pending" || next.status === "starting") {
+      if (next.status === "pending" || next.status === "authorization" || next.status === "starting") {
         timer = setTimeout(() => void request("GET"), 1500);
       }
     } catch (error) {
@@ -285,19 +296,27 @@ export function RunnerLoginDialog(p: {
       <Show when={pending()}>
         {(login) => (
           <>
-            <p class="runner-dialog-note">{t(
-              "在浏览器登录并确认设备码，此处会自动更新。",
-              "Sign in and confirm the device code in your browser. This dialog updates automatically.",
-            )}</p>
-            <div class="device-code">
-              <code>{login().userCode}</code>
-              <IconButton icon={copied() ? Check : Copy} label={copied() ? t("已复制", "Copied") : t("复制设备码", "Copy device code")}
-                onClick={() => {
-                  const manual = () => setError(t("复制失败，可以选中设备码手动复制。", "Select the device code to copy it manually."));
-                  if (!navigator.clipboard) return manual();
-                  void navigator.clipboard.writeText(login().userCode).then(() => setCopied(true), manual);
-                }} />
-            </div>
+            <Show when={login().status === "authorization"}>
+              <p class="runner-dialog-note">{t("在浏览器里登录 Google，复制授权页显示的授权码并粘贴到下方。",
+                "Sign in with Google in your browser, then paste the authorization code below.")}</p>
+            </Show>
+            <Show when={deviceCode()}>
+              {(userCode) => <>
+                <p class="runner-dialog-note">{t(
+                  "在浏览器登录并确认设备码，此处会自动更新。",
+                  "Sign in and confirm the device code in your browser. This dialog updates automatically.",
+                )}</p>
+                <div class="device-code">
+                  <code>{userCode()}</code>
+                  <IconButton icon={copied() ? Check : Copy} label={copied() ? t("已复制", "Copied") : t("复制设备码", "Copy device code")}
+                    onClick={() => {
+                      const manual = () => setError(t("复制失败，可以选中设备码手动复制。", "Select the device code to copy it manually."));
+                      if (!navigator.clipboard) return manual();
+                      void navigator.clipboard.writeText(userCode()).then(() => setCopied(true), manual);
+                    }} />
+                </div>
+              </>}
+            </Show>
             <div class="form-footer">
               <button disabled={busy()} onClick={close}>{t("取消登录", "Cancel sign-in")}</button>
               <a class="primary runner-browser-link" href={login().verificationUrl} target="_blank"
@@ -310,6 +329,23 @@ export function RunnerLoginDialog(p: {
                 {t("在浏览器继续", "Continue in browser")} <ExternalLink size={13} />
               </a>
             </div>
+            <Show when={login().status === "authorization"}>
+              <form onSubmit={(event) => {
+                event.preventDefault();
+                const current = login();
+                if (current.status === "authorization" && code().trim() && !busy()) {
+                  void request("POST", { attemptId: current.attemptId, code: code().trim() });
+                }
+              }}>
+                <label class="field">{t("Google 授权码", "Google authorization code")}
+                  <input type="password" autocomplete="off" spellcheck={false} maxLength={2048} value={code()}
+                    onInput={(event) => setCode(event.currentTarget.value)} />
+                </label>
+                <div class="form-footer">
+                  <button class="primary" disabled={busy() || !code().trim()}>{t("提交授权码", "Submit code")}</button>
+                </div>
+              </form>
+            </Show>
           </>
         )}
       </Show>
@@ -328,9 +364,9 @@ export function RunnerLoginDialog(p: {
           </div>
         </Match>
         <Match when={state().status === "failed" || state().status === "idle"}>
-          <Show when={!error()}><p class="runner-dialog-note" role="status">{t(
-            "登录未完成。请重新获取设备码。", "Sign-in did not complete. Request a new device code.",
-          )}</p></Show>
+          <Show when={!error()}><p class="runner-dialog-note" role="status">{p.runner.kind === "antigravity-acp"
+            ? t("Google 登录未完成，请重试。", "Google sign-in did not complete. Try again.")
+            : t("登录未完成。请重新获取设备码。", "Sign-in did not complete. Request a new device code.")}</p></Show>
           <Show when={!error() && p.runner.kind === "codex-app-server"}>
             <p class="runner-dialog-note">{t(
               "在 ChatGPT 安全设置中启用设备码登录后重试。",

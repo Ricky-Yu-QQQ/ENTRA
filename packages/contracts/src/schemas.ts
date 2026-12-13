@@ -4,6 +4,7 @@ import { ApprovalInteractionSchema } from "./approval.js";
 export const ProviderKindSchema = z.enum([
   "grok-acp",
   "opencode-acp",
+  "antigravity-acp",
   "codex-app-server",
   "acp-generic",
   "simulated",
@@ -56,7 +57,7 @@ export const ProviderProfileSchema = z.object({
 });
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
 
-export const ManagedRunnerIdSchema = z.enum(["codex-app-server", "grok-acp", "opencode-acp"]);
+export const ManagedRunnerIdSchema = z.enum(["codex-app-server", "grok-acp", "opencode-acp", "antigravity-acp"]);
 export type ManagedRunnerId = z.infer<typeof ManagedRunnerIdSchema>;
 
 export const RunnerUpdateSchema = z.object({
@@ -83,6 +84,11 @@ export const RuntimeModelSchema = z.object({
 export type RuntimeModel = z.infer<typeof RuntimeModelSchema>;
 
 export const RunnerLoginSchema = z.union([
+  z.object({
+    status: z.literal("authorization"),
+    attemptId: z.string().uuid(),
+    verificationUrl: z.string().url().startsWith("https://accounts.google.com/"),
+  }),
   z.object({
     status: z.literal("pending"),
     verificationUrl: z.string().url().startsWith("https://"),

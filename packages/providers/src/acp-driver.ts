@@ -51,6 +51,12 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     return this.grokCompatibility ? "Grok" : this.name;
   }
 
+  protected systemPromptParams(caps: RpcRecord, instructions: string): RpcRecord | undefined {
+    if (record(caps.sessionCapabilities).systemPrompt) {
+      return { systemPrompt: { mode: "append", content: [{ type: "text", text: instructions }] } };
+    }
+  }
+
   protected override async handshake(rpc: StdioRpc): Promise<ProviderCapabilities> {
     const response = record(await rpc.request("initialize", {
       protocolVersion: 1,
@@ -63,7 +69,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       (method): method is RpcRecord & AcpAuthMethod => typeof method.id === "string" && method.id.length > 0,
     );
     this.negotiated.set(rpc, { capabilities: agent, authMethods, version: asString(record(response.agentInfo).version) });
-    const supportsInstructions = this.grokCompatibility || !!record(agent.sessionCapabilities).systemPrompt;
+    const supportsInstructions = this.grokCompatibility || !!this.systemPromptParams(agent, "");
     return {
       nativeSystemPrompt: supportsInstructions,
       projectInstructions: supportsInstructions,
@@ -135,7 +141,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       mcpServers.push(server);
     }
     const params: RpcRecord = { cwd, mcpServers };
-    const systemPrompt = record(caps.sessionCapabilities).systemPrompt;
+    const systemPrompt = this.systemPromptParams(caps, instructions);
     const starting = externalId === undefined && !fork;
     if (this.grokCompatibility) {
       // Grok keeps its native rules with the session. Reopen it without injecting a second copy.
@@ -146,7 +152,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         };
       }
     } else if (instructions && systemPrompt) {
-      params.systemPrompt = { mode: "append", content: [{ type: "text", text: instructions }] };
+      Object.assign(params, systemPrompt);
     }
     const response = record(await (fork ? this.loadGrokFork(rpc, cwd, params, fork)
       : externalId === undefined

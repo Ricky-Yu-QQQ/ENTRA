@@ -2,6 +2,66 @@
 // Source: packages/contracts/src/descriptors.ts
 // Run `npm run gen:contracts` from repo root to regenerate.
 
+class QuotaWindow {
+  final String pool;
+  final int minutes;
+  final double remainingPercent;
+  final String? resetsAt;
+
+  const QuotaWindow({
+    required this.pool,
+    required this.minutes,
+    required this.remainingPercent,
+    this.resetsAt,
+  });
+
+  factory QuotaWindow.fromJson(Map<String, dynamic> json) {
+    return QuotaWindow(
+      pool: (json['pool'] as String?) ?? '',
+      minutes: (json['minutes'] as int?) ?? 0,
+      remainingPercent: (json['remainingPercent'] as num?)?.toDouble() ?? 0.0,
+      resetsAt: json['resetsAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'pool': pool,
+      'minutes': minutes,
+      'remainingPercent': remainingPercent,
+      'resetsAt': resetsAt,
+    };
+  }
+}
+
+class RunnerQuota {
+  final String status;
+  final String? account;
+  final List<QuotaWindow> windows;
+
+  const RunnerQuota({
+    required this.status,
+    this.account,
+    required this.windows,
+  });
+
+  factory RunnerQuota.fromJson(Map<String, dynamic> json) {
+    return RunnerQuota(
+      status: (json['status'] as String?) ?? '',
+      account: json['account'] as String?,
+      windows: (json['windows'] as List<dynamic>? ?? const []).map((e) => QuotaWindow.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'status': status,
+      'account': account,
+      'windows': windows.map((e) => e.toJson()).toList(),
+    };
+  }
+}
+
 class DailyTokenUsage {
   final String day;
   final String conversationId;
@@ -165,11 +225,13 @@ class ProviderProfile {
 class RunnerLogin {
   final String status;
   final String? verificationUrl;
+  final String? attemptId;
   final String? userCode;
 
   const RunnerLogin({
     required this.status,
     this.verificationUrl,
+    this.attemptId,
     this.userCode,
   });
 
@@ -177,6 +239,7 @@ class RunnerLogin {
     return RunnerLogin(
       status: (json['status'] as String?) ?? '',
       verificationUrl: json['verificationUrl'] as String?,
+      attemptId: json['attemptId'] as String?,
       userCode: json['userCode'] as String?,
     );
   }
@@ -185,6 +248,7 @@ class RunnerLogin {
     return {
       'status': status,
       'verificationUrl': verificationUrl,
+      'attemptId': attemptId,
       'userCode': userCode,
     };
   }
