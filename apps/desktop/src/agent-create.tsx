@@ -60,7 +60,7 @@ function RemoteRuntimePicker(p: {
     </Match>
     <Match when={runners()}>
       {(profiles) => <RuntimeModelPicker runtimes={profiles()} catalog={catalog} value={p.value}
-        change={p.change} disabled={p.disabled} compact />}
+        change={p.change} disabled={p.disabled} />}
     </Match>
     <Match when={runners() === null}>
       <div class="runtime-picker-empty runtime-catalog-error" role="status">
@@ -158,7 +158,7 @@ export function CreateAgentPane(p: {
           </div>
           <Show when={!draft.hostId}>
             <RuntimeModelPicker runtimes={p.w.providers()} catalog={p.w.runtimeCatalog} value={draft.runtime}
-              change={(runtime) => update({ runtime })} manage={p.manage} disabled={busy()} compact />
+              change={(runtime) => update({ runtime })} manage={p.manage} disabled={busy()} />
           </Show>
           <Show when={p.visible && host()?.online && draft.hostId} keyed>
             {(hostId) => <RemoteRuntimePicker hostId={hostId} value={draft.runtime}

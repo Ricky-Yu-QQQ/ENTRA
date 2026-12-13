@@ -249,7 +249,8 @@ def new_agent_paints(desktop):
     desktop.click(runtime)
     desktop.wait_for("AT-SPI runtime menu to open", lambda: has_state(runtime, Atspi.StateType.EXPANDED))
     codex = desktop.control("Codex", Atspi.Role.TOGGLE_BUTTON)
-    menu_label = Rect.from_accessible(codex)
+    desktop.click(codex)
+    menu_label = Rect.from_accessible(desktop.control("Codex Fast", Atspi.Role.TOGGLE_BUTTON))
 
     def has_codex(text):
         return "codex" in re.sub(r"[^a-z]", "", text.lower())

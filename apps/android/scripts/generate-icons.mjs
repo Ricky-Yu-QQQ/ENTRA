@@ -28,6 +28,8 @@ const logos = await Promise.all(runners.flatMap((runtime) => themes.map(async (t
   return ["runtime_" + runtime + "_" + theme, await readFile(file, "utf8")];
 })));
 
+logos.push(["runtime_antigravity", await readFile(new URL("src/assets/runtimes/antigravity.svg", desktop), "utf8")]);
+
 const check = process.argv.includes("--check");
 if (!check) await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true });

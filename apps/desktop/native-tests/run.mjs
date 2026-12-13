@@ -82,7 +82,6 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
     }, trigger, picker));
   }
   async function chooseModel(name) {
-    await win.click("运行时和模型", { root: picker });
     await win.click(name, { root: picker });
     await win.click("应用", { root: picker });
     await waitFor("runtime choice saved", async () => !await win.read(picker, "visible"));
@@ -336,8 +335,9 @@ test("macOS creates a Bot on a peer and sends from the resulting main chat", asy
   await win.click("Create target", { selector: '[role="option"]' });
   await win.click("运行时和模型", { root: form });
   await win.click("Codex Deep", { root: form });
-  await win.click("推理强度", { root: form, selector: '[role="combobox"]' });
-  await win.click("高", { selector: '[role="option"]' });
+  await win.click("推理强度", { root: form, selector: 'input[type="range"]' });
+  await win.key("\uf703", 124); // Right arrow
+  await waitFor("high reasoning effort", () => win.read(form + ' input[type="range"][aria-valuetext="高"]', "visible"));
   await win.screenshot("native-remote-create-picker");
   await win.click("创建助手", { root: form });
   await win.text(".transcript", "你好！有什么我可以帮你的吗？");

@@ -1,8 +1,7 @@
-import { For, Match, Show, Switch, createMemo, createSignal, createUniqueId } from "solid-js";
+import { type JSX, For, Match, Show, Switch, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { ProviderProfile, RuntimeModel } from "@entra/contracts";
-import { Check, ChevronDown, Plus, Search } from "./icons";
+import { Check, ChevronDown, Plus, Search, X, Zap } from "./icons";
 import { t } from "./preferences";
-import { Select } from "./select";
 import { RuntimeIcon, runnerName, runnerStatus } from "./runtime-display";
 import type { RuntimeCatalog } from "./runtime-catalog";
 
@@ -30,11 +29,10 @@ export function RuntimeModelPicker(p: {
   change(value: RuntimeSelection): void;
   manage?(id?: string): void;
   disabled?: boolean;
-  expanded?: boolean;
-  compact?: boolean;
-  capsule?: boolean;
+  close?(): void;
+  actions?: JSX.Element;
 }) {
-  const [open, setOpen] = createSignal(p.expanded ?? false);
+  const [open, setOpen] = createSignal(false);
   const [tab, setTab] = createSignal(p.value.providerId);
   const [query, setQuery] = createSignal("");
   const panelId = createUniqueId();
@@ -42,16 +40,23 @@ export function RuntimeModelPicker(p: {
   const runtime = createMemo(() => runtimes().find(({ id }) => id === tab()) ??
     runtimes().find(({ status }) => status === "ready") ?? runtimes()[0]);
   const choiceRuntime = createMemo(() => runtimes().find(({ id }) => id === p.value.providerId));
-  const catalog = () => p.catalog.entries[runtime()?.id ?? ""];
   const choiceModel = createMemo(() => p.catalog.entries[p.value.providerId]?.models?.find(({ id }) => id === p.value.modelName));
-  const selected = () => runtime()?.id === p.value.providerId ? choiceModel() : undefined;
-  const visible = createMemo(() => {
-    const term = query().trim().toLocaleLowerCase();
-    return (catalog()?.models ?? []).filter(({ name, id }) => (name + " " + id).toLocaleLowerCase().includes(term));
-  });
-  function pick(model: RuntimeModel) {
-    const current = runtime();
-    if (!current || selected()?.id === model.id) return;
+  const term = () => query().trim().toLocaleLowerCase();
+  const sources = createMemo(() => runtimes().filter((item) => item.status === "ready" && (term() || item === runtime())));
+  const visible = createMemo(() => sources().flatMap((provider) =>
+    (p.catalog.entries[provider.id]?.models ?? [])
+      .filter(({ name, id }) => [runnerName(provider), provider.id, name, id].some((text) => text.toLocaleLowerCase().includes(term())))
+      .map((model) => ({ provider, model }))));
+  const loading = () => sources().some(({ id }) => !p.catalog.entries[id]?.models && !p.catalog.entries[id]?.failed);
+  const levels = () => choiceModel()?.reasoningEfforts ?? [];
+  const effort = () => p.value.reasoningEffort || choiceModel()?.defaultReasoningEffort || "";
+  const index = () => Math.max(0, levels().indexOf(effort()));
+  const checked = (provider: ProviderProfile, model: RuntimeModel) =>
+    p.value.providerId === provider.id && p.value.modelName === model.id;
+  function pick(current: ProviderProfile, model: RuntimeModel) {
+    setTab(current.id);
+    if (p.close) setQuery("");
+    if (checked(current, model)) return;
     const recommended = model.defaultReasoningEffort ?? "";
     p.change({
       providerId: current.id,
@@ -60,125 +65,102 @@ export function RuntimeModelPicker(p: {
     });
   }
   return (
-    <div class="runtime-picker" classList={{ "runtime-picker-compact": p.compact, "runtime-picker-capsule": p.capsule }}>
-      <button type="button" class="runtime-picker-trigger" aria-expanded={open()} aria-controls={panelId}
-        aria-label={p.compact || p.capsule ? t("运行时和模型", "Runtime and model") : undefined}
-        disabled={p.disabled} onClick={() => setOpen(!open())}>
-        <Show when={p.capsule} fallback={
-          <Show when={p.compact} fallback={<>
-            <strong>{t("运行时和模型", "Runtime and model")}</strong>
-            <span class="runtime-picker-value">
-              <Show when={choiceRuntime() && p.value.modelName} fallback={<span class="muted">{t("选择模型", "Choose a model")}</span>}>
-                <RuntimeIcon kind={choiceRuntime()?.kind} />
-                <span>{runnerName(choiceRuntime()!)} · {choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName}
-                  {p.value.reasoningEffort ? " · " + reasoningLabel(p.value.reasoningEffort) : ""}</span>
-              </Show>
-              <ChevronDown size={15} />
-            </span>
-          </>}>
+    <div class="runtime-picker" classList={{ "runtime-picker-compact": !p.close }}>
+      <Show when={!p.close}>
+        <button type="button" class="runtime-picker-trigger" aria-expanded={open()} aria-controls={panelId}
+          aria-label={t("运行时和模型", "Runtime and model")} disabled={p.disabled} onClick={() => setOpen(!open())}>
             <span class="runtime-select-row"><span>{t("运行时", "Runtime")}</span>
               <span>{choiceRuntime() ? runnerName(choiceRuntime()!) : t("选择运行时", "Choose a runtime")} <ChevronDown size={13} /></span></span>
             <span class="runtime-select-row"><span>{t("默认模型", "Default model")}</span>
               <span>{choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName || t("选择模型", "Choose a model")} <ChevronDown size={13} /></span></span>
             <span class="runtime-select-row"><span>{t("推理强度", "Reasoning effort")}</span>
               <span>{p.value.reasoningEffort ? reasoningLabel(p.value.reasoningEffort) : t("按模型设置", "Model default")}</span></span>
-          </Show>
-        }>
-          <RuntimeIcon kind={choiceRuntime()?.kind} size={18} />
-          <span class="runtime-capsule-label">
-            <strong>{reasoningLabel(p.value.reasoningEffort || choiceModel()?.defaultReasoningEffort || "") ||
-              (choiceRuntime() ? runnerName(choiceRuntime()!) : t("选择运行时", "Choose a runtime"))}</strong>
-            <span><span>{choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName || t("选择模型", "Choose a model")}</span>
-              <ChevronDown size={11} aria-hidden="true" /></span>
-          </span>
-        </Show>
-      </button>
-      <Show when={open()}>
-        <div class="runtime-picker-panel" id={panelId}>
-          <div class="runtime-picker-tabs" role="group" aria-label={t("运行时", "Runtime")}>
-            <For each={runtimes()}>
-              {(item) => (
-                <button type="button" class="runtime-picker-tab" aria-pressed={runtime()?.id === item.id}
-                  disabled={p.disabled} onClick={() => { setTab(item.id); setQuery(""); }}>
-                  <RuntimeIcon kind={item.kind} size={19} />
-                  <span>{runnerName(item)}</span>
-                </button>
-              )}
-            </For>
-            <Show when={p.manage}>
-              <button type="button" class="runtime-picker-tab add-runtime" aria-label={t("添加运行时", "Add runtime")}
-                disabled={p.disabled} onClick={() => p.manage!()}>
-                <Plus size={17} /><span>{t("添加", "Add")}</span>
-              </button>
+        </button>
+      </Show>
+      <Show when={p.close || open()}>
+        <div class="runtime-picker-panel" id={panelId} onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.isComposing || !p.close) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!p.disabled) p.close();
+        }}>
+          <div class="runtime-model-search">
+            <span inert><Search size={14} /></span>
+            <input type="search" aria-label={t("搜索模型", "Search models")}
+              placeholder={t("搜索所有模型和运行时…", "Search all models and agents...")}
+              value={query()} onInput={(event) => setQuery(event.currentTarget.value)} />
+            <Show when={p.close}>
+              <button type="button" disabled={p.disabled} aria-label={t("取消", "Cancel")} onClick={() => p.close!()}><X size={14} /></button>
             </Show>
           </div>
-          <Show when={runtime()} fallback={<p class="runtime-picker-empty">
-            {t("请在所选主机上添加运行时。", "Add a runtime on the selected host.")}
-          </p>}>
-            {(current) => (
-              <div class="runtime-picker-main">
-                <div class="runtime-picker-info">
-                  <div>
-                    <strong>{runnerName(current())}</strong>
-                    <span>{[current().version, current().command].filter(Boolean).join(" · ")}</span>
-                  </div>
-                  <span class="runtime-picker-status">{runnerStatus(current().status)}</span>
-                </div>
-                <Show when={current().status === "ready"} fallback={
-                  <Show when={p.manage} fallback={<p class="runtime-picker-empty">
-                    {t("请在所选主机上配置此运行时。", "Set up this runtime on the selected host.")}
-                  </p>}>
-                    <button type="button" class="runtime-configure" onClick={() => p.manage!(current().id)}>
-                      {t("前往运行时配置", "Set up runtime")}
-                    </button>
-                  </Show>
-                }>
-                  <label class="search-box runtime-model-search"><Search size={15} />
-                    <input type="search" aria-label={t("搜索模型", "Search models")} placeholder={t("搜索模型", "Search models")}
-                      value={query()} onInput={(event) => setQuery(event.currentTarget.value)} />
-                  </label>
-                  <Switch>
-                    <Match when={!catalog()?.models && !catalog()?.failed}>
-                      <p class="runtime-picker-empty" role="status">{t("正在读取模型…", "Loading models…")}</p>
-                    </Match>
-                    <Match when={catalog()?.models && !visible().length}>
-                      <p class="runtime-picker-empty">{query().trim() ? t("没有匹配的模型", "No matching models") : t("当前运行时没有提供可选模型", "No selectable models advertised")}</p>
-                    </Match>
-                    <Match when={visible().length}>
-                      <div class="runtime-model-list" role="group" aria-label={t("模型", "Models")}>
-                        <For each={visible()}>
-                          {(model) => (
-                            <button type="button" class="runtime-model-row" aria-pressed={selected()?.id === model.id}
-                              disabled={p.disabled} onClick={() => pick(model)}>
-                              <span class="runtime-model-indicator"><Show when={selected()?.id === model.id}><Check size={12} /></Show></span>
-                              <span>{modelLabel(model)}</span>
-                              <Show when={model.free}><span class="runtime-model-free">{t("免费", "Free")}</span></Show>
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                    </Match>
-                  </Switch>
-                  <Show when={catalog()?.failed}>
-                    <div class="runtime-picker-empty runtime-catalog-error" role="status">
-                      <span>{catalog()?.models ? t("模型列表更新失败。", "Could not refresh models.") : t("读取模型失败。", "Could not load models.")}</span>
-                      <button type="button" disabled={p.disabled} onClick={() => void p.catalog.retry(current().id)}>{t("重试", "Retry")}</button>
-                    </div>
-                  </Show>
-                  <div class="runtime-reasoning">
-                    <span>{t("推理强度", "Reasoning effort")}</span>
-                    <Show when={selected()?.reasoningEfforts?.length} fallback={
-                      <span class="muted">{selected() ? t("无可调档位", "No adjustable levels") : t("选择模型后查看", "Choose a model")}</span>
-                    }>
-                      <Select label={t("推理强度", "Reasoning effort")} value={p.value.reasoningEffort}
-                        options={selected()!.reasoningEfforts!.map((level) => ({ value: level, label: reasoningLabel(level) }))}
-                        change={(reasoningEffort) => p.change({ ...p.value, reasoningEffort })} disabled={p.disabled} />
-                    </Show>
-                  </div>
+          <div class="runtime-picker-tabs" role="group" aria-label={t("运行时", "Runtime")}>
+            <For each={runtimes()}>{(item) =>
+              <button type="button" class="runtime-picker-tab" aria-pressed={!term() && runtime()?.id === item.id}
+                aria-label={runnerName(item)} title={[runnerName(item), runnerStatus(item.status), item.version, item.command].filter(Boolean).join(" · ")}
+                disabled={p.disabled} onClick={() => { setTab(item.id); setQuery(""); }}>
+                <RuntimeIcon kind={item.kind} size={17} />
+              </button>}
+            </For>
+            <Show when={p.manage}>
+              <button type="button" class="runtime-picker-tab" aria-label={t("添加运行时", "Add runtime")}
+                title={t("添加运行时", "Add runtime")} disabled={p.disabled} onClick={() => p.manage!()}><Plus size={16} /></button>
+            </Show>
+          </div>
+          <div class="runtime-model-list" role="group" aria-label={t("模型", "Models")}>
+            <Switch>
+              <Match when={!runtime()}><p class="runtime-picker-empty">{t("请在所选主机上添加运行时。", "Add a runtime on the selected host.")}</p></Match>
+              <Match when={!term() && runtime()?.status !== "ready"}>
+                <p class="runtime-picker-empty">{runnerName(runtime()!)} · {runnerStatus(runtime()!.status)}</p>
+                <Show when={p.manage} fallback={<p class="runtime-picker-empty">{t("请在所选主机上配置此运行时。", "Set up this runtime on the selected host.")}</p>}>
+                  <button type="button" class="runtime-configure" onClick={() => p.manage!(runtime()!.id)}>{t("前往运行时配置", "Set up runtime")}</button>
                 </Show>
-              </div>
-            )}
-          </Show>
+              </Match>
+              <Match when={visible().length}>
+                <For each={visible()}>{({ provider, model }) =>
+                  <button type="button" class="runtime-model-row" aria-pressed={checked(provider, model)}
+                    title={runnerName(provider) + " · " + model.id} disabled={p.disabled} onClick={() => pick(provider, model)}>
+                    <Show when={term()}><RuntimeIcon kind={provider.kind} size={14} /></Show>
+                    <span>{modelLabel(model)}</span>
+                    <Show when={model.free}><small>{t("免费", "Free")}</small></Show>
+                    <Show when={checked(provider, model)}><Check size={14} /></Show>
+                  </button>}
+                </For>
+              </Match>
+              <Match when={loading()}><p class="runtime-picker-empty" role="status">{t("正在读取模型…", "Loading models…")}</p></Match>
+              <Match when={!sources().some(({ id }) => p.catalog.entries[id]?.failed)}>
+                <p class="runtime-picker-empty">{term() ? t("没有匹配的模型", "No matching models") : t("当前运行时没有提供可选模型", "No selectable models advertised")}</p>
+              </Match>
+            </Switch>
+            <For each={sources()}>{(item) =>
+              <Show when={p.catalog.entries[item.id]?.failed}>
+                <div class="runtime-picker-empty runtime-catalog-error" role="status">
+                  <Show when={term()}>{runnerName(item)}</Show>
+                  <span>{p.catalog.entries[item.id]?.models ? t("模型列表更新失败。", "Could not refresh models.") : t("读取模型失败。", "Could not load models.")}</span>
+                  <button type="button" disabled={p.disabled} onClick={() => void p.catalog.retry(item.id)}>{t("重试", "Retry")}</button>
+                </div>
+              </Show>}
+            </For>
+          </div>
+          <div class="runtime-reasoning">
+            <Show when={levels().length} fallback={<span>{choiceModel() ? t("无可调档位", "No adjustable levels") : t("请选择模型", "Choose a model")}</span>}>
+              <button type="button" aria-label={t("重置推理强度", "Reset reasoning effort")} title={t("重置推理强度", "Reset reasoning effort")}
+                disabled={p.disabled} onClick={() => p.change({ ...p.value, reasoningEffort: choiceModel()?.defaultReasoningEffort ?? "" })}>
+                {effort() === "medium" ? "Med" : reasoningLabel(effort()) || t("默认", "Auto")}
+              </button>
+              <Show when={levels().length > 1}>
+                <div class="runner-effort-slider" style={{ "--progress": index() / (levels().length - 1) * 100 + "%" }}>
+                  <For each={levels()}>{() => <i />}</For>
+                  <input type="range" min="0" max={levels().length - 1} step="1" value={index()} disabled={p.disabled}
+                    aria-label={t("推理强度", "Reasoning effort")} aria-valuetext={reasoningLabel(levels()[index()])}
+                    onInput={(event) => p.change({ ...p.value, reasoningEffort: levels()[Number(event.currentTarget.value)] })} />
+                </div>
+              </Show>
+            </Show>
+            <div class="runtime-picker-actions">
+              {p.actions}
+              <button class="runtime-fast" type="button" disabled title={t("运行时暂不支持 Fast", "Fast is unavailable")}><Zap size={13} />Fast</button>
+            </div>
+          </div>
         </div>
       </Show>
     </div>

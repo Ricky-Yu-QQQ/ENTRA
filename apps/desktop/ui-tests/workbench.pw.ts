@@ -205,7 +205,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(portrait).toHaveAttribute("data-accessory", "headphones");
   await expect(portrait).toHaveAttribute("data-material", "flat");
   await expect(form(page).getByRole("tabpanel", { name: "材质" }).getByRole("button", { name: "纯色" })).toHaveAttribute("aria-pressed", "true");
-  await expect(picker.getByText("1.0.98 · grok")).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Grok", exact: true })).toHaveAttribute("title", /1.0.98 · grok/);
   const modelSearch = picker.getByRole("searchbox", { name: "搜索模型" });
   await modelSearch.click();
   await expect(modelSearch).toBeFocused();
@@ -214,15 +214,11 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(picker.getByRole("button", { name: "Grok Fast" })).toHaveCount(0);
   await picker.getByRole("button", { name: "Grok Deep", exact: true }).click();
 
-  const effort = picker.getByRole("combobox", { name: "推理强度" });
-  await effort.focus();
-  await effort.press("Enter");
-  await expect(page.getByRole("listbox", { name: "推理强度" })).toBeVisible();
+  const effort = picker.getByRole("slider", { name: "推理强度" });
   await effort.press("End");
-  await effort.press("Enter");
-  await expect(effort).toContainText("高");
+  await expect(effort).toHaveAttribute("aria-valuetext", "高");
   await picker.getByRole("button", { name: "Grok Deep", exact: true }).click();
-  await expect(effort).toContainText("高");
+  await expect(effort).toHaveAttribute("aria-valuetext", "高");
   await screenshot(page, info, "new-agent-model-picker");
   await modelSearch.press("ControlOrMeta+k");
   const palette = page.getByRole("dialog", { name: "快速查找" });
@@ -231,7 +227,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(settings(page).getByRole("navigation", { name: "设置分类" })).toBeVisible();
   await settings(page).getByRole("button", { name: "关闭", exact: true }).click();
   await expect(picker.getByRole("searchbox")).toHaveValue("deep");
-  await expect(effort).toContainText("高");
+  await expect(effort).toHaveAttribute("aria-valuetext", "高");
   expect(modelReads.toSorted()).toEqual(["codex-app-server", "grok-acp", "opencode-acp"]);
 
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
@@ -293,7 +289,6 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await details.getByRole("button", { name: "助手设置", exact: true }).click();
   await details.getByRole("navigation", { name: "助手设置" }).getByRole("button", { name: "运行时与模型", exact: true }).click();
   const switcher = page.getByRole("dialog", { name: "切换运行时" });
-  await switcher.getByRole("button", { name: "运行时和模型", exact: true }).click();
   await expect(switcher.getByRole("button", { name: "Grok Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
   await switcher.getByRole("button", { name: "OpenCode" }).click();
   await expect(switcher.getByRole("button", { name: "Big Pickle 免费" })).toBeVisible();
@@ -1647,7 +1642,6 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
 
   await action("切换运行时与模型").click();
   const picker = page.getByRole("dialog", { name: "切换运行时" });
-  await picker.getByRole("button", { name: "运行时和模型", exact: true }).click();
   await expect(picker.getByRole("button", { name: "Codex Fast", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
   await page.route(`**/api/agents/${agent.id}/provider`, (route) => route.fulfill({
@@ -1664,7 +1658,6 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   const titleRunner = page.getByRole("button", { name: "切换运行时", exact: true });
   await expect(titleRunner).toContainText("codex-deep");
   await titleRunner.click();
-  await picker.getByRole("button", { name: "运行时和模型", exact: true }).click();
   await expect(picker.getByRole("button", { name: "Codex Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("button", { name: "取消", exact: true }).click();
 
@@ -1752,9 +1745,7 @@ test("anchors both runtime menus and keeps workbench overrides across reloads", 
   const chat = page.getByRole("button", { name: "切换运行时", exact: true });
   const details = page.getByRole("button", { name: "切换运行时与模型", exact: true });
   const picker = page.getByRole("dialog", { name: "切换运行时" });
-  const expand = picker.getByRole("button", { name: "运行时和模型", exact: true });
   const choose = async (model: string) => {
-    await expand.click();
     await picker.getByRole("button", { name: model, exact: true }).click();
     await picker.getByRole("button", { name: "应用", exact: true }).click();
     await expect(picker).toBeHidden();
@@ -1780,6 +1771,13 @@ test("anchors both runtime menus and keeps workbench overrides across reloads", 
   await chat.press("Enter");
   await anchor(chat);
   await screenshot(page, info, "session-runtime-chat-anchor");
+  const search = picker.getByRole("searchbox", { name: "搜索模型" });
+  await search.fill("grok");
+  await picker.getByRole("button", { name: "Grok Deep", exact: true }).click();
+  await expect(picker.getByRole("button", { name: "Grok", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(search).toHaveValue("");
+  await picker.getByRole("slider").press("End");
+  await screenshot(page, info, "runtime-model-changed");
   await page.keyboard.press("Escape");
   await expect(chat).toBeFocused();
   await expect(details).toBeVisible();
@@ -1790,7 +1788,6 @@ test("anchors both runtime menus and keeps workbench overrides across reloads", 
   await go(workspace.id);
   await expect(chat).toHaveAttribute("data-hint", /继承 Bot 默认/u);
   await chat.click();
-  await expand.click();
   await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
   await picker.getByRole("slider", { name: "推理强度" }).press("End");
   await picker.getByRole("button", { name: "应用", exact: true }).click();
