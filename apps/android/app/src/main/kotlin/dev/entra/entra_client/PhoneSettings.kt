@@ -59,6 +59,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
     val updates = stringResource(R.string.app_updates)
     val title = when (route) {
         "" -> "设置"
+        "github" -> "GitHub"
         "updates" -> updates
         else -> navigation.settings.first { it.id == route }.label
     }
@@ -79,6 +80,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
             when (page) {
                 "settings" -> AppearancePreferences(model)
                 "devices" -> DeviceSettings(model, login)
+                "github" -> GitHubSettings(model)
                 "usage" -> MobileUsage(model)
                 "updates" -> UpdateSettings(model)
                 else -> SettingsIndex(model, updates) { route = it }
@@ -97,6 +99,8 @@ private fun SettingsIndex(model: Workbench, updateTitle: String, goTo: (String) 
         PhoneCard {
             PhoneRow(label("settings"), detail = "主题、动效偏好与界面显示语言", value = model.appearance.label,
                 icon = R.drawable.kubai_palette) { goTo("settings") }
+            PanelDivider()
+            PhoneRow("GitHub", detail = "仓库授权和自动化记录", icon = R.drawable.kubai_folder) { goTo("github") }
             PanelDivider()
             PhoneRow(label("devices"),
                 detail = listOfNotNull(model.displayHost, stringResource(model.workspaceConnection.label)).joinToString(" · "),

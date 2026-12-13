@@ -22,11 +22,22 @@ test("connects GitHub with a repository grant and switches off runtime connector
   await connect.getByRole("option", { name: "读写 · 写入需审批", exact: true }).click();
   await connect.getByRole("button", { name: "连接", exact: true }).click();
   await expect(github.getByText("entra-browser-fixture", { exact: true })).toBeVisible();
-  await github.getByRole("button", { name: "授权 Bot", exact: true }).click();
+  await github.getByText("浏览仓库", { exact: true }).click();
+  const search = github.getByRole("searchbox", { name: "搜索已加载仓库" });
+  await search.fill("sample");
+  await github.getByRole("button", { name: "搜索 GitHub 公开仓库" }).click();
+  await expect(github.getByRole("button", { name: "open/sample 公开" })).toBeVisible();
+  await github.getByRole("button", { name: "返回我的仓库" }).click();
+  await search.fill("APPROVED");
+  await expect(github.getByText("team/reference")).toHaveCount(0);
+  await github.getByRole("button", { name: "team/approved 私有" }).click();
+  await github.getByRole("button", { name: /授权所选仓库/ }).click();
   const grant = page.getByRole("dialog", { name: "授权 Bot", exact: true });
   await grant.getByRole("combobox", { name: "Bot", exact: true }).click();
   await grant.getByRole("option", { name: "连接器验收助手", exact: true }).click();
-  await grant.getByLabel(/仓库 owner\/repo/u).fill("Team/approved");
+  await expect(grant.getByLabel(/仓库 owner\/repo/u)).toHaveValue("team/approved");
+  await grant.getByRole("combobox", { name: "操作身份" }).click();
+  await grant.getByRole("option", { name: "GitHub App [bot]" }).click();
   await grant.getByRole("button", { name: "保存", exact: true }).click();
   await expect(github.getByText("只读 · team/approved", { exact: true })).toBeVisible();
   await github.getByRole("button", { name: "编辑权限", exact: true }).click();
@@ -34,9 +45,23 @@ test("connects GitHub with a repository grant and switches off runtime connector
   await edit.getByRole("combobox", { name: "权限", exact: true }).click();
   await edit.getByRole("option", { name: "读写 · 写入需审批", exact: true }).click();
   await edit.getByLabel(/仓库 owner\/repo/u).fill("Team/approved\nTeam/reference");
+  await edit.getByRole("combobox", { name: "已配对设备" }).click();
+  await edit.getByRole("option", { name: "允许查看和撤销仓库权限" }).click();
   await edit.getByLabel(/允许写入的仓库/u).fill("Team/approved");
   await edit.getByRole("button", { name: "保存", exact: true }).click();
   await expect(github.getByText("可写仓库 team/approved", { exact: true })).toBeVisible();
+  await expect(github.getByText("GitHub App [bot]", { exact: true })).toBeVisible();
+  await github.getByRole("button", { name: "添加自动化" }).click();
+  const rule = page.getByRole("dialog", { name: "GitHub 自动化" });
+  await rule.getByRole("button", { name: "team/reference" }).click();
+  await rule.getByRole("button", { name: "检查失败" }).click();
+  await rule.getByRole("button", { name: "新建 PR" }).click();
+  await rule.getByLabel("任务要求").fill("分析检查结果");
+  await rule.getByLabel(/来源分支/).fill("demo");
+  await rule.getByLabel("仅首次贡献者").check();
+  await page.screenshot({ path: info.outputPath("github-rule.png") });
+  await rule.getByRole("button", { name: "保存规则" }).click();
+  await expect(github.getByText("分析检查结果")).toBeVisible();
   await page.screenshot({ path: info.outputPath("connector-github.png"), animations: "disabled" });
   await github.getByRole("link", { name: "所有连接器", exact: true }).click();
   const codex = page.getByRole("switch", { name: "Codex 自带连接器", exact: true });
@@ -53,9 +78,14 @@ test("connects GitHub with a repository grant and switches off runtime connector
   const snapshot = await (await request.get("/api/connectors")).json();
   expect(snapshot.nativeDisabled).toEqual(["codex-app-server", "grok-acp"]);
   expect(snapshot.grants).toContainEqual(expect.objectContaining({
-    repositories: ["team/approved", "team/reference"], writeRepositories: ["team/approved"],
+    githubMobile: "manage", repositories: ["team/approved", "team/reference"], writeRepositories: ["team/approved"],
   }));
   await catalog.getByRole("link", { name: /^GitHub/u }).click();
+  await expect(github.getByText("分析检查结果")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("github-narrow.png") });
+  await github.getByRole("button", { name: "移除规则" }).click();
+  await page.getByRole("dialog", { name: "移除 GitHub 自动化" }).getByRole("button", { name: "确认" }).click();
+  await expect(github.getByText("分析检查结果")).toHaveCount(0);
   await github.getByRole("button", { name: "撤销", exact: true }).click();
   await page.getByRole("dialog", { name: "撤销 Bot 权限", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
   await expect(github.getByText("尚未授权 Bot", { exact: true })).toBeVisible();
