@@ -1420,7 +1420,7 @@ describe("Entra server", () => {
     const { http, connect } = await startTransport(app);
     expect(await http("/health", 200)).toEqual({ ok: true, status: "ok", version: serverPackage.version });
     const providers = ProviderProfileSchema.array().parse((await http("/api/providers", 200)).providers);
-    expect(providers.map((profile) => profile.kind)).toEqual(["codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
+    expect(providers.map((profile) => profile.kind)).toEqual(["antigravity-acp", "codex-app-server", "grok-acp", "opencode-acp", "simulated"]);
     expect(providers.find((profile) => profile.id === "simulated")?.status).toBe("ready");
     const agents = AgentSchema.array().parse((await http("/api/agents", 200)).agents);
     expect(agents).toEqual([]);

@@ -30,7 +30,7 @@ export function RuntimeIcon(p: { kind?: ProviderProfile["kind"]; size?: number }
 }
 
 export const supportsDeviceLogin = (runner: ProviderProfile) =>
-  runner.kind === "codex-app-server" || runner.kind === "grok-acp";
+  runner.kind === "codex-app-server" || runner.kind === "grok-acp" || runner.kind === "antigravity-acp";
 
 export const runnerName = (runner: Pick<ProviderProfile, "kind" | "name">) =>
   runner.kind === "codex-app-server" ? "Codex"

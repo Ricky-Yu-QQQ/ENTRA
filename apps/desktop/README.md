@@ -48,7 +48,9 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 
 在「运行时」点「检查」确认 CLI 是否能连接。守护进程优先按自己的 `PATH` 查找 `codex`、`grok` 或 `opencode`。macOS 找不到 `codex` 时会尝试 Codex 或 ChatGPT 桌面应用内置的 CLI。运行时详情会显示检查到的 CLI 来源和版本。
 
-在 macOS 和使用 glibc 的 Linux x64、arm64 主机上，可在「运行时」直接安装和更新 Codex、Grok 与 OpenCode。ENTRA 下载并校验官方发行包，显示下载进度，完成安装后自动检查运行时。有新版时工作台会显示提醒，也可在运行时列表查看版本。运行时详情的「配置 CLI」可选择现有可执行文件或恢复自动查找。 [Codex 发行包](https://github.com/openai/codex/releases) · [Grok Build 安装说明](https://docs.grok.com/build/overview) · [OpenCode CLI](https://opencode.ai/docs/)
+Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账号的 CLI 登录态。未登录时，在「运行时」点击「连接 Antigravity」，在浏览器完成 Google 授权，将授权码粘贴回连接窗口。凭据由 CLI 管理。也可在宿主机运行 `agy acp --login` 后点击「检查 Antigravity」。创建或切换助手时可选择账号提供的 Gemini 4 Hydrogen（`gemini-4-hydrogen`）等模型。
+
+在 macOS 和使用 glibc 的 Linux x64、arm64 主机上，可在「运行时」直接安装和更新 Codex、Grok、Antigravity 与 OpenCode。ENTRA 下载并校验官方发行包，显示下载进度，完成安装后自动检查运行时。有新版时工作台会显示提醒，也可在运行时列表查看版本。运行时详情的「配置 CLI」可选择现有可执行文件或恢复自动查找。 [Codex 发行包](https://github.com/openai/codex/releases) · [Grok Build 安装说明](https://docs.grok.com/build/overview) · [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli/releases) · [OpenCode CLI](https://opencode.ai/docs/)
 
 内置运行器默认使用「宿主机环境」。升级时，旧版保存的 L2 运行器档案会迁到宿主机环境。若宿主机尚无本地授权，ENTRA 会继续使用旧档案的授权，授权副本存放在 ENTRA 的数据目录。需要登录时，可在「运行时」点「连接 Codex」或「连接 Grok」。
 

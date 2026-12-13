@@ -165,11 +165,13 @@ class ProviderProfile {
 class RunnerLogin {
   final String status;
   final String? verificationUrl;
+  final String? attemptId;
   final String? userCode;
 
   const RunnerLogin({
     required this.status,
     this.verificationUrl,
+    this.attemptId,
     this.userCode,
   });
 
@@ -177,6 +179,7 @@ class RunnerLogin {
     return RunnerLogin(
       status: (json['status'] as String?) ?? '',
       verificationUrl: json['verificationUrl'] as String?,
+      attemptId: json['attemptId'] as String?,
       userCode: json['userCode'] as String?,
     );
   }
@@ -185,6 +188,7 @@ class RunnerLogin {
     return {
       'status': status,
       'verificationUrl': verificationUrl,
+      'attemptId': attemptId,
       'userCode': userCode,
     };
   }

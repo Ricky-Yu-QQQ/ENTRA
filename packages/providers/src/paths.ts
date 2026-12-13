@@ -15,7 +15,7 @@ export function isWithin(path: string, root: string): boolean {
 
 export function protectedHostPaths(home: string): string[] {
   return [...new Set([
-    ...[".ssh", ".aws", ".codex", ".grok"].map((name) => join(home, name)),
+    ...[".ssh", ".aws", ".codex", ".grok", ".gemini"].map((name) => join(home, name)),
     ...userInstructionPaths(home),
     hostRunnerHome(home, "codex"),
     hostRunnerHome(home, "grok"),

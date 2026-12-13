@@ -186,9 +186,10 @@ Android 原生客户端位于 [apps/android](../apps/android/README.md)，布局
 
 | 运行器 | 优先级 | 底层驱动 | 关键能力与保留特性 |
 |---|---|---|---|
+| **Antigravity** | 已接入 | `AntigravityAcpDriver`（`agy acp`） | 使用宿主机登录态，按能力协商追加系统指令，从会话读取模型与思考等级 |
 | **Grok Build** | **P0** | `GrokAcpDriver`（原生 **ACP**） | 对接 `GROK_ACP_FLAVOR`，支持 ACP 初始化能力协商、流式 chunk、tool_call、plan、mode 更新与审批回调 |
 | **Codex CLI** | **P0** | `CodexAppServerDriver`（原生 **`codex app-server` JSON-RPC**） | 保留原生线程恢复（Resume）、Turn Steering、精准 Token/Cache 指标、Device Login 与 `-c` 运行配置注入 |
-| **通用 ACP Agent** | **P1/预留** | `AcpDriver` | 后续低成本扩展 Claude Code ACP、Antigravity ACP、OpenCode ACP |
+| **通用 ACP Agent** | **P1/预留** | `AcpDriver` | 供 OpenCode 和其他外部 ACP 运行器复用 |
 
 ```ts
 export interface ProviderCapabilities {
@@ -230,7 +231,7 @@ export interface AgentProvider {
 
 ## 6. 运行器执行权限与授权
 
-内置 Codex、Grok 和 OpenCode 默认按守护进程账号的权限运行，配置为 `host`。代码任务可使用独立 Git worktree，任务工作副本与运行器权限分别管理。
+内置 Codex、Grok、Antigravity 和 OpenCode 默认按守护进程账号的权限运行，配置为 `host`。代码任务可使用独立 Git worktree，任务工作副本与运行器权限分别管理。
 
 | 隔离层级 | 目标 | 具体实现（针对 Grok Build & Codex CLI） | 阶段 |
 |---|---|---|---|

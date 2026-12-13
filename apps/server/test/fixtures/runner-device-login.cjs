@@ -4,11 +4,14 @@ const { homedir } = require("node:os");
 const { basename, join } = require("node:path");
 const { createInterface } = require("node:readline");
 
+const agy = basename(process.argv[1]) === "agy";
+const agyLogin = agy && process.argv.slice(2).join(" ") === "acp --login";
+if (agy && !agyLogin && process.argv.slice(2).join(" ") !== "acp --include-default-customizations=false") process.exit(2);
 const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
   : process.env.CODEX_HOME || join(homedir(), ".codex");
-const auth = join(home, "auth.json");
+const auth = agy ? join(process.env.XDG_DATA_HOME, "agy-fixture.json") : join(home, "auth.json");
 const nativeForks = typeof fixtureSupportsForks !== "undefined" && fixtureSupportsForks;
 
 function readTurns(sessionId) {
@@ -46,7 +49,17 @@ function whenAuthorized(complete) {
   }, 15);
 }
 
-if (grok && process.argv[2] === "--version") {
+if (agyLogin) {
+  if (!process.env.SSH_CONNECTION || process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") process.exit(2);
+  process.stderr.write("https://accounts.google.com.invalid/o/oauth2/auth\n");
+  process.stderr.write("  https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&code_challenge_method=S256&code_challenge=fixture\n");
+  createInterface({ input: process.stdin }).once("line", (code) => {
+    if (code !== "4/fixture-only") process.exit(1);
+    require("node:fs").mkdirSync(process.env.XDG_DATA_HOME, { recursive: true });
+    writeFileSync(auth, '{"fixture":true}', { mode: 0o600 });
+    process.exit(0);
+  });
+} else if (grok && process.argv[2] === "--version") {
   process.stdout.write("grok 1.0.98 (fixture) [stable]\n");
 } else if (grok && process.argv[2] === "login") {
   if (process.argv[3] !== "--device-auth") process.exit(2);
@@ -64,7 +77,10 @@ if (grok && process.argv[2] === "--version") {
     { value: "grok-fast", name: "Grok Fast" },
     { value: "grok-deep", name: "Grok Deep" },
   ];
-  const models = openCode ? [{ value: "opencode/big-pickle", name: "Big Pickle" }] : grokModels;
+  const models = agy ? [
+    { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+    { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+  ] : openCode ? [{ value: "opencode/big-pickle", name: "Big Pickle" }] : grokModels;
   const effortOptions = {
     id: "reasoning_effort", category: "thought_level", type: "select", currentValue: "medium",
     options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
@@ -117,7 +133,11 @@ if (grok && process.argv[2] === "--version") {
     const notify = (method, params) => send({ method, params });
     switch (method) {
       case "initialize":
-        reply(openCode ? { protocolVersion: 1, agentInfo: { name: "opencode", version: "1.19.6" } } : grok ? {
+        reply(agy ? {
+          protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.4" },
+          agentCapabilities: { loadSession: true, _meta: { antigravity: { systemPrompt: { append: true } } } },
+          authMethods: [{ id: "oauth-personal" }],
+        } : openCode ? { protocolVersion: 1, agentInfo: { name: "opencode", version: "1.19.6" } } : grok ? {
           protocolVersion: 1,
           agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
           authMethods: [{ id: "grok.com" }, ...(existsSync(auth) ? [{ id: "cached_token" }] : [])],
@@ -151,8 +171,13 @@ if (grok && process.argv[2] === "--version") {
         if (params.methodId === "cached_token" && isAuthorized()) reply({});
         else fail();
         break;
+      case "session/list":
+        if (agy && isAuthorized()) reply({ sessions: [] });
+        else fail();
+        break;
       case "session/new":
       case "session/load": {
+        if (agy && params._meta && !params._meta.antigravity?.systemPrompt?.append) { fail(); break; }
         const sessionId = params.sessionId ?? (nativeForks ? randomUUID() : "acp-fixture");
         if (nativeForks && params.sessionId) {
           readTurns(sessionId).forEach((turn, promptIndex) => {

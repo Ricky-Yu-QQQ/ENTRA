@@ -14,8 +14,8 @@ const npmArtifact = z.object({
   name: z.string(), version,
   dist: z.object({ tarball: z.string(), integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/u) }),
 });
-const codexRelease = z.object({
-  tag_name: z.string().regex(/^rust-v\d{1,6}\.\d{1,6}\.\d{1,6}$/u),
+const githubRelease = z.object({
+  tag_name: z.string(),
   assets: z.array(z.object({ name: z.string(), digest: z.string().nullish(), size: z.number().int().positive() })),
 });
 
@@ -50,15 +50,22 @@ async function metadata(url: string, request: typeof fetch, signal: AbortSignal)
 
 export async function latestRunnerRelease(id: ManagedRunnerId, target: Target, request: typeof fetch, signal: AbortSignal): Promise<RunnerRelease> {
   const { platform, arch } = target;
-  if (id === "codex-app-server") {
-    const release = codexRelease.parse(await metadata("https://api.github.com/repos/openai/codex/releases/latest", request, signal));
+  if (id === "codex-app-server" || id === "antigravity-acp") {
+    const agy = id === "antigravity-acp";
+    const repo = agy ? "google-antigravity/antigravity-cli" : "openai/codex";
+    const release = githubRelease.parse(await metadata(`https://api.github.com/repos/${repo}/releases/latest`, request, signal));
+    const tag = release.tag_name;
+    const prefix = agy ? "" : "rust-v";
+    if (!tag.startsWith(prefix)) throw new Error("Unexpected release tag");
+    const releaseVersion = version.parse(tag.slice(prefix.length));
     const triple = `${arch === "arm64" ? "aarch64" : "x86_64"}-${platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`;
-    const asset = release.assets.find(({ name }) => name === `codex-package-${triple}.tar.gz`);
+    const filename = agy ? `agy_cli_${platform === "darwin" ? "mac" : "linux"}_${arch}.tar.gz` : `codex-package-${triple}.tar.gz`;
+    const asset = release.assets.find(({ name }) => name === filename);
     if (!asset?.digest || !/^sha256:[a-f0-9]{64}$/u.test(asset.digest) || asset.size > maxRunnerArchiveBytes) {
-      throw new Error("No verified Codex package for this platform");
+      throw new Error("No verified runner package for this platform");
     }
-    return { id, version: release.tag_name.slice("rust-v".length), size: asset.size, integrity: asset.digest,
-      url: `https://github.com/openai/codex/releases/download/${release.tag_name}/${asset.name}` };
+    return { id, version: releaseVersion, size: asset.size, integrity: asset.digest,
+      url: `https://github.com/${repo}/releases/download/${tag}/${asset.name}` };
   }
   const umbrella = id === "grok-acp" ? "@xai-official/grok" : "@opencode/cli";
   const baseline = id === "opencode-acp" && arch === "x64" ? "-baseline" : "";

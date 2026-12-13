@@ -81,6 +81,12 @@ async function stageRunner(release: RunnerRelease, archive: string, destination:
     if (entries.has(path)) throw new Error("Duplicate runner archive entry");
     entries.set(path, entry);
   }
+  if (release.id === "antigravity-acp") {
+    const member = entries.get("antigravity");
+    if (!member || entries.size !== 1) throw new Error("Unexpected Antigravity CLI archive layout");
+    await extractArchiveMember(archive, member, join(destination, "bin", executableName(release.id)), signal);
+    return;
+  }
   const manifestPath = release.npmPackage ? "package/package.json" : "codex-package.json";
   const manifestEntry = entries.get(manifestPath);
   if (!manifestEntry) throw new Error("Missing runner archive manifest");
@@ -112,7 +118,7 @@ async function stageRunner(release: RunnerRelease, archive: string, destination:
 }
 
 function executableName(id: ManagedRunnerId): string {
-  return { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode" }[id];
+  return { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode", "antigravity-acp": "agy" }[id];
 }
 
 export async function installRunner(directory: string, release: RunnerRelease, request: typeof fetch, signal: AbortSignal,

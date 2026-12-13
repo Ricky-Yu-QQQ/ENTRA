@@ -115,10 +115,10 @@ describe("AgentService", () => {
     const { agents, db, files } = await setup();
     const profiles = agents.listProviders();
     expect(profiles.map(({ id, status }) => [id, status])).toEqual([
-      ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"],
+      ["antigravity-acp", "unavailable"], ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"],
       ["opencode-acp", "unavailable"], ["simulated", "ready"],
     ]);
-    expect(new Set(profiles.map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(4);
+    expect(new Set(profiles.map(({ isolatedHomeDir }) => isolatedHomeDir)).size).toBe(5);
     for (const profile of profiles.filter(({ kind }) => kind !== "simulated")) {
       expect(profile).toMatchObject({
         isolationMode: "host",
@@ -181,7 +181,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await rm(directory, { recursive: true, force: true });
     });
     vi.stubEnv("PATH", directory);
-    const nativeDrivers = ["codex-app-server", "grok-acp", "opencode-acp"].map((id) => new SimulatedProviderDriver({ id }));
+    const nativeDrivers = ["antigravity-acp", "codex-app-server", "grok-acp", "opencode-acp"].map((id) => new SimulatedProviderDriver({ id }));
     for (const driver of nativeDrivers) vi.spyOn(driver, "initialize").mockRejectedValue(new Error("Binary unavailable"));
     const agents = new AgentService(db, new LocalFileStore(directory), {
       simulatedProviders: false, registry: new ProviderRegistry(nativeDrivers),
@@ -189,7 +189,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await agents.initialize();
     expect(nativeDrivers.every((driver) => vi.mocked(driver.initialize).mock.calls.length === 1)).toBe(true);
     expect(agents.listProviders().map(({ id, status }) => [id, status])).toEqual([
-      ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"], ["opencode-acp", "unavailable"],
+      ["antigravity-acp", "unavailable"], ["codex-app-server", "unavailable"], ["grok-acp", "unavailable"], ["opencode-acp", "unavailable"],
     ]);
     expect(agents.listAgents()).toEqual([]);
   });

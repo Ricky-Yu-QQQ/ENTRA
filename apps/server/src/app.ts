@@ -763,6 +763,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         requireAdmin(request);
         reply.header("Cache-Control", "no-store");
         const { id } = parseBody(idParams, request.params);
+        if (request.method === "POST" && request.body && Object.hasOwn(request.body, "attemptId")) {
+          const { attemptId, code } = parseBody(z.object({
+            attemptId: z.string().uuid(), code: z.string().trim().min(1).max(2048).regex(/^[A-Za-z0-9._~+\/=-]+$/u),
+          }).strict(), request.body);
+          return agents.submitRunnerLogin(id, attemptId, code);
+        }
         parseBody(emptyBody, request.body);
         if (request.method === "POST") return agents.startRunnerLogin(id);
         if (request.method === "DELETE") return agents.cancelRunnerLogin(id);

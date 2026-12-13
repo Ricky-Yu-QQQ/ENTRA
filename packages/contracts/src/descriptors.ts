@@ -63,6 +63,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     fields: [
       { name: "status", type: "String" },
       { name: "verificationUrl", type: "String", nullable: true },
+      { name: "attemptId", type: "String", nullable: true },
       { name: "userCode", type: "String", nullable: true },
     ],
   },

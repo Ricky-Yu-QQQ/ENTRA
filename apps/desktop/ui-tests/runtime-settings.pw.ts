@@ -151,3 +151,24 @@ test("reports the daemon's runtime diagnostics after each check", async ({ page,
     await expect(details.getByRole("status")).toContainText(message);
   }
 });
+
+test("checks Antigravity and completes Google authorization", { tag: "@fresh-daemon" }, async ({ page }, info) => {
+  await page.goto("/#providers/antigravity-acp");
+  const details = page.getByRole("dialog", { name: "Antigravity", exact: true });
+  const connect = details.getByRole("button", { name: "连接 Antigravity" });
+  await expect(connect).toBeVisible();
+  await expect(details.getByRole("button", { name: "配置 CLI" })).toBeVisible();
+  const checked = page.waitForResponse((response) => response.url().endsWith("/antigravity-acp/check") && response.ok());
+  await details.getByRole("button", { name: "检查 Antigravity" }).click();
+  expect((await (await checked).json()).provider.status).toBe("auth_required");
+  await connect.click();
+  const dialog = page.getByRole("dialog", { name: "连接 Antigravity" });
+  await expect(dialog.getByRole("link", { name: "在浏览器继续" })).toHaveAttribute("href", /^https:\/\/accounts\.google\.com\//);
+  await expect(dialog.getByRole("button", { name: "提交授权码" })).toBeDisabled();
+  await page.screenshot({ path: info.outputPath("antigravity-login.png") });
+  await dialog.getByLabel("Google 授权码").fill("4/fixture-only");
+  await dialog.getByRole("button", { name: "提交授权码" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("Antigravity 已连接。");
+  await dialog.getByRole("button", { name: "完成" }).click();
+  await expect(connect).toBeHidden();
+});
