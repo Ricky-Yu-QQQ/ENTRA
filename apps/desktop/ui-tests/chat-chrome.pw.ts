@@ -36,6 +36,13 @@ for (const scale of [1, 2]) {
         expect((await picker.boundingBox())!.x).toBe(x);
       }
 
+      await page.setViewportSize({ width: 390, height: 844 });
+      const archive = page.getByRole("button", { name: "归档工作区", exact: true });
+      await expect(archive).toBeVisible();
+      const bounds = (await archive.boundingBox())!;
+      expect((await page.locator(".bot-details-toggle").boundingBox())!.x).toBeGreaterThan(bounds.x + bounds.width);
+      await page.setViewportSize({ width: 1200, height: 820 });
+
       const editor = page.getByRole("textbox", { name: "消息", exact: true });
       const action = page.locator(".composer-toolbar > :is(.send, .stop)");
       await editor.fill("Fixture hold for follow-up");
