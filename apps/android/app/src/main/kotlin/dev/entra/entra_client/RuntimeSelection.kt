@@ -1,15 +1,33 @@
 package dev.entra.entra_client
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 internal data class RuntimeChoice(val provider: String = "", val model: String = "", val reasoning: String? = null) {
@@ -31,151 +49,235 @@ private fun providerStatus(provider: JSONObject): String = when (provider.text("
     else -> "不可用"
 }
 
-@Composable
-private fun RuntimeBadge(runner: JSONObject) {
-    val kind = runner.string("kind") ?: runner.text("id")
-    val dark = LocalDarkAppearance.current
-    val icon = when (kind) {
-        "codex-app-server" -> if (dark) R.drawable.runtime_codex_dark else R.drawable.runtime_codex_light
-        "grok-acp" -> if (dark) R.drawable.runtime_grok_dark else R.drawable.runtime_grok_light
-        "opencode-acp" -> if (dark) R.drawable.runtime_opencode_dark else R.drawable.runtime_opencode_light
-        else -> null
-    }
-    Box(Modifier.size(35.dp), contentAlignment = Alignment.Center) {
-        if (icon == null) MobileIcon(R.drawable.kubai_cpu, 19.dp)
-        else Image(painterResource(icon), null, Modifier.size(if (kind == "codex-app-server") 32.dp else 19.dp))
-    }
-}
+private val panelBlack = Color(0xFF080808)
+private val divider = Color(0xFF242424)
+private val muted = Color(0xFFABABAB)
 
 @Composable
-private fun RuntimeRows(data: Resource, current: String = "", choose: (String) -> Unit) {
-    ResourceFeedback(data)
-    val providers = data.data?.objects("providers").orEmpty()
-    if (data.data != null && providers.isEmpty()) EmptyState("暂无运行时", "在 Mac 的「运行时」中连接后即可选择。")
-    val groups = listOf("可用" to providers.filter { it.text("status") == "ready" },
-        "其他运行时" to providers.filter { it.text("status") != "ready" })
-    for ((label, entries) in groups.filter { it.second.isNotEmpty() }) PhoneSection(label) {
-        for ((index, runner) in entries.withIndex()) {
-            if (index > 0) PanelDivider()
-            val id = runner.text("id")
-            val name = providerLabel(id, runner.string("name"))
-            PhoneRow(name, value = providerStatus(runner), selected = id == current,
-                leading = { RuntimeBadge(runner) }, click = { choose(id) })
-        }
+private fun RuntimeBadge(kind: String) {
+    val icon = when (kind) {
+        "codex-app-server" -> R.drawable.runtime_codex_dark
+        "grok-acp" -> R.drawable.runtime_grok_dark
+        "opencode-acp" -> R.drawable.runtime_opencode_dark
+        "antigravity-acp" -> R.drawable.runtime_antigravity
+        else -> null
     }
+    val size = 14.dp
+    if (icon == null) MobileIcon(R.drawable.kubai_cpu, size)
+    else Image(painterResource(icon), null, Modifier.size(if (kind == "codex-app-server") size * 1.6f else size))
+}
+
+private fun shortEffort(effort: String?) = when (effort) {
+    null -> "默认"
+    "medium" -> "Med"
+    "minimal" -> "Min"
+    "xhigh" -> "XHigh"
+    else -> effort.replaceFirstChar { it.uppercase() }
+}
+
+internal data class ModelOption(val provider: String, val model: JSONObject) {
+    val id = model.text("id")
+    val name = model.string("name")?.ifBlank { null } ?: id
+    fun matches(query: String, runner: String) = listOf(provider, runner, name, id).any { it.contains(query, true) }
+    fun choice(current: RuntimeChoice) = if (current.provider == provider && current.model == id) current
+        else RuntimeChoice(provider, id)
 }
 
 @Composable
 internal fun RuntimePicker(
     workbench: Workbench, current: RuntimeChoice, close: () -> Unit,
-    chooseEffortFirst: Boolean = false, selected: (RuntimeChoice) -> Unit,
+    busy: Boolean = false, issue: String? = null, enabled: Boolean = true, selected: (RuntimeChoice) -> Unit,
 ) {
-    var provider by rememberSaveable { mutableStateOf(current.provider.takeIf { chooseEffortFirst && it.isNotBlank() }) }
-    var pickedModel by rememberSaveable { mutableStateOf(current.model.takeIf { chooseEffortFirst && it.isNotBlank() }) }
     val data = rememberResource(workbench, "api/providers")
-    val runner = data.data?.objects("providers")?.find { it.text("id") == provider }
-    val available = runner?.text("status") == "ready"
-    val path = provider?.let { id -> if (available) "api/providers/$id/models" else null }
-    val catalog = rememberResource(workbench, path)
-    val offerings = catalog.data?.objects("models").orEmpty()
-    val picked = offerings.find { it.text("id") == pickedModel }
-    val back: (() -> Unit)? = when {
-        pickedModel != null -> ({ pickedModel = null })
-        provider != null -> ({ provider = null })
-        else -> null
+    val providers = data.data?.objects("providers").orEmpty()
+    var active by rememberSaveable { mutableStateOf(current.provider) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var draft by rememberSaveable(stateSaver = RuntimeChoice.saver) { mutableStateOf(current) }
+    val runner = providers.find { it.text("id") == active } ?: providers.firstOrNull { it.text("status") == "ready" } ?: providers.firstOrNull()
+    val catalogs = mutableMapOf<String, Resource>()
+    for (entry in providers) {
+        val id = entry.text("id")
+        if (entry.text("status") == "ready" && (entry == runner || query.isNotBlank())) key(id) {
+            catalogs[id] = rememberResource(workbench, "api/providers/$id/models")
+        }
     }
-    val title = when {
-        pickedModel != null -> "推理强度"
-        provider != null -> "选择模型"
-        else -> "选择运行时"
+    val options = providers.flatMap { entry ->
+        val id = entry.text("id")
+        catalogs[id]?.data?.objects("models").orEmpty().map { ModelOption(id, it) }
+            .filter { it.matches(query.trim(), providerLabel(id, entry.string("name"))) }
     }
-    PhoneOverlay(title, close, back) {
-        key(provider, pickedModel) {
-            RecordList {
-                val id = provider
-                when {
-                    id == null -> RuntimeRows(data, current.provider) { provider = it }
-                    runner == null -> ResourceFeedback(data)
-                    !available -> {
-                        val name = providerLabel(id, runner.string("name"))
-                        PhoneCard {
-                            PhoneRow(name, value = providerStatus(runner), leading = { RuntimeBadge(runner) })
-                        }
-                        Text("请在 Mac 的「运行时」中连接或检查这个运行时。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val picked = options.find { it.provider == draft.provider && it.id == draft.model }
+    val dismiss = { if (!busy) close() }
+    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize(), Alignment.BottomStart) {
+            Spacer(Modifier.matchParentSize().clickable(interactionSource = null, indication = null,
+                onClickLabel = "关闭模型选择", onClick = dismiss))
+            Box(Modifier.safeDrawingPadding().imePadding().padding(start = 18.dp, bottom = 48.dp)) {
+                RuntimePanel(providers, runner?.text("id"), options, draft, query, { query = it }, {
+                    active = it
+                    query = ""
+                }, { draft = it; active = it.provider; query = "" }, busy, enabled && picked != null && draft != current,
+                    { selected(draft) }) {
+                    ResourceFeedback(data)
+                    catalogs.values.forEach { ResourceFeedback(it) }
+                    issue?.let { Text(it, color = Color(0xFFFF9898)) }
+                    if (!enabled) Text("当前无法修改模型")
+                    if (options.isEmpty() && !data.loading && catalogs.values.none { it.loading || it.error != null }) {
+                        Text(when {
+                            runner == null -> "暂无运行时"
+                            query.isNotBlank() -> "没有匹配的模型"
+                            runner.text("status") != "ready" -> providerLabel(runner.text("id"), runner.string("name")) + " · " + providerStatus(runner)
+                            else -> "暂无可选模型"
+                        }, Modifier.padding(10.dp), color = muted)
                     }
-                    pickedModel == null -> {
-                        val name = providerLabel(id, runner.string("name"))
-                        PhoneCard {
-                            PhoneRow(name, leading = { RuntimeBadge(runner) })
-                        }
-                        ResourceFeedback(catalog)
-                        if (catalog.data != null && offerings.isEmpty()) EmptyState("暂无可选模型", "可在 Mac 上检查运行时的模型列表。")
-                        if (offerings.isNotEmpty()) PhoneSection("可用模型") {
-                            for ((index, model) in offerings.withIndex()) {
-                                if (index > 0) PanelDivider()
-                                val modelId = model.text("id")
-                                PhoneRow(model.string("name") ?: modelId, detail = modelId.takeIf { it != model.text("name") },
-                                    selected = current.provider == id && current.model == modelId, click = {
-                                        if (model.strings("reasoningEfforts").isEmpty()) selected(RuntimeChoice(id, modelId))
-                                        else pickedModel = modelId
-                                    })
-                            }
-                        }
-                    }
-                    picked != null -> {
-                        val modelId = picked.text("id")
-                        val default = picked.string("defaultReasoningEffort")
-                        PhoneSection(picked.string("name") ?: modelId) {
-                            PhoneRow("使用默认设置", value = default?.let(::reasoningLabel),
-                                selected = current.model == modelId && current.reasoning == null, click = {
-                                    selected(RuntimeChoice(id, modelId))
-                                })
-                            for (effort in picked.strings("reasoningEfforts")) {
-                                PanelDivider()
-                                PhoneRow(reasoningLabel(effort), selected = current.model == modelId && current.reasoning == effort,
-                                    click = { selected(RuntimeChoice(id, modelId, effort)) })
-                            }
-                        }
-                    }
-                    else -> ResourceFeedback(catalog)
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun RuntimePanel(
+    providers: List<JSONObject>, active: String?, options: List<ModelOption>, draft: RuntimeChoice,
+    query: String, search: (String) -> Unit, browse: (String) -> Unit, edit: (RuntimeChoice) -> Unit,
+    busy: Boolean, canApply: Boolean, apply: () -> Unit, feedback: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(7.dp)
+    CompositionLocalProvider(LocalContentColor provides Color(0xFFEAEAEA)) {
+        Column(Modifier.widthIn(max = 390.dp).fillMaxWidth(.83f).aspectRatio(730f / 516f)
+            .clip(shape).background(panelBlack).border(1.dp, divider, shape)
+            .pointerInput(Unit) { detectTapGestures {} }) {
+            Row(Modifier.fillMaxWidth().fillMaxHeight(.132f).padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                MobileIcon(R.drawable.kubai_search, 13.dp, muted)
+                BasicTextField(query, search, Modifier.weight(1f).semantics { contentDescription = "搜索模型和运行时" },
+                    enabled = !busy, singleLine = true, cursorBrush = SolidColor(Color.White),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White, fontSize = 11.sp)) { field ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) Text("Search all models and agents...", fontSize = 11.sp, color = muted, maxLines = 1)
+                        field()
+                    }
+                }
+                if (query.isNotEmpty()) Text("×", Modifier.clickable { search("") }.padding(horizontal = 6.dp))
+            }
+            HorizontalDivider(color = divider)
+            Row(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth(.098f).verticalScroll(rememberScrollState()).padding(vertical = 3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    for (provider in providers) {
+                        val id = provider.text("id")
+                        val name = providerLabel(id, provider.string("name"))
+                        Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp))
+                            .background(if (id == active) Color(0xFF202020) else Color.Transparent)
+                            .semantics { contentDescription = "$name · ${providerStatus(provider)}"; selected = id == active }
+                            .clickable(enabled = !busy) { browse(id) }, Alignment.Center) {
+                            RuntimeBadge(provider.string("kind") ?: id)
+                        }
+                    }
+                }
+                VerticalDivider(color = divider)
+                Column(Modifier.weight(1f).padding(end = 9.dp)) {
+                    feedback()
+                    key(active, query) {
+                        LazyColumn {
+                            items(options, key = { "${it.provider}/${it.id}" }) { option ->
+                                val checked = draft.provider == option.provider && draft.model == option.id
+                                Row(Modifier.fillMaxWidth().heightIn(min = 26.dp)
+                                    .background(if (checked) Color(0xFF282828) else Color.Transparent)
+                                    .semantics { selected = checked }.clickable(enabled = !busy) { edit(option.choice(draft)) }
+                                    .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (query.isNotBlank()) RuntimeBadge(option.provider)
+                                    Text(option.name, Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (checked) MobileIcon(R.drawable.kubai_check, 13.dp, muted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = divider)
+            Row(Modifier.fillMaxWidth().height(29.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                val model = options.find { it.provider == draft.provider && it.id == draft.model }?.model
+                val levels = model?.strings("reasoningEfforts").orEmpty()
+                val default = model?.string("defaultReasoningEffort")
+                val efforts = if (levels.isNotEmpty() && default !in levels) listOf(null) + levels else levels
+                val effort = draft.reasoning ?: default
+                Text(if (model == null) "—" else shortEffort(effort), Modifier.width(40.dp)
+                    .clickable(enabled = !busy && draft.reasoning != null && model != null, onClickLabel = "恢复默认推理强度") {
+                        edit(draft.copy(reasoning = null))
+                    }, fontSize = 11.sp, maxLines = 1)
+                if (efforts.size > 1) {
+                    val index = efforts.indexOf(effort).coerceAtLeast(0)
+                    EffortSlider(efforts, index, busy) { edit(draft.copy(reasoning = it)) }
+                } else Spacer(Modifier.width(1.dp))
+                Spacer(Modifier.weight(1f))
+                Row(Modifier.width(48.dp).height(20.dp).border(1.dp, if (canApply) muted else divider, shape)
+                    .clickable(enabled = canApply && !busy, onClick = apply)
+                    .semantics { if (!canApply) contentDescription = "运行时暂不支持 Fast" },
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    if (!canApply && !busy) MobileIcon(R.drawable.kubai_zap, 12.dp, muted)
+                    Text(if (busy) "保存中" else if (canApply) "应用" else " Fast", fontSize = 11.sp,
+                        color = if (canApply) Color.White else muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EffortSlider(levels: List<String?>, index: Int, busy: Boolean, change: (String?) -> Unit) {
+    val onChange by rememberUpdatedState(change)
+    val last = levels.lastIndex
+    Box(Modifier.fillMaxWidth(.56f).fillMaxHeight().semantics {
+        contentDescription = "推理强度"
+        stateDescription = levels[index]?.let(::reasoningLabel) ?: "默认"
+        progressBarRangeInfo = ProgressBarRangeInfo(index.toFloat(), 0f..last.toFloat(), last - 1)
+        if (busy) disabled() else setProgress { target ->
+            onChange(levels[target.roundToInt().coerceIn(0, last)])
+            true
+        }
+    }.pointerInput(levels, busy) {
+        if (busy) return@pointerInput
+        val inset = 6.dp.toPx()
+        fun update(x: Float) {
+            val fraction = ((x - inset) / (size.width - 2 * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            onChange(levels[(fraction * last).roundToInt()])
+        }
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            down.consume()
+            update(down.position.x)
+            drag(down.id) { it.consume(); update(it.position.x) }
+        }
+    }, Alignment.Center) {
+        Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+            val radius = size.height / 2
+            val stride = (size.width - radius * 2) / last
+            val center = androidx.compose.ui.geometry.Offset(radius + stride * index, radius)
+            val corner = androidx.compose.ui.geometry.CornerRadius(radius)
+            drawRoundRect(Color(0xFF343434), cornerRadius = corner)
+            drawRoundRect(Color(0xFFEAEAEA), size = size.copy(width = center.x + radius), cornerRadius = corner)
+            for (i in levels.indices) {
+                drawCircle(if (i < index) Color.DarkGray else muted, 1.8.dp.toPx(), center.copy(x = radius + stride * i))
+            }
+            drawCircle(Color.Gray, 9.dp.toPx(), center)
+            drawCircle(Color(0xFF191919), 8.dp.toPx(), center)
         }
     }
 }
 
 @Composable
 internal fun RuntimeSheet(model: Workbench, bot: Bot, close: () -> Unit) {
-    val original = RuntimeChoice(bot.provider, bot.model, bot.reasoning)
-    var choice by rememberSaveable(bot.id, stateSaver = RuntimeChoice.saver) { mutableStateOf(original) }
-    var selecting by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<String?>(null) }
-    if (selecting) RuntimePicker(model, choice, { selecting = false }) {
-        choice = it
-        selecting = false
-    } else PhoneOverlay("运行时与模型", { if (!busy) close() }, fraction = .57f) {
-        RecordList {
-            PhoneCard {
-                PhoneRow("运行时", value = providerLabel(choice.provider), enabled = !busy, click = { selecting = true })
-                PanelDivider()
-                PhoneRow("模型", value = choice.model.ifBlank { "选择模型" }, enabled = !busy, click = { selecting = true })
-                if (choice.reasoning != null) {
-                    PanelDivider()
-                    PhoneRow("推理强度", value = choice.reasoning?.let(::reasoningLabel), enabled = !busy,
-                        click = { selecting = true })
-                }
-            }
-            issue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            PhoneAction(if (busy) "正在应用…" else "应用更改", {
-                busy = true
-                issue = null
-                model.mutate("api/agents/${bot.id}/provider", json("providerId" to choice.provider, "modelName" to choice.model,
-                    "reasoningEffort" to choice.reasoning), method = "PATCH", done = { busy = false }, onError = { issue = it }) {
-                    model.acceptBot(it)
-                    close()
-                }
-            }, Modifier.fillMaxWidth(), enabled = !busy && !model.assistantRunning(bot.id) && choice != original && choice.model.isNotBlank())
+    RuntimePicker(model, RuntimeChoice(bot.provider, bot.model, bot.reasoning), close, busy, issue,
+        model.connected && !model.assistantRunning(bot.id)) { choice ->
+        busy = true
+        issue = null
+        model.mutate("api/agents/${bot.id}/provider", json("providerId" to choice.provider, "modelName" to choice.model,
+            "reasoningEffort" to (choice.reasoning ?: JSONObject.NULL)), method = "PATCH", done = { busy = false }, onError = { issue = it }) {
+            model.acceptBot(it)
+            close()
         }
     }
 }

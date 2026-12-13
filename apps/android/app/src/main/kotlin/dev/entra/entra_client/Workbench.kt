@@ -46,6 +46,10 @@ internal data class LiveReply(
     val working: Boolean = false,
     val runningSteps: Map<String, String> = emptyMap(),
 ) {
+    // Replayed tool calls may belong to an already finished run. Only the live
+    // index can confirm them until the journal reaches its high-water mark.
+    fun visibleDuringSync(caughtUp: Boolean, serverRunId: String?) = caughtUp || id == serverRunId
+
     fun updateSteps(payload: JSONObject): LiveReply {
         val steps = runningSteps.toMutableMap()
         val changed = if (payload.has("traceSteps")) payload.objects("traceSteps") else listOfNotNull(payload.optJSONObject("step"))
@@ -133,6 +137,7 @@ internal class Workbench(
     private var connection: Connection? = null
     private var socket: WebSocket? = null
     private var cursor = JournalCursor()
+    private var caughtUp by mutableStateOf(false)
     private var connectJob: Job? = null
     private var pairingJob: Job? = null
     private var refreshJob: Job? = null
@@ -373,6 +378,7 @@ internal class Workbench(
                     cursor.read(json("type" to "journal", "journalGeneration" to batch.text("journalGeneration"),
                         "maxSeq" to batch.optLong("maxSeq")), ::resync)
                     batch.objects("events").forEach { row -> cursor.read(json("event" to row), ::resync)?.let(::apply) }
+                    caughtUp = cursor.caughtUp
                     connectionState = WorkspaceConnection.Connected
                     if (previous == null) refresh()
                 } catch (error: Exception) {
@@ -415,7 +421,7 @@ internal class Workbench(
         if (stamp != session) return
         indexRestored = true
         if (saved != null) runCatching {
-            applyChatIndex(saved.objects("agents"), saved.getJSONObject("chats"), saved.getJSONObject("channels"))
+            applyChatIndex(saved.objects("agents"), saved.getJSONObject("chats"), saved.getJSONObject("channels"), cached = true)
         }
     }
 
@@ -602,6 +608,7 @@ internal class Workbench(
             override fun onMessage(webSocket: WebSocket, text: String) = onSocket(webSocket) {
                 val frame = runCatching { JSONObject(text) }.getOrNull() ?: return@onSocket
                 val event = cursor.read(frame, ::resync)
+                caughtUp = cursor.caughtUp
                 if (topology == null || event?.type == "android_update_published") event?.let(::apply)
             }
 
@@ -634,6 +641,8 @@ internal class Workbench(
     }
 
     private fun clearRuns() {
+        caughtUp = false
+        threads = threads.map { it.copy(runId = null) }
         runs.clear()
         reactions.clear()
     }
@@ -686,6 +695,9 @@ internal class Workbench(
                 runs[conversation] = current.copy(surfaces = surfaces)
             }
             "run_finished", "run_cancelled", "run_failed" -> {
+                if (conversation != null && run != null && threads.any { it.id == conversation && it.runId == run }) {
+                    threads = threads.map { if (it.id == conversation) it.copy(runId = null) else it }
+                }
                 if (conversation != null && run != null && runs[conversation]?.id == run) {
                     runs.remove(conversation)
                     if (cursor.caughtUp && event.type != "run_cancelled") {
@@ -773,10 +785,12 @@ internal class Workbench(
         }
     }
 
-    private fun applyChatIndex(agents: List<JSONObject>, chats: JSONObject, channels: JSONObject) {
+    private fun applyChatIndex(agents: List<JSONObject>, chats: JSONObject, channels: JSONObject, cached: Boolean = false) {
         val meta = chats.objects("threads").associateBy { it.text("id") }
         val nextBots = agents.map(::Bot)
-        val nextThreads = chats.objects("conversations").map { Thread(it, meta[it.text("id")]) }
+        val nextThreads = chats.objects("conversations").map {
+            Thread(it, meta[it.text("id")], cached)
+        }
         val nextGroups = channels.objects("channels").filter { it.string("archivedAt") == null }.map(::Group)
         bots = nextBots
         threads = nextThreads
@@ -837,7 +851,7 @@ internal class Workbench(
         if (pending.values.any { it.conversationId in ids }) return "waiting"
         val active = ids.firstOrNull { reactions[it] == null && isRunning(ChatKey(it)) }
         if (active != null) {
-            val current = runs[active]
+            val current = live(ChatKey(active))
             return if (current != null && (current.working || current.parts.isNotEmpty() || current.surfaces.isNotEmpty())) "working" else "thinking"
         }
         return ids.firstNotNullOfOrNull { reactions[it]?.second } ?: "idle"
@@ -860,15 +874,21 @@ internal class Workbench(
     } else bot(chat)?.name ?: threads.find { it.id == chat.id }?.title ?: "对话"
 
     fun isRunning(chat: ChatKey): Boolean =
-        connected && !chat.group && (runs[chat.id] != null || threads.find { it.id == chat.id }?.runId != null)
+        connected && !chat.group && activeRunId(chat) != null
 
-    fun live(chat: ChatKey): LiveReply? = runs[chat.id]
+    private fun activeRunId(chat: ChatKey) = live(chat)?.id ?: threads.find { it.id == chat.id }?.runId
+
+    fun live(chat: ChatKey): LiveReply? {
+        val reply = runs[chat.id] ?: return null
+        val serverRun = if (caughtUp) null else threads.find { it.id == chat.id }?.runId
+        return reply.takeIf { it.visibleDuringSync(caughtUp, serverRun) }
+    }
 
     fun groupReplies(chat: ChatKey): List<Pair<Thread, LiveReply>> {
         if (!chat.group) return emptyList()
         val space = groups.find { it.id == chat.id }?.spaceId ?: return emptyList()
         return threads.filter { it.kind == "channel" && it.spaceId == space }.mapNotNull { thread ->
-            runs[thread.id]?.let { thread to it }
+            live(ChatKey(thread.id))?.let { thread to it }
         }
     }
 
@@ -1147,7 +1167,7 @@ internal class Workbench(
 
     fun stop(chat: ChatKey) {
         if (chat.group || stopping(chat)) return
-        val runId = submittingChats[chat] ?: runs[chat.id]?.id ?: threads.find { it.id == chat.id }?.runId ?: return
+        val runId = submittingChats[chat] ?: activeRunId(chat) ?: return
         stoppingChats[chat] = true
         mutate("api/conversations/${chat.id}/cancel", json("runId" to runId), done = { stoppingChats.remove(chat) })
     }

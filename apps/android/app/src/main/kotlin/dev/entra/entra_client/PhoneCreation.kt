@@ -135,8 +135,7 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
             }
         }
     }
-    if (selectingRuntime != null && host != null) RuntimePicker(host, runtime, { selectingRuntime = null },
-        chooseEffortFirst = selectingRuntime == "effort") {
+    if (selectingRuntime != null && host != null) RuntimePicker(host, runtime, { selectingRuntime = null }) {
         runtime = it
         selectingRuntime = null
     }

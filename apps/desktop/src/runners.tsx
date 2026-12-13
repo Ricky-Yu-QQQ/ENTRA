@@ -1,12 +1,12 @@
 import { Match, Show, Switch, createResource, createSignal, onCleanup, onMount } from "solid-js";
-import { Check, Copy, ExternalLink, RotateCcw } from "./icons";
+import { Check, Copy, ExternalLink } from "./icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { RunnerLoginSchema, type Agent, type ConversationRuntime, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
 import { ApiError, api, apiAt, native, pickRunnerExecutable } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
-import { reasoningLabel, RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
+import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
 import { createRuntimeCatalog, type RuntimeCatalog } from "./runtime-catalog";
 import { runnerName } from "./runtime-display";
 
@@ -147,8 +147,6 @@ export function RunnerPicker(p: {
     };
   };
   const model = () => catalog.entries[choice().providerId]?.models?.find(({ id }) => id === choice().modelName);
-  const levels = () => model()?.reasoningEfforts ?? [];
-  const effortIndex = () => Math.max(0, levels().findIndex((value) => value === (choice().reasoningEffort || model()?.defaultReasoningEffort)));
   const changed = () => Boolean(choice().modelName) && (
     choice().providerId !== p.value.providerId || choice().modelName !== p.value.modelName ||
     choice().reasoningEffort !== (p.value.reasoningEffort ?? "") || (p.conversation && !p.conversation.overridden && !!model())
@@ -181,30 +179,20 @@ export function RunnerPicker(p: {
         </Match>
         <Match when={!p.hostId || remoteRunners()}>
           <RuntimeModelPicker runtimes={remoteRunners() ?? p.runners} catalog={catalog} value={choice()} change={setChoice} manage={p.details}
-            capsule disabled={busy()} />
+            close={p.close} disabled={busy()} actions={<>
+              <Show when={p.conversation?.overridden}>
+                <button type="button" disabled={busy()} onClick={() => void use(null)}>{t("使用 Bot 默认", "Use Bot default")}</button>
+              </Show>
+              <Show when={changed()}>
+                <button type="button" class="runtime-apply" disabled={busy()}
+                  onClick={() => void use({ ...choice(), reasoningEffort: choice().reasoningEffort || null })}>
+                  {t("应用", "Apply")}
+                </button>
+              </Show>
+            </>} />
         </Match>
       </Switch>
-      <Show when={levels().length > 1}>
-        <div class="runner-effort-slider">
-          <input type="range" min="0" max={levels().length - 1} step="1" value={effortIndex()} disabled={busy()}
-            style={{ "--effort-progress": `${effortIndex() / (levels().length - 1) * 100}%` }}
-            aria-label={t("推理强度", "Reasoning effort")} aria-valuetext={reasoningLabel(levels()[effortIndex()])}
-            onInput={(event) => setChoice({ ...choice(), reasoningEffort: levels()[Number(event.currentTarget.value)] })} />
-          <IconButton icon={RotateCcw} label={t("重置推理强度", "Reset reasoning effort")} disabled={busy()}
-            onClick={() => setChoice({ ...choice(), reasoningEffort: model()?.defaultReasoningEffort ?? "" })} />
-        </div>
-      </Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-      <footer>
-        <Show when={p.conversation?.overridden}>
-          <button type="button" disabled={busy()} onClick={() => void use(null)}>{t("使用 Bot 默认", "Use Bot default")}</button>
-        </Show>
-        <button type="button" onClick={p.close} disabled={busy()}>{t("取消", "Cancel")}</button>
-        <button class="primary" type="button" disabled={!changed() || busy()}
-          onClick={() => void use({ ...choice(), reasoningEffort: choice().reasoningEffort || null })}>
-          {t("应用", "Apply")}
-        </button>
-      </footer>
     </Modal>
   );
 }

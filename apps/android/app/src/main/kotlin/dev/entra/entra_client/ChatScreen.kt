@@ -48,10 +48,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -242,7 +238,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         onBack = back)
     val archived = thread?.archived == true
     val parent = runtimeBot?.let { model.main(it.id) }
-    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     // Keep the first timestamp below the opaque part of the scrim, including the workspace toolbar.
     val headerHeight = statusInset + if (workspace == null) 84.dp else 132.dp
     val showLoadError = model.connected && transcript.error != null
@@ -645,6 +641,15 @@ private fun ColumnScope.ChatConnectionNotice(state: WorkspaceConnection, retry: 
     }
 }
 
+// Draw before applying insets so scrolling messages never show through system icons.
+internal fun Modifier.chatHeaderBackground(surface: Color) = drawBehind {
+    drawRect(Brush.verticalGradient(
+        colors = listOf(surface, surface.copy(alpha = 0f)),
+        startY = (size.height - 32.dp.toPx()).coerceAtLeast(0f),
+        endY = size.height,
+    ))
+}
+
 @Composable
 private fun ChatHeader(
     model: Workbench, chat: ChatKey, workspace: Thread?, hasParent: Boolean, running: Boolean,
@@ -654,9 +659,9 @@ private fun ChatHeader(
     val colors = MaterialTheme.colorScheme
     val members = model.groupMembers(model.group(chat).takeIf { chat.group })
     val pillColor = colors.surfaceContainer.copy(alpha = .95f)
-    Column(Modifier.fillMaxWidth().statusBarsPadding().background(Brush.verticalGradient(
-        0f to colors.surface, .45f to colors.surface.copy(alpha = .96f), .8f to colors.surface.copy(alpha = .15f), 1f to Color.Transparent,
-    )).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 48.dp),
+    Column(Modifier.fillMaxWidth().chatHeaderBackground(colors.surface)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth()) {
             val backLabel = when {
@@ -1057,7 +1062,7 @@ private fun RowScope.ActivityBot(bot: Bot?, name: String) {
 }
 
 @Composable
-private fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap()) {
+internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap()) {
     val dark = LocalDarkAppearance.current
     val names = remember(memberColors) {
         memberColors.keys.filter(String::isNotBlank).sortedByDescending(String::length)
@@ -1065,70 +1070,50 @@ private fun MessageText(text: String, memberColors: Map<String, Color> = emptyMa
                 Regex("(?<![A-Za-z0-9_])(?:$alternatives)(?![A-Za-z0-9_])")
             }
     }
-    val parts = text.split("```")
-    for ((index, part) in parts.withIndex()) {
-        if (index % 2 == 0) {
-            if (part.isNotBlank()) {
-                val mono = LocalEntraMono.current
-                val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
-                val body = part.trim()
-                val paragraph = buildAnnotatedString {
-                    fun appendProse(prose: String) {
-                        var cursor = 0
-                        for (match in names?.findAll(prose).orEmpty()) {
-                            append(prose.substring(cursor, match.range.first))
-                            val start = length
-                            val accent = memberColors.getValue(match.value)
-                            withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = if (dark) accent else Color.Unspecified)) {
-                                append(match.value)
-                            }
-                            if (!dark) addStringAnnotation("member", match.value, start, length)
-                            cursor = match.range.last + 1
-                        }
-                        append(prose.substring(cursor))
-                    }
-                    var cursor = 0
-                    for (code in inlineCode.findAll(body)) {
-                        appendProse(body.substring(cursor, code.range.first))
-                        withStyle(SpanStyle(fontFamily = mono, background = codeBackground)) { append(code.groupValues[1]) }
-                        cursor = code.range.last + 1
-                    }
-                    appendProse(body.substring(cursor))
+    val mono = LocalEntraMono.current
+    val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
+    val linkColor = if (dark) Color(0xFF92C4FF) else Color(0xFF165CAA)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (block in remember(text) { markdownBlocks(text) }) {
+            if (block !is org.commonmark.node.FencedCodeBlock) {
+                val paragraph = remember(block, mono, codeBackground, linkColor, names, memberColors) {
+                    markdownText(block, mono, codeBackground, linkColor, names, memberColors, dark)
                 }
-                val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
-                var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-                Text(paragraph, style = MaterialTheme.typography.bodyMedium, onTextLayout = { layout = it },
-                    modifier = if (underlines.isEmpty()) Modifier else Modifier.drawBehind {
-                        val measured = layout ?: return@drawBehind
-                        if (measured.layoutInput.text != paragraph) return@drawBehind
-                        for (member in underlines) {
-                            val firstLine = measured.getLineForOffset(member.start)
-                            val lastLine = measured.getLineForOffset(member.end - 1)
-                            for (line in firstLine..lastLine) {
-                                val start = maxOf(member.start, measured.getLineStart(line))
-                                val end = minOf(member.end, measured.getLineEnd(line, visibleEnd = true))
-                                if (start >= end) continue
-                                val bounds = measured.getPathForRange(start, end).getBounds()
-                                val y = minOf(measured.getLineBottom(line) - 1.dp.toPx(), measured.getLineBaseline(line) + 2.dp.toPx())
-                                drawLine(memberColors.getValue(member.item), Offset(bounds.left, y), Offset(bounds.right, y), 2.dp.toPx())
+                if (paragraph.isNotEmpty()) {
+                    val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
+                    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                    Text(paragraph, style = MaterialTheme.typography.bodyMedium, onTextLayout = { layout = it },
+                        modifier = if (underlines.isEmpty()) Modifier else Modifier.drawBehind {
+                            val measured = layout ?: return@drawBehind
+                            if (measured.layoutInput.text != paragraph) return@drawBehind
+                            for (member in underlines) {
+                                val firstLine = measured.getLineForOffset(member.start)
+                                val lastLine = measured.getLineForOffset(member.end - 1)
+                                for (line in firstLine..lastLine) {
+                                    val start = maxOf(member.start, measured.getLineStart(line))
+                                    val end = minOf(member.end, measured.getLineEnd(line, visibleEnd = true))
+                                    if (start >= end) continue
+                                    val bounds = measured.getPathForRange(start, end).getBounds()
+                                    val y = minOf(measured.getLineBottom(line) - 1.dp.toPx(), measured.getLineBaseline(line) + 2.dp.toPx())
+                                    drawLine(memberColors.getValue(member.item), Offset(bounds.left, y), Offset(bounds.right, y), 2.dp.toPx())
+                                }
                             }
-                        }
-                    })
-            }
-        } else {
-            var expanded by rememberSaveable { mutableStateOf(part.length < 600) }
-            val language = part.substringBefore('\n').ifBlank { "代码" }
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
-                Column(Modifier.padding(8.dp)) {
-                    TextButton({ expanded = !expanded }) { Text(if (expanded) "收起 $language" else "展开 $language") }
-                    if (expanded) Text(part.substringAfter('\n', part), style = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalEntraMono.current))
+                        })
+                }
+            } else {
+                val part = block.literal.trimEnd('\n')
+                var expanded by rememberSaveable { mutableStateOf(part.length < 600) }
+                val language = block.info.orEmpty().ifBlank { "代码" }
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
+                    Column(Modifier.padding(8.dp)) {
+                        TextButton({ expanded = !expanded }) { Text(if (expanded) "收起 $language" else "展开 $language") }
+                        if (expanded) Text(part, style = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalEntraMono.current))
+                    }
                 }
             }
         }
     }
 }
-
-private val inlineCode = Regex("`([^\\n`]+)`")
 
 private fun messageDay(value: String) =
     runCatching { Instant.parse(value).atZone(ZoneId.systemDefault()).toLocalDate() }.getOrNull()

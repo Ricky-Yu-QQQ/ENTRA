@@ -52,10 +52,10 @@ internal data class Thread(
     val workspaceOrigin: String? = null,
     val autoArchive: Boolean? = null,
 ) {
-    constructor(row: JSONObject, meta: JSONObject?) : this(
+    constructor(row: JSONObject, meta: JSONObject?, cached: Boolean = false) : this(
         row.getString("id"), row.getString("agentId"), row.getString("title"),
         row.text("updatedAt"), meta?.string("kind") ?: "main",
-        meta?.string("spaceId"), meta?.string("parentThreadId"), meta?.string("archivedAt") != null, row.string("activeRunId"),
+        meta?.string("spaceId"), meta?.string("parentThreadId"), meta?.string("archivedAt") != null, if (cached) null else row.string("activeRunId"),
         row.text("workspacePath"), meta?.string("workspaceOrigin"), meta?.opt("autoArchive") as? Boolean,
     )
 }

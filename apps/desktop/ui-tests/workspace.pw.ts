@@ -144,7 +144,6 @@ test("sets and runs a remote workspace model through the owning daemon", async (
     await (await openChatPicker(tab)).getByRole("tab", { name: "远端模型工作区", exact: true }).click();
     await expect(chat).toContainText("codex-fast");
     await chat.click();
-    await picker.getByRole("button", { name: "运行时和模型", exact: true }).click();
     await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
     await picker.getByRole("slider", { name: "推理强度" }).press("End");
     const apply = picker.getByRole("button", { name: "应用", exact: true });
@@ -254,9 +253,9 @@ test("creates on the selected host and retries a lost confirmation without dupli
     await selectHost("Linux fixture");
     await runtime.click();
     await deep.click();
-    const effort = form.getByRole("combobox", { name: "推理强度" });
-    await effort.click();
-    await tab.getByRole("option", { name: "高", exact: true }).click();
+    const effort = form.getByRole("slider", { name: "推理强度" });
+    await effort.press("End");
+    await expect(effort).toHaveAttribute("aria-valuetext", "高");
     await tab.screenshot({ path: info.outputPath("remote-create-host-and-model.png") });
 
     let sent = "", rejected = false, replayed = false;
