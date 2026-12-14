@@ -6,6 +6,7 @@ import { ServiceError } from "@entra/core";
 import { z } from "zod";
 
 export interface ConnectorOAuthOptions {
+  githubRelayUrl?: string;
   githubAppId?: string;
   githubPrivateKeyPath?: string;
   githubAppSlug?: string;
@@ -24,6 +25,10 @@ export const OAuthApplicationSchema = z.object({
   clientId: z.string().trim().min(1).max(256),
   secret: z.string().trim().min(1).max(1024).optional(),
   tenant: tenantName.optional(),
+  githubSlug: z.string().trim().toLowerCase().max(100).regex(/^[a-z0-9-]+$/u).optional(),
+  githubRelayUrl: z.string().trim().toLowerCase().max(253)
+    .regex(/^https:\/\/[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*\.workers\.dev\/?$/u)
+    .transform(value => value.replace(/\/$/u, "")).optional(),
 }).strict();
 export type OAuthApplication = z.infer<typeof OAuthApplicationSchema>;
 export type OAuthApplications = Partial<Record<ConnectorKind, OAuthApplication>>;
@@ -56,16 +61,12 @@ const deviceResponse = z.object({
   interval: z.number().int().positive().max(60).optional(),
 });
 
-declare const __ENTRA_GITHUB_CLIENT_ID__: string;
-declare const __ENTRA_GITHUB_APP_SLUG__: string;
-
 export function configuredConnectorOAuth(): ConnectorOAuthOptions {
   return {
+    githubRelayUrl: process.env.ENTRA_GITHUB_RELAY_URL,
     githubAppId: process.env.ENTRA_GITHUB_APP_ID, githubPrivateKeyPath: process.env.ENTRA_GITHUB_APP_PRIVATE_KEY_FILE,
-    githubAppSlug: process.env.ENTRA_GITHUB_APP_SLUG ??
-      (typeof __ENTRA_GITHUB_APP_SLUG__ === "string" && __ENTRA_GITHUB_APP_SLUG__ || undefined), githubWebhookSecret: process.env.ENTRA_GITHUB_WEBHOOK_SECRET,
-    githubClientId: process.env.ENTRA_GITHUB_CLIENT_ID ??
-      (typeof __ENTRA_GITHUB_CLIENT_ID__ === "string" && __ENTRA_GITHUB_CLIENT_ID__ || undefined), githubClientSecret: process.env.ENTRA_GITHUB_CLIENT_SECRET,
+    githubAppSlug: process.env.ENTRA_GITHUB_APP_SLUG, githubWebhookSecret: process.env.ENTRA_GITHUB_WEBHOOK_SECRET,
+    githubClientId: process.env.ENTRA_GITHUB_CLIENT_ID, githubClientSecret: process.env.ENTRA_GITHUB_CLIENT_SECRET,
     gmailClientId: process.env.ENTRA_GMAIL_CLIENT_ID, gmailClientSecret: process.env.ENTRA_GMAIL_CLIENT_SECRET,
     outlookClientId: process.env.ENTRA_OUTLOOK_CLIENT_ID, outlookTenant: process.env.ENTRA_OUTLOOK_TENANT,
   };
@@ -93,9 +94,25 @@ export class ConnectorOAuth {
       : { clientId: this.options.outlookClientId, tenant: this.options.outlookTenant });
   }
 
+  sharedApplication(kind: ConnectorKind) {
+    const options = this.app(kind);
+    const parsed = OAuthApplicationSchema.safeParse(kind === "github"
+      ? { ...options, githubSlug: this.github.slug, githubRelayUrl: this.github.relay } : options);
+    return parsed.success ? parsed.data : undefined;
+  }
+
   get github() {
-    const { githubAppId: id, githubPrivateKeyPath: keyPath, githubAppSlug: slug, githubWebhookSecret: secret } = this.options;
-    return { id, keyPath, slug, secret, bot: !!(id && /^\d+$/u.test(id) && keyPath),
+    const saved = this.applications.github;
+    const client = saved?.clientId ?? this.options.githubClientId;
+    // Select a complete configuration. Never mix a saved client ID with an unrelated host relay.
+    const origin = saved ? saved.githubRelayUrl : this.options.githubRelayUrl;
+    const slug = saved ? saved.githubSlug : this.options.githubAppSlug;
+    const relay = client && slug && origin && /^https:\/\/[a-z0-9.-]+$/iu.test(origin) ? origin : undefined;
+    const local = !saved && !relay;
+    const id = local ? this.options.githubAppId : undefined;
+    const keyPath = local ? this.options.githubPrivateKeyPath : undefined;
+    const secret = local ? this.options.githubWebhookSecret : undefined;
+    return { id, keyPath, slug, secret, relay, client, bot: !!relay || !!(id && /^\d+$/u.test(id) && keyPath),
       installUrl: slug && /^[a-z\d-]+$/iu.test(slug) ? "https://github.com/apps/" + slug + "/installations/new" : undefined };
   }
 
@@ -124,9 +141,10 @@ export class ConnectorOAuth {
     if (!token.refresh || !this.available(kind)) throw new ConnectorOAuthError("invalid_grant");
     const endpoints = { github: githubToken, gmail: googleToken, outlook: this.outlook + "/token" };
     const { clientId, secret } = this.app(kind);
-    if (kind === "github" && !secret) throw new ConnectorOAuthError("invalid_client");
+    if (kind === "github" && this.github.relay) endpoints.github = this.github.relay + "/github/refresh";
+    else if (kind === "github" && !secret) throw new ConnectorOAuthError("invalid_client");
     const renewed = await this.exchange(endpoints[kind], {
-      grant_type: "refresh_token", refresh_token: token.refresh, client_id: clientId!, ...(secret && { client_secret: secret }),
+      grant_type: "refresh_token", refresh_token: token.refresh, client_id: clientId!, ...(secret && (kind !== "github" || !this.github.relay) ? { client_secret: secret } : {}),
     }, signal);
     return { ...renewed, token: { ...renewed.token, refresh: renewed.token.refresh ?? token.refresh } };
   }

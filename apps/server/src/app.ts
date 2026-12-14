@@ -12,7 +12,7 @@ import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
-import { registerGitHubWebhook } from "./github-events.js";
+import { dispatchGitHubEvent, registerGitHubWebhook } from "./github-events.js";
 import { ConnectorRepositorySchema, GitHubRuleSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema } from "@entra/contracts";
 import {
   type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
@@ -486,6 +486,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           elapsedMs: Math.round(performance.now() - started) }, "Runner startup timed out");
       }
       if (!localDebug) {
+        integrations.attachWorkspace(workspaceHosts, () => agents.listAgents().map(({ id, name }) => ({ id, name })), dispatchGitHubTask,
+          () => publishResource("workspace_updated", {}));
         workspaceHosts.start();
         workspaceDelegations.start();
       }
@@ -504,6 +506,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (Number.isSafeInteger(routinePollIntervalMs) && routinePollIntervalMs > 0 && routinePollIntervalMs <= 2_147_483_647) {
         routines.start(routinePollIntervalMs);
       }
+      integrations.startGitHubStreams((id, body, digest) =>
+        dispatchGitHubEvent(integrations, dispatchGitHubTask, body, digest, id));
       if (edgeRelay.getStatus().enabled) {
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
@@ -607,13 +611,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     registerAndroidUpdateRoutes(routes, files.dataDir, requireAdmin, ({ applicationId, versionCode }) =>
       publishResource("android_update_published", { applicationId, versionCode }));
   });
+  function dispatchGitHubTask(id: string, agentId: string, title: string, description: string) {
+    const agent = database!.getAgent(agentId);
+    if (database!.getTask(id) || !agent || agent.status === "paused") return false;
+    tasks.createTask({ agentId, title, description, source: "automation", autoStart: true }, { id, outcomeActor: "scheduler" });
+    return true;
+  }
   app.register(async routes => {
-    registerGitHubWebhook(routes, () => connectors!, (id, agentId, title, description) => {
-      const agent = database!.getAgent(agentId);
-      if (database!.getTask(id) || !agent || agent.status === "paused") return false;
-      tasks.createTask({ agentId, title, description, source: "automation", autoStart: true }, { id, outcomeActor: "scheduler" });
-      return true;
-    });
+    registerGitHubWebhook(routes, () => connectors!, dispatchGitHubTask);
   });
   const webDir = options.webDir ?? process.env.ENTRA_WEB_DIR;
   if (webDir) {
@@ -649,6 +654,25 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       requireAdmin(request);
       return connectors!.settings();
     });
+    routes.post("/api/connectors/accounts/:id/join", async (request) => {
+      requireAdmin(request);
+      if (!connectors!.peers) throw new ServiceError(409, "Workspace unavailable");
+      await connectors!.peers.join(parseBody(loginId, request.params).id);
+      return connectors!.settings();
+    });
+    routes.post("/api/connectors/accounts/:id/leave", (request) => {
+      requireAdmin(request);
+      if (!connectors!.peers) throw new ServiceError(409, "Workspace unavailable");
+      connectors!.peers.leave(parseBody(loginId, request.params).id);
+      return connectors!.settings();
+    });
+    routes.patch("/api/connectors/accounts/:id/hosts", (request) => {
+      requireAdmin(request);
+      if (!connectors!.peers) throw new ServiceError(409, "Workspace unavailable");
+      const { host, blocked } = parseBody(z.object({ host: z.string().regex(/^[0-9a-f]{64}$/u), blocked: z.boolean() }).strict(), request.body);
+      connectors!.peers.setBlocked(parseBody(loginId, request.params).id, host, blocked);
+      return connectors!.settings();
+    });
     routes.get("/api/connectors/activity", (request) => {
       requireAdmin(request);
       return { entries: connectors!.recentActivity() };
@@ -678,7 +702,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post("/api/connectors/github/rules", (request, reply) => {
       requireAdmin(request);
       const rule = parseBody(GitHubRuleSchema, request.body);
-      if (!database!.getAgent(rule.agentId)) throw new ServiceError(404, "Bot not found on this host.");
+      if (!database!.getAgent(rule.agentId) && !connectors!.peers?.hasBot(rule.connectionId, rule.agentId)) throw new ServiceError(404, "Bot not found on this host.");
       return reply.code(201).send(connectors!.addRule(rule));
     });
     routes.delete("/api/connectors/github/rules/:id", (request, reply) => {
@@ -698,6 +722,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { kind } = parseBody(z.object({ kind: ConnectorKindSchema }), request.params);
       connectors!.setApplication(kind, parseBody(OAuthApplicationSchema, request.body));
       return connectors!.settings();
+    });
+    routes.delete("/api/connectors/oauth/github", (request, reply) => {
+      requireAdmin(request);
+      connectors!.clearGitHubApplication();
+      return reply.code(204).send();
     });
     routes.post("/api/connectors/logins", async (request, reply) => {
       requireAdmin(request);
@@ -730,8 +759,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.patch("/api/connectors/grants", (request) => {
       requireAdmin(request);
       const grant = parseBody(ConnectorGrantSchema, request.body);
-      if (!database!.getAgent(grant.agentId)) throw new ServiceError(404, "Bot not found on this host.");
+      if (!database!.getAgent(grant.agentId) && !connectors!.peers?.hasBot(grant.connectionId, grant.agentId)) throw new ServiceError(404, "Bot not found on this host.");
       connectors!.setGrant(grant);
+      return connectors!.settings();
+    });
+    routes.post("/api/connectors/grants/revoke", (request) => {
+      requireAdmin(request);
+      const { connectionId, agentId } = parseBody(ConnectorGrantSchema.pick({ connectionId: true, agentId: true }), request.body);
+      connectors!.removeGrant(connectionId, agentId);
       return connectors!.settings();
     });
     routes.delete("/api/connectors/grants/:connectionId/:agentId", (request) => {

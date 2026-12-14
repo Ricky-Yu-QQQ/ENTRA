@@ -12,6 +12,7 @@ import type { WebSocket as ServerSocket } from "@fastify/websocket";
 import type { Dispatcher } from "undici";
 import { z } from "zod";
 import { WorkspaceTailnetError, type WorkspaceTailnet } from "./workspace-tailnet.js";
+import { connectorReply, connectorRequest } from "./connector-channel.js";
 import { WorkspaceReplica, workspaceReplicaState, type MeshValue } from "./workspace-replica.js";
 import {
   hostId, identityProof, isTailnetHost, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
@@ -151,6 +152,37 @@ export class WorkspaceHosts {
     const selection = database.sqlite.prepare("SELECT host_id AS hostId, conversation_id AS conversationId FROM workspace_selection WHERE singleton = 1").get();
     if (selection) this.replica.put({ kind: "selection", selection: WorkspaceSelectionSchema.parse(selection) }, true);
     this.replica.put({ kind: "host", ...this.self, publicKey: pairing.serverPubKey, revoked: false }, true);
+  }
+
+  // Connector traffic stays on authenticated, direct peer links. Never send
+  // credentials in the general directory, invitations or forwarded API calls.
+  connectorPeer?: {
+    exchange(peer: string, request: unknown): unknown;
+    tick(): void;
+  };
+
+  revokedConnectorHosts() {
+    return new Set(this.replica.list("host").filter(v => v.revoked && v.id !== this.id).map(v => v.id));
+  }
+
+  connectorDirectory() {
+    return { workspace: this.replica.id, self: this.id,
+      peers: this.activeHosts().map(({ id, name }) => ({
+        id, name: this.replica.get("name", id)?.name ?? name, online: !!this.link(id)?.mesh,
+      })) };
+  }
+
+  async connectorCall(id: string, data: unknown) {
+    const link = this.link(id);
+    const workspace = this.replica.id;
+    if (!link?.mesh || this.replica.get("host", id)?.revoked !== false || this.stopped) {
+      throw new ServiceError(503, "Workspace peer offline");
+    }
+    const request = connectorRequest(this.pairing, id, data);
+    const result = await link.wire.call({ hostId: id, action: "connector_sync", data: request.message });
+    if (this.stopped || this.link(id) !== link || workspace !== this.replica.id ||
+      this.replica.get("host", id)?.revoked !== false) throw new ServiceError(403, "Peer changed");
+    return request.open(result);
   }
 
   get shared(): boolean {
@@ -710,6 +742,10 @@ export class WorkspaceHosts {
       }
       if (!link.mesh && inbound && call.hostId !== this.id) return this.routeCall(call, id);
       if (call.hostId !== this.id) throw new ServiceError(403, "This request is outside the peer connection");
+      if (link.mesh && call.action === "connector_sync" && this.connectorPeer && !call.originHostId &&
+          this.replica.get("host", this.id)?.revoked === false && !this.stopped) {
+        return connectorReply(this.pairing, id, call.data, data => this.connectorPeer!.exchange(id, data));
+      }
       if (link.mesh && call.action === "mesh_sync") {
         this.applyState(call.data);
         return this.replica.snapshot();
@@ -878,6 +914,7 @@ export class WorkspaceHosts {
   }
 
   private maintain(): void {
+    this.connectorPeer?.tick();
     this.connectPeers();
     void this.syncPeers();
     const now = Date.now();
@@ -940,6 +977,7 @@ export class WorkspaceHosts {
         setImmediate(() => this.disconnect(originHostId));
         this.changedAndSync();
         return true;
+      case "connector_sync":
       case "mesh_sync": throw new ServiceError(403, "Peer connection required");
       default: return this.options.handle(call, originHostId);
     }
@@ -1024,6 +1062,7 @@ export class WorkspaceHosts {
   }
 
   private changed(): void {
+    if (!this.stopped) queueMicrotask(() => { if (!this.stopped) this.connectorPeer?.tick(); });
     if (!this.stopped) this.options.changed();
   }
 

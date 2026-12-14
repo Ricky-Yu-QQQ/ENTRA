@@ -65,9 +65,29 @@ export const GitHubDeliverySchema = z.object({
 export type GitHubDelivery = z.infer<typeof GitHubDeliverySchema>;
 
 export interface ConnectorSettings {
-  github?: { bot: boolean; webhook: boolean; installUrl?: string; rules: GitHubRule[]; deliveries: GitHubDelivery[] };
+  availableAccounts?: ConnectorAccount[];
+  connectorHosts?: { id: string; name: string; accounts: string[]; blocked: string[]; bots: { id: string; name: string }[] }[];
+  github?: { relayUrl?: string; configuredLocally?: boolean; managedAccounts?: string[]; bot: boolean; webhook: boolean; installUrl?: string; rules: GitHubRule[]; deliveries: GitHubDelivery[] };
   accounts: ConnectorAccount[];
   grants: ConnectorGrant[];
   nativeDisabled: ConnectorRuntime[];
   signInAvailable: Record<ConnectorKind, boolean>;
 }
+
+// Allowlist fields used by local rules before forwarding an installation event.
+const user = z.object({ login: z.string().min(1).max(100), type: z.string().optional() });
+const label = z.object({ name: z.string() });
+const item = z.object({
+  number: z.number().int().positive(), title: z.string().max(2048).optional(),
+  body: z.string().nullish(), author_association: z.string().optional(), merged: z.boolean().optional(),
+  labels: z.array(label).optional(), user: user.nullish(),
+  head: z.object({ ref: z.string() }).optional(), base: z.object({ ref: z.string() }).optional(),
+});
+export const GitHubEventPayloadSchema = z.object({
+  action: z.string(), repository: z.object({ full_name: ConnectorRepositorySchema }), sender: user,
+  label: label.optional(), issue: item.optional(), pull_request: item.optional(), assignee: user.optional(),
+  comment: z.object({ body: z.string(), author_association: z.string().optional() }).optional(),
+  review: z.object({ body: z.string().nullish(), author_association: z.string().optional() }).optional(),
+  check_suite: z.object({ conclusion: z.string().nullable(), head_branch: z.string().nullable(),
+    pull_requests: z.array(item).max(100) }).optional(),
+});

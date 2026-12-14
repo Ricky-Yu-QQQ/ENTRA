@@ -34,12 +34,28 @@ export function ConnectorsPage(p: ManagementProps) {
   const [signIn, setSignIn] = createSignal<{
     kind: ConnectorKind; configured: boolean; another: boolean; account?: ConnectorAccount;
   }>();
-  const bots = () => p.w.agents().filter(({ id }) => !id.includes("~"));
+  const bots = (data: ConnectorSettings, id: string) => [
+    ...p.w.agents().filter(bot => !bot.id.includes("~")).map(({ id, name }) => ({ id, name })),
+    ...(data.connectorHosts ?? []).filter(host => host.accounts.includes(id))
+      .flatMap(host => host.bots.map(bot => ({ id: bot.id, name: bot.name + " · " + host.name }))),
+  ];
+  const available = (data: ConnectorSettings, kind: ConnectorKind) => data.availableAccounts?.filter(a => a.kind === kind) ?? [];
+  function joinAccount(account: ConnectorAccount) {
+    p.act(async () => {
+      await api(resource + "/accounts/" + account.id + "/join", "POST", {});
+      changed();
+    });
+  }
+  function confirmChange(title: string, path: string, method: "PATCH" | "POST", body: object) {
+    p.show({ title, confirm: t("确认", "Confirm"), fields: [],
+      submit: async () => { await api(resource + path, method, body); changed(); } });
+  }
   const changed = () => p.w.changed();
   const resource = "connectors";
   const selected = () => ConnectorKindSchema.safeParse(p.recordId).data;
 
   function connect(settings: ConnectorSettings, kind: ConnectorKind, account?: ConnectorAccount) {
+    if (kind === "github" && !settings.signInAvailable.github) return useToken();
     setSignIn({ kind, configured: settings.signInAvailable[kind], account,
       another: !account && accountsOf(settings, kind).length > 0 });
   }
@@ -68,6 +84,21 @@ export function ConnectorsPage(p: ManagementProps) {
     });
   }
 
+  function configureGitHubRelay() {
+    p.show({
+      title: t("配置自己的 GitHub App", "Configure your GitHub App"),
+      fields: [
+        textField("clientId", t("客户端 ID", "Client ID")),
+        textField("githubSlug", t("应用标识（不含 @）", "App slug (without @)")),
+        textField("githubRelayUrl", t("自己的 Worker 地址（https://…workers.dev）", "Your Worker URL (https://…workers.dev)")),
+      ],
+      submit: async ({ clientId, githubSlug, githubRelayUrl }) => {
+        await api(resource + "/oauth/github", "PATCH", { clientId, githubSlug, githubRelayUrl });
+        changed();
+      },
+    });
+  }
+
   function configureOAuth(kind: ConnectorKind, resume = false) {
     const account = signIn()?.account;
     setSignIn(undefined);
@@ -91,14 +122,14 @@ export function ConnectorsPage(p: ManagementProps) {
     });
   }
 
-  function editGrant(account: ConnectorAccount, bot: boolean, grant?: ConnectorGrant, selected: string[] = []) {
+  function editGrant(data: ConnectorSettings, account: ConnectorAccount, bot: boolean, grant?: ConnectorGrant, selected: string[] = []) {
     const [selectedAccess, setAccess] = createSignal(grant?.access ?? "read");
     const lines = (value?: string) => value?.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) ?? [];
     p.show({
       title: grant ? t("编辑 Bot 权限", "Edit Bot access") : t("授权 Bot", "Grant Bot access"),
       fields: [
         ...(!grant ? [{ key: "agentId", label: "Bot", type: "select" as const,
-          choices: bots().map(({ id, name }) => ({ value: id, label: name })) }] : []),
+          choices: bots(data, account.id).map(({ id, name }) => ({ value: id, label: name })) }] : []),
         { ...accessField(account.canWrite, grant?.access), change: (value) => setAccess(value === "write" ? "write" : "read") },
         ...(account.kind === "github" ? [
           options<"off" | "manage">("githubMobile", t("已配对设备", "Paired devices"), ["off", "manage"],
@@ -166,12 +197,13 @@ export function ConnectorsPage(p: ManagementProps) {
                 <Show when={count()}><span class="connector-status">
                   <Check size={13} />{t("已连接 " + count() + " 个账号", count() === 1 ? "1 account connected" : count() + " accounts connected")}
                 </span></Show>
+                <Show when={available(settings(), kind).length}><small>{t("工作区可加入", "Available in workspace")}</small></Show>
                 <Show when={accounts().some((a) => a.needsSignIn)}>
                   <small>{t("需要重新登录", "Sign-in required")}</small>
                 </Show>
               </span>
             </a>
-            <Show when={accounts().length} fallback={
+            <Show when={accounts().length || available(settings(), kind).length} fallback={
               <button type="button" aria-label={t("连接 " + names[kind], "Connect " + names[kind])}
                 onClick={() => connect(settings(), kind)}>{t("连接", "Connect")}</button>
             }>
@@ -224,6 +256,20 @@ export function ConnectorsPage(p: ManagementProps) {
               <p>{subtitle(kind())}</p>
             </div>
           </header>
+          <Show when={kind() === "github" && !settings().github?.relayUrl}>
+            <div class="library-copy">
+              <small>{t("个人令牌直连 GitHub。需要 Bot 身份或自动化时，可在连接设置中配置自己的 GitHub App 和 Cloudflare Worker。",
+                "Personal tokens connect directly to GitHub. For bot identity or automation, configure your own GitHub App and Cloudflare Worker in Connection settings.")}</small>
+            </div>
+          </Show>
+          <Show when={kind() === "github" && settings().github?.relayUrl && settings().github?.installUrl}>{url =>
+            <div class="library-copy">
+              <a href={url()} target="_blank" rel="noopener noreferrer" onClick={e => {
+                if (native) { e.preventDefault(); void openUrl(url()).catch(p.w.report); }
+              }}>{t("安装 GitHub App 并选择仓库 ↗", "Install GitHub App and select repositories ↗")}</a>
+              <small>{t("自动化、Bot 身份和登录续期使用你的 Worker", "Your Worker handles events, bot identity and sign-in renewal")} · {settings().github?.relayUrl}</small>
+            </div>}
+          </Show>
           <div class="connector-accounts-heading">
             <h2>{t("账号与权限", "Accounts and access")}</h2>
             <button type="button" class="primary compact" onClick={() => connect(settings(), kind())}>
@@ -231,7 +277,27 @@ export function ConnectorsPage(p: ManagementProps) {
               {accounts().length ? t("添加另一个账号", "Add another account") : t("连接账号", "Connect account")}
             </button>
           </div>
-          <For each={accounts()} fallback={<p class="connector-empty">{t("尚未连接账号", "No connected accounts")}</p>}>{(account) => {
+          <For each={available(settings(), kind())}>{account =>
+            <div class="connector-account">
+              <div class="connector-account-line">
+                <div class="library-copy">
+                  <strong>{account.nickname || account.label}</strong>
+                  <small>{t("已在工作区配置 · 加入后在本机加密保存凭据", "Configured in workspace · joining stores encrypted credentials locally")}</small>
+                </div>
+                <button class="primary compact" type="button" disabled={p.busy} onClick={() => joinAccount(account)}>
+                  {t("加入连接器", "Join connector")}
+                </button>
+              </div>
+            </div>}
+          </For>
+          <Show when={!accounts().length && !available(settings(), kind()).length}>
+            <p class="connector-empty">{t("尚未连接账号", "No connected accounts")}</p>
+          </Show>
+          <For each={accounts()}>{(account) => {
+            const choices = () => bots(settings(), account.id);
+            const botName = (id: string) => choices().find(bot => bot.id === id)?.name ?? agentName(p.w, id);
+            const members = () => settings().connectorHosts?.filter(h => h.accounts.includes(account.id) || h.blocked.includes(account.id)) ?? [];
+            const supportsApp = () => settings().github?.managedAccounts?.includes(account.id) ?? true;
             const grants = () => settings().grants.filter(({ connectionId }) => connectionId === account.id);
             return <div class="connector-account">
               <div class="connector-account-line">
@@ -245,7 +311,7 @@ export function ConnectorsPage(p: ManagementProps) {
                     : grants().length ? accessLabel(account.canWrite ? "write" : "read") : t("尚未授权 Bot", "No Bot access")}</small>
                 </div>
                 <Show when={!account.needsSignIn}>
-                  <button type="button" disabled={!bots().length} onClick={() => editGrant(account, !!settings().github?.bot)}>
+                  <button type="button" disabled={!choices().length} onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot)}>
                     {t("授权 Bot", "Grant Bot access")}
                   </button>
                 </Show>
@@ -254,15 +320,37 @@ export function ConnectorsPage(p: ManagementProps) {
                     {account.needsSignIn ? t("重新登录", "Sign in again") : t("重新授权", "Reauthorize")}
                   </button>
                 </Show>
-                <button type="button" onClick={() => confirmRemove(t("断开 " + account.label, "Disconnect " + account.label),
-                  resource + "/accounts/" + account.id)}>{t("断开连接", "Disconnect")}</button>
+                <Show when={members().length}>
+                  <button type="button" onClick={() => confirmChange(t("仅在本机退出连接器？", "Leave connector on this computer?"),
+                    "/accounts/" + account.id + "/leave", "POST", {})}>{t("本机退出", "Leave on this host")}</button>
+                </Show>
+                <button type="button" onClick={() => confirmRemove(members().length
+                  ? t("在所有主机断开 " + account.label + "？", "Disconnect " + account.label + " on all hosts?")
+                  : t("断开 " + account.label, "Disconnect " + account.label),
+                  resource + "/accounts/" + account.id)}>{members().length ? t("全部断开", "Disconnect all") : t("断开连接", "Disconnect")}</button>
               </div>
-              <Show when={account.kind === "github" && !account.needsSignIn && settings().github && bots().length}>
-                <RepositoryPicker id={account.id} grant={repos => editGrant(account, !!settings().github?.bot, undefined, repos)} />
+              <Show when={members().length}>
+                <details>
+                  <summary>{t("工作区主机", "Workspace hosts")}</summary>
+                  <For each={members()}>{host => {
+                    const blocked = host.blocked.includes(account.id);
+                    const action = blocked ? t("允许重新加入", "Allow rejoining") : t("撤销访问", "Revoke access");
+                    return <div class="connector-account-line">
+                      <div class="library-copy"><strong>{host.name}</strong>
+                        <small>{blocked ? t("已撤销", "Revoked") : t("已加入", "Joined")}</small>
+                      </div>
+                      <button type="button" onClick={() => confirmChange(action + " · " + host.name,
+                        "/accounts/" + account.id + "/hosts", "PATCH", { host: host.id, blocked: !blocked })}>{action}</button>
+                    </div>;
+                  }}</For>
+                </details>
+              </Show>
+              <Show when={account.kind === "github" && !account.needsSignIn && settings().github && choices().length}>
+                <RepositoryPicker id={account.id} grant={repos => editGrant(settings(), account, supportsApp() && !!settings().github?.bot, undefined, repos)} />
               </Show>
               <For each={grants()}>{(grant) => <><div class="connector-account-line connector-grant">
                 <div class="library-copy">
-                  <strong>{agentName(p.w, grant.agentId)}</strong>
+                  <strong>{botName(grant.agentId)}</strong>
                   <small>{accessLabel(grant.access)}{grant.repositories.length ? " · " + grant.repositories.join(", ") : ""}</small>
                   <Show when={grant.githubMobile === "manage"}><small>{t("已共享给配对设备", "Shared with paired devices")}</small></Show>
                   <Show when={grant.githubIdentity === "bot"}><small>GitHub App [bot]</small></Show>
@@ -270,12 +358,13 @@ export function ConnectorsPage(p: ManagementProps) {
                     <small>{t("可写仓库 ", "Writable repositories ")}{grant.writeRepositories?.join(", ")}</small>
                   </Show>
                 </div>
-                <button type="button" onClick={() => editGrant(account, !!settings().github?.bot, grant)}>{t("编辑权限", "Edit access")}</button>
-                <button type="button" onClick={() => confirmRemove(t("撤销 Bot 权限", "Revoke Bot access"),
+                <button type="button" onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot, grant)}>{t("编辑权限", "Edit access")}</button>
+                <button type="button" onClick={() => grant.agentId.includes("~") ? confirmChange(t("撤销 Bot 权限", "Revoke Bot access"),
+                  "/grants/revoke", "POST", { connectionId: account.id, agentId: grant.agentId }) : confirmRemove(t("撤销 Bot 权限", "Revoke Bot access"),
                   resource + "/grants/" + grant.connectionId + "/" + encodeURIComponent(grant.agentId))}>{t("撤销", "Revoke")}</button>
               </div>
-                <Show when={account.kind === "github" && settings().github}>{github =>
-                  <GitHubAutomation github={github()} grant={grant} name={agentName(p.w, grant.agentId)} changed={changed}
+                <Show when={account.kind === "github" && supportsApp() && settings().github}>{github =>
+                  <GitHubAutomation github={github()} grant={grant} name={botName(grant.agentId)} changed={changed}
                     remove={id => confirmRemove(t("移除 GitHub 自动化", "Remove GitHub automation"), resource + "/github/rules/" + id)} />}
                 </Show>
               </>}</For>
@@ -283,13 +372,25 @@ export function ConnectorsPage(p: ManagementProps) {
           }}</For>
           <details class="connector-advanced">
             <summary><Settings size={16} />{t("连接设置", "Connection settings")}<ChevronRight size={15} /></summary>
+            <Show when={kind() === "github"}>
+              <p>{t("仅填写自己部署的地址。中转服务会接收登录令牌和仓库事件，私钥只保存在 Cloudflare。",
+                "Use only your own Worker. It receives sign-in tokens and repository events. Store the signing key in Cloudflare.")}</p>
+              <div class="connector-actions">
+                <button type="button" onClick={configureGitHubRelay}>{t("配置 Cloudflare 中转", "Configure Cloudflare relay")}</button>
+                <Show when={settings().github?.configuredLocally}>
+                  <button type="button" onClick={() => confirmRemove(t("清除 GitHub App 配置并恢复主机默认设置", "Clear GitHub App and restore host defaults"), resource + "/oauth/github")}>
+                    {t("清除应用配置", "Clear app settings")}
+                  </button>
+                </Show>
+              </div>
+            </Show>
             <p>{settings().signInAvailable[kind()]
               ? t("更换 OAuth 应用后，已连接的账号需要重新登录。", "Changing the OAuth app requires connected accounts to sign in again.")
               : t("此主机尚未配置 OAuth 应用。设置一次后即可通过浏览器登录。", "Set up OAuth once on this host to enable browser sign-in.")}</p>
             <div class="connector-actions">
               <button type="button" onClick={() => configureOAuth(kind())}>{t("配置 OAuth", "Configure OAuth")}</button>
               <Show when={kind() === "github"}>
-                <Show when={settings().github?.installUrl}>{url =>
+                <Show when={!settings().github?.managedAccounts && settings().github?.installUrl}>{url =>
                   <a href={url()} target="_blank" rel="noopener noreferrer" onClick={e => {
                     if (native) { e.preventDefault(); void openUrl(url()).catch(p.w.report); }
                   }}>{t("管理 GitHub App 仓库", "Manage GitHub App repositories")}</a>}

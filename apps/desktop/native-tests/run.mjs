@@ -118,6 +118,10 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   await waitFor("bundled daemon", () => host.api("health"));
   await win.click("连接器", { root: ".workspace-account" });
   await win.text(".connector-catalog", "Outlook");
+  await win.click(null, { selector: '.connector-catalog a[href$="github"]' });
+  await win.text(".connector-detail", "个人令牌直连 GitHub");
+  await win.screenshot("github-direct-native");
+  await win.click(null, { selector: ".connector-detail .connector-back" });
   await win.click("连接 Gmail", { root: ".connector-catalog" });
   await win.text(".connector-sign-in", "此工作区尚未启用 Gmail 登录");
   await win.screenshot("connector-setup-native");

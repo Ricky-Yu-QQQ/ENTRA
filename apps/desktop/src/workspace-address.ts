@@ -32,6 +32,8 @@ const opaqueFields = new Set([
 ]);
 
 export function routedRequest(resource: string, body: unknown) {
+  // Connector grants and rules are local replica edits, including for offline Bots.
+  if (resource.startsWith("connectors/")) return { resource, body };
   const [path, query = ""] = resource.split("?", 2);
   const segments = path.split("/");
   const params = new URLSearchParams(query);
