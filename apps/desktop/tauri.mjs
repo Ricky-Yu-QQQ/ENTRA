@@ -12,7 +12,9 @@ for (const name of ["APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_SI
   if (env[name] === "") delete env[name];
 }
 const cargo = join(homedir(), ".cargo", "bin");
-if (existsSync(cargo)) env.PATH = [env.PATH, cargo].filter(Boolean).join(delimiter);
+// The Windows environment often spells PATH as Path. Keep a single key after spreading it.
+const pathKey = process.platform === "win32" ? Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH" : "PATH";
+if (existsSync(cargo)) env[pathKey] = [env[pathKey], cargo].filter(Boolean).join(delimiter);
 const workspace = resolve(import.meta.dirname, "../../.entra-data");
 if (args[0] === "dev") {
   env.ENTRA_DESKTOP_DEV_NODE = process.execPath;
