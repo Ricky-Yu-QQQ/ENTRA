@@ -38,6 +38,8 @@ export async function ensureIsolatedHome(homeDir: string): Promise<string> {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if (!(await lstat(directory)).isDirectory()) throw new Error(`Expected an isolated directory: ${directory}`);
   }));
+  // Windows inherits the private parent ACL and cannot open a directory for fchmod.
+  if (process.platform === "win32") return home;
   const tmp = await open(join(home, "tmp"), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     await tmp.chmod(0o700);

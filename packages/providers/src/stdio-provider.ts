@@ -266,8 +266,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
       env = attached.env;
       cleanup = attached.cleanup;
       cwd = dockerWorkspace;
-    } else if (mode === "l2-sandbox" || process.platform === "linux" || process.platform === "darwin") {
-      const executable = resolveRunnerExecutable(command, cwd, env.PATH, this.provider, mode === "l2-sandbox");
+    } else {
+      const executable = resolveRunnerExecutable(command, cwd, env.PATH ?? env.Path, this.provider, mode === "l2-sandbox");
       executableSource = executable.source;
       target = { command: executable.command, args };
       if (mode === "l2-sandbox") {

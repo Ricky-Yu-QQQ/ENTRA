@@ -12,6 +12,12 @@ export function requestId() {
 
 export const native = isTauri();
 export const linuxNative = native && /Linux/u.test(navigator.platform);
+export function notifyBackground(event: TaskEvent["type"]) {
+  if (native && /^Win/u.test(navigator.platform) && !document.hasFocus()
+    && ["approval_requested", "human_interrupt", "run_finished", "run_failed"].includes(event)) {
+    void invoke("notify_background", { event }).catch(() => {});
+  }
+}
 export const readClipboardImage = () => invoke<string | null>("read_clipboard_image");
 export const connectionInfo = () =>
   native ? invoke<[number, boolean]>("connection_info") : Promise.resolve([Number(location.port), true] as const);

@@ -85,6 +85,11 @@ impl Daemon {
             port: 3192,
             data_dir: None,
         });
+        #[cfg(windows)]
+        // Portable workspaces follow the executable when its directory moves.
+        if workspace.data_dir.as_deref() == Some(Path::new("workspace")) {
+            workspace.data_dir = launch.as_ref().map(DaemonLaunch::default_workspace);
+        }
         if let Some(value) = port {
             let port = value.parse::<u16>()?;
             if port == 0 {
@@ -322,7 +327,7 @@ impl Daemon {
                 }
             }
             if let Some(dir) = workspace.data_dir.as_mut() {
-                *dir = fs::canonicalize(&*dir).map_err(|_| "无法打开工作区目录")?;
+                *dir = dunce::canonicalize(&*dir).map_err(|_| "无法打开工作区目录")?;
                 verify_workspace(&self.client, port, dir).await?;
             }
         }
@@ -360,7 +365,21 @@ impl Daemon {
         let temp = self
             .config_path
             .with_extension(format!("{}.tmp", Uuid::new_v4()));
-        fs::write(&temp, serde_json::to_vec(&workspace).unwrap())
+        #[cfg(windows)]
+        let mut saved = workspace.clone();
+        #[cfg(unix)]
+        let saved = &workspace;
+        #[cfg(windows)]
+        if let (Some(dir), Some(launch)) = (&workspace.data_dir, &self.launch) {
+            if dunce::canonicalize(launch.default_workspace())
+                .as_ref()
+                .ok()
+                == Some(dir)
+            {
+                saved.data_dir = Some(PathBuf::from("workspace"));
+            }
+        }
+        fs::write(&temp, serde_json::to_vec(&saved).unwrap())
             .and_then(|_| fs::rename(&temp, &self.config_path))
             .map_err(|_| "无法保存工作区设置")?;
         let session = Session {
@@ -629,6 +648,21 @@ pub async fn read_clipboard_image<R: tauri::Runtime>(
         let _ = window;
         Ok(None)
     }
+}
+
+#[tauri::command]
+pub fn notify_background(event: &str) -> Result<(), String> {
+    let message = match event {
+        "approval_requested" | "human_interrupt" => "有操作等待确认",
+        "run_finished" => "任务已完成",
+        "run_failed" => "任务执行失败",
+        _ => return Err("Unsupported notification".into()),
+    };
+    #[cfg(windows)]
+    crate::windows_tray::notify(message);
+    #[cfg(unix)]
+    let _ = message;
+    Ok(())
 }
 
 #[tauri::command]

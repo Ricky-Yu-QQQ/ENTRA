@@ -1,6 +1,17 @@
 # ENTRA 桌面端
 
-Tauri 2 在系统 WebView 中运行 SolidJS 工作台。macOS 使用 WKWebView，Linux 使用 WebKitGTK。桌面应用与 Android 共用 ENTRA 守护进程的助手、会话和任务。桌面应用管理它启动的守护进程，关闭主窗口或退出应用时一起关闭。本机若还有正在运行或等待回复的任务，先完成或取消，再退出。
+Tauri 2 在系统 WebView 中运行 SolidJS 工作台。macOS 使用 WKWebView，Linux 使用 WebKitGTK，Windows 使用 WebView2。桌面应用与 Android 共用 ENTRA 守护进程的助手、会话和任务。桌面应用管理它启动的守护进程，退出应用时一起关闭。Windows 上关闭窗口会隐藏到托盘。本机若还有正在运行或等待回复的任务，先完成或取消，再退出。
+
+## Windows x64 免安装版
+
+在 Windows 10/11 x64 上将整个 ZIP 解压到本机目录，双击 `ENTRA.exe`。保留同目录的 `daemon` 和随包 DLL，电脑上无需另装 Node.js。点击关闭按钮后任务继续在后台运行。单击托盘图标恢复窗口，右键选择「退出 ENTRA」安全退出。后台的任务结束、失败和待确认操作会触发系统通知，通知不包含对话内容。
+
+- **Portable** 使用系统 WebView2，适合已经有运行时的电脑。
+- **Offline** 包含固定版 WebView2。请解压至本地磁盘。Windows 10 使用 120 及以上固定版时，按[微软分发说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode)为 `WebView2` 子目录配置应用容器读取和执行权限。固定版随应用手动更新。离线包仍需联网下载 CLI、登录和使用在线模型。
+
+默认配置和工作区保存在 `%LOCALAPPDATA%\ENTRA`。需要随目录携带时，在首次启动前于 `ENTRA.exe` 旁创建空文件 `portable.flag`，工作区、桌面连接配置和浏览器数据将放在同级 `data` 下。请选择仅本人可访问、可写的目录。切换模式不会自动复制已有数据。移动前从托盘退出，保留整个 `data` 和标记文件。外部项目、自选 CLI 路径及宿主机登录仍依赖原机器，换机后可能需要重新配置。升级时退出旧版，解压新包后迁入标记文件和 `data`，默认模式直接打开新版本即可。
+
+在 Windows 构建时安装 Visual Studio C++ Build Tools、Windows SDK、Rust MSVC x64 和官方 Node.js 24。执行 `npm ci`、`npm run build:desktop`，在 `apps/desktop/build/windows/` 获取 ZIP。构建前将环境变量 `ENTRA_WEBVIEW2_DIR` 设为解压后的官方 x64 Fixed Version 运行时目录（包含 `msedgewebview2.exe`），即可额外生成 Offline 包。运行 `./apps/desktop/scripts/windows-smoke.ps1` 在独立目录验证解压、启动、关闭到托盘、守护进程退出和移动后重开。
 
 ## 从源码运行
 
@@ -38,21 +49,21 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 
 发布前在仓库 Actions 变量中配置 `ENTRA_UPDATER_PUBLIC_KEY`，在 Secrets 中配置对应的 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。使用同一套密钥签发后续版本，供已安装的应用验证。macOS 包默认使用临时代码签名。使用 Developer ID 签名和公证时，配置 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD` 和 `APPLE_TEAM_ID`。[Tauri 更新签名](https://v2.tauri.app/plugin/updater/#signing-updates) · [macOS 签名与公证](https://v2.tauri.app/distribute/sign/macos/)
 
-同步更新桌面端和随包守护进程的版本，通过 PR 合入 `main` 后，将对应的 `vX.Y.Z` 标签指向合入后的提交。TypeScript 与 Chromium、Linux 原生和 macOS 原生三项检查在 PR 合入前运行。发布工作流构建 Apple Silicon（arm64）的 macOS DMG 和 Linux x86_64 的 AppImage，并将安装包、更新包、签名及 `latest.json` 放到同一份 GitHub Release 草稿。工作流将清单地址改为 GitHub Release 的公开下载地址。工作流成功后，将这份 Release 发布为最新稳定版，发布事件会触发匿名下载和签名比对。首次使用应用内更新前，安装一次带有更新公钥的官方包。
+同步更新桌面端和随包守护进程的版本，通过 PR 合入 `main` 后，将对应的 `vX.Y.Z` 标签指向合入后的提交。TypeScript 与 Chromium、Linux 原生、macOS 原生和 Windows 免安装包检查在 PR 合入前运行。发布工作流构建 Apple Silicon（arm64）的 macOS DMG、Linux x86_64 的 AppImage 和 Windows x64 的 Portable ZIP，并将安装包、更新包、签名及 `latest.json` 放到同一份 GitHub Release 草稿。工作流将清单地址改为 GitHub Release 的公开下载地址。工作流成功后，将这份 Release 发布为最新稳定版，发布事件会触发匿名下载和签名比对。首次使用应用内更新前，安装一次带有更新公钥的官方包。
 
-发布前需要重建单个系统时，可在 GitHub Actions 手动运行 Desktop release，选择发行标签和 `macos` 或 `linux`。工作流会更新该系统的草稿附件与清单条目。
+发布前需要重建单个系统时，可在 GitHub Actions 手动运行 Desktop release，选择发行标签和 `macos`、`linux` 或 `windows`。Windows 仅更新草稿中的 Portable ZIP 和对应的 `.sha256` 文件，不写入自动更新清单。
 
 ## 新建助手和连接 Runtime
 
 在「对话」列表搜索框旁点击「＋」。填写名称和职责，在右侧预览助手形象并选择实际模型。运行时可由多个助手共用，可用模型和推理档位由 CLI 提供。聊天顶栏也可以切换模型，继续当前会话。
 
-在「运行时」点「检查」确认 CLI 是否能连接。守护进程优先按自己的 `PATH` 查找 `codex`、`grok` 或 `opencode`。macOS 找不到 `codex` 时会尝试 Codex 或 ChatGPT 桌面应用内置的 CLI。运行时详情会显示检查到的 CLI 来源和版本。
+在「运行时」点「检查」确认 CLI 是否能连接。Windows 通过 PATH 中的绝对目录查找原生 `.exe`，也可以手动指定可执行文件。仅安装了 npm 的 `.cmd` 启动脚本时，请使用运行时页面的安装入口。守护进程优先按自己的 `PATH` 查找 `codex`、`grok` 或 `opencode`。macOS 找不到 `codex` 时会尝试 Codex 或 ChatGPT 桌面应用内置的 CLI。运行时详情会显示检查到的 CLI 来源和版本。
 
 在「设置 → 用量 → 账号额度」查看各设备当前登录账号的 5 小时与每周剩余百分比。时间按查看设备的本地时区显示。打开额度页或点击刷新时，工作区向在线主机分别查询 Codex、Grok 和 Antigravity。多个 Bot 共用同一账号时只展示一份。跨设备不合计，同一账号可能在多台设备上显示。没有上报的时间窗口标为「未提供」。Google 的 Gemini 和 Claude/GPT 分开显示，需使用支持 `agy usage --json` 的 CLI。
 
 Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账号的 CLI 登录态。未登录时，在「运行时」点击「连接 Antigravity」，在浏览器完成 Google 授权，将授权码粘贴回连接窗口。凭据由 CLI 管理。也可在宿主机运行 `agy acp --login` 后点击「检查 Antigravity」。创建或切换助手时可选择账号提供的 Gemini 4 Hydrogen（`gemini-4-hydrogen`）等模型。
 
-在 macOS 和使用 glibc 的 Linux x64、arm64 主机上，可在「运行时」直接安装和更新 Codex、Grok、Antigravity 与 OpenCode。ENTRA 下载并校验官方发行包，显示下载进度，完成安装后自动检查运行时。有新版时工作台会显示提醒，也可在运行时列表查看版本。运行时详情的「配置 CLI」可选择现有可执行文件或恢复自动查找。 [Codex 发行包](https://github.com/openai/codex/releases) · [Grok Build 安装说明](https://docs.grok.com/build/overview) · [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli/releases) · [OpenCode CLI](https://opencode.ai/docs/)
+在 Windows x64、macOS 和使用 glibc 的 Linux x64、arm64 主机上，可在「运行时」直接安装和更新 Codex、Grok、Antigravity 与 OpenCode。ENTRA 下载并校验官方发行包，显示下载进度，完成安装后自动检查运行时。有新版时工作台会显示提醒，也可在运行时列表查看版本。运行时详情的「配置 CLI」可选择现有可执行文件或恢复自动查找。 [Codex 发行包](https://github.com/openai/codex/releases) · [Grok Build 安装说明](https://docs.grok.com/build/overview) · [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli/releases) · [OpenCode CLI](https://opencode.ai/docs/)
 
 内置运行器默认使用「宿主机环境」。升级时，旧版保存的 L2 运行器档案会迁到宿主机环境。若宿主机尚无本地授权，ENTRA 会继续使用旧档案的授权，授权副本存放在 ENTRA 的数据目录。需要登录时，可在「运行时」点「连接 Codex」或「连接 Grok」。
 

@@ -15,6 +15,7 @@ export interface RunnerExecutable {
 }
 
 export function isExecutable(path: string): boolean {
+  if (process.platform === "win32" && !/\.exe$/iu.test(path)) return false;
   try {
     accessSync(path, constants.X_OK);
     return statSync(path).isFile();
@@ -74,10 +75,13 @@ function nativeCodexFromNpm(command: string, arch: string): RunnerExecutable | u
 export function resolveRunnerExecutable(command: string, cwd: string, path: string | undefined,
   runner: NativeRunner, linuxSandbox: boolean, platform: NodeJS.Platform = process.platform,
   arch: string = process.arch, applications: readonly string[] = ["/Applications", join(homedir(), "Applications")]): RunnerExecutable {
-  const configured = isAbsolute(command) || command.includes(sep);
+  const windows = platform === "win32";
+  const configured = isAbsolute(command) || command.includes(sep) || (windows && command.includes("/"));
   const candidates = configured ? [resolve(cwd, command)]
+    : windows ? (path ?? "").split(";").map((entry) => entry.replace(/^"(.*)"$/u, "$1"))
+      .filter(isAbsolute).map((directory) => join(directory, /\.exe$/iu.test(command) ? command : command + ".exe"))
     : (path ?? "/usr/bin:/bin").split(delimiter).map((directory) => resolve(cwd, directory, command));
-  const executable = candidates.find(isExecutable);
+  const executable = candidates.find((file) => (!windows || /\.exe$/iu.test(file)) && isExecutable(file));
   if (executable) {
     const native = runner === "codex" && linuxSandbox && platform === "linux" ? nativeCodexFromNpm(executable, arch) : undefined;
     return native ?? { command: executable, source: configured ? "configured" : "path" };

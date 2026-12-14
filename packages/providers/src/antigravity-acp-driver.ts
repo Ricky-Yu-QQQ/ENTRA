@@ -39,6 +39,7 @@ export class AntigravityAcpDriver extends AcpDriver {
     const { target, hostCwd, env, cleanup } = await this.prepareProcess(undefined, () => ["acp", "--login"]);
     // Select the CLI's remote terminal flow so the daemon never opens a browser on the host.
     const child = spawn(target.command, target.args, {
+      windowsHide: true,
       cwd: hostCwd, env: { ...env, SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", NO_COLOR: "1" }, stdio: "pipe",
     });
     let settle!: (success: boolean) => void;

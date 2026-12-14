@@ -95,7 +95,9 @@ export class LocalFileStore {
           return;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
-          if (code !== "EEXIST" && code !== "ENOTEMPTY") throw error;
+          // Windows may report an occupied directory as EPERM. Preserve real access failures.
+          if (code !== "EEXIST" && code !== "ENOTEMPTY" &&
+              !(process.platform === "win32" && code === "EPERM" && this.daemonLockExists(lockDir))) throw error;
         }
         this.reclaimDaemonLock(lockDir);
       }

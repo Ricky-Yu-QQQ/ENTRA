@@ -1,21 +1,23 @@
 use reqwest::{Client, Response};
+#[cfg(unix)]
+use std::os::unix::{
+    io::{AsRawFd, RawFd},
+    net::UnixStream,
+    process::CommandExt,
+};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
-use tokio::{sync::watch, time};
-#[cfg(unix)]
-use {
-    std::os::unix::{
-        io::{AsRawFd, RawFd},
-        net::UnixStream,
-        process::CommandExt,
-    },
-    tokio::io::{AsyncReadExt, AsyncWriteExt},
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::watch,
+    time,
 };
 
+#[cfg(unix)]
 const RUNTIME_LEASE: &str = ".in-use";
 pub(crate) const DAEMON_BUSY: &str = "local-daemon-busy";
 
@@ -23,9 +25,9 @@ pub(crate) struct ManagedDaemon {
     exited: watch::Receiver<bool>,
     #[cfg(unix)]
     control: tokio::net::UnixStream,
-    #[cfg(unix)]
+    #[cfg(windows)]
+    control: tokio::net::windows::named_pipe::NamedPipeServer,
     stop_requested: bool,
-    #[cfg(unix)]
     stopping: bool,
 }
 
@@ -38,7 +40,6 @@ impl ManagedDaemon {
         if self.exited() {
             return Ok(());
         }
-        #[cfg(unix)]
         if !self.stopping {
             if !self.stop_requested {
                 let result = time::timeout(Duration::from_secs(5), self.control.write_u8(0))
@@ -129,7 +130,6 @@ impl DaemonLaunch {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) async fn start(
         &self,
         client: &Client,
@@ -138,7 +138,7 @@ impl DaemonLaunch {
     ) -> Result<ManagedDaemon, String> {
         private_directory(directory).map_err(|err| format!("无法创建工作区目录：{err}"))?;
         let directory =
-            fs::canonicalize(directory).map_err(|err| format!("无法打开工作区目录：{err}"))?;
+            dunce::canonicalize(directory).map_err(|err| format!("无法打开工作区目录：{err}"))?;
         let log_path = directory.join("daemon.log");
         let mut log_options = fs::OpenOptions::new();
         log_options.create(true).append(true);
@@ -156,16 +156,38 @@ impl DaemonLaunch {
         let mut command = self
             .command(&directory)
             .map_err(|err| format!("无法准备 ENTRA 守护进程：{err}"))?;
-        let (control, child_control) = UnixStream::pair().map_err(|err| err.to_string())?;
-        control
-            .set_nonblocking(true)
-            .map_err(|err| err.to_string())?;
-        let control = tokio::net::UnixStream::from_std(control).map_err(|err| err.to_string())?;
-        let fd = child_control.as_raw_fd();
-        // Keep the runtime's stdin lease. The daemon only uses FD 3 for lifecycle requests.
-        unsafe {
-            command.pre_exec(move || expose_control_socket(fd, 3));
-        }
+        #[cfg(unix)]
+        let (control, child_control) = {
+            let (control, child_control) = UnixStream::pair().map_err(|err| err.to_string())?;
+            control
+                .set_nonblocking(true)
+                .map_err(|err| err.to_string())?;
+            let control =
+                tokio::net::UnixStream::from_std(control).map_err(|err| err.to_string())?;
+            let fd = child_control.as_raw_fd();
+            // Keep the runtime's stdin lease. The daemon only uses FD 3 for lifecycle requests.
+            unsafe {
+                command.pre_exec(move || expose_control_socket(fd, 3));
+            }
+            (control, child_control)
+        };
+        #[cfg(windows)]
+        let control = {
+            use std::os::windows::process::CommandExt;
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let name = format!(r"\\.\pipe\entra-{}", uuid::Uuid::new_v4());
+            let pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&name)
+                .map_err(|err| err.to_string())?;
+            command
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+                .env_remove("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER")
+                .env("ENTRA_DESKTOP_CONTROL_PIPE", name);
+            pipe
+        };
         command
             .arg("--desktop-control")
             .env("HOST", "127.0.0.1")
@@ -174,11 +196,13 @@ impl DaemonLaunch {
             .stdout(log)
             .stderr(stderr);
         // The control socket coordinates shutdown even when a terminal interrupts the desktop.
+        #[cfg(unix)]
         command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|err| format!("无法启动 ENTRA 守护进程：{err}"))?;
         drop(command);
+        #[cfg(unix)]
         drop(child_control);
         let pid = child.id();
         let (completed, exited) = watch::channel(false);
@@ -200,6 +224,24 @@ impl DaemonLaunch {
                 if response.status().is_success()
                     && lock_owner(&directory).is_some_and(|owner| owner.pid as u32 == pid)
                 {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::io::AsRawHandle;
+                        use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+                        time::timeout(Duration::from_secs(5), process.control.connect())
+                            .await
+                            .map_err(|_| "守护进程控制管道连接超时")?
+                            .map_err(|err| err.to_string())?;
+                        let mut peer = 0;
+                        // Only exchange lifecycle messages with the child holding this workspace.
+                        if unsafe {
+                            GetNamedPipeClientProcessId(process.control.as_raw_handle(), &mut peer)
+                        } == 0
+                            || peer != pid
+                        {
+                            return Err("守护进程控制管道身份不匹配".into());
+                        }
+                    }
                     return Ok(process);
                 }
                 return Err("端口已由另一个进程占用".into());
@@ -217,16 +259,12 @@ impl DaemonLaunch {
         }
     }
 
-    #[cfg(not(unix))]
-    pub(crate) async fn start(
-        &self,
-        _: &Client,
-        _: u16,
-        _: &Path,
-    ) -> Result<ManagedDaemon, String> {
-        Err("This platform cannot start the bundled ENTRA daemon".into())
+    #[cfg(windows)]
+    pub(crate) fn legacy_daemon(&self, _: &Path) -> Option<LegacyDaemon> {
+        None
     }
 
+    #[cfg(unix)]
     pub(crate) fn legacy_daemon(&self, workspace: &Path) -> Option<LegacyDaemon> {
         let owner = lock_owner(workspace)?;
         let process = Command::new("/bin/ps")
@@ -278,9 +316,13 @@ impl DaemonLaunch {
             }
             LaunchSource::Bundle(resources) => {
                 // AppImage mounts and app bundles can be replaced independently of a running process.
+                #[cfg(unix)]
                 let (directory, lease) =
                     install_runtime(resources, &self.app_data.join("daemon-runtime"))?;
-                let mut command = Command::new(directory.join("node"));
+                #[cfg(windows)]
+                let (directory, lease) = (resources, Stdio::null());
+                let mut command =
+                    Command::new(directory.join(if cfg!(windows) { "node.exe" } else { "node" }));
                 command
                     .current_dir(workspace)
                     .arg("--no-global-search-paths")
@@ -314,6 +356,7 @@ unsafe fn expose_control_socket(source: RawFd, destination: RawFd) -> io::Result
     Ok(())
 }
 
+#[cfg(unix)]
 fn legacy_command_matches(command: &str, cache: &Path) -> Option<()> {
     let args = command.strip_prefix(cache.to_str()?)?.strip_prefix('/')?;
     let (id, _) = args.split_once('/')?;
@@ -354,7 +397,9 @@ fn lock_owner(workspace: &Path) -> Option<LegacyDaemon> {
 pub(crate) async fn health(client: &Client, port: u16) -> reqwest::Result<Response> {
     client
         .get(format!("http://127.0.0.1:{port}/health"))
-        .timeout(Duration::from_secs(2))
+        // Windows can take just over two seconds to report a refused loopback
+        // connection. Let connect finish so an idle port triggers daemon startup.
+        .timeout(Duration::from_secs(if cfg!(windows) { 5 } else { 2 }))
         .send()
         .await
 }
@@ -370,10 +415,12 @@ fn private_directory(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
+#[cfg(unix)]
 fn is_build_id(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+#[cfg(unix)]
 fn runtime_lease(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
@@ -381,6 +428,7 @@ fn runtime_lease(path: &Path) -> io::Result<fs::File> {
         .open(path.join(RUNTIME_LEASE))
 }
 
+#[cfg(unix)]
 fn install_runtime(resources: &Path, destination: &Path) -> io::Result<(PathBuf, Stdio)> {
     let version = fs::read_to_string(resources.join("build-id"))?;
     let version = version.trim();
@@ -428,6 +476,7 @@ fn install_runtime(resources: &Path, destination: &Path) -> io::Result<(PathBuf,
     Ok((installed, lease))
 }
 
+#[cfg(unix)]
 fn prune_unused_runtimes(destination: &Path, current: &str) {
     let Ok(entries) = fs::read_dir(destination) else {
         return;
@@ -450,6 +499,7 @@ fn prune_unused_runtimes(destination: &Path, current: &str) {
     }
 }
 
+#[cfg(unix)]
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     private_directory(destination)?;
     for entry in fs::read_dir(source)? {

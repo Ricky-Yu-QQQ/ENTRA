@@ -114,6 +114,14 @@ async fn desktop_webview_dispatches_workspace_and_update_commands_with_the_expec
             invoke("read_clipboard_image", json!({})).unwrap(),
             Value::Null
         );
+        assert_eq!(
+            invoke("notify_background", json!({"event": "run_finished"})).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            invoke("notify_background", json!({"event": "arbitrary text"})).unwrap_err(),
+            "Unsupported notification"
+        );
         let update_error = invoke("desktop_update_check", json!({})).unwrap_err();
         assert!(update_error
             .as_str()
