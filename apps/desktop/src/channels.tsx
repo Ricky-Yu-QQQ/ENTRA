@@ -8,8 +8,8 @@ import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
 import { ArrowUp, ChevronRight, LoaderCircle } from "./icons";
 import { Markdown } from "./markdown";
-import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
-import { jumpToMessage, messageExcerpt } from "./message-marks";
+import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
+import { jumpToMessage } from "./message-marks";
 import { language, stamp, t } from "./preferences";
 import { TraceDialog } from "./run-trace";
 import { Avatar, fitChatEditor } from "./ui";
@@ -55,7 +55,6 @@ export function ChannelsPage(p: {
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const [trace, setTrace] = createSignal<string>();
-  const pins = () => p.w.messageMarks.pins(id());
   const unread = () => p.w.messageMarks.unread(id());
   let transcript: HTMLDivElement | undefined, detailsTrigger: HTMLButtonElement | undefined, following = true;
   function agent(agentId: string | null) {
@@ -169,8 +168,6 @@ export function ChannelsPage(p: {
                   <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
               </header>
-              <PinnedMessages pins={pins()} jump={(pin) => void jump(pin.id)}
-                unpin={(pin) => p.w.messageMarks.togglePin(id(), pin)} />
               <div ref={transcript} class="channel-feed" role="log" aria-label={t("群聊消息", "Channel messages")}
                 onScroll={(event) => {
                   const view = event.currentTarget;
@@ -219,10 +216,7 @@ export function ChannelsPage(p: {
                           <MessageActions content={message.content} runId={message.runId}
                             requestId={message.authorAgentId ? run()?.requestId : message.id}
                             createdAt={message.createdAt}
-                            pinned={pins().some(({ id }) => id === message.id)} unread={unread() === message.id}
-                            togglePin={() => p.w.messageMarks.togglePin(id(), {
-                              id: message.id, preview: messageExcerpt(message.content),
-                            })}
+                            unread={unread() === message.id}
                             toggleUnread={() => p.w.messageMarks.markUnread(id(), unread() === message.id ? undefined : message.id)}
                             trace={message.runId ? () => setTrace(message.runId!) : undefined}
                             openThread={run()?.conversationId ? () => {
@@ -278,11 +272,7 @@ export function ChannelsPage(p: {
             </div>
             <Show when={p.active && detailsOpen()}>
               <ChannelDetails channel={room().channel} agents={p.w.agents()} memberThreads={room().members}
-                pins={pins()} changed={channelChanged} close={closeDetails}
-                jump={(pin) => {
-                  if (innerWidth <= 880) setDetailsOpen(false);
-                  void jump(pin.id);
-                }} unpin={(pin) => p.w.messageMarks.togglePin(id(), pin)} />
+                changed={channelChanged} close={closeDetails} />
             </Show>
           </>}
         </Show>

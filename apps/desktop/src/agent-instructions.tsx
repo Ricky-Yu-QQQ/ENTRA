@@ -1,3 +1,4 @@
+import type { Workspace } from "./workspace";
 import { Show, createSignal, onMount } from "solid-js";
 import type { Agent } from "@entra/contracts";
 import { ApiError, api } from "./api";
@@ -6,7 +7,8 @@ import { t } from "./preferences";
 
 type Instructions = { content: string; version: string | null };
 
-export function AgentInstructions(p: { agent: Pick<Agent, "id" | "workspacePath"> }) {
+export function AgentInstructions(p: { w: Workspace; agent: Pick<Agent, "id" | "workspacePath"> }) {
+  const cache = p.w.remoteRecords.entry(p.agent.id, "instructions");
   const [file, setFile] = createSignal<Instructions>();
   const [draft, setDraft] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -20,6 +22,7 @@ export function AgentInstructions(p: { agent: Pick<Agent, "id" | "workspacePath"
     return current && draft() !== editableText(current);
   };
   function accept(value: Instructions) {
+    cache?.put(value);
     setFile(value);
     setDraft(editableText(value));
   }
@@ -63,6 +66,7 @@ export function AgentInstructions(p: { agent: Pick<Agent, "id" | "workspacePath"
       setBusy(false);
     }
   }
+  if (cache?.value) accept(cache.value as Instructions);
   onMount(() => void load());
 
   return (

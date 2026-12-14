@@ -566,6 +566,26 @@ export class EntraDatabase {
     `);
   }
 
+  taskPreview(task: Task): string {
+    if (!task.conversationId) return task.description;
+    // Read just the latest text. Task lists should never load entire run traces.
+    const row = this.sqlite.prepare(`
+      SELECT preview FROM (
+        SELECT seq, substr(content, 1, 500) AS preview FROM messages
+        WHERE role = 'assistant' AND run_id = (
+          SELECT id FROM task_runs WHERE task_id = ? ORDER BY attempt DESC LIMIT 1
+        )
+        UNION ALL
+        SELECT seq, substr(content, instr(content, char(10)) + 1, 500) FROM messages
+        WHERE conversation_id = ? AND json_extract(assistant_interaction, '$.workspaceActivity') = 'progress'
+          AND json_extract(assistant_interaction, '$.requestId') IN (
+            SELECT id FROM assistant_messages WHERE task_id = ? AND route = 'task'
+          )
+      ) WHERE preview <> '' ORDER BY seq DESC LIMIT 1
+    `).get(task.id, task.conversationId, task.id);
+    return typeof row?.preview === "string" ? row.preview : task.description;
+  }
+
   listWorkspaceTaskReports(task: Task): MessageRecord[] {
     if (!task.conversationId) return [];
     const { messages, assistantMessages: mail, taskRuns: runs } = schema;
@@ -579,6 +599,15 @@ export class EntraDatabase {
         AND (${mail.taskId} = ${task.id} OR ${mail.targetTaskId} = ${task.id})
       ORDER BY ${messages.seq}
     `);
+  }
+
+  runSteps(run: TaskRun): TaskRun["traceSteps"] {
+    if (!run.finishedAt || run.traceSteps.length) return run.traceSteps;
+    // Completed turns store each step once, with the reply it belongs to.
+    const rows = this.sqlite.prepare(`
+      SELECT trace_steps FROM messages WHERE run_id = ? AND role = 'assistant' ORDER BY seq
+    `).all(run.id);
+    return rows.flatMap(row => JSON.parse(String(row.trace_steps)) as TaskRun["traceSteps"]);
   }
 
   listRunReplies(runId: string): MessageRecord[] {

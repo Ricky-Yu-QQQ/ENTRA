@@ -60,6 +60,54 @@ async function startPairedWorkspaceFixture(...args: string[]) {
   }
 }
 
+test("syncs GitHub browser login before joining any accounts and keeps joining explicit", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--connector-login");
+  const owner = await openHost(browser, mac, "connectors/github");
+  const peer = await openHost(browser, linux, "connectors/github");
+  try {
+    const invitation = await owner.context.request.post(mac.url + "/api/workspace/invites", { data: { endpoint: mac.url } });
+    await expect(await peer.context.request.post(linux.url + "/api/workspace/join", {
+      data: (await invitation.json()).invite,
+    })).toBeOK();
+    const panel = (tab: Page) => tab.getByRole("region", { name: "GitHub", exact: true });
+    const tab = peer.tab;
+    await peer.context.route("https://github.com/login/device", route => route.fulfill({ body: "Fixture GitHub sign-in" }));
+    await panel(tab).getByRole("button", { name: "连接账号" }).click();
+    const login = tab.getByRole("dialog", { name: "连接 GitHub" });
+    await expect(login.getByRole("button", { name: "配置 OAuth" })).toBeVisible();
+    await panel(owner.tab).getByText("连接设置", { exact: true }).click();
+    await panel(owner.tab).getByRole("button", { name: "配置 OAuth" }).click();
+    const form = owner.tab.getByRole("dialog", { name: "配置 GitHub OAuth" });
+    await form.getByLabel("客户端 ID").fill("paired-ui-fixture");
+    await form.getByRole("button", { name: "保存" }).click();
+    const connect = login.getByRole("button", { name: "连接", exact: true });
+    await expect(connect).toBeVisible({ timeout: 12000 });
+    await tab.screenshot({ path: info.outputPath("shared-github-login.png") });
+    const opened = peer.context.waitForEvent("page");
+    await connect.click();
+    const provider = await opened;
+    await expect(provider).toHaveURL("https://github.com/login/device");
+    await provider.close();
+    await expect(panel(tab).getByText("workspace-fixture", { exact: true })).toBeVisible();
+    const join = panel(owner.tab).getByRole("button", { name: "加入连接器" });
+    await expect(join).toBeVisible({ timeout: 12000 });
+    const settings = async () => (await (await owner.context.request.get(mac.url + "/api/connectors")).json());
+    expect((await settings()).accounts).toHaveLength(0);
+    await join.click();
+    await expect.poll(async () => (await settings()).accounts.length).toBe(1);
+    expect((await settings()).grants).toEqual([]);
+    await expect(await owner.context.request.delete(mac.url + "/api/connectors/oauth/github")).toBeOK();
+    await expect.poll(async () => {
+      const state = await (await peer.context.request.get(linux.url + "/api/connectors")).json();
+      return [state.signInAvailable.github, state.accounts[0]?.needsSignIn];
+    }).toEqual([false, true]);
+    await expect(panel(tab).getByText("需要重新登录", { exact: true })).toBeVisible();
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
 test("combines metered replies on both paired hosts and recovers after a failed peer read", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--metered");
   const owner = await openHost(browser, mac);
@@ -149,6 +197,83 @@ test("shows a remote Bot’s automation and its run in both workspace and Bot vi
     await detail.getByRole("button", { name: "自动化", exact: true }).click();
     await tab.locator(".context").getByRole("button", { name: /远端签名复核/u }).click();
     await expect(tab.locator(".context .work-result")).toContainText("已完成");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
+test("warms remote planning before opening it and restores task input after disconnect", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const request = peer.context.request;
+    const { agents: [agent] } = await (await request.get(linux.url + "/api/agents")).json();
+    const seed = async (title: string) => expect(await request.post(linux.url + "/api/tasks", { data: {
+      agentId: agent.id, title, description: "检查所有平台的安装包。\n" + "核对签名和文件名。".repeat(20),
+    } })).toBeOK();
+    const invitation = await request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(await owner.context.request.post(mac.url + "/api/workspace/join", {
+      data: (await invitation.json()).invite,
+    })).toBeOK();
+    const tab = owner.tab;
+    await seed("远端缓存验收");
+    await expect(await request.post(linux.url + "/api/outcomes", { data: {
+      agentId: agent.id, title: "缓存目标", aim: "任务断线可读",
+    } })).toBeOK();
+    await expect(await request.post(linux.url + "/api/routines", { data: {
+      agentId: agent.id, title: "缓存自动化", prompt: "检查任务", intervalMinutes: 60,
+    } })).toBeOK();
+    const warmed = () => tab.evaluate(() => Object.keys(localStorage).some(k =>
+      k.endsWith(".remoteRecords.v1") && ["远端缓存验收", "缓存目标", "缓存自动化"].every(name => localStorage.getItem(k)?.includes(name))));
+    await tab.goto(mac.url + "/#chat");
+    await expect.poll(warmed).toBeTruthy();
+    let offline = true;
+    await tab.route("**/api/workspace/hosts/*/relay", route => {
+      const path = route.request().postDataJSON().resource;
+      if (offline && /^(?:tasks|outcomes|routines)(?:\/|$)/u.test(path))
+        return route.fulfill({ status: 503, json: { message: "The host connection closed" } });
+      return route.fallback();
+    });
+    await tab.reload();
+    await tab.getByRole("button", { name: agent.name, exact: true }).click();
+    await tab.getByRole("button", { name: "查看助手资料：" + agent.name, exact: true }).click();
+    const panel = tab.locator(".context");
+    for (const section of ["目标", "自动化"]) {
+      await panel.getByRole("button", { name: section, exact: true }).click();
+      await expect(panel.locator(".planning-list")).toContainText("缓存" + section);
+      await expect(panel.getByRole("alert")).toContainText("正在显示缓存");
+      await panel.getByRole("button", { name: "返回助手资料" }).click();
+    }
+    await panel.getByRole("button", { name: "任务", exact: true }).click();
+    const cached = panel.getByRole("button", { name: /远端缓存验收/u });
+    await expect(cached).toBeVisible();
+    await expect(panel.getByRole("alert")).toContainText("正在显示缓存");
+    const notice = panel.getByRole("alert");
+    const expectNoticeAbove = async (selector: string) => {
+      await expect(notice).toBeInViewport();
+      const bounds = await notice.boundingBox();
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual((await panel.locator(selector).boundingBox())!.y + 1);
+    };
+    await expectNoticeAbove(".planning-list");
+    await cached.click();
+    await expect(panel).toContainText("检查所有平台的安装包。");
+    await expect(panel).not.toContainText("核对签名和文件名");
+    await expect(panel.getByRole("alert")).toContainText("正在显示缓存");
+    await expect(panel.getByRole("button", { name: "开始", exact: true })).toBeDisabled();
+    await expectNoticeAbove(".context-record > h3");
+    await tab.screenshot({ path: info.outputPath("remote-task-summary.png") });
+    await panel.getByRole("button", { name: "展开详情" }).click();
+    await expect(panel).toContainText("核对签名和文件名");
+    await panel.locator(".context-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(notice).toBeInViewport();
+    await panel.getByRole("button", { name: "返回列表" }).click();
+    await seed("恢复后新增任务");
+    offline = false;
+    await panel.getByRole("button", { name: "重试", exact: true }).click();
+    await expect(panel).toContainText("恢复后新增任务");
+    await expect(panel.getByRole("alert")).toHaveCount(0);
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();
@@ -653,6 +778,8 @@ test("imports an invitation and keeps peer chats working after the first host st
         await expect(read(right.tab, "加入工作区")).toBeVisible();
         await expect(hosts.locator("li")).toHaveCount(1);
         await expect(hosts).toContainText("Linux 回归机");
+        await expect.poll(() => right.tab.evaluate(() => Object.keys(localStorage)
+          .some(key => key.endsWith(".remoteRecords.v1")))).toBe(false);
         await expect(read(right.tab, "退出工作区")).toBeHidden();
         await right.tab.screenshot({ path: info.outputPath("workspace-after-leaving.png") });
       } finally { await third.context.close(); }

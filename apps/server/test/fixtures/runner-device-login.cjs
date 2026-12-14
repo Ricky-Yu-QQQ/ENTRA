@@ -364,6 +364,19 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete };
           break;
         }
+        if (lines.includes("Fixture independent traces")) {
+          emitDelta("准备检查。", "intro");
+          const labels = ["检查提交", "查看构建", "合入主线"];
+          for (const [i, tool] of labels.entries()) {
+            const item = { id: "tool-" + i, type: "mcpToolCall", tool };
+            notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+            if (i < 2) emitDelta(tool + "完成。", "reply-" + i);
+            notify("item/completed", { ...scope, item: { ...item, status: "completed" } });
+          }
+          notify("thread/tokenUsage/updated", { ...scope, tokenUsage: { last: { inputTokens: 42, cachedInputTokens: 0, outputTokens: 10 } } });
+          complete("已合入。");
+          break;
+        }
         const steerMode = lines.find(line => line.startsWith("Fixture reply boundary "));
         if (steerMode) {
           const key = index => steerMode.endsWith("missing") ? undefined : steerMode.endsWith("same") ? "same" : "part-" + index;

@@ -115,7 +115,7 @@ export class TaskEngine {
 
   listTasks({ status, ...filter }: TaskFilter = {}, view: "tracked" | "executions" = "tracked"): Task[] {
     if (view === "executions") return this.database.listTasks({ ...filter, status }).filter(({ id }) => !this.database.isInternalTask(id));
-    return this.database.listTasks({ ...filter, source: "task" }).filter((task) => this.isTrackedTask(task)).map((task) => this.trackedTask(task))
+    return this.database.listTasks({ ...filter, source: "task" }).filter((task) => this.isTrackedTask(task)).map((task) => this.trackedTask(task, true))
       .filter((task) => status === undefined || task.status === status)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
   }
@@ -169,14 +169,16 @@ export class TaskEngine {
       ?? work.at(-1)!;
   }
 
-  private trackedTask(task: Task): Task {
+  private trackedTask(task: Task, preview = false): Task & { preview?: string } {
     const work = [task, ...this.database.listWorkspaceTaskFollowUps(task)];
     const focus = this.taskFocus(work);
     const status = taskWaitingForWorkspaceInput(this.database, focus) ? "WAITING_USER" : focus.status;
-    if (work.length === 1 && status === task.status) return task;
+    if (!preview && work.length === 1 && status === task.status) return task;
     const { attemptCount, maxAttempts, errorMessage } = focus;
     const updatedAt = work.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);
-    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt };
+    const text = preview ? this.database.taskPreview(work.at(-1)!) : undefined;
+    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt,
+      ...(text && text !== task.description && { preview: text.slice(0, 500) }) };
   }
 
   async cancelTrackedTask(id: string): Promise<Task> {

@@ -32,7 +32,7 @@ export function ConnectorsPage(p: ManagementProps) {
   const [query, setQuery] = createSignal("");
   const [connectedOnly, setConnectedOnly] = createSignal(false);
   const [signIn, setSignIn] = createSignal<{
-    kind: ConnectorKind; configured: boolean; another: boolean; account?: ConnectorAccount;
+    kind: ConnectorKind; another: boolean; account?: ConnectorAccount;
   }>();
   const bots = (data: ConnectorSettings, id: string) => [
     ...p.w.agents().filter(bot => !bot.id.includes("~")).map(({ id, name }) => ({ id, name })),
@@ -55,8 +55,7 @@ export function ConnectorsPage(p: ManagementProps) {
   const selected = () => ConnectorKindSchema.safeParse(p.recordId).data;
 
   function connect(settings: ConnectorSettings, kind: ConnectorKind, account?: ConnectorAccount) {
-    if (kind === "github" && !settings.signInAvailable.github) return useToken();
-    setSignIn({ kind, configured: settings.signInAvailable[kind], account,
+    setSignIn({ kind, account,
       another: !account && accountsOf(settings, kind).length > 0 });
   }
 
@@ -241,7 +240,8 @@ export function ConnectorsPage(p: ManagementProps) {
   return <div class="connector-page">
     <Read source={p.w.revision} load={() => api<ConnectorSettings>(resource)}
       missingEndpoint={t("请更新本机守护进程以管理连接器。", "Update the local daemon to manage connectors.")}>
-      {(settings) => <Show when={selected()} fallback={catalog(settings)}>{(kind) => {
+      {(settings) => <>
+      <Show when={selected()} fallback={catalog(settings)}>{(kind) => {
         const accounts = () => accountsOf(settings(), kind());
         return <section class="connector-detail" aria-label={names[kind()]}>
           <a class="connector-back" href="#connectors"><ArrowLeft size={16} aria-hidden="true" />
@@ -256,10 +256,10 @@ export function ConnectorsPage(p: ManagementProps) {
               <p>{subtitle(kind())}</p>
             </div>
           </header>
-          <Show when={kind() === "github" && !settings().github?.relayUrl}>
+          <Show when={kind() === "github" && !settings().signInAvailable.github && !available(settings(), "github").length}>
             <div class="library-copy">
-              <small>{t("个人令牌直连 GitHub。需要 Bot 身份或自动化时，可在连接设置中配置自己的 GitHub App 和 Cloudflare Worker。",
-                "Personal tokens connect directly to GitHub. For bot identity or automation, configure your own GitHub App and Cloudflare Worker in Connection settings.")}</small>
+              <small>{t("工作区首次使用时配置 GitHub App，之后可在浏览器登录。也可使用个人令牌直连 GitHub。",
+                "Set up a GitHub App once per workspace for browser sign-in, or connect directly with a personal token.")}</small>
             </div>
           </Show>
           <Show when={kind() === "github" && settings().github?.relayUrl && settings().github?.installUrl}>{url =>
@@ -269,6 +269,9 @@ export function ConnectorsPage(p: ManagementProps) {
               }}>{t("安装 GitHub App 并选择仓库 ↗", "Install GitHub App and select repositories ↗")}</a>
               <small>{t("自动化、Bot 身份和登录续期使用你的 Worker", "Your Worker handles events, bot identity and sign-in renewal")} · {settings().github?.relayUrl}</small>
             </div>}
+          </Show>
+          <Show when={settings().workspaceApplications?.includes(kind())}>
+            <div class="library-copy"><small>{t("工作区已配置浏览器登录", "Browser sign-in is configured for this workspace")}</small></div>
           </Show>
           <div class="connector-accounts-heading">
             <h2>{t("账号与权限", "Accounts and access")}</h2>
@@ -377,18 +380,21 @@ export function ConnectorsPage(p: ManagementProps) {
                 "Use only your own Worker. It receives sign-in tokens and repository events. Store the signing key in Cloudflare.")}</p>
               <div class="connector-actions">
                 <button type="button" onClick={configureGitHubRelay}>{t("配置 Cloudflare 中转", "Configure Cloudflare relay")}</button>
-                <Show when={settings().github?.configuredLocally}>
-                  <button type="button" onClick={() => confirmRemove(t("清除 GitHub App 配置并恢复主机默认设置", "Clear GitHub App and restore host defaults"), resource + "/oauth/github")}>
-                    {t("清除应用配置", "Clear app settings")}
-                  </button>
-                </Show>
               </div>
             </Show>
+            <p>{t("保存的应用参数（含客户端密钥）会加密同步到工作区内的电脑。每台电脑可自行选择加入账号。",
+              "Saved app settings, including client secrets, sync over encrypted connections to workspace computers. Each computer chooses which accounts to join.")}</p>
             <p>{settings().signInAvailable[kind()]
               ? t("更换 OAuth 应用后，已连接的账号需要重新登录。", "Changing the OAuth app requires connected accounts to sign in again.")
-              : t("此主机尚未配置 OAuth 应用。设置一次后即可通过浏览器登录。", "Set up OAuth once on this host to enable browser sign-in.")}</p>
+              : t("工作区尚未配置 OAuth 应用。配置一次后即可通过浏览器登录。", "Set up OAuth once for this workspace to enable browser sign-in.")}</p>
             <div class="connector-actions">
               <button type="button" onClick={() => configureOAuth(kind())}>{t("配置 OAuth", "Configure OAuth")}</button>
+              <Show when={settings().workspaceApplications?.includes(kind()) || (kind() === "github" && settings().github?.configuredLocally)}>
+                <button type="button" onClick={() => confirmRemove(
+                  t("清除 " + names[kind()] + " 应用配置？工作区内所有电脑都将恢复各自主机的默认设置。",
+                    "Clear " + names[kind()] + " app settings? All workspace computers will revert to their host defaults."),
+                  resource + "/oauth/" + kind())}>{t("清除应用配置", "Clear app settings")}</button>
+              </Show>
               <Show when={kind() === "github"}>
                 <Show when={!settings().github?.managedAccounts && settings().github?.installUrl}>{url =>
                   <a href={url()} target="_blank" rel="noopener noreferrer" onClick={e => {
@@ -400,11 +406,13 @@ export function ConnectorsPage(p: ManagementProps) {
             </div>
           </details>
         </section>;
-      }}</Show>}
+      }}</Show>
+      <Show when={signIn()} keyed>{(request) => (
+        <ConnectorSignIn {...request} configured={settings().signInAvailable[request.kind]}
+          configure={() => configureOAuth(request.kind, true)}
+          token={useToken} changed={changed} close={() => setSignIn(undefined)} />
+      )}</Show>
+      </>}
     </Read>
-    <Show when={signIn()} keyed>{(request) => (
-      <ConnectorSignIn {...request} configure={() => configureOAuth(request.kind, true)}
-        token={useToken} changed={changed} close={() => setSignIn(undefined)} />
-    )}</Show>
   </div>;
 }

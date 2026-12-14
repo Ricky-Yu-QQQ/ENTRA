@@ -132,6 +132,26 @@ describe("EntraDatabase", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
+  it("moves legacy tool steps onto each reply without changing message references", () => {
+    const { run } = seedRun(db);
+    const steps = [now, later].map((startedAt, i) => ({
+      id: String(i), kind: "tool" as const, label: "Check", status: "completed" as const, startedAt, durationMs: 10,
+    }));
+    const base = { conversationId: run.conversationId, runId: run.id, role: "assistant" as const };
+    db.upsertMessage({ ...base, id: "first", content: "Checking", createdAt: now });
+    db.upsertMessage({ ...base, id: "last", content: "Done", createdAt: later, traceSteps: steps, replyToMessageId: "first" });
+    db.upsertTaskRun({ ...run, status: "COMPLETED", finishedAt: later, traceSteps: steps });
+    db.sqlite.exec("PRAGMA user_version = 26");
+    db.close();
+    db = new EntraDatabase(filename);
+    const completed = db.getTaskRun(run.id)!;
+    expect(completed.traceSteps).toEqual([]);
+    expect(db.runSteps(completed)).toEqual(steps);
+    expect(db.listRunReplies(run.id)).toMatchObject([
+      { id: "first", traceSteps: [steps[0]] }, { id: "last", traceSteps: [steps[1]], replyToMessageId: "first" },
+    ]);
+  });
+
   it("migrates all tables and enables WAL, foreign keys, and the busy timeout", () => {
     const tables = db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
     expect(tables.map(({ name }) => name)).toEqual(expect.arrayContaining([

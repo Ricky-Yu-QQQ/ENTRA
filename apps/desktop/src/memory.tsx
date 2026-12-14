@@ -162,6 +162,7 @@ export function AgentMemory(p: AgentSectionProps) {
         </div>
       </Show>
       <Read
+        cache={p.w.remoteRecords.entry(p.agent.id, "memories")}
         source={p.w.revision}
         load={async () =>
           (await api<{ memories: MemoryItem[] }>("memories?agentId=" + encodeURIComponent(p.agent.id)))
@@ -395,6 +396,7 @@ export function AgentDream(p: AgentSectionProps) {
         </div>
       </Show>
       <Read
+        cache={p.w.remoteRecords.entry(p.agent.id, "dream")}
         source={p.w.revision}
         load={async () =>
           (await api<{ runs: Run[] }>("agents/" + encodeURIComponent(p.agent.id) + "/dream/runs")).runs

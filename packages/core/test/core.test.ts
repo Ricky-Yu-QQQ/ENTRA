@@ -545,6 +545,8 @@ describe("ConversationService", () => {
         detail: "Simulated workspace inspection complete." }]),
     });
     const trace = conversations.getRunTrace(run.runId);
+    expect(db.getTaskRun(run.runId)?.traceSteps).toEqual([]);
+    expect(history.find(event => event.type === "message_delta")?.payload.messageId).toBe(assistant.id);
     expect(trace.traceSteps).toEqual(assistant.traceSteps);
     expect(trace.traceMetrics).toEqual(assistant.traceMetrics);
     expect(trace.run).toMatchObject({ status: "COMPLETED", sessionId: expect.any(String), finishedAt: terminal.createdAt });

@@ -72,6 +72,19 @@ export function configuredConnectorOAuth(): ConnectorOAuthOptions {
   };
 }
 
+export function validateApplication(kind: ConnectorKind, application: OAuthApplication) {
+  if (kind === "gmail" && !application.secret) throw new ServiceError(400, "Gmail requires a desktop OAuth client secret.");
+  if ((kind !== "outlook" && application.tenant) || (kind === "outlook" && application.secret)) {
+    throw new ServiceError(400, "The OAuth client has fields for a different service.");
+  }
+  if (kind !== "github" && (application.githubSlug || application.githubRelayUrl)) {
+    throw new ServiceError(400, "Only GitHub supports a relay.");
+  }
+  if (application.githubRelayUrl && (!application.githubSlug || application.secret)) {
+    throw new ServiceError(400, "A GitHub relay requires the App slug. Keep the client secret on the Worker.");
+  }
+}
+
 export class ConnectorOAuthError extends Error {
   constructor(readonly code: string) { super("Connector authorization failed (" + code + ")."); }
 }

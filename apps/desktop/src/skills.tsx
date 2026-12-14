@@ -133,6 +133,7 @@ function SkillDetails(p: AgentSectionProps & { skill: Skill; edit(s: Skill): voi
       </Show>
       <Show when={tab() === "versions"}>
         <Read
+          cache={p.w.remoteRecords.entry(p.skill.id, "versions")}
           source={() => p.skill.id + "/" + p.skill.currentVersion + "/" + p.w.revision()}
           load={async () =>
             (await api<{ versions: Version[] }>(base + "/versions")).versions.sort(
@@ -253,6 +254,7 @@ export function AgentSkills(p: AgentSectionProps) {
         </div>
       </Show>
       <Read
+        cache={p.w.remoteRecords.entry(p.agent.id, "skills")}
         source={p.w.revision}
         load={async () => (await api<{ skills: Skill[] }>(base)).skills}
         missingEndpoint={t(

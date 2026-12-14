@@ -729,9 +729,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       connectors!.setApplication(kind, parseBody(OAuthApplicationSchema, request.body));
       return connectors!.settings();
     });
-    routes.delete("/api/connectors/oauth/github", (request, reply) => {
+    routes.delete("/api/connectors/oauth/:kind", (request, reply) => {
       requireAdmin(request);
-      connectors!.clearGitHubApplication();
+      const { kind } = parseBody(z.object({ kind: ConnectorKindSchema }), request.params);
+      connectors!.clearApplication(kind);
       return reply.code(204).send();
     });
     routes.post("/api/connectors/logins", async (request, reply) => {
@@ -1080,7 +1081,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const task = tasks.taskSummary(id);
       const work = tasks.taskExecutions(id);
       const messages = assistantMessaging.taskMessages(task);
-      return { task, input: messages.input, reports: messages.reports,
+      return { task, input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
         sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
@@ -1090,10 +1091,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         })),
         progress: work.flatMap(({ id }) => {
           const run = database!.listTaskRuns(id).at(-1);
-          return run?.traceSteps.filter(step => step.kind === "thinking" && /^plan-\d+$/.test(step.id) &&
-            (step.status === "running" || step.status === "completed")).map(step => step.label) ?? [];
+          if (!run) return [];
+          return database!.runSteps(run).filter(step => step.kind === "thinking" && /^plan-\d+$/.test(step.id) &&
+            (step.status === "running" || step.status === "completed")).map(step => step.label);
         }),
-        results: work.flatMap(({ id }) => tasks.taskResult(id, { fullText: true }) ?? []) };
+        results: work.flatMap(({ id, status }) => {
+          const result = tasks.taskResult(id, { fullText: true });
+          return result ? [{ ...result, status }] : [];
+        }) };
     });
     routes.post("/api/tasks", (request, reply) => {
       const outcomeActor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";

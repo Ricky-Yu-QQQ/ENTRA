@@ -33,6 +33,17 @@ const hosts = ["Mac fixture", "Linux fixture", "备用机 fixture"].map((name, i
   const host: ReturnType<typeof createEntraServer> = createEntraServer({
     dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: !useCodex(index), webDir,
     runnerFetch: async () => new Response(null, { status: 404 }),
+    connectors: process.argv.includes("--connector-login") ? { fetch: async (input, init) => {
+      const url = String(input);
+      if (url === "https://api.github.com/user") return Response.json({ id: 101, login: "workspace-fixture" });
+      if (new URLSearchParams(String(init?.body)).get("client_id") !== "paired-ui-fixture") return new Response(null, { status: 400 });
+      if (url === "https://github.com/login/device/code") return Response.json({
+        device_code: "paired-fixture", user_code: "PAIR-TEST", verification_uri: "https://github.com/login/device",
+        expires_in: 60, interval: 1,
+      });
+      if (url === "https://github.com/login/oauth/access_token") return Response.json({ access_token: "paired-test-token" });
+      return new Response(null, { status: 404 });
+    } } : undefined,
     worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
     workspaceTailnet: index === 1 ? tailnet.create() : undefined,
     tailscale: new TailscaleService({ exec: async (_command, args) => {

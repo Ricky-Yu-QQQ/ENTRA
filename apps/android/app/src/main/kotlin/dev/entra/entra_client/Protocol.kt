@@ -70,7 +70,6 @@ internal data class Group(
     )
 }
 
-internal data class MessagePin(val id: String, val excerpt: String)
 
 internal data class MessageReference(val id: String, val partIndex: Int? = null) {
     val rowId get() = partIndex?.let { "$id:part:$it" } ?: id

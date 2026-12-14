@@ -5,8 +5,6 @@ import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { api } from "./api";
 import { ChannelAvatar } from "./channel-editor";
 import { Plus, Search, X } from "./icons";
-import { PinnedMessages } from "./message-actions";
-import type { MessagePin } from "./message-marks";
 import { t } from "./preferences";
 import { Select } from "./select";
 import { Avatar, IconButton } from "./ui";
@@ -19,10 +17,7 @@ export function ChannelDetails(p: {
   channel: Channel;
   agents: Agent[];
   memberThreads: { agentId: string; threadId: string }[];
-  pins: MessagePin[];
   changed(channel: Channel): Promise<void>;
-  jump(pin: MessagePin): void;
-  unpin(pin: MessagePin): void;
   close(): void;
 }) {
   const [tab, setTab] = createSignal("info");
@@ -115,7 +110,7 @@ export function ChannelDetails(p: {
         <h3>{p.channel.title}</h3>
       </div>
       <div class="context-tabs channel-details-tabs" role="group" aria-label={t("群聊资料栏目", "Channel details sections")}>
-        <For each={navigation.channelTabs}>{({ id, zh, en }) => <button type="button" aria-pressed={tab() === id}
+        <For each={navigation.channelTabs.filter(tab => tab.id !== "library")}>{({ id, zh, en }) => <button type="button" aria-pressed={tab() === id}
           onClick={() => { setError(""); setTab(id); }}>{t(zh, en)}</button>}</For>
       </div>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
@@ -141,11 +136,6 @@ export function ChannelDetails(p: {
               <button class="primary" disabled={busy() || !shownTitle().trim() || !dirty()}>{t("保存", "Save")}</button>
             </div>
           </form>
-        </Match>
-        <Match when={tab() === "library"}>
-          <Show when={p.pins.length} fallback={<p class="context-empty">{t("暂无置顶消息", "No pinned messages yet")}</p>}>
-            <PinnedMessages pins={p.pins} jump={p.jump} unpin={p.unpin} />
-          </Show>
         </Match>
         <Match when={tab() === "members"}>
           <ul class="channel-members" aria-label={t("群成员", "Channel members")}>

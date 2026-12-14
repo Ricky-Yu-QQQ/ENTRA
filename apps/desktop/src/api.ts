@@ -1,3 +1,4 @@
+import { t } from "./preferences";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { TaskEventSchema, type TaskEvent } from "@entra/contracts";
 import { addressWorkspaceData, isLocalWorkspaceHost, routedRequest } from "./workspace-address";
@@ -48,7 +49,11 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export class RemoteHostConnectionError extends ApiError {}
+export class RemoteHostConnectionError extends ApiError {
+  constructor(status = 503, code?: string) {
+    super(status, t("暂时无法连接远端主机，请稍后重试。", "The remote host is unavailable. Try again shortly."), code);
+  }
+}
 
 // Released daemons send these transport failures as 503 responses without an error code.
 const remoteConnectionMessages = new Set([
@@ -71,7 +76,7 @@ export async function apiAt<T = unknown>(hostId: string, resource: string, metho
     return addressWorkspaceData(hostId, value);
   } catch (error) {
     if (error instanceof ApiError && error.status === 503 && remoteConnectionMessages.has(error.message)) {
-      throw new RemoteHostConnectionError(error.status, error.message, error.code);
+      throw new RemoteHostConnectionError(error.status, error.code);
     }
     throw error;
   }

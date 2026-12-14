@@ -160,13 +160,13 @@ function StudioPortrait(p: {
     const gaze = p.gaze;
     if (!visible() || !gaze || reduceMotion() || reduced()) return;
     const region = gaze === "row" ? holder.parentElement! : document.documentElement;
-    const reach = gaze === "row" || p.classes.tiny ? 96 : 136;
+    const reach = p.classes.tiny ? 96 : 136;
     const follow = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;
       const rect = holder.getBoundingClientRect();
       const dx = event.clientX - rect.left - rect.width / 2;
       const dy = event.clientY - rect.top - rect.height / 2;
-      const factor = Math.max(0, 1 - Math.hypot(dx, dy) / reach);
+      const factor = Math.max(gaze === "row" ? 0.55 : 0, 1 - Math.hypot(dx, dy) / (gaze === "row" ? 96 : reach));
       pointer.x = Math.tanh(dx / 18) * factor;
       pointer.y = Math.tanh(dy / 24) * factor;
       setHover(factor > 0);

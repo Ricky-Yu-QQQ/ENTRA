@@ -355,12 +355,12 @@ pre {
 .workspace-account {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex: none;
   padding: 12px 0 0;
   border-top: 1px solid var(--border-subtle);
 }
-.workspace-signature { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
+.workspace-signature { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .workspace-signature .workspace-brand-icon { width: 24px; height: 24px; }
 .workspace-signature .workspace-wordmark { max-width: 66px; }
 .workspace-account:has(.workspace-update-button) .workspace-wordmark { display: none; }
@@ -861,6 +861,7 @@ pre {
   background: var(--bg-surface-hover);
 }
 .chat-header-tools > .runner { padding: 0 12px; max-width: 190px; font-size: 12px; }
+.chat-header-tools > .runner:hover:enabled { background: transparent; border-color: transparent; }
 .chat-header-tools .runner > .runtime-logo { flex: none; }
 @container (max-width: 470px) {
   .chat-header-controls { --chat-header-gutter: 10px; }
@@ -925,8 +926,6 @@ pre {
 .chat-identity-bar > .channel-details-toggle {
   max-width: min(calc(100% - 28px), 420px);
 }
-.chat-main:has(> .message-pins) > .message-pins,
-.channel-room:has(> .message-pins) > .message-pins { margin-block-start: var(--chat-header-clearance); }
 .bot-details-hint {
   display: none;
   flex: none;
@@ -1113,6 +1112,7 @@ table {
   color: var(--muted);
 }
 .context-summary-head {
+  justify-content: flex-end;
   min-height: 48px;
   padding: 12px 16px 4px;
 }
@@ -1124,15 +1124,6 @@ table {
   overflow: hidden;
   white-space: nowrap;
 }
-.context-agent-settings .workspace-popover-trigger {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  color: var(--text-secondary);
-  background: transparent;
-}
-.context-agent-settings .workspace-popover-trigger:hover { background: var(--hover); }
-.context-agent-settings .workspace-popover-panel { inset-inline: 0 auto; min-width: 148px; }
 .context-scroll {
   min-height: 0;
   flex: 1;

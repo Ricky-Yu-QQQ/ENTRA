@@ -24,9 +24,9 @@ import { ApprovalCard } from "./approval-card";
 import { BotMentionText, createBotMentions } from "./bot-mentions";
 import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
-import { MessageActions, PinnedMessages, ReplyPreview, UnreadMarker } from "./message-actions";
+import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
-import { elapsedBetween, runningStepLabel, RunProcess, TraceDialog } from "./run-trace";
+import { elapsedBetween, runningStepLabel, RunProcess, TraceDialog, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
@@ -101,14 +101,18 @@ export function Chat(p: {
   const delegationFor = (id: string | undefined) => delegations.latest?.conversationId === w.id()
     ? delegations.latest.records.find((entry) => entry.id === id) : undefined;
   const [related] = createResource(
-    () => w.id() && w.agent() && !offlineHost() && ([w.id(), w.agent()!.id, w.revision()] as const),
-    async ([chatId, agentId]) => {
+    () => !!w.id() && w.agent() && !offlineHost() && { chatId: w.id(), agentId: w.agent()!.id, revision: w.revision() },
+    async ({ chatId, agentId }) => {
       try {
         const query = `?agentId=${encodeURIComponent(agentId)}`;
+        const host = parseWorkspaceItemId(agentId)?.hostId;
+        const cache = w.remoteRecords.entry(agentId, "memories");
         const [memories, tasks] = await Promise.all([
           api<{ memories: MemoryItem[] }>("memories" + query),
-          api<{ tasks: Task[] }>("tasks" + query),
+          host ? w.remoteRecords.load(host, "tasks").then(rows => ({ tasks: rows.filter(row => row.agentId === agentId) }))
+            : api<{ tasks: Task[] }>("tasks" + query),
         ]);
+        cache?.put(memories.memories);
         return {
           chatId,
           memories: memories.memories,
@@ -180,7 +184,7 @@ export function Chat(p: {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
-  const [trace, setTrace] = createSignal<string>();
+  const [trace, setTrace] = createSignal<{ runId: string; reply?: () => ReplyTrace }>();
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement; delegationId?: string;
   }>();
@@ -190,7 +194,6 @@ export function Chat(p: {
   const showStop = () => w.canStop() && (w.sendBusy() || w.stopping() || !hasContent());
   const stopLabel = () => w.stopping() ? t("正在停止", "Stopping") : t("停止生成", "Stop generating");
   const sendLabel = () => w.running() ? t("追加发送", "Send follow-up") : t("发送", "Send");
-  const pins = () => w.messageMarks.pins(w.id());
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
   const execution = createMemo<"thinking" | "working" | undefined>(() => {
@@ -262,19 +265,58 @@ export function Chat(p: {
           </div>
           <Show when={p.active && w.run()}>{(run) =>
             <MessageActions content={part().content} createdAt={part().createdAt} runId={run().id}
-              trace={() => setTrace(run().id)} report={w.report} />
+              trace={() => {
+                const messageId = part().messageId;
+                const snapshot = liveTraces().get(id);
+                setTrace({ runId: run().id, reply: () => {
+                  const saved = messageId && messagesById().get(messageId);
+                  return saved ? { steps: saved.traceSteps ?? [], ...replyTiming().get(saved.id) }
+                    : liveTraces().get(id) ?? snapshot ?? { steps: [] };
+                } });
+              }} report={w.report} />
           }</Show>
         </div>
       </div>
+      <Show when={liveTraces().get(id)}>{part =>
+        <Show when={part().through}>
+          <RunProcess steps={part().steps} durationMs={part().durationMs} />
+        </Show>}
+      </Show>
     </>}</Show>;
   }
-  const messageRowIds = createMemo(() => new Set(w.messages().flatMap(({ id }) => [
-    id, ...(w.replyParts(id)?.map((_, index) => messageRowId(id, index)) ?? []),
-  ])));
-  const runStarts = createMemo(() => new Map(w.messages().flatMap((message) => message.runId && message.role !== "assistant"
-    ? [[message.runId, message.createdAt] as const] : [])));
-  const duration = (message: Message) => message.role === "assistant" && message.runId
-    ? elapsedBetween(runStarts().get(message.runId), message.createdAt) ?? message.traceMetrics?.durationMs : undefined;
+  const liveTraces = createMemo(() => {
+    const run = w.run();
+    const traces = new Map<string, ReplyTrace & { from: string; through?: string }>();
+    if (!run) return traces;
+    let start = 0;
+    let from = run.startedAt;
+    for (const [id, part] of run.parts) {
+      const through = traces.size + 1 === run.parts.size ? undefined : part.createdAt;
+      traces.set(`${run.id}:live:${id}`, {
+        steps: run.steps.slice(start, through ? part.stepEnd : undefined),
+        from, through, durationMs: elapsedBetween(from, through),
+      });
+      start = part.stepEnd;
+      from = part.createdAt;
+    }
+    return traces;
+  });
+  const activeSegment = () => [...liveTraces().values()].at(-1);
+  const replyTiming = createMemo(() => {
+    const starts = new Map<string, string>();
+    const result = new Map<string, Pick<ReplyTrace, "durationMs" | "metrics">>();
+    const seen = new Set<string>();
+    for (const m of w.messages()) {
+      if (!m.runId || m.assistantInteraction) continue;
+      if (m.role === "assistant") {
+        const metrics = seen.has(m.runId) ? undefined : m.traceMetrics;
+        result.set(m.id, { durationMs: elapsedBetween(starts.get(m.runId), m.createdAt) ?? metrics?.durationMs, metrics });
+        seen.add(m.runId);
+      }
+      starts.set(m.runId, m.createdAt);
+    }
+    return result;
+  });
   function author(message: Message) {
     if (message.assistantInteraction) return message.assistantInteraction.kind === "sent"
       ? w.agent()?.name || t("助手", "Assistant") : message.assistantInteraction.peerName;
@@ -483,8 +525,6 @@ export function Chat(p: {
           <ChevronDown size={15} aria-hidden="true" />
         </button>
       </Show>
-      <PinnedMessages pins={pins().filter(({ id }) => messageRowIds().has(id))}
-        jump={(pin) => jump(pin.id)} unpin={(pin) => w.messageMarks.togglePin(w.id(), pin)} />
       <div
         ref={scroll}
         class="transcript"
@@ -578,21 +618,21 @@ export function Chat(p: {
                     !interaction.taskNeedsUserInput &&
                     interaction.peerAgentId === w.agent()?.id ? interaction : undefined;
                 };
-                const hasTrace = () => m.traceSteps?.length > 0 || !!m.traceMetrics;
-                const elapsed = () => duration(m);
+                const steps = () => m.traceSteps ?? [];
+                const metrics = () => replyTiming().get(m.id)?.metrics;
+                const elapsed = () => replyTiming().get(m.id)?.durationMs;
                 const isUnread = (partIndex?: number) => unread() === messageRowId(m.id, partIndex)
                   || (partIndex === 0 && unread() === m.id);
                 const actions = (text = body, partIndex?: number) => {
                   const rowId = messageRowId(m.id, partIndex);
-                  const pinId = () => partIndex === 0 && pins().some(({ id }) => id === m.id) ? m.id : rowId;
                   return (
                     <Show when={p.active}>
                       <MessageActions content={text()} requestId={peer()?.requestId} runId={runId()}
                         createdAt={createdAt()} report={w.report}
-                        pinned={pins().some(({ id }) => id === pinId())} unread={isUnread(partIndex)}
-                        togglePin={() => w.messageMarks.togglePin(w.id(), { id: pinId(), preview: messageExcerpt(text()) })}
+                        unread={isUnread(partIndex)}
                         toggleUnread={() => w.messageMarks.markUnread(w.id(), isUnread(partIndex) ? undefined : rowId)}
-                        trace={runId() ? () => setTrace(runId()) : undefined}
+                        trace={runId() ? () => setTrace({ runId: runId()!, reply: m.role === "assistant" && !peer()
+                          ? () => ({ steps: steps(), durationMs: elapsed(), metrics: metrics() }) : undefined }) : undefined}
                         openThread={linkedThread() ? openLinkedMessage : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
                           ? () => { w.writeReply(m.id, partIndex); editor.focus(); } : undefined}
@@ -609,8 +649,8 @@ export function Chat(p: {
                     </Show>
                     <article class={`turn message-turn ${m.role}${activity === "origin" ? " workspace-origin-message" : ""}`} classList={{
                       "collaboration-message": !!peer(),
-                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || consecutiveReplies(previous(), m),
-                      "message-joined-next": !lastPart(partIndex) || consecutiveReplies(m, next()),
+                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || (consecutiveReplies(previous(), m)),
+                      "message-joined-next": !lastPart(partIndex) || (consecutiveReplies(m, next())),
                     }}
                       style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
@@ -682,8 +722,8 @@ export function Chat(p: {
                       <Show when={parts()} fallback={row()}>
                         {(items) => <Index each={items()}>{(text, index) => row(text, index)}</Index>}
                       </Show>
-                      <Show when={hasTrace()}>
-                        <RunProcess steps={m.traceSteps ?? []} metrics={m.traceMetrics} durationMs={elapsed()} />
+                      <Show when={steps().length || metrics()}>
+                        <RunProcess steps={steps()} metrics={metrics()} durationMs={elapsed()} />
                       </Show>
                     </>
                   }>{(interaction) => (
@@ -811,7 +851,8 @@ export function Chat(p: {
               )}
             </For>
             <Show when={w.run()}>
-              {(r) => <RunProcess steps={r().steps} metrics={r().metrics} startedAt={r().startedAt} active={!r().finished} waitingApproval={approvals().length > 0} />}
+              {(r) => <RunProcess steps={activeSegment()?.steps ?? r().steps} metrics={liveTraces().size > 1 ? undefined : r().metrics}
+                startedAt={activeSegment()?.from ?? r().startedAt} active={!r().finished} waitingApproval={approvals().length > 0} />}
             </Show>
           </Show>
         </div>
@@ -984,7 +1025,7 @@ export function Chat(p: {
         {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
       </Show>
       <Show when={trace()} keyed>
-        {(runId) => <TraceDialog runId={runId} revision={w.revision()} close={() => setTrace(undefined)} />}
+        {target => <TraceDialog runId={target.runId} reply={target.reply?.()} revision={w.revision()} close={() => setTrace(undefined)} />}
       </Show>
       <Show when={editing()} keyed>{(message) =>
         <ReprocessMessage message={message} close={() => setEditing(undefined)} submit={w.reprocess} />

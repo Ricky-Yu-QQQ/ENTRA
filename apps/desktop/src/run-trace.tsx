@@ -120,9 +120,11 @@ export function RunProcess(p: {
   );
 }
 
-export function TraceDialog(p: { runId: string; close(): void; revision?: number }) {
+export type ReplyTrace = { steps: TraceStep[]; durationMs?: number; metrics?: TraceMetrics | null };
+
+export function TraceDialog(p: { runId: string; reply?: ReplyTrace; close(): void; revision?: number }) {
   const [trace, { refetch }] = createResource(
-    () => [p.runId, p.revision] as const,
+    () => !p.reply && ([p.runId, p.revision] as const),
     async ([runId]) => {
       try {
         return { data: await api<{ run: TaskRun; traceSteps: TraceStep[]; traceMetrics: TraceMetrics | null }>(
@@ -133,29 +135,30 @@ export function TraceDialog(p: { runId: string; close(): void; revision?: number
       }
     },
   );
+  const steps = () => p.reply?.steps ?? trace()?.data?.traceSteps ?? [];
+  const elapsed = () => {
+    if (p.reply) return p.reply.durationMs;
+    const data = trace()?.data;
+    return elapsedBetween(data?.run.startedAt, data?.run.finishedAt) ?? data?.traceMetrics?.durationMs;
+  };
   return (
     <Modal class="trace-dialog" title={t("运行轨迹", "Run trace")} close={p.close}>
-      <Show when={trace()} fallback={<p class="muted" role="status">{t("正在加载轨迹…", "Loading trace…")}</p>}>
-        {(result) => <Show when={result().data} fallback={
-          <div class="trace-error"><p class="error" role="alert">{result().error}</p>
+      <Show when={p.reply || trace()} fallback={<p class="muted" role="status">{t("正在加载轨迹…", "Loading trace…")}</p>}>
+        <Show when={p.reply || trace()?.data} fallback={
+          <div class="trace-error"><p class="error" role="alert">{trace()?.error}</p>
             <button type="button" onClick={() => void refetch()}>{t("重试", "Retry")}</button></div>
         }>
-          {(value) => {
-            const duration = () => elapsedBetween(value().run.startedAt, value().run.finishedAt) ?? value().traceMetrics?.durationMs;
-            return <>
-              <div class="trace-dialog-meta">
-                <code title={value().run.id}>{value().run.id}</code>
-                <Show when={duration() !== undefined}><TraceElapsed ms={duration()!} detailed /></Show>
-              </div>
-              <Show when={value().traceSteps.length > 0} fallback={<p class="muted">
-                {t("此运行没有记录步骤。", "No steps were recorded for this run.")}
-              </p>}>
-                <TraceSteps steps={value().traceSteps} />
-              </Show>
-              <Show when={value().traceMetrics}>{(metrics) => <TraceMetricsList metrics={metrics()} />}</Show>
-            </>;
-          }}
-        </Show>}
+          <div class="trace-dialog-meta">
+            <Show when={!p.reply}><code title={p.runId}>{p.runId}</code></Show>
+            <Show when={elapsed() !== undefined}><TraceElapsed ms={elapsed()!} detailed /></Show>
+          </div>
+          <Show when={steps().length > 0} fallback={<p class="muted">
+            {p.reply ? t("本条回复没有记录步骤。", "No steps were recorded for this reply.") : t("此运行没有记录步骤。", "No steps were recorded for this run.")}
+          </p>}>
+            <TraceSteps steps={steps()} />
+          </Show>
+          <Show when={p.reply ? p.reply.metrics : trace()?.data?.traceMetrics}>{(metrics) => <TraceMetricsList metrics={metrics()} />}</Show>
+        </Show>
       </Show>
     </Modal>
   );

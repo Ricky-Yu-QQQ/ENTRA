@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { ConnectorAccountSchema, ConnectorGrantSchema, GitHubDeliverySchema, GitHubRuleSchema,
+import { ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, GitHubDeliverySchema, GitHubRuleSchema,
   WorkspaceHostIdSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import { z } from "zod";
-import { ConnectorTokenSchema, OAuthApplicationSchema, type OAuthApplications } from "./connector-auth.js";
+import { ConnectorTokenSchema, OAuthApplicationSchema, validateApplication, type OAuthApplications } from "./connector-auth.js";
 import type { WorkspaceHosts } from "./workspace-hosts.js";
 
 export const accountSchema = ConnectorAccountSchema.extend({
@@ -24,8 +24,10 @@ const item = z.discriminatedUnion("kind", [
 const keySchema = z.string().regex(/^(account|grant:[a-f0-9]{64}~[\w.-]{1,128}|rule:[a-f0-9-]{36}|block:[a-f0-9]{64})$/u);
 const version = z.object({ stamp, removed: z.boolean() });
 const row = version.extend({ key: keySchema, value: item.optional() });
+const appVersions = z.record(ConnectorKindSchema, stamp);
 const replica = z.object({
   workspace: WorkspaceHostIdSchema,
+  appVersions: appVersions.default({}),
   importedApps: z.array(ConnectorAccountSchema.shape.kind).default([]),
   versions: z.record(uuid, z.record(keySchema, version)),
   imported: z.array(uuid), members: z.array(member), tickets: z.array(ticket), webhooks: z.array(uuid),
@@ -38,8 +40,12 @@ type State = {
   accounts: z.infer<typeof accountSchema>[]; grants: z.infer<typeof ConnectorGrantSchema>[];
   rules: z.infer<typeof ruleSchema>[]; applications: OAuthApplications; replica?: Replica;
 };
-const request = z.object({ workspace: WorkspaceHostIdSchema, wanted: z.record(uuid, z.string().max(64)) }).strict();
+const request = z.object({
+  workspace: WorkspaceHostIdSchema, wanted: z.record(uuid, z.string().max(64)), knownApps: appVersions.optional(),
+}).strict();
 const response = z.object({
+  // Optional for peers that only exchange app settings when an account joins.
+  applications: z.record(ConnectorKindSchema, z.object({ stamp, app: OAuthApplicationSchema.optional() })).optional(),
   workspace: WorkspaceHostIdSchema, accounts: z.array(ConnectorAccountSchema).max(512), member,
   updates: z.array(z.object({ id: uuid, rows: z.array(row).max(10000), tickets: z.array(ticket).max(512) })).max(512),
   removed: z.array(uuid), blocked: z.array(uuid),
@@ -62,12 +68,12 @@ function key(entry: Item) {
   }
 }
 function empty(workspace: string): Replica {
-  return { workspace, importedApps: [], imported: [], versions: {}, members: [], tickets: [], webhooks: [] };
+  return { workspace, appVersions: {}, importedApps: [], imported: [], versions: {}, members: [], tickets: [], webhooks: [] };
 }
 function forget<T extends State>(state: T, id: string) {
   const account = state.accounts.find(a => a.id === id);
   state.accounts = state.accounts.filter(a => a.id !== id);
-  if (account && state.replica?.importedApps.includes(account.kind) &&
+  if (account && state.replica?.importedApps.includes(account.kind) && !state.replica.appVersions[account.kind] &&
       !state.accounts.some(a => a.kind === account.kind && a.oauth)) {
     delete state.applications[account.kind];
     state.replica.importedApps = state.replica.importedApps.filter(kind => kind !== account.kind);
@@ -86,6 +92,7 @@ function forget<T extends State>(state: T, id: string) {
 export class ConnectorReplica<T extends State> {
   private readonly catalogs = new Map<string, Sync["accounts"]>();
   private readonly busy = new Set<string>();
+  private readonly appPeers = new Set<string>();
   private clock = 0;
   private generation = 0;
   private self: string;
@@ -96,6 +103,9 @@ export class ConnectorReplica<T extends State> {
     private readonly webhook: () => boolean, private readonly drain: () => void,
     private readonly changed: () => void) {
     this.self = hosts.id;
+    for (const value of Object.values(read().replica?.appVersions ?? {})) {
+      this.clock = Math.max(this.clock, Number(value.slice(0, 16)));
+    }
     for (const stamps of Object.values(read().replica?.versions ?? {})) {
       for (const v of Object.values(stamps)) this.clock = Math.max(this.clock, Number(v.stamp.slice(0, 16)));
     }
@@ -126,7 +136,12 @@ export class ConnectorReplica<T extends State> {
   track(before: T, after: T) {
     if (!after.replica) return;
     const m = after.replica = structuredClone(after.replica);
-    m.importedApps = m.importedApps.filter(kind => before.applications[kind] === after.applications[kind]);
+    for (const kind of ConnectorKindSchema.options) {
+      if (before.applications[kind] !== after.applications[kind]) {
+        m.importedApps = m.importedApps.filter(k => k !== kind);
+        m.appVersions[kind] = this.next().stamp;
+      }
+    }
     for (const id of new Set([...before.accounts, ...after.accounts].map(a => a.id))) {
       const old = this.values(before, id), current = this.values(after, id);
       if (!current.size && old.size) {
@@ -187,7 +202,7 @@ export class ConnectorReplica<T extends State> {
   }
 
   exchange(peer: string, raw: unknown): Sync {
-    const { workspace, wanted } = request.parse(raw);
+    const { workspace, wanted, knownApps } = request.parse(raw);
     const state = this.read(), m = state.replica;
     if (!m || workspace !== m.workspace || workspace !== this.hosts.connectorDirectory().workspace) {
       throw new ServiceError(403, "Connector workspace changed");
@@ -195,6 +210,13 @@ export class ConnectorReplica<T extends State> {
     const accounts = state.accounts.filter(a => !this.blocked(a.id, peer)).map(a => ConnectorAccountSchema.parse(a));
     const result: Sync = { workspace, accounts, member: { id: this.self, accounts: accounts.map(a => a.id), bots: this.bots() },
       updates: [], removed: [], blocked: [] };
+    // Only saved workspace settings go in the encrypted reply. Environment
+    // defaults and account tokens are never published in the app directory.
+    result.applications = {};
+    if (knownApps) for (const kind of ConnectorKindSchema.options) {
+      const stamp = m.appVersions[kind];
+      if (stamp && stamp > (knownApps[kind] ?? "")) result.applications[kind] = { stamp, app: state.applications[kind] };
+    }
     for (const [id, known] of Object.entries(wanted)) {
       if (m.versions[id]?.account?.removed) { result.removed.push(id); continue; }
       if (this.blocked(id, peer)) { result.blocked.push(id); continue; }
@@ -214,14 +236,28 @@ export class ConnectorReplica<T extends State> {
     const state = this.read();
     if (state.replica?.workspace !== workspace) {
       this.catalogs.clear();
+      this.appPeers.clear();
       this.generation++;
       const next = structuredClone(state);
       for (const id of state.replica?.imported ?? []) forget(next, id);
       next.grants = next.grants.filter(g => !parseWorkspaceItemId(g.agentId));
       next.rules = next.rules.filter(r => !parseWorkspaceItemId(r.agentId));
+      for (const kind of state.replica?.importedApps ?? []) {
+        delete next.applications[kind];
+        next.accounts = next.accounts.map(a => a.kind === kind && a.oauth ? { ...a, needsSignIn: true } : a);
+      }
       next.replica = empty(workspace);
-      this.track(state, next);
+      this.track({ ...state, applications: next.applications }, next);
       this.write(next);
+    }
+    // Seed pre-upgrade settings once, below any explicit change or deletion.
+    const saved = this.read();
+    const missing = ConnectorKindSchema.options.filter(kind => saved.applications[kind] &&
+      !saved.replica!.appVersions[kind] && !saved.replica!.importedApps.includes(kind));
+    if (missing.length) {
+      const replica = structuredClone(saved.replica!);
+      for (const kind of missing) replica.appVersions[kind] = "0000000000000000-" + this.self;
+      this.write({ ...saved, replica });
     }
     const revoked = this.hosts.revokedConnectorHosts();
     const local = this.read();
@@ -287,14 +323,36 @@ export class ConnectorReplica<T extends State> {
     const state = this.read(), m = state.replica!;
     const wanted = Object.fromEntries(state.accounts.filter(a => !this.blocked(a.id, peer.id)).map(a => [a.id, this.digest(m, a.id)]));
     if (join) wanted[join] = "";
-    const reply = response.parse(await this.hosts.connectorCall(peer.id, { workspace: m.workspace, wanted }));
-    if (this.generation !== generation || reply.workspace !== m.workspace || reply.member.id !== peer.id) return;
+    // Older peers strictly validate requests. Discover support with the old
+    // request shape before asking for changed app versions on this link.
+    const sync = async (withApps: boolean) => {
+      const data = { workspace: m.workspace, wanted, ...(withApps && { knownApps: m.appVersions }) };
+      const reply = response.parse(await this.hosts.connectorCall(peer.id, data));
+      if (this.generation !== generation || reply.workspace !== m.workspace || reply.member.id !== peer.id) {
+        throw new ServiceError(409, "Connector workspace changed");
+      }
+      return reply;
+    };
+    let reply: Sync;
+    try {
+      const supported = this.appPeers.has(peer.id);
+      reply = await sync(supported);
+      if (!supported && reply.applications) {
+        this.appPeers.add(peer.id);
+        reply = await sync(true);
+      }
+    } catch (error) {
+      this.appPeers.delete(peer.id);
+      throw error;
+    }
     const catalogChanged = JSON.stringify(this.catalogs.get(peer.id) ?? []) !== JSON.stringify(reply.accounts);
     this.catalogs.set(peer.id, reply.accounts);
     const current = this.read();
     const previous = current.replica!.members.find(v => v.id === peer.id);
     let changed = JSON.stringify(previous) !== JSON.stringify(reply.member);
-    if (!changed && !reply.removed.length && !reply.blocked.length && !reply.updates.length) {
+    const newer = ConnectorKindSchema.options.filter(kind =>
+      (reply.applications?.[kind]?.stamp ?? "") > (current.replica!.appVersions[kind] ?? ""));
+    if (!changed && !newer.length && !reply.removed.length && !reply.blocked.length && !reply.updates.length) {
       if (catalogChanged) this.changed();
       return;
     }
@@ -302,6 +360,21 @@ export class ConnectorReplica<T extends State> {
       applications: { ...current.applications }, replica: structuredClone(current.replica!) };
     const replica = next.replica;
     if (changed) replica.members = [...replica.members.filter(v => v.id !== peer.id), reply.member];
+    for (const kind of newer) {
+      const { stamp, app } = reply.applications![kind]!;
+      if (app) validateApplication(kind, app);
+      this.clock = Math.max(this.clock, Number(stamp.slice(0, 16)));
+      replica.appVersions[kind] = stamp;
+      if (JSON.stringify(next.applications[kind]) !== JSON.stringify(app)) {
+        next.accounts = next.accounts.map(a => a.kind === kind && a.oauth ? { ...a, needsSignIn: true } : a);
+        replica.importedApps = replica.importedApps.filter(k => k !== kind);
+        if (app) {
+          next.applications[kind] = app;
+          replica.importedApps.push(kind);
+        } else delete next.applications[kind];
+      }
+      changed = true;
+    }
     for (const id of [...reply.removed, ...reply.blocked]) {
       if (!wanted[id] || !next.accounts.some(a => a.id === id) || this.blocked(id, peer.id)) continue;
       forget(next, id);
@@ -326,7 +399,12 @@ export class ConnectorReplica<T extends State> {
           if (next.accounts.some(a => a.id !== id && a.kind === account.kind && a.subject === account.subject)) {
             throw new ServiceError(409, "This account is already connected locally.");
           }
-          if (app) {
+          if (account.oauth && replica.appVersions[account.kind]) {
+            // A stale account snapshot must never restore an old relay or
+            // send its refresh token to an application chosen after login.
+            const effective = next.applications[account.kind];
+            if (JSON.stringify(effective) !== JSON.stringify(app)) account.needsSignIn = true;
+          } else if (app) {
             const existing = next.applications[account.kind];
             if (existing && hash(existing) !== hash(app) && next.accounts.some(a => a.kind === account.kind && a.oauth && a.id !== id)) {
               throw new ServiceError(409, "Another account uses a different OAuth application.");

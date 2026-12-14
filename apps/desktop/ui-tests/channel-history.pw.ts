@@ -1,7 +1,7 @@
 import type { Channel, ChannelMessage } from "@entra/contracts";
 import { expect, test } from "./fixtures.js";
 
-test("retries paging and sending, and jumps to a pinned message outside the loaded channel history", async ({ page, request }, info) => {
+test("retries paging and sending without offering message pinning", async ({ page, request }, info) => {
   async function post(resource: string, data: object) {
     const response = await request.post(`/api/${resource}`, { data });
     await expect(response).toBeOK();
@@ -27,9 +27,8 @@ test("retries paging and sending, and jumps to a pinned message outside the load
   const feed = page.getByRole("log", { name: "群聊消息", exact: true });
   const first = feed.locator(`article[data-message-id="${oldest.id}"]`);
   await first.getByRole("button", { name: "消息操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "置顶消息", exact: true }).click();
-  const pinned = page.getByRole("region", { name: "置顶消息", exact: true }).getByRole("button").filter({ hasText: earlier });
-  await expect(pinned).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "置顶消息" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
   const channelResource = (url: URL) => url.pathname === `/api/${resource}`;
   let attempts = 0;
@@ -47,8 +46,8 @@ test("retries paging and sending, and jumps to a pinned message outside the load
   await loadEarlier.click();
   await expect(page.getByRole("alert")).toContainText("暂时无法读取较早的群聊记录");
   await expect(loadEarlier).toBeEnabled();
-  await pinned.click();
-  await expect(first).toBeFocused();
+  await loadEarlier.click();
+  await expect(first).toContainText(earlier);
   await expect(feed.locator("article[data-message-id]")).toHaveCount(snapshot.messages.length);
   await expect(loadEarlier).toHaveCount(0);
   await page.unroute(channelResource);
@@ -120,8 +119,7 @@ test("keeps channel creation and edits after errors, including the lead and memb
   const { channel } = await (await pending).json() as { channel: Channel };
   await page.getByRole("button", { name: `查看群聊资料：${title}`, exact: true }).click();
   const panel = page.getByRole("complementary", { name: "群聊资料", exact: true });
-  await panel.getByRole("button", { name: "资料库", exact: true }).click();
-  await expect(panel.getByText("暂无置顶消息", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "资料库" })).toHaveCount(0);
   await panel.getByRole("button", { name: "详情", exact: true }).click();
   await expect(panel.getByRole("textbox", { name: "群聊说明", exact: true })).toHaveValue("保留发布条件。");
   await panel.getByRole("textbox", { name: "群聊名称", exact: true }).fill("  ");

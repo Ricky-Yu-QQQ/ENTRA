@@ -1,12 +1,12 @@
-import { Match, Show, Switch, createResource, createSignal } from "solid-js";
+import { Match, Show, Switch, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { AgentAvatarDesignSchema, AgentAvatarSchema, isGrayAvatarTint, WorkspaceHostIdSchema, type AgentAvatar, type ProviderProfile } from "@entra/contracts";
+import { AgentAvatarDesignSchema, AgentAvatarSchema, isGrayAvatarTint, WorkspaceHostIdSchema, type AgentAvatar } from "@entra/contracts";
 import { ApiError, api, apiAt, requestId } from "./api";
 import { read, save, t } from "./preferences";
 import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
 import { Modal } from "./ui";
 import { Select } from "./select";
-import { createRuntimeCatalog } from "./runtime-catalog";
+import { remoteRuntime } from "./runtime-catalog";
 import { defaultAvatarDesign, studioDesign, type StudioDesign } from "./avatar";
 import { CreateAvatarPicker } from "./avatar-picker";
 import type { AgentCreation, Workspace } from "./workspace";
@@ -42,24 +42,19 @@ function loadDraft(key: string): Draft {
 }
 
 function RemoteRuntimePicker(p: {
+  w: Workspace;
   hostId: string;
   value: RuntimeSelection;
   change(runtime: RuntimeSelection): void;
   disabled: boolean;
 }) {
-  const [runners, { refetch }] = createResource(async () => {
-    try {
-      return (await apiAt<{ providers: ProviderProfile[] }>(p.hostId, "providers")).providers;
-    } catch { return null; }
-  });
-  const catalog = createRuntimeCatalog(() => runners() ?? [],
-    (id) => apiAt<{ models: unknown }>(p.hostId, `providers/${encodeURIComponent(id)}/models`));
+  const { runners, refetch, catalog } = remoteRuntime(p.w, p.hostId);
   return <Switch>
-    <Match when={runners.loading}>
+    <Match when={runners.loading && !runners()}>
       <p class="runtime-picker-empty" role="status">{t("正在读取主机运行时…", "Loading host runtimes…")}</p>
     </Match>
     <Match when={runners()}>
-      {(profiles) => <RuntimeModelPicker runtimes={profiles()} catalog={catalog} value={p.value}
+      {(profiles) => <RuntimeModelPicker runtimes={profiles()} catalog={catalog!} value={p.value}
         change={p.change} disabled={p.disabled} />}
     </Match>
     <Match when={runners() === null}>
@@ -161,7 +156,7 @@ export function CreateAgentPane(p: {
               change={(runtime) => update({ runtime })} manage={p.manage} disabled={busy()} />
           </Show>
           <Show when={p.visible && host()?.online && draft.hostId} keyed>
-            {(hostId) => <RemoteRuntimePicker hostId={hostId} value={draft.runtime}
+            {(hostId) => <RemoteRuntimePicker w={p.w} hostId={hostId} value={draft.runtime}
               change={(runtime) => update({ runtime })} disabled={locked()} />}
           </Show>
         </div>

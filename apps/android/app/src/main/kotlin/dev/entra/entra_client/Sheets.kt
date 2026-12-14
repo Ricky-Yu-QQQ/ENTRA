@@ -51,21 +51,29 @@ internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, op
     }
 }
 
+internal fun taskSummary(text: String): String {
+    val line = text.trim().substringBefore('\n').replace(Regex("^#{1,6}\\s+"), "")
+        .replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1").replace("*", "").replace("`", "")
+        .split(Regex("(?<=[。！？])|(?<=[.!?])\\s"), limit = 2).first()
+    return if (line.codePointCount(0, line.length) > 100) line.substring(0, line.offsetByCodePoints(0, 100)) + "…" else line
+}
+
 @Composable
-private fun TaskMessageHeading(
-    label: String, link: JSONObject?, open: (String, String?) -> Unit,
-    meta: String = "", workspace: String? = null, main: Boolean = false,
+private fun TaskMessageRow(
+    label: String, link: JSONObject?, open: (String, String?) -> Unit, text: String,
+    meta: String = "", main: Boolean = false,
 ) {
-    val id = link?.string("conversationId") ?: workspace
+    val id = link?.string("conversationId")
     val message = link?.string("messageId")
     val action = if (main) "在主聊天中查看消息" else if (message != null) "在工作台中查看消息" else "打开工作台"
-    val modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
-    Row(if (id == null) modifier else modifier.clickable(onClickLabel = action) { open(id, message) },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (label.isNotEmpty()) Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        if (meta.isNotEmpty()) Text(meta, if (label.isEmpty()) Modifier.weight(1f) else Modifier,
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (id != null) MobileIcon(R.drawable.kubai_chevron_right, 16.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+    val modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    Column(if (id == null) modifier else modifier.clickable(onClickLabel = action) { open(id, message) }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (id != null) MobileIcon(R.drawable.kubai_chevron_right, 16.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (message != null) Text(taskSummary(text)) else SelectionContainer { Text(text) }
     }
 }
 
@@ -83,34 +91,36 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
         if (target != null && status == "WAITING_APPROVAL") {
             SheetLink("处理审批", data?.string("workspaceTitle")) { open(target, null) }
         }
-        TaskMessageHeading("任务输入", data?.optJSONObject("input"), open, main = true)
-        SelectionContainer { Text(task.text("description").ifBlank { task.text("title") }) }
-        PanelDivider()
+        val dispatch = data?.optJSONObject("dispatch")
+        TaskMessageRow("任务创建", dispatch ?: data?.optJSONObject("input"), open,
+            task.text("description").ifBlank { task.text("title") }, main = dispatch == null)
         val results = data?.objects("results").orEmpty().filter {
             it.text("summary").isNotBlank() || it.objects("artifacts").isNotEmpty() || it.string("messageId") != null
         }
-        if (results.isEmpty() && data != null) {
-            TaskMessageHeading("任务结果", null, open, workspace = target?.takeUnless { status == "WAITING_APPROVAL" })
-            Text("暂无结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        for ((index, result) in results.withIndex()) {
-            TaskMessageHeading(if (index == 0) "任务结果" else "", result, open, shortTime(result.text("finishedAt")))
-            result.text("summary").takeIf(String::isNotBlank)?.let { SelectionContainer { Text(it) } }
-            for (file in result.objects("artifacts")) Text(file.text("name"), style = MaterialTheme.typography.bodySmall)
-        }
-        val progress = data?.strings("progress").orEmpty()
-        val updates = (data?.objects("updates").orEmpty() + data?.objects("reports").orEmpty()).sortedBy { it.text("createdAt") }
-        if (progress.isNotEmpty() || updates.isNotEmpty()) {
+        val updates = data?.objects("updates").orEmpty() + data?.objects("reports").orEmpty()
+        for (item in (updates + results).sortedBy { it.string("finishedAt") ?: it.text("createdAt") }) {
             PanelDivider()
-            if (updates.isEmpty()) Text("任务更新", style = MaterialTheme.typography.titleMedium)
-            for ((index, update) in updates.withIndex()) {
-                val label = when (update.text("kind")) { "change" -> "变更"; "supplement" -> "补充"; else -> "进展" }
-                val suffix = if (update.text("status") == "QUEUED") " · 排队中" else ""
-                TaskMessageHeading(if (index == 0) "任务更新" else "", update, open,
-                    "$label · " + shortTime(update.text("createdAt")) + suffix)
-                SelectionContainer { Text(update.text("description")) }
+            val finished = item.string("finishedAt")
+            if (finished == null) {
+                TaskMessageRow("任务更新", item, open, item.text("description"), shortTime(item.text("createdAt")))
+            } else {
+                val label = when (item.text("status")) {
+                    "COMPLETED" -> "任务完成"
+                    "CANCELLED" -> "任务取消"
+                    "FAILED" -> "任务失败"
+                    else -> "任务结果"
+                }
+                TaskMessageRow(label, item, open, item.text("summary"), shortTime(finished))
+                if (item.string("messageId") == null) for (file in item.objects("artifacts")) {
+                    Text(file.text("name"), style = MaterialTheme.typography.bodySmall)
+                }
             }
-            progress.forEach { Text("• $it") }
+        }
+        data?.strings("progress").orEmpty().forEach { Text("• $it") }
+        if (results.isEmpty() && data != null) {
+            PanelDivider()
+            TaskMessageRow("任务结果", target?.takeUnless { status == "WAITING_APPROVAL" }?.let { json("conversationId" to it) },
+                open, "暂无结果")
         }
         val action = when (status) {
             "CREATED" -> "start" to "开始"

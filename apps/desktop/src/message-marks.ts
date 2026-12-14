@@ -1,8 +1,7 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { read, save } from "./preferences";
 
-export type MessagePin = { id: string; preview: string };
-type Marks = { pins?: MessagePin[]; unread?: string };
+type Marks = { unread?: string };
 
 export function messageExcerpt(content: string, limit = 120): string {
   const compact = content.replace(/\s+/gu, " ").trim();
@@ -16,7 +15,10 @@ export function createMessageMarks(scope: string) {
   function readMarks(): Record<string, Marks> {
     try {
       const value = JSON.parse(read(key) ?? "{}");
-      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      return Object.fromEntries(Object.entries(value).flatMap(([room, raw]) => {
+        const unread = (raw as Marks | null)?.unread;
+        return typeof unread === "string" ? [[room, { unread }]] : [];
+      }));
     } catch {
       return {};
     }
@@ -25,7 +27,7 @@ export function createMessageMarks(scope: string) {
   function update(room: string, change: (current: Marks) => Marks) {
     const previous = { ...marks(), ...readMarks() };
     const next = change(previous[room] ?? {});
-    if (!next.pins?.length && !next.unread) delete previous[room];
+    if (!next.unread) delete previous[room];
     else previous[room] = next;
     save(key, JSON.stringify(previous));
     setMarks(previous);
@@ -36,13 +38,7 @@ export function createMessageMarks(scope: string) {
   onMount(() => window.addEventListener("storage", fromStorage));
   onCleanup(() => window.removeEventListener("storage", fromStorage));
   return {
-    pins: (room: string) => marks()[room]?.pins ?? [],
     unread: (room: string) => marks()[room]?.unread,
-    togglePin: (room: string, pin: MessagePin) => update(room, (current) => ({
-      ...current,
-      pins: current.pins?.some(({ id }) => id === pin.id)
-        ? current.pins.filter(({ id }) => id !== pin.id) : [pin, ...current.pins ?? []],
-    })),
     markUnread: (room: string, unread?: string) => update(room, (current) => ({ ...current, unread })),
   };
 }
