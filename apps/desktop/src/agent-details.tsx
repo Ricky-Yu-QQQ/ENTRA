@@ -14,7 +14,7 @@ import { reasoningLabel } from "./runtime-model-picker";
 import { AgentSkills } from "./skills";
 import { Avatar, EditDialog, IconButton } from "./ui";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
-import { agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
+import { agentSectionOrder, agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
 import type { Workspace } from "./workspace";
 import { hostStatusLabel } from "./workspace-hosts";
 import { WorkspacePopover } from "./workspace-popover";
@@ -22,14 +22,6 @@ import { WorkspacePopover } from "./workspace-popover";
 export const agentDetailsId = "bot-details";
 export type DetailSelection = { section: AgentSection; recordId?: string };
 type ListedArtifact = PreviewArtifact & Pick<ArtifactRef, "sizeBytes"> & { conversationTitle: string };
-const capabilities = [
-  { sections: ["outcomes"], zh: "目标", en: "Outcomes" },
-  { sections: ["tasks"], zh: "任务", en: "Tasks" },
-  { sections: ["automations"], zh: "自动化", en: "Automations" },
-  { sections: ["memory", "dream"], zh: "记忆与整理", en: "Memory and Dream" },
-  { sections: ["skills", "instructions"], zh: "技能与指令", en: "Skills and instructions" },
-] as const satisfies readonly { sections: readonly AgentSection[]; zh: string; en: string }[];
-
 function AgentFiles(p: { agentId: string; revision: number }) {
   const [file, setFile] = createSignal<ListedArtifact>();
   const [items, { refetch }] = createResource(() => p.revision, async () => {
@@ -133,9 +125,9 @@ function AgentDirectories(p: { w: Workspace; agent: Agent }) {
     <Show when={paths().length}>
       <details class="context-directories">
         <summary aria-label={t("工作目录", "Working directories")}>
-          <Folder size={14} aria-hidden="true" />
+          <Folder size={16} aria-hidden="true" />
           <span>{t("工作目录", "Working directories")}</span>
-          <ChevronDown class="context-directory-chevron" size={13} aria-hidden="true" />
+          <ChevronRight class="context-directory-chevron" size={14} aria-hidden="true" />
         </summary>
         <ul>
           <For each={paths()}>{(path) => (
@@ -231,11 +223,11 @@ function AgentSummary(p: {
           <Show when={p.agent.id} keyed>
             {(_id) => <AgentDirectories w={p.w} agent={p.agent} />}
           </Show>
-          <For each={capabilities}>
-            {({ sections, zh, en }) => (
-              <button type="button" onClick={() => p.open(sections[0])}>
-                <Dynamic component={agentSections[sections[0]]} size={16} aria-hidden="true" />
-                {t(zh, en)}
+          <For each={agentSectionOrder}>
+            {(section) => (
+              <button type="button" onClick={() => p.open(section)}>
+                <Dynamic component={agentSections[section]} size={16} aria-hidden="true" />
+                {sectionLabel(section)}
                 <ChevronRight size={14} aria-hidden="true" />
               </button>
             )}
@@ -254,7 +246,6 @@ export function AgentSectionContent(p: {
   openChat(id: string, messageId?: string): void;
 }) {
   const actions = createRecordActions(p.w);
-  const group = () => capabilities.find(({ sections }) => sections.some((section) => section === p.view?.section));
   let active = true;
   onCleanup(() => { active = false; });
   const props: AgentSectionProps = {
@@ -270,15 +261,6 @@ export function AgentSectionContent(p: {
   };
   return (
     <>
-      <Show when={!p.view?.recordId && (group()?.sections.length ?? 0) > 1 && group()}>{(entry) =>
-        <nav class="context-capability-tabs" aria-label={t(entry().zh, entry().en)}>
-          <For each={entry().sections}>{(section) =>
-            <button type="button" aria-current={p.view?.section === section ? "page" : undefined} onClick={() => p.open(section)}>
-              {sectionLabel(section)}
-            </button>
-          }</For>
-        </nav>
-      }</Show>
       <Switch>
         <Match when={p.view?.section === "outcomes"}><AgentOutcomes {...props} /></Match>
         <Match when={p.view?.section === "tasks"}>

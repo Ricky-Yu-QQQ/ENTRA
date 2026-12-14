@@ -68,9 +68,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     }
   };
   const [current, setCurrent] = createSignal(parse());
-  const isPanel = (target: Page) => target === "connectors" || settingsPages.includes(target);
+  const isPanel = (target: Page) => settingsPages.includes(target);
   const panelOpen = () => isPanel(current().page);
-  const connectorsOpen = () => current().page === "connectors";
   const [underlay, setUnderlay] = createSignal<Route>(panelOpen() ? { page: "chat" } : current());
   let underlayHash = panelOpen() ? "" : location.hash;
   const narrow = matchMedia("(max-width: 620px)");
@@ -738,12 +737,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
             <Show when={mobileList()} fallback={
               <footer class="workspace-account">
-                <WorkspacePopover label={t("本地工作区", "Local workspace")} placement="top"
-                  trigger={<><WorkspaceBrandIcon /><WorkspaceWordmark /></>}>
-                  {workspaceLinks}
-                </WorkspacePopover>
-                <IconButton class="workspace-settings-button" icon={pages.connectors} label={pageLabel("connectors")}
-                  current={connectorsOpen()} onClick={() => route("connectors")} />
+                <div class="workspace-signature"><WorkspaceBrandIcon /><WorkspaceWordmark /></div>
+                <For each={workspacePages}>{(item) =>
+                  <IconButton class={`workspace-action action-${item}`} icon={pages[item]} label={pageLabel(item)}
+                    current={current().page === item} onClick={() => route(item)} />
+                }</For>
                 <IconButton class="workspace-settings-button" icon={SettingsIcon} label={t("设置", "Settings")} onClick={() => route("settings")} />
                 <Show when={p.desktopUpdates.available() && !p.desktopUpdates.reminder()}>
                   <IconButton class="workspace-update-button" icon={CloudDownload}
@@ -886,27 +884,24 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         }} />
       </Show>
       <Show when={panelOpen()}>
-        <Modal class={connectorsOpen() ? "connectors-dialog" : "workspace-settings-dialog"}
-          title={connectorsOpen() ? pageLabel("connectors") : t("设置", "Settings")} close={closePanel} showHeader={false}>
-          <div class={connectorsOpen() ? "connectors-layout" : "workspace-settings-layout"}>
-            <Show when={!connectorsOpen()}>
-              <nav aria-label={t("设置分类", "Settings sections")}>
-                <h2>{t("设置", "Settings")}</h2>
-                <For each={settingsPages.filter((item) => item !== "a2ui")}>{(item) => (
-                  <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
-                    aria-label={pageLabel(item)} data-hint={pageLabel(item)}
-                    aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
-                    <Dynamic component={pages[item]} size={18} aria-hidden="true" /><span>{settingsLabel(item)}</span>
-                    <Show when={
-                      (item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)) ||
-                      (item === "desktop-updates" && (p.desktopUpdates.available() || p.desktopUpdates.daemonNeedsAttention()))
-                    }>
-                      <i class="unread-dot" title={t("有更新", "Update available")} aria-hidden="true" />
-                    </Show>
-                  </button>
-                )}</For>
-              </nav>
-            </Show>
+        <Modal class="workspace-settings-dialog" title={t("设置", "Settings")} close={closePanel} showHeader={false}>
+          <div class="workspace-settings-layout">
+            <nav aria-label={t("设置分类", "Settings sections")}>
+              <h2>{t("设置", "Settings")}</h2>
+              <For each={settingsPages.filter((item) => item !== "a2ui")}>{(item) => (
+                <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
+                  aria-label={pageLabel(item)} data-hint={pageLabel(item)}
+                  aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
+                  <Dynamic component={pages[item]} size={18} aria-hidden="true" /><span>{settingsLabel(item)}</span>
+                  <Show when={
+                    (item === "providers" && w.runnerUpdates.updates().some(({ updateAvailable }) => updateAvailable)) ||
+                    (item === "desktop-updates" && (p.desktopUpdates.available() || p.desktopUpdates.daemonNeedsAttention()))
+                  }>
+                    <i class="unread-dot" title={t("有更新", "Update available")} aria-hidden="true" />
+                  </Show>
+                </button>
+              )}</For>
+            </nav>
             <div class="workspace-settings-content">
               <Show when={current().page} keyed>{(active) => (
                 <PageView w={w} page={active} recordId={current().id} connectRunner={connectRunner} desktopUpdates={p.desktopUpdates}
@@ -926,7 +921,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                 </div>
               </Show>
             </div>
-            <IconButton class={connectorsOpen() ? "connectors-close" : "workspace-settings-close"} icon={X} label={t("关闭", "Close")} onClick={closePanel} />
+            <IconButton class="workspace-settings-close" icon={X} label={t("关闭", "Close")} onClick={closePanel} />
           </div>
         </Modal>
       </Show>

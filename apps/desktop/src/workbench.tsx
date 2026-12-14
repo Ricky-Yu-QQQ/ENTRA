@@ -287,6 +287,7 @@ export function RecordDetail<T extends { id: string }>(p: {
       <Show when={selected()} fallback={<Missing page={p.page} />}>
         {(record) => (
           <Modal
+            class={p.page === "providers" ? "runtime-detail" : undefined}
             title={p.title(record())}
             close={() => {
               location.hash = p.page;

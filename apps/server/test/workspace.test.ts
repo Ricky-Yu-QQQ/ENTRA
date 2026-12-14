@@ -274,6 +274,9 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect(await api(first, relay, "POST", { method: "GET", resource: "conversations" })).toMatchObject({
       conversations: expect.arrayContaining([expect.objectContaining({ id: b.conversation.id, agentId: b.agent.id })]),
     });
+    expect(await api(first, relay, "POST", { method: "GET", resource: "usage?days=365" }))
+      .toEqual(await api(second, "usage?days=365"));
+    await api(first, relay, "POST", { method: "POST", resource: "usage" }, 403);
     expect(await api(first, relay, "POST", { method: "GET", resource: "providers/grok-acp/quota" }))
       .toEqual({ status: "unavailable", windows: [] });
     await api(first, relay, "POST", { method: "GET", resource: "providers/grok-acp/login" }, 403);

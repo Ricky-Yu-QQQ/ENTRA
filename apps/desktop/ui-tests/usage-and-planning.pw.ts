@@ -22,8 +22,7 @@ async function choose(scope: Page | Locator, name: string, option: string) {
 }
 
 async function openWorkspacePage(page: Page, name: string) {
-  await page.getByRole("button", { name: "本地工作区", exact: true }).click();
-  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name, exact: true }).click();
+  await page.locator(".workspace-account").getByRole("button", { name, exact: true }).click();
 }
 
 async function openUsage(page: Page) {
@@ -148,7 +147,7 @@ test("keeps all usage columns readable beside long workspace titles", async ({ p
   });
   await page.goto(`/#chat/${main.id}`);
   const usage = await openUsage(page);
-  await expect(usage.locator(".usage-scope")).toHaveText("统计范围 · 当前主机 · Desktop fixture");
+  await expect(usage.locator(".usage-scope")).toHaveText("统计范围 · Desktop fixture");
   const report = usage.locator(".usage-table-wrap");
   await expect(report.locator("tbody tr")).toHaveCount(2);
   for (const width of [360, 390, 650, 1200]) {
@@ -162,7 +161,7 @@ test("keeps all usage columns readable beside long workspace titles", async ({ p
       const row = link.locator("xpath=../..");
       await row.scrollIntoViewIfNeeded();
       const cells = row.getByRole("cell");
-      await expect(cells).toHaveText(["2,400,000", "600,000", "800,000", "3,200,000", "25%"]);
+      await expect(cells).toHaveText(["2.4m", "600k", "800k", "3.2m", "25%"]);
       await expect(cells.last()).toBeInViewport({ ratio: 0.98 });
     }
     await page.screenshot({ path: info.outputPath(`long-usage-titles-${width}.png`) });
@@ -230,14 +229,12 @@ test("recovers a failed report and groups historical messages without a runtime 
 test("links outcomes and automations and keeps scheduled results in their run history", async ({ page, request }, info) => {
   const { agent, conversation } = await seedChat(request, "发布验收助手", "发布检查对话");
   await page.goto(`/#chat/${conversation.id}`);
+  const seeded = await post<{ outcome: Outcome }>(request, "outcomes", { title: "发布验收目标", aim: "确认发行包可安装。" });
+  await expect(await request.patch(`/api/outcomes/${seeded.outcome.id}`, { data: {
+    needs: ["签名通过", "覆盖率通过"], results: ["首次安装正常"],
+  } })).toBeOK();
   await openWorkspacePage(page, "目标");
-  await page.getByRole("button", { name: "新建目标", exact: true }).click();
-  const outcomeForm = page.getByRole("dialog", { name: "新建目标", exact: true });
-  await outcomeForm.getByRole("textbox", { name: "名称", exact: true }).fill("发布验收目标");
-  await outcomeForm.getByRole("textbox", { name: "目标说明" }).fill("确认发行包可安装。");
-  await outcomeForm.getByRole("textbox", { name: /达成条件/u }).fill("签名通过\n\n覆盖率通过");
-  await outcomeForm.getByRole("textbox", { name: /已记录成果/u }).fill("首次安装正常");
-  await outcomeForm.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("button", { name: "新建目标" })).toHaveCount(0);
   const outcomeLink = page.getByRole("link", { name: /发布验收目标/u });
   await expect(outcomeLink).toBeVisible();
   const outcomes = await (await request.get("/api/outcomes")).json() as { outcomes: Outcome[] };
@@ -260,15 +257,10 @@ test("links outcomes and automations and keeps scheduled results in their run hi
   await page.getByRole("button", { name: /受阻\s+1/u }).click();
   await expect(outcomeLink).toBeVisible();
 
+  await post(request, "routines", { agentId: agent.id, outcomeId: outcome.id, title: "发布包校验例程",
+    prompt: "Fixture reply: 校验完成", intervalMinutes: 1440 });
   await openWorkspacePage(page, "自动化");
-  await page.getByRole("button", { name: "新建自动化", exact: true }).click();
-  const routineForm = page.getByRole("dialog", { name: "新建自动化", exact: true });
-  await choose(routineForm, "助手", agent.name);
-  await choose(routineForm, "目标", outcome.title);
-  await routineForm.getByRole("textbox", { name: "名称", exact: true }).fill("发布包校验例程");
-  await routineForm.getByRole("textbox", { name: "执行指令" }).fill("Fixture reply: 校验完成");
-  await routineForm.getByRole("spinbutton", { name: "间隔（分钟）" }).fill("1440");
-  await routineForm.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("button", { name: "新建自动化" })).toHaveCount(0);
   const routineLink = page.getByRole("link", { name: /发布包校验例程/u });
   await expect(routineLink).toContainText("每天");
   const schedule = page.getByRole("switch", { name: "调度 · 发布包校验例程" });
@@ -314,7 +306,7 @@ test("links outcomes and automations and keeps scheduled results in their run hi
   await expect(page.locator(".transcript")).toContainText("测试操作已批准。");
 });
 
-test("creates a Bot goal and runs its event automation from the Bot panel", async ({ page, request }) => {
+test("opens a Bot goal and runs its event automation from the Bot panel", async ({ page, request }) => {
   const { agent, conversation } = await seedChat(request, "入库检查助手", "入库检查对话");
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
@@ -322,13 +314,15 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   const panelWidth = await panel.evaluate(element => element.clientWidth);
   const goalTitle = "跟踪发布包入库";
   const automationTitle = "校验新入库的发布包";
+  const { outcome } = await post<{ outcome: Outcome }>(request, "outcomes", {
+    agentId: agent.id, title: goalTitle, aim: "记录每次新入库的发布包校验结果。",
+  });
+  await post(request, "routines", { agentId: agent.id, outcomeId: outcome.id, title: automationTitle,
+    prompt: "Fixture reply: 入库发布包校验通过。", intervalMinutes: 60, schedule: { kind: "event" } });
   await panel.getByRole("button", { name: "目标", exact: true }).click();
   expect(await panel.evaluate(element => element.clientWidth)).toBe(panelWidth);
-  await panel.getByRole("button", { name: "新建目标", exact: true }).click();
-  const goal = page.getByRole("dialog", { name: "新建目标", exact: true });
-  await goal.getByRole("textbox", { name: "名称", exact: true }).fill(goalTitle);
-  await goal.getByRole("textbox", { name: "目标说明", exact: true }).fill("记录每次新入库的发布包校验结果。");
-  await goal.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "新建目标" })).toHaveCount(0);
+  await panel.getByRole("button", { name: new RegExp(goalTitle, "u") }).click();
   await expect(panel.getByRole("heading", { name: goalTitle, exact: true })).toBeVisible();
   const response = await request.get(`/api/outcomes?agentId=${agent.id}`);
   await expect(response).toBeOK();
@@ -341,14 +335,8 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   };
   await backToOverview();
   await panel.getByRole("button", { name: "自动化", exact: true }).click();
-  await panel.getByRole("button", { name: "新建自动化", exact: true }).click();
-  const automation = page.getByRole("dialog", { name: "新建自动化", exact: true });
-  await choose(automation, "目标", goalTitle);
-  await automation.getByRole("textbox", { name: "名称", exact: true }).fill(automationTitle);
-  await automation.getByRole("textbox", { name: "执行指令", exact: true }).fill("Fixture reply: 入库发布包校验通过。");
-  await choose(automation, "触发方式", "事件触发");
-  await expect(automation.getByRole("spinbutton", { name: "间隔（分钟）", exact: true })).toBeHidden();
-  await automation.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "新建自动化" })).toHaveCount(0);
+  await panel.getByRole("button", { name: new RegExp(automationTitle, "u") }).click();
   await expect(panel.getByRole("heading", { name: automationTitle, exact: true })).toBeVisible();
   await expect(panel.getByText("等待事件", { exact: true })).toBeVisible();
 
@@ -482,4 +470,79 @@ test.describe("Quota display", () => {
     await expect(settings.locator(".usage-totals")).toBeVisible();
     await page.unrouteAll({ behavior: "wait" });
   });
+});
+
+test("keeps Bot planning records usable after missing or failed detail requests", { tag: "@fresh-daemon" }, async ({ page, request }) => {
+  const { agent, conversation } = await seedChat(request, "巡检助手", "例行检查");
+  const { task } = await post<{ task: Task }>(request, "tasks", { agentId: agent.id, title: "巡检任务", description: "核实发布进度" });
+  for (const status of ["completed", "paused"]) {
+    const { outcome } = await post<{ outcome: Outcome }>(request, "outcomes", { agentId: agent.id, title: status, aim: "验证发布计划" });
+    await expect(await request.patch("/api/outcomes/" + outcome.id, { data: { status } })).toBeOK();
+  }
+  for (const intervalMinutes of [15, 2880, 10080]) {
+    await post(request, "routines", { agentId: agent.id, intervalMinutes, title: "巡检 " + intervalMinutes, prompt: "核对项目" });
+  }
+  await page.goto(`/#chat/${conversation.id}`);
+  await page.getByRole("button", { name: "查看助手资料：" + agent.name }).click();
+  const panel = page.locator("#bot-details");
+  const action = (name: string | RegExp) => panel.getByRole("button", { name, exact: true });
+  await action("目标").click();
+  await expect(action(/completed/u)).toContainText("已达成");
+  await expect(action(/paused/u)).toContainText("已暂停");
+  await action("返回助手资料").click();
+  await action("任务").click();
+  const taskPath = "**/api/tasks/" + task.id;
+  await page.route(taskPath, route => route.fulfill({ status: 404 }), { times: 1 });
+  await action(/巡检任务/u).click();
+  await expect(panel).toContainText("找不到这条记录");
+  await action("返回列表").click();
+  await page.route(taskPath, route => route.fulfill({ status: 503, json: { message: "任务暂不可用" } }), { times: 1 });
+  await action(/巡检任务/u).click();
+  await expect(panel.getByRole("alert")).toContainText("任务暂不可用");
+  await action("重试").click();
+  await expect(panel.locator(".context-record")).toContainText("核实发布进度");
+  await action("返回列表").click();
+  await action("返回助手资料").click();
+  await action("自动化").click();
+  await expect(action(/巡检 15/u)).toContainText("每 15 分钟");
+  await expect(action(/巡检 2880/u)).toContainText("每 2 天");
+  await expect(action(/巡检 10080/u)).toContainText("每周");
+  const runs = "**/api/routines/*/runs";
+  await page.route(runs, route => route.fulfill({ status: 404 }), { times: 1 });
+  await action(/巡检 2880/u).click();
+  await expect(panel.locator(".context-record p.muted")).toContainText("尚未运行");
+  await action("返回列表").click();
+  await page.route(runs, route => route.fulfill({ status: 503, json: { message: "读取历史失败" } }), { times: 1 });
+  await action(/巡检 15/u).click();
+  await expect(panel.getByRole("alert")).toContainText("读取历史失败");
+  await action("重试").click();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await action("编辑").click();
+  const edit = page.getByRole("dialog", { name: "编辑自动化" });
+  await choose(edit, "触发方式", "事件触发");
+  await edit.getByRole("button", { name: "保存" }).click();
+  await expect(panel.locator(".context-record")).toContainText("等待事件");
+});
+
+test("distinguishes unavailable, unsupported and signed-out quotas when refreshing usage", async ({ page }) => {
+  let retry = false;
+  await page.route("**/api/providers/*/quota", route => {
+    const provider = route.request().url().split("/").at(-2);
+    if (!retry) return route.fulfill({ status: provider === "codex-app-server" ? 404 : 503 });
+    const status = provider === "codex-app-server" ? "ready" : provider === "grok-acp" ? "auth_required" : "unavailable";
+    return route.fulfill({ json: { status, windows: [] } });
+  });
+  await page.goto("/#chat");
+  const settings = await openUsage(page);
+  await settings.getByRole("button", { name: "账号额度" }).click();
+  const local = settings.locator(".quota-device").first();
+  await expect(local).toContainText("当前版本或套餐未提供额度");
+  await expect(local).toContainText("读取失败");
+  retry = true;
+  await settings.getByRole("button", { name: "刷新用量" }).click();
+  for (const text of ["当前账号", "需要登录", "运行时不可用"]) await expect(local).toContainText(text);
+  await page.route("**/api/usage?days=365", route => route.abort(), { times: 1 });
+  await settings.getByRole("button", { name: "Token 用量" }).click();
+  await settings.getByRole("alert").getByRole("button", { name: "重试" }).click();
+  await expect(settings.locator(".usage-totals")).toBeVisible();
 });

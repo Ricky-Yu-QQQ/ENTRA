@@ -22,11 +22,6 @@ async function expectCentered(control: Locator) {
   })).toBeLessThan(1);
 }
 
-async function openAccount(page: Page) {
-  await page.getByRole("button", { name: "本地工作区", exact: true }).click();
-  return nav(page);
-}
-
 async function chooseCreate(page: Page, name: string) {
   await page.getByRole("button", { name: "新建", exact: true }).click();
   await page.locator(".workspace-popover-panel").getByRole("button", { name, exact: true }).click();
@@ -84,8 +79,9 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(page.getByRole("group", { name: "状态筛选", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^(前进|后退|展开侧栏)$/u })).toHaveCount(0);
   await expect(conversationList(page)).toHaveText("暂无助手");
-  const account = await openAccount(page);
-  await expect(account.getByRole("button")).toHaveText(["目标", "自动化", "连接器"]);
+  const account = page.locator(".workspace-account");
+  for (const name of ["目标", "自动化", "连接器", "设置"]) await expect(account.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect(account.locator(".workspace-popover-trigger")).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   await chooseCreate(page, "新建助手");
@@ -268,7 +264,6 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect.poll(() => transcript.evaluate((element) => element.scrollTop)).toBe(45);
   await editor.fill("尚未发送的草稿");
   await expect(composer(page)).toBeInViewport();
-  await openAccount(page);
   await screenshot(page, info, "workspace-account-menu");
   await openSettings(page);
   await expect(settings(page).getByRole("navigation", { name: "设置分类" })).toBeVisible();
@@ -1147,6 +1142,14 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await tabs.getByRole("tab", { name: "本周安排" }).hover();
   await expect(switcher).toBeVisible();
   await screenshot(page, info, "chat-header-switcher");
+  await picker.click();
+  await expect(page.getByRole("searchbox", { name: "搜索工作区" })).toBeVisible();
+  await expect.poll(async () => {
+    const expanded = (await dialog.boundingBox())!;
+    return Math.max(Math.abs(expanded.x - menu.x), Math.abs(expanded.y - menu.y));
+  }).toBeLessThan(1);
+  await screenshot(page, info, "chat-header-expanded");
+  await page.keyboard.press("Escape");
   await page.mouse.move(chatBox.x + 60, chatBox.y + chatBox.height - 120);
   await expect(switcher).toBeHidden();
   await trigger.click();
@@ -1286,7 +1289,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
     await expect(page.locator(".page-scroller")).toHaveCount(0);
   };
   await editor.fill(draft);
-  await expect((await openAccount(page)).getByRole("button", { name: /^(任务|记忆|记忆整理|技能)$/u })).toHaveCount(0);
+  await expect(page.locator(".workspace-account").getByRole("button", { name: /^(任务|记忆|记忆整理|技能)$/u })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   const linkedTask = transcript.getByRole("button", { name: /关联任务.*整理本周资料/u });
@@ -1301,12 +1304,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await panelButton("返回列表").click();
   await expect(panelButton(/整理本周资料/u)).toBeVisible();
   await expect(panelButton(/其他 Bot 的任务/u)).toHaveCount(0);
-  await panelButton("新建任务").click();
-  const taskForm = page.getByRole("dialog", { name: "新建任务" });
-  await taskForm.getByRole("textbox", { name: "标题" }).fill("核对归档清单");
-  await taskForm.getByRole("textbox", { name: "任务说明" }).fill("确认本周文件完整。");
-  await taskForm.getByRole("button", { name: "保存" }).click();
-  await expect(record.getByRole("heading", { name: "核对归档清单" })).toBeVisible();
+  await expect(panelButton("新建任务")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await untouched();
 
@@ -1321,7 +1319,6 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await panelButton("返回列表").click();
   await panelButton("返回助手资料").click();
 
-  await panelButton("记忆与整理").click();
   await panelButton("记忆整理").click();
   await panelButton("开始整理").click();
   await page.getByRole("dialog", { name: /开始整理/u }).getByRole("button", { name: "开始整理" }).click();
@@ -1333,7 +1330,6 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await panelButton("返回列表").click();
   await panelButton("返回助手资料").click();
 
-  await panelButton("技能与指令").click();
   await panelButton("技能").click();
   await panelButton(/周报归档/u).click();
   await expect(record.getByRole("heading", { name: "周报归档", exact: true }).first()).toBeVisible();
@@ -1358,7 +1354,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => localStorage.setItem("entra.theme", "light"));
   await page.reload();
-  await panelButton("记忆与整理").click();
+  await panelButton("记忆").click();
   await panelButton(/简报习惯/u).click();
   await expect(panel).toBeInViewport({ ratio: 1 });
   await expect(detailsButton(page)).toBeInViewport({ ratio: 1 });
@@ -1652,7 +1648,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await toggleDirectories.click();
   await expect(directories.getByText(archivePath, { exact: true })).toBeHidden();
   for (const [label, route] of [["自动化", "routines"], ["目标", "outcomes"]]) {
-    await (await openAccount(page)).getByRole("button", { name: label, exact: true }).click();
+    await page.locator(".workspace-account").getByRole("button", { name: label, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`#${route}$`));
     await expect(page.locator(".page-content").getByRole("heading", { name: label, exact: true })).toBeVisible();
     await expect(page.locator(".sidebar")).toBeVisible();
@@ -1688,7 +1684,6 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(picker.getByRole("button", { name: "Codex Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("button", { name: "取消", exact: true }).click();
 
-  await action("技能与指令").click();
   await action("指令").click();
   const source = panel.getByRole("textbox", { name: "AGENTS.md" });
   const rule = "# 周报指令\n\n保留项目资料的来源。\n";
@@ -1712,12 +1707,11 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await action("自动化").click();
   await expect(panel.getByText("还没有自动化")).toBeVisible();
   await expect(panel.getByText("另一位助手的自动化")).toHaveCount(0);
-  await action("新建自动化").click();
-  const routineForm = page.getByRole("dialog", { name: "新建自动化" });
-  await routineForm.getByRole("textbox", { name: "名称" }).fill("定时生成周报");
-  await routineForm.getByRole("textbox", { name: "执行指令" }).fill("整理和核对项目周报。");
-  await routineForm.getByRole("spinbutton", { name: "间隔（分钟）" }).fill("120");
-  await routineForm.getByRole("button", { name: "保存" }).click();
+  await expect(action("新建自动化")).toHaveCount(0);
+  await action("返回助手资料").click();
+  await write("routines", { agentId: agent.id, title: "定时生成周报", prompt: "整理和核对项目周报。", intervalMinutes: 120 });
+  await action("自动化").click();
+  await panel.getByRole("button", { name: /定时生成周报/u }).click();
   await expect(record.getByRole("heading", { name: "定时生成周报" })).toBeVisible();
   await action("暂停").click();
   await expect(action("启用")).toBeVisible();
@@ -1753,7 +1747,6 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(look.getByRole("button", { name: "翡翠", exact: true })).toHaveAttribute("aria-pressed", "true");
   await screenshot(page, info, "edit-bot-avatar-narrow-light");
   await look.getByRole("button", { name: "取消" }).click();
-  await action("技能与指令").click();
   await action("指令").click();
   await expect(source).toHaveValue(rule + "外部修改。\n");
   await expect(panel).toBeInViewport({ ratio: 1 });

@@ -13,7 +13,7 @@ import {
 import type { ProviderCapabilities, ProviderProfile } from "@entra/contracts";
 import { api } from "./api";
 import { language, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
-import { DownloadProgress, IconButton } from "./ui";
+import { Avatar, DownloadProgress, IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
 import { runnerUpdateBusy } from "./runner-updates";
 import { RuntimeIcon, runnerDiagnostic, runnerName, runnerSource, runnerStatus, supportsDeviceLogin } from "./runtime-display";
@@ -252,16 +252,16 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
               </For>
             </ul>
             <h3>{t("使用此运行时的助手", "Agents using this runtime")}</h3>
-            <ul class="linked-records">
+            <ul class="runtime-agents">
               <Index
                 each={p.w.agents().filter((a) => a.providerId === r().id)}
                 fallback={<li class="muted">{t("暂无关联助手", "No linked agents")}</li>}
               >
                 {(a) => (
                   <li>
-                    <a href={path("agents", a().id)}>
+                    <a href={path("agents", a().id)} data-hint={a().name}>
+                      <Avatar agent={a()} size="tiny" />
                       <span>{a().name}</span>
-                      <ChevronRight size={14} />
                     </a>
                   </li>
                 )}

@@ -98,6 +98,11 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
   await waitFor("focus restored to the runtime button", () => win.read(chat, "focused"));
 
   await win.click("会话列表");
+  await waitFor("workspace menu anchored to the chat list", () => win.evaluate(() => {
+    const menu = document.querySelector(".conversation-switcher-content");
+    const leading = document.querySelector(".chat-header-leading");
+    return menu && leading && Math.abs(menu.getBoundingClientRect().left - leading.getBoundingClientRect().left) < 1;
+  }));
   await win.click("Runtime workspace", { root: ".workspace-popover-panel" });
   await win.text(chat, "codex-deep");
   await openPicker(chat);
@@ -109,6 +114,12 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
   await openPicker(chat);
   await win.click("使用 Bot 默认", { root: picker });
   await win.text(chat, "codex-deep");
+  await win.click("设置", { selector: ".workspace-settings-button" });
+  await win.click("运行时", { root: `${settings} nav` });
+  await win.click(null, { root: settings, selector: ".provider-record[href$='codex-app-server']" });
+  await win.text(".runtime-agents", agent.name);
+  await waitFor("linked Bot avatar", () => win.read(".runtime-agents .avatar canvas[data-ready]", "visible"));
+  await win.screenshot("native-runtime-agents");
 });
 
 test("macOS opens connector settings and persists a runtime connector switch", async (t) => {
@@ -118,6 +129,7 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   await waitFor("bundled daemon", () => host.api("health"));
   await win.click("连接器", { root: ".workspace-account" });
   await win.text(".connector-catalog", "Outlook");
+  assert.equal(await win.evaluate(() => !!document.querySelector(".page-scroller .connector-catalog")), true);
   await win.click(null, { selector: '.connector-catalog a[href$="github"]' });
   await win.text(".connector-detail", "个人令牌直连 GitHub");
   await win.screenshot("github-direct-native");
@@ -133,8 +145,8 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   await win.screenshot("connector-settings-native");
   await win.click(null, { selector: codex });
   await waitFor("runtime connector enabled", async () => !(await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
-  await win.click("关闭", { root: ".connectors-layout" });
-  await waitFor("connector dialog closed", async () => !await win.read(".connectors-dialog", "visible"));
+  await win.click(null, { selector: ".workspace-account .action-outcomes" });
+  await waitFor("connector page closed", async () => !await win.read(".connector-catalog", "visible"));
 });
 
 test("macOS clicks focus and save Bot profile fields, isolate avatar changes and browse real attachments", async (t) => {

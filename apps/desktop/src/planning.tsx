@@ -16,7 +16,6 @@ import {
   Pause,
   Pencil,
   Play,
-  Plus,
   Repeat2,
 } from "./icons";
 import type { Outcome, Routine, RoutineRun, Task, TaskResult, TaskStatus } from "@entra/contracts";
@@ -39,13 +38,6 @@ const status = {
   FAILED: ["失败", "Failed", CircleAlert, "failed"],
   CANCELLED: ["已取消", "Cancelled", CirclePause, "pending"],
 } as const satisfies Record<TaskStatus, readonly [string, string, Glyph, string]>;
-const priority = {
-  low: ["低", "Low"],
-  medium: ["普通", "Normal"],
-  high: ["高", "High"],
-  urgent: ["紧急", "Urgent"],
-} as const;
-export const priorityText = (id: Task["priority"]) => t(priority[id][0], priority[id][1]);
 export const stateText = (id: TaskStatus) => t(status[id][0], status[id][1]);
 const taskGroup = (id: TaskStatus) =>
   ["COMPLETED", "FAILED", "CANCELLED"].includes(id)
@@ -213,35 +205,6 @@ function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: Ta
 
 export function AgentTasks(p: AgentSectionProps) {
   let restore: { id: string; top: number } | undefined;
-  async function createTask() {
-    const selectedId = p.recordId;
-    const agentId = p.agent.id;
-    const { outcomes } = await hostResource<{ outcomes: Outcome[] }>("outcomes", agentId);
-    if (!p.isViewing(selectedId)) return;
-    p.show({
-      title: t("新建任务", "New task"),
-      fields: [
-        textField("title", t("标题", "Title")),
-        textField("description", t("任务说明", "Instructions"), "", true),
-        options<Task["priority"]>(
-          "priority", t("优先级", "Priority"), ["low", "medium", "high", "urgent"], priorityText, "medium",
-        ),
-        {
-          key: "outcomeId", label: t("关联目标", "Linked outcome"), type: "select", optional: true,
-          choices: [
-            { value: "", label: t("无", "None") },
-            ...outcomes.filter((outcome) => !outcome.agentId || outcome.agentId === agentId)
-              .map((outcome) => ({ value: outcome.id, label: outcome.title })),
-          ],
-        },
-      ],
-      submit: async (values) => {
-        const { task } = await api<{ task: Task }>("tasks", "POST", { ...values, agentId, outcomeId: values.outcomeId || null });
-        p.w.changed();
-        if (p.isViewing(selectedId)) p.open("tasks", task.id);
-      },
-    });
-  }
   const change = (task: Task, action: string) =>
     p.act(async () => {
       await api("tasks/" + encodeURIComponent(task.id) + "/" + action, "POST");
@@ -249,12 +212,6 @@ export function AgentTasks(p: AgentSectionProps) {
     });
   return (
     <>
-      <Show when={!p.recordId}><div class="context-section-actions">
-          <button type="button" class="primary compact" disabled={p.busy} onClick={() => p.act(createTask)}>
-            <Plus size={15} />
-            {t("新建任务", "New task")}
-          </button>
-      </div></Show>
       <Read source={() => `${p.w.revision()}/${p.recordId ?? ""}`} load={async () => {
         const id = p.recordId;
         const [{ tasks }, record] = await Promise.all([
@@ -374,26 +331,21 @@ function OutcomeDetails(p: { outcome: Outcome; tasks: Task[]; routines: Routine[
   </>;
 }
 
-export function editOutcome(p: ManagementProps | AgentSectionProps, outcome?: Outcome) {
-  const panel = "agent" in p ? p : undefined;
-  const agentId = panel?.agent.id;
-  const selectedId = panel?.recordId;
+export function editOutcome(p: ManagementProps | AgentSectionProps, outcome: Outcome) {
   const lines = (value: string) => value.split("\n").map((line) => line.trim()).filter(Boolean);
   p.show({
-    title: outcome ? t("编辑目标", "Edit outcome") : t("新建目标", "New outcome"),
+    title: t("编辑目标", "Edit outcome"),
     fields: [
-      textField("title", t("名称", "Name"), outcome?.title),
-      textField("aim", t("目标说明", "Aim"), outcome?.aim, true),
-      { ...textField("needs", t("达成条件（每行一项）", "Success criteria (one per line)"), outcome?.needs.join("\n"), true), optional: true },
-      { ...textField("results", t("已记录成果（每行一项）", "Recorded results (one per line)"), outcome?.results.join("\n"), true), optional: true },
-      ...(outcome ? [options<Outcome["status"]>("status", t("状态", "Status"),
-        ["active", "blocked", "completed", "paused"], outcomeText, outcome.status)] : []),
+      textField("title", t("名称", "Name"), outcome.title),
+      textField("aim", t("目标说明", "Aim"), outcome.aim, true),
+      { ...textField("needs", t("达成条件（每行一项）", "Success criteria (one per line)"), outcome.needs.join("\n"), true), optional: true },
+      { ...textField("results", t("已记录成果（每行一项）", "Recorded results (one per line)"), outcome.results.join("\n"), true), optional: true },
+      options<Outcome["status"]>("status", t("状态", "Status"),
+        ["active", "blocked", "completed", "paused"], outcomeText, outcome.status),
     ],
     submit: async ({ needs, results, ...fields }) => {
-      const { outcome: saved } = await api<{ outcome: Outcome }>(outcome ? `outcomes/${encodeURIComponent(outcome.id)}` : "outcomes",
-        outcome ? "PATCH" : "POST", { ...fields, needs: lines(needs), results: lines(results), ...(!outcome && agentId && { agentId }) });
+      await api(`outcomes/${encodeURIComponent(outcome.id)}`, "PATCH", { ...fields, needs: lines(needs), results: lines(results) });
       p.w.changed();
-      if (!outcome && panel?.isViewing(selectedId)) panel.open("outcomes", saved.id);
     },
   });
 }
@@ -409,9 +361,6 @@ async function agentPlanningRecords(agentId: string) {
 
 export function AgentOutcomes(p: AgentSectionProps) {
   return <>
-    <div class="context-section-actions">
-        <button class="primary compact" type="button" onClick={() => editOutcome(p)}><Plus size={15} />{t("新建目标", "New outcome")}</button>
-    </div>
     <Read source={p.w.revision} load={() => agentPlanningRecords(p.agent.id)}>
       {(data, loading) => <>
         <PlanningList rows={data().outcomes} title={t("目标", "Outcomes")} hint={t("跟踪希望达成的成果，点击条目查看达成条件与关联工作。", "Select an outcome to see its criteria and linked work.")}
@@ -574,59 +523,32 @@ const nextRun = (routine: Routine) => routine.enabled
   ? routine.nextRunAt ? date(routine.nextRunAt) : routine.schedule?.kind === "event" ? t("等待事件", "Waiting for event") : t("待调度", "Pending")
   : t("已暂停", "Paused");
 
-async function editRoutine(p: ManagementProps | AgentSectionProps, routine?: Routine) {
-  const panel = "agent" in p ? p : undefined;
-  const agentId = panel?.agent.id;
-  const selectedId = panel?.recordId;
-  const outcomes = routine ? [] : agentId ? (await hostResource<{ outcomes: Outcome[] }>("outcomes", agentId)).outcomes
-    : await workspaceRecords<Outcome>(p.w, "outcomes");
-  if (panel && !panel.isViewing(selectedId)) return;
-  const [scheduleKind, setScheduleKind] = createSignal(routine?.schedule?.kind ?? "interval");
-  const [owner, setOwner] = createSignal(agentId ?? p.w.agent()?.id ?? p.w.agents()[0]?.id ?? "");
-  const [goal, setGoal] = createSignal("");
-  const eligibleOutcomes = () => {
-    const host = parseWorkspaceItemId(owner())?.hostId;
-    return outcomes.filter((outcome) => (outcome.agentId == null || outcome.agentId === owner()) &&
-      parseWorkspaceItemId(outcome.id)?.hostId === host);
-  };
+async function editRoutine(p: ManagementProps | AgentSectionProps, routine: Routine) {
+  const [scheduleKind, setScheduleKind] = createSignal(routine.schedule?.kind ?? "interval");
   p.show({
-    title: routine ? t("编辑自动化", "Edit automation") : t("新建自动化", "New automation"),
+    title: t("编辑自动化", "Edit automation"),
     fields: [
-      ...(!routine && !agentId ? [{
-        key: "agentId", label: t("助手", "Agent"), type: "select" as const,
-        choices: p.w.agents().map((a) => ({ value: a.id, label: a.name })), initial: owner(),
-        change: (id: string) => { setOwner(id); setGoal(""); },
-      }] : []),
-      ...(!routine ? [{
-        key: "outcomeId", label: t("目标", "Outcome"), type: "select" as const, optional: true,
-        get value() { return goal(); },
-        get choices() { return [{ value: "", label: t("无", "None") }, ...eligibleOutcomes().map((o) => ({ value: o.id, label: o.title }))]; },
-        change: setGoal,
-      }] : []),
-      textField("title", t("名称", "Name"), routine?.title),
-      textField("prompt", t("执行指令", "Instructions"), routine?.prompt, true),
+      textField("title", t("名称", "Name"), routine.title),
+      textField("prompt", t("执行指令", "Instructions"), routine.prompt, true),
       { ...options("scheduleKind", t("触发方式", "Trigger"), ["interval", "weekly", "event"],
         (kind) => kind === "interval" ? t("按间隔", "Interval") : kind === "weekly" ? t("每周定时", "Weekly") : t("事件触发", "Event"), scheduleKind()),
         change: (value) => setScheduleKind(value as ReturnType<typeof scheduleKind>) },
       {
         key: "intervalMinutes", label: t("间隔（分钟）", "Interval (minutes)"), type: "number",
-        initial: String(routine?.intervalMinutes ?? 60),
+        initial: String(routine.intervalMinutes ?? 60),
         visible: () => scheduleKind() === "interval",
       },
       { key: "weekday", label: t("星期", "Day of week"), type: "select", choices: weekdays(),
-        initial: String(routine?.schedule?.kind === "weekly" ? routine.schedule.weekday : 5), visible: () => scheduleKind() === "weekly" },
+        initial: String(routine.schedule?.kind === "weekly" ? routine.schedule.weekday : 5), visible: () => scheduleKind() === "weekly" },
       { key: "time", label: t("主机时间", "Host time"), type: "time",
-        initial: routine?.schedule?.kind === "weekly" ? routine.schedule.time : "18:00", visible: () => scheduleKind() === "weekly" },
+        initial: routine.schedule?.kind === "weekly" ? routine.schedule.time : "18:00", visible: () => scheduleKind() === "weekly" },
     ],
-    submit: async ({ title, prompt, intervalMinutes, outcomeId, agentId: selectedAgent, weekday, time }) => {
+    submit: async ({ title, prompt, intervalMinutes, weekday, time }) => {
       const kind = scheduleKind();
       const schedule = kind === "event" ? { kind } : kind === "weekly" ? { kind, weekday: Number(weekday), time } : null;
-      const fields = { title, prompt, schedule, intervalMinutes: kind === "interval" ? Number(intervalMinutes) : routine?.intervalMinutes ?? 60 };
-      const { routine: saved } = routine
-        ? await api<{ routine: Routine }>(`routines/${encodeURIComponent(routine.id)}`, "PATCH", fields)
-        : await api<{ routine: Routine }>("routines", "POST", { ...fields, agentId: agentId ?? selectedAgent, outcomeId: outcomeId || null });
+      const fields = { title, prompt, schedule, intervalMinutes: kind === "interval" ? Number(intervalMinutes) : routine.intervalMinutes ?? 60 };
+      await api(`routines/${encodeURIComponent(routine.id)}`, "PATCH", fields);
       p.w.changed();
-      if (!routine && panel?.isViewing(selectedId)) panel.open("automations", saved.id);
     },
   });
 }
@@ -720,10 +642,6 @@ export function AgentRoutines(p: AgentSectionProps) {
     <>
       <div class="context-section-actions">
           <a href="#routines">{t("全部规则", "All rules")}</a>
-          <button type="button" class="primary compact" disabled={p.busy} onClick={() => p.act(() => editRoutine(p))}>
-            <Plus size={15} />
-            {t("新建自动化", "New automation")}
-          </button>
       </div>
       <Read source={p.w.revision} load={async () => {
         const id = p.agent.id;
@@ -748,14 +666,7 @@ export function AgentRoutines(p: AgentSectionProps) {
 export function RoutinesPage(p: ManagementProps) {
   return (
     <>
-      <PageHeading title={t("自动化", "Automations")}>
-        <Show when={p.w.agents().length}>
-          <button class="primary compact" disabled={p.busy} onClick={() => p.act(() => editRoutine(p))}>
-            <Plus size={15} />
-            {t("新建自动化", "New automation")}
-          </button>
-        </Show>
-      </PageHeading>
+      <PageHeading title={t("自动化", "Automations")} />
       <Read source={() => planningRevision(p.w)} load={async () => (await workspaceRecords<Routine>(p.w, "routines")).sort(bySchedule)}>
         {(rows) => (
           <>

@@ -60,6 +60,60 @@ async function startPairedWorkspaceFixture(...args: string[]) {
   }
 }
 
+test("combines metered replies on both paired hosts and recovers after a failed peer read", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--metered");
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const clients = [[owner, mac, 1_000_000_000], [peer, linux, 250_000_000]] as const;
+    for (const [{ context }, host, inputTokens] of clients) {
+      const content = "Fixture metered reply: " + JSON.stringify({ reply: "已核对", inputTokens, outputTokens: 1500, cachedInputTokens: 500 });
+      await expect(await context.request.post(host.url + "/api/conversations/" + host.conversationId + "/prompt", { data: { content } })).toBeOK();
+      await expect.poll(async () => (await (await context.request.get(host.url + "/api/usage")).json()).usage[0]?.inputTokens).toBe(inputTokens);
+    }
+    for (const [{ tab }, host] of clients) {
+      await tab.goto(host.url + "/#usage");
+      const totals = tab.locator(".usage-totals strong");
+      await expect(totals).toHaveText(["1.25b", "1k", "3k", "1.25b", "0%"]);
+      await expect(totals.nth(3)).toHaveAttribute("data-hint", "1,250,003,000");
+      await tab.getByRole("button", { name: "按主机" }).click();
+      const table = tab.locator(".usage-table");
+      await expect(table.getByRole("row", { name: /Mac fixture/u })).toContainText("1b");
+      await expect(table.getByRole("row", { name: /Linux fixture/u })).toContainText("250m");
+      await tab.screenshot({ path: info.outputPath(host === mac ? "mac-usage.png" : "linux-usage.png") });
+    }
+    const tab = owner.tab;
+    await tab.route("**/api/workspace/hosts/*/relay", route => route.request().postDataJSON().resource === "usage?days=365"
+      ? route.fulfill({ status: 503, json: { message: "unavailable" } }) : route.continue());
+    const refresh = tab.getByRole("button", { name: "刷新用量" });
+    await refresh.click();
+    await expect(tab.locator(".usage-scope")).toContainText("未计入");
+    await expect(tab.locator(".usage-totals strong").first()).toHaveText("1b");
+    await tab.unrouteAll({ behavior: "wait" });
+    await refresh.click();
+    await expect(tab.locator(".usage-totals strong").first()).toHaveText("1.25b");
+    // A peer must not attribute its report to an unrelated host.
+    await tab.route("**/api/workspace/hosts/*/relay", async route => {
+      if (route.request().postDataJSON().resource !== "usage?days=365") return route.continue();
+      const response = await route.fetch();
+      const report = await response.json();
+      report.usage[0].conversationId = workspaceItemId("a".repeat(64), "wrong-host");
+      await route.fulfill({ response, json: report });
+    });
+    await refresh.click();
+    await expect(tab.locator(".usage-scope")).toContainText("未计入");
+    await tab.unrouteAll({ behavior: "wait" });
+    await refresh.click();
+    await expect(tab.locator(".usage-totals strong").first()).toHaveText("1.25b");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
 test("shows a remote Bot’s automation and its run in both workspace and Bot views", async ({ browser }) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture();
   const owner = await openHost(browser, mac);
@@ -73,18 +127,14 @@ test("shows a remote Bot’s automation and its run in both workspace and Bot vi
       agentId: agent.id, title: "发行包可安装", aim: "核对安装和签名",
     } });
     await expect(goal).toBeOK();
+    const { outcome } = await goal.json();
+    await expect(await peer.context.request.post(linux.url + "/api/routines", { data: {
+      agentId: agent.id, outcomeId: outcome.id, title: "远端签名复核", prompt: "Review the installer signature.", intervalMinutes: 60,
+    } })).toBeOK();
     const tab = owner.tab;
     await tab.goto(mac.url + "/#routines");
     await expect(tab.getByRole("button", { name: agent.name, exact: true })).toBeVisible();
-    await tab.getByRole("button", { name: "新建自动化", exact: true }).click();
-    const form = tab.getByRole("dialog", { name: "新建自动化" });
-    await form.getByRole("combobox", { name: "助手", exact: true }).click();
-    await tab.getByRole("option", { name: agent.name, exact: true }).click();
-    await form.getByRole("combobox", { name: "目标", exact: true }).click();
-    await tab.getByRole("option", { name: "发行包可安装", exact: true }).click();
-    await form.getByRole("textbox", { name: "名称", exact: true }).fill("远端签名复核");
-    await form.getByRole("textbox", { name: "执行指令", exact: true }).fill("Review the installer signature.");
-    await form.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(tab.getByRole("button", { name: "新建自动化" })).toHaveCount(0);
     await tab.getByRole("link", { name: /远端签名复核/u }).click();
     const rule = tab.getByRole("dialog", { name: "远端签名复核", exact: true });
     await rule.getByRole("button", { name: "立即运行", exact: true }).click();

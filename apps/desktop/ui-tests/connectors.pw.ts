@@ -141,7 +141,9 @@ test("opens Google authorization, adds a second account and returns to the draft
     const editor = page.locator(".composer textarea");
     await editor.fill("切换账号后保留草稿");
     await page.locator(".workspace-account").getByRole("button", { name: "连接器", exact: true }).click();
-    const panel = page.getByRole("dialog", { name: "连接器", exact: true });
+    const panel = page.locator(".page-scroller");
+    await expect(page.getByRole("dialog", { name: "连接器", exact: true })).toHaveCount(0);
+    await expect(page.locator(".sidebar .avatar canvas[data-ready]").first()).toBeVisible();
     const search = panel.getByRole("searchbox");
     await expect(search).toBeVisible();
     await page.screenshot({ path: info.outputPath("apps.png"), animations: "disabled" });
@@ -208,7 +210,7 @@ test("opens Google authorization, adds a second account and returns to the draft
     await search.fill("");
     await panel.getByRole("button", { name: "已连接 2 个账号" }).click();
     await expect(panel.getByRole("link", { name: /^GitHub/u })).toHaveCount(0);
-    await page.keyboard.press("Escape");
+    await page.locator(".chat-list .sidebar-agent").first().click();
     await expect(panel).toBeHidden();
     await expect(editor).toHaveValue("切换账号后保留草稿");
   });
@@ -223,7 +225,7 @@ test("keeps a fallback link for blocked browser windows and cancels the pending 
       window.open = () => null;
     });
     await page.goto("/#connectors");
-    const panel = page.getByRole("dialog", { name: "连接器", exact: true });
+    const panel = page.locator(".page-scroller");
     await panel.getByRole("button", { name: "连接 Gmail" }).click();
     const modal = page.getByRole("dialog", { name: "连接 Gmail", exact: true });
     await modal.getByRole("button", { name: "连接", exact: true }).click();
