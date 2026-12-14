@@ -534,6 +534,19 @@ button.danger-text {
   color: var(--subtle);
   flex: none;
 }
+dialog.runtime-detail {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  font-size: 13px;
+}
+.runtime-detail .record-facts { grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 10px; margin: 12px 0; padding: 12px 0; }
+.runtime-detail h3 { font-size: 13px; margin: 16px 0 6px; }
+.runtime-detail :is(.runner-command, .capability-list) { margin: 0; }
+.runtime-detail .capability-list { gap: 5px 14px; }
+.runtime-agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); list-style: none; padding: 0; margin: 0; gap: 4px; }
+.runtime-agents a { display: flex; align-items: center; gap: 7px; padding: 5px; color: inherit; text-decoration: none; border-radius: 8px; }
+.runtime-agents a:hover { background: var(--hover); }
+.runtime-agents a > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .capability-list {
   list-style: none;
   display: flex;
@@ -776,6 +789,7 @@ button.danger-text {
   .row-chevron {
     display: none;
   }
+  .usage-breakdown .view-tabs button { padding-inline: 6px; }
   .usage-totals > div { padding-inline: 7px; }
   .usage-totals span { line-height: 18px; }
   .usage-totals strong { font-size: clamp(13px, 4cqi, 16px); }
@@ -889,21 +903,6 @@ button.danger-text {
   text-align: center;
 }
 
-.connectors-dialog {
-  width: min(696px, calc(100vw - 36px));
-  height: min(642px, calc(100dvh - 52px));
-  max-height: none;
-  padding: 0;
-  background: var(--canvas);
-  border-radius: 24px;
-  overflow: hidden;
-}
-.connectors-dialog[open] { animation: workspace-dialog-in var(--panel-motion) both; }
-.connectors-dialog::backdrop { backdrop-filter: blur(4px); }
-.connectors-layout { position: relative; height: 100%; }
-.connectors-layout .workspace-settings-content { height: 100%; overscroll-behavior: contain; }
-.connectors-layout .workspace-settings-content .page-content { padding: 24px 30px; }
-.connectors-close { position: absolute; inset: 26px 20px auto auto; border-radius: 50%; }
 .connector-heading, .connector-accounts-heading, .connector-row, .connector-entry,
 .connector-runtime-row, .connector-detail-heading, .connector-identity, .connector-search {
   display: flex;
@@ -911,7 +910,7 @@ button.danger-text {
   gap: 12px;
 }
 .connector-heading, .connector-accounts-heading { justify-content: space-between; }
-.connector-heading { min-height: 36px; padding-right: 36px; margin-bottom: 18px; }
+.connector-heading { min-height: 36px; margin-bottom: 18px; }
 .connector-heading h1, .connector-detail h1 { font-size: 21px; font-weight: 600; letter-spacing: -.35px; }
 .connector-heading button, .connector-manage, .connector-row > button,
 .connector-accounts-heading button, .connector-back, .connector-back-mobile {
@@ -1057,9 +1056,6 @@ button.danger-text {
 .connector-code { padding: 10px; border-radius: 12px; background: var(--bg-sidebar); }
 .connector-code code { font: 600 19px var(--font-mono); letter-spacing: .1em; overflow-wrap: anywhere; }
 @media (max-width: 620px) {
-  .connectors-dialog { width: calc(100vw - 20px); height: calc(100dvh - 28px); border-radius: 20px; }
-  .connectors-layout .workspace-settings-content .page-content { padding: 16px; }
-  .connectors-close { top: 18px; right: 12px; }
   .connector-heading { margin-bottom: 12px; gap: 4px; }
   .connector-heading h1 { font-size: 18px; }
   .connector-heading button { font-size: 12px; padding-inline: 5px; }

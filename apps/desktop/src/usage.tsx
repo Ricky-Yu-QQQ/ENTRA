@@ -2,21 +2,26 @@ import { For, Index, Show, createMemo, createSignal } from "solid-js";
 import { RunnerQuotas } from "./runner-quotas";
 import { Select } from "./select";
 import { Activity, ChevronRight, RefreshCw } from "./icons";
-import type { Conversation, DailyTokenUsage, Message } from "@entra/contracts";
-import { api, ApiError } from "./api";
+import { DailyTokenUsageSchema, parseWorkspaceItemId, type Conversation, type DailyTokenUsage, type Message } from "@entra/contracts";
+import { api, apiAt, ApiError } from "./api";
 import { language, t } from "./preferences";
 import { Avatar, IconButton } from "./ui";
 import { Empty, PageHeading, Read, path, type WorkbenchProps } from "./workbench";
 import type { Workspace } from "./workspace";
 
 type Period = 7 | 30 | 90;
-type Group = "conversation" | "agent" | "provider";
+type Group = "host" | "conversation" | "agent" | "provider";
 type Totals = Pick<DailyTokenUsage, "inputTokens" | "cachedInputTokens" | "outputTokens" | "replies">;
 type Report = { from: string; until: string; usage: DailyTokenUsage[] };
 const dayMs = 86400000;
 const annualDays = 365;
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const count = (v: number) => v.toLocaleString(language());
+function count(value: number) {
+  for (const [unit, suffix] of [[1e9, "b"], [1e6, "m"], [1e3, "k"]] as const) {
+    if (value >= unit) return (value / unit).toLocaleString(language(), { maximumFractionDigits: 2 }) + suffix;
+  }
+  return value.toLocaleString(language());
+}
 const shortDate = (value: string) =>
   new Date(value + "T00:00:00Z").toLocaleDateString(language(), {
     month: "numeric",
@@ -34,15 +39,22 @@ const total = (v: Totals) => v.inputTokens + v.outputTokens;
 const cacheHit = (v: Totals) => v.inputTokens
   ? (v.cachedInputTokens * 100 / v.inputTokens).toLocaleString(language(), { maximumFractionDigits: 1 }) + "%"
   : "—";
+function tokenColumn(label: () => string, amount: (v: Totals) => number, summary?: () => string) {
+  return {
+    label, summary, format: (v: Totals) => count(amount(v)),
+    hint: (v: Totals) => amount(v) >= 1000 ? amount(v).toLocaleString(language()) : undefined,
+    className: undefined,
+  };
+}
 const usageColumns = [
-  { label: () => t("输入", "Input"), format: (v: Totals) => count(v.inputTokens) },
-  { label: () => t("缓存输入", "Cached input"), format: (v: Totals) => count(v.cachedInputTokens) },
-  { label: () => t("输出", "Output"), format: (v: Totals) => count(v.outputTokens) },
-  { label: () => t("合计", "Total"), summary: () => t("总 Token", "Total tokens"), format: (v: Totals) => count(total(v)) },
-  { label: () => t("缓存命中", "Cache hit"), format: cacheHit, className: "usage-cache-hit" },
+  tokenColumn(() => t("输入", "Input"), v => v.inputTokens),
+  tokenColumn(() => t("缓存输入", "Cached input"), v => v.cachedInputTokens),
+  tokenColumn(() => t("输出", "Output"), v => v.outputTokens),
+  tokenColumn(() => t("合计", "Total"), total, () => t("总 Token", "Total tokens")),
+  { label: () => t("缓存命中", "Cache hit"), format: cacheHit, className: "usage-cache-hit", hint: undefined, summary: undefined },
 ];
 
-async function loadReport(): Promise<Report> {
+async function localReport(): Promise<Report> {
   let recent: Report | undefined;
   try {
     return await api<Report>("usage?days=" + annualDays);
@@ -88,7 +100,35 @@ async function loadReport(): Promise<Report> {
   }
   return { from, until, usage };
 }
-function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
+
+async function loadReport(w: Workspace) {
+  const directory = w.directory();
+  const peers = directory?.hosts.filter(host => host.id !== directory.hostId) ?? [];
+  // Each host returns only its own counters. apiAt qualifies chat and Bot IDs.
+  const [local, remote] = await Promise.all([
+    localReport(),
+    Promise.allSettled(peers.map(async host => {
+      if (!host.online) return;
+      const report = await apiAt<Report>(host.id, "usage?days=" + annualDays);
+      const rows = DailyTokenUsageSchema.array().parse(report.usage);
+      if (rows.some(row => parseWorkspaceItemId(row.agentId)?.hostId !== host.id ||
+          parseWorkspaceItemId(row.conversationId)?.hostId !== host.id)) throw new Error("Invalid usage host");
+      return rows;
+    })),
+  ]);
+  const included = [w.hostFor("")?.name ?? t("本机", "This host")];
+  const unavailable: string[] = [];
+  for (const [index, result] of remote.entries()) {
+    const host = peers[index];
+    if (result.status === "fulfilled" && result.value) {
+      included.push(host.name);
+      for (const row of result.value) if (row.day >= local.from && row.day < local.until) local.usage.push(row);
+    } else unavailable.push(host.name);
+  }
+  return { ...local, included, unavailable };
+}
+
+function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadReport>>; days: Period }) {
   const [group, setGroup] = createSignal<Group>("conversation"),
     [selected, setSelected] = createSignal("");
   const periodUsage = createMemo(() => {
@@ -127,15 +167,25 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
     return starts.length && starts[0].week - cells[0].week >= 3 ? [cells[0], ...starts] : starts;
   });
   const breakdown = createMemo(() => {
+    const groupKey = {
+      host: (row: DailyTokenUsage) => parseWorkspaceItemId(row.agentId)?.hostId ?? p.w.directory()?.hostId ?? null,
+      agent: (row: DailyTokenUsage) => row.agentId,
+      provider: (row: DailyTokenUsage) => row.providerId,
+      conversation: (row: DailyTokenUsage) => row.conversationId,
+    }[group()];
     const grouped = new Map<string | null, Totals>();
     for (const r of periodUsage()) {
-      const id = group() === "agent" ? r.agentId : group() === "provider" ? r.providerId : r.conversationId;
+      const id = groupKey(r);
       const value = grouped.get(id) ?? empty();
       add(value, r);
       grouped.set(id, value);
     }
     return [...grouped]
       .map(([id, value]) => {
+        if (group() === "host") {
+          const host = p.w.directory()?.hosts.find(host => host.id === id);
+          return { id, title: host?.name ?? t("本机", "This host"), value, href: undefined, agent: undefined };
+        }
         const record =
           group() === "conversation"
             ? p.w.chats().find((c) => c.id === id)
@@ -158,11 +208,17 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
   });
   return (
     <>
+      <p class="usage-scope" role="status">
+        {t("统计范围", "Usage scope")} · {p.report.included.join(t("、", ", "))}
+        <Show when={p.report.unavailable.length}>
+          <br />{t("未计入（离线或读取失败）", "Excluded (offline or unavailable)")} · {p.report.unavailable.join(t("、", ", "))}
+        </Show>
+      </p>
       <div class="usage-totals">
         <For each={usageColumns}>{(column) => (
           <div>
             <span>{column.summary?.() ?? column.label()}</span>
-            <strong class={column.className}>{column.format(totals())}</strong>
+            <strong class={column.className} data-hint={column.hint?.(totals())}>{column.format(totals())}</strong>
           </div>
         )}</For>
       </div>
@@ -207,12 +263,13 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
         <div class="subhead usage-breakdown">
           <h2>{t("用量明细", "Breakdown")}</h2>
           <div class="view-tabs" role="group" aria-label={t("用量分组", "Group usage")}>
-            <For each={["agent", "conversation", "provider"] as const}>
+            <For each={["agent", "conversation", "provider", "host"] as const}>
               {(v) => (
                 <button aria-pressed={v === group()} onClick={() => setGroup(v)}>
                   {
                     {
                       conversation: t("按助手会话", "By chat"),
+                      host: t("按主机", "By host"),
                       agent: t("按助手", "By agent"),
                       provider: t("按运行时", "By runtime"),
                     }[v]
@@ -230,6 +287,7 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                   {
                     {
                       conversation: t("对话", "Conversation"),
+                      host: t("主机", "Host"),
                       agent: t("助手", "Agent"),
                       provider: t("运行时", "Runtime"),
                     }[group()]
@@ -254,7 +312,7 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
                       </Show>
                     </th>
                     <For each={usageColumns}>{(column) => (
-                      <td class={column.className} data-label={column.label()}>{column.format(r().value)}</td>
+                      <td class={column.className} data-hint={column.hint?.(r().value)} data-label={column.label()}>{column.format(r().value)}</td>
                     )}</For>
                   </tr>
                 )}
@@ -270,7 +328,7 @@ export function UsagePage(p: WorkbenchProps) {
   const [days, setDays] = createSignal<Period>(30);
   const [quota, setQuota] = createSignal(false);
   const [revision, refreshQuota] = createSignal(0);
-  const hostName = () => p.w.hostFor("")?.name;
+  const source = () => JSON.stringify([p.w.revision(), p.w.directory()?.hosts.map(({ id, online, name }) => [id, online, name])]);
   return (
     <>
       <PageHeading title={t("用量", "Usage")}>
@@ -286,10 +344,7 @@ export function UsagePage(p: WorkbenchProps) {
         <button aria-pressed={quota()} onClick={() => setQuota(true)}>{t("账号额度", "Account limits")}</button>
       </div>
       <Show when={!quota()} fallback={<RunnerQuotas w={p.w} revision={revision()} />}>
-        <p class="usage-scope">{t("统计范围 · 当前主机", "Usage scope · Connected host")}
-          <Show when={hostName()}>{(name) => <> · {name()}</>}</Show>
-        </p>
-        <Read retainOnError source={p.w.revision} load={loadReport}>
+        <Read retainOnError source={source} load={() => loadReport(p.w)}>
           {(report) => (
             <UsageReport w={p.w} report={report()} days={days()} />
           )}

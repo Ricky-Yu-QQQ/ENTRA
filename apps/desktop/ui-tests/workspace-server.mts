@@ -9,7 +9,9 @@ import { createTailnetFixture } from "../../server/test/fixtures/workspace-tailn
 const root = await mkdtemp(join(tmpdir(), "entra-paired-workspaces-ui-"));
 const tailnet = await createTailnetFixture(join(root, "tailnet"));
 const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
-const remoteCreate = process.argv.includes("--remote-create");
+const metered = process.argv.includes("--metered");
+const remoteCreate = metered || process.argv.includes("--remote-create");
+const useCodex = (index: number) => metered || remoteCreate && index === 1;
 if (remoteCreate) {
   const bin = join(root, "bin"), home = join(root, "codex-home");
   await Promise.all([mkdir(bin), mkdir(home)]);
@@ -29,7 +31,7 @@ globalThis.fetch = (input, init) => {
 };
 const hosts = ["Mac fixture", "Linux fixture", "备用机 fixture"].map((name, index) => {
   const host: ReturnType<typeof createEntraServer> = createEntraServer({
-    dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: !remoteCreate || index !== 1, webDir,
+    dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: !useCodex(index), webDir,
     runnerFetch: async () => new Response(null, { status: 404 }),
     worktrees: false, dreamOnRunFinished: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
     workspaceTailnet: index === 1 ? tailnet.create() : undefined,
@@ -50,7 +52,7 @@ try {
     const url = await host.listen({ host: "127.0.0.1", port: 0 });
     const response = await host.inject({
       method: "POST", url: "/api/agents", headers: { authorization: `Bearer ${host.authToken}` },
-      payload: { name: ["Mac 开发 Bot", "Linux 测试 Bot", "备用机 Bot"][index], providerId: remoteCreate && index === 1 ? "codex-app-server" : "simulated", greetingLanguage: "zh-CN" },
+      payload: { name: ["Mac 开发 Bot", "Linux 测试 Bot", "备用机 Bot"][index], providerId: useCodex(index) ? "codex-app-server" : "simulated", greetingLanguage: "zh-CN" },
     });
     if (response.statusCode !== 201) throw new Error("Could not prepare the workspace Bot");
     return { url, token: host.authToken, conversationId: response.json().conversation.id };

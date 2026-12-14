@@ -1,6 +1,6 @@
 import { Show, Switch, Match } from "solid-js";
 import {
-  Activity, Bot, CalendarClock, Cpu, Download, Grid, LayoutGrid, Messages, MonitorSmartphone, Palette, Plus, Target,
+  Activity, Bot, CalendarClock, Cpu, Download, Grid, LayoutGrid, Messages, MonitorSmartphone, Palette, Target,
 } from "./icons";
 import type { ProviderProfile } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
@@ -53,17 +53,6 @@ export function PageView(p: {
 }) {
   const w = p.w;
   const actions = createRecordActions(w);
-  const header = (add?: () => void, label?: string) => (
-    <div class="page-heading">
-      <h1>{pageLabel(p.page)}</h1>
-      <Show when={add}>
-        <button class="primary compact" onClick={add}>
-          <Plus size={15} />
-          {label || t("新建", "New")}
-        </button>
-      </Show>
-    </div>
-  );
   const management = {
     w,
     get recordId() {
@@ -88,7 +77,7 @@ export function PageView(p: {
           <A2uiCatalog />
         </Match>
         <Match when={p.page === "outcomes"}>
-          {header(() => editOutcome(management), t("新建目标", "New outcome"))}
+          <div class="page-heading"><h1>{pageLabel(p.page)}</h1></div>
           <OutcomesPage w={w} recordId={p.recordId} busy={actions.busy} act={actions.act} edit={(outcome) => editOutcome(management, outcome)} />
         </Match>
         <Match when={p.page === "routines"}>

@@ -166,7 +166,7 @@ test("checks releases automatically, remembers dismissal, and reports every inst
   await page.screenshot({ path: info.outputPath("desktop-update-sidebar.png") });
   await reminder.getByRole("button", { name: "关闭桌面更新提醒", exact: true }).click();
   await expect(reminder).toHaveCount(0);
-  expect(await page.locator(".workspace-account .workspace-popover-trigger").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await page.locator(".workspace-account").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await expect(page.getByRole("button", { name: "打开工作区导航", exact: true })).toBeVisible();

@@ -32,7 +32,7 @@ test("validates Bot profile input and retries after an older daemon rejects an e
   const profile = page.getByRole("complementary", { name: "助手资料", exact: true });
   const editName = profile.getByRole("button", { name: "修改助手名称" });
   const name = profile.getByRole("textbox", { name: "助手名称" });
-  const localWorkspace = page.getByRole("button", { name: "本地工作区", exact: true });
+  const createMenu = page.getByRole("button", { name: "新建", exact: true });
 
   await editName.click();
   await name.fill("   ");
@@ -40,12 +40,12 @@ test("validates Bot profile input and retries after an older daemon rejects an e
   await expect(profile.getByRole("alert")).toHaveText("助手名称不能为空。");
   await expect(name).toBeFocused();
   await page.screenshot({ path: info.outputPath("profile-empty-name.png") });
-  await localWorkspace.click();
+  await createMenu.click();
   await expect(name).toBeHidden();
   await expect(profile.getByRole("heading", { name: originalName, exact: true })).toBeVisible();
-  await expect(localWorkspace).toHaveAttribute("aria-expanded", "true");
-  await localWorkspace.press("Escape");
-  await expect(localWorkspace).toHaveAttribute("aria-expanded", "false");
+  await expect(createMenu).toHaveAttribute("aria-expanded", "true");
+  await createMenu.press("Escape");
+  await expect(createMenu).toHaveAttribute("aria-expanded", "false");
 
   await editName.click();
   await name.fill(`  ${originalName}  `);
@@ -78,7 +78,7 @@ test("validates Bot profile input and retries after an older daemon rejects an e
   await expect(profile.getByText(originalDescription)).toHaveCount(0);
   await expect(page).toHaveURL(source);
   await expect(composer).toHaveValue(draft);
-  await expect(localWorkspace).toBeVisible();
+  await expect(createMenu).toBeVisible();
 
   const saved = await request.get("/api/agents");
   await expect(saved).toBeOK();

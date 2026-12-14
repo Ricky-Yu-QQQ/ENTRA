@@ -200,3 +200,19 @@ test("keeps Codex details at the same scroll position when a workspace event ref
   expect(await first!.evaluate(element => element.isConnected)).toBe(true);
   expect(await details.evaluate(element => element.scrollTop)).toBeCloseTo(before, 0);
 });
+
+test("fits runtime details and compact Bot links at laptop height", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+  for (const name of ["发布助手", "文档维护 Bot", "质量跟踪", "测试助手", "跨平台自动化验收助手"]) {
+    await expect(await request.post("/api/agents", { data: { name, providerId: "codex-app-server", modelName: "codex-fast" } })).toBeOK();
+  }
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await page.goto("/#providers/codex-app-server");
+  const details = page.locator(".runtime-detail");
+  await expect(details.locator(".runtime-agents .avatar canvas[data-ready]")).toHaveCount(5);
+  expect(await details.evaluate(d => d.scrollHeight - d.clientHeight)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: info.outputPath("runtime-agents.png"), animations: "disabled" });
+  await details.getByRole("link", { name: "发布助手" }).click();
+  await expect(page.locator("#bot-details")).toContainText("发布助手");
+  await expect(page.locator("#bot-details .context-portrait-button canvas[data-ready]")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("bot-sections.png"), animations: "disabled" });
+});

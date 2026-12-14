@@ -360,7 +360,19 @@ pre {
   padding: 12px 0 0;
   border-top: 1px solid var(--border-subtle);
 }
-.workspace-account .workspace-popover { flex: 1; min-width: 0; }
+.workspace-signature { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; }
+.workspace-signature .workspace-brand-icon { width: 24px; height: 24px; }
+.workspace-signature .workspace-wordmark { max-width: 66px; }
+.workspace-account:has(.workspace-update-button) .workspace-wordmark { display: none; }
+.workspace-account .workspace-action.active { color: var(--accent-text); background: var(--bg-active); }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-action:is(:hover, :focus-visible) svg { animation: workspace-pulse 230ms ease-out; }
+  .action-routines:is(:hover, :focus-visible) svg { animation-name: workspace-tick; }
+  .action-connectors:is(:hover, :focus-visible) svg { animation-name: workspace-turn; }
+}
+@keyframes workspace-pulse { 50% { transform: scale(1.2); } }
+@keyframes workspace-tick { 35% { transform: rotate(-14deg); } 70% { transform: rotate(8deg); } }
+@keyframes workspace-turn { from { transform: rotate(-90deg); } }
 .workspace-settings-button.icon-button { flex: none; border-radius: 50%; }
 .workspace-account > .icon-button {
   width: 28px;
@@ -383,16 +395,6 @@ pre {
   min-width: 0;
   padding: 0;
 }
-.workspace-account .workspace-popover-trigger {
-  width: 100%;
-  min-height: 36px;
-  gap: 6px;
-  justify-content: flex-start;
-  padding-inline: 6px;
-  background: transparent;
-  text-align: start;
-  font-size: 13px;
-}
 .workspace-brand-icon {
   display: block;
   flex: none;
@@ -410,8 +412,6 @@ pre {
   height: 24px;
   color: var(--inverse);
 }
-.workspace-account .workspace-popover-trigger:hover,
-.workspace-account .workspace-popover-trigger[aria-expanded="true"] { background: var(--hover); }
 .workspace-popover-panel {
   --popover-offset: -4px;
   position: absolute;
@@ -688,13 +688,8 @@ pre {
   max-height: none;
   animation: conversation-switcher-in var(--panel-motion) both;
 }
-.conversation-switcher[data-placement="bottom"] > .workspace-popover-panel:not(:has(.conversation-compact)) {
-  inset-inline-start: calc(50cqw - var(--chat-header-gutter));
-  translate: -50% 0;
-}
 .conversation-switcher[data-placement="bottom"] > .workspace-popover-panel:has(.conversation-compact) {
   width: min(288px, calc(100cqw - 32px));
-  padding-top: 12px;
 }
 @keyframes conversation-switcher-in {
   from { opacity: 0; transform: translate(-6px, -5px); }
@@ -1358,24 +1353,8 @@ table {
 }
 .context-workbench-links > * + * { border-top: 1px solid var(--border-subtle); }
 .context-workbench-links .context-directories { margin: 0; padding: 0; border: 0; }
-.context-workbench-links .context-directories summary { min-height: 34px; padding-inline: 12px; }
-.context-capability-tabs {
-  display: flex;
-  width: fit-content;
-  gap: 2px;
-  margin-bottom: 12px;
-  padding: 3px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 9999px;
-  background: var(--bg-surface);
-}
-.context-capability-tabs > button {
-  padding: 4px 12px;
-  border-radius: 9999px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.context-capability-tabs > button[aria-current="page"] { color: var(--text-primary); background: var(--bg-active); }
+.context-workbench-links .context-directories summary,
+.context-links.context-workbench-links > button { min-height: 34px; padding: 7px 12px; border-radius: 0; }
 .context-facts dt {
   flex: none;
 }
@@ -1403,10 +1382,9 @@ table {
   border-bottom: 1px solid var(--line);
 }
 .context-directories summary {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) 13px;
+  display: flex;
   align-items: center;
-  gap: 5px 7px;
+  gap: 9px;
   list-style: none;
   padding: 5px 4px;
   border-radius: 6px;
@@ -1419,12 +1397,13 @@ table {
 .context-directories summary:hover {
   background: var(--hover);
 }
-.context-directories summary > svg,
+.context-directories summary .context-directory-chevron { margin-left: auto; }
+.context-directory-chevron,
 .context-directory-entry > span {
   color: var(--muted);
 }
 .context-directories[open] .context-directory-chevron {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 .context-directories ul {
   display: grid;
