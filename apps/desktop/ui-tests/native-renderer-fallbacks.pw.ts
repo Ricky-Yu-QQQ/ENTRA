@@ -24,6 +24,7 @@ async function mockNativeBridge(page: Page) {
     let endStream: () => void;
     let sendPrevious: (frame: string) => void;
     let holdJournal = false;
+    let maximized = false;
     let callbackId = 0;
     const journal = JSON.stringify({ type: "journal", journalGeneration: "native-renderer-fixture", maxSeq: 0 });
     testWindow.nativeRenderer = {
@@ -40,12 +41,17 @@ async function mockNativeBridge(page: Page) {
     Object.assign(window, {
       isTauri: true,
       __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
         transformCallback: () => ++callbackId,
         async invoke(command: string, args: Connection & {
           path: string; method: string; body: object | null; title: string; id: number; url: string;
           frames: { onmessage(frame: string): void };
         }) {
           switch (command) {
+            case "plugin:window|is_maximized": return maximized;
+            case "plugin:window|toggle_maximize": maximized = !maximized; return;
+            case "plugin:window|minimize":
+            case "plugin:window|close": document.body.dataset.windowCommand = command; return;
             case "read_clipboard_image": return testWindow.readNativeClipboard();
             case "connection_info": return [Number(location.port), true];
             case "connect": {
@@ -330,4 +336,22 @@ test("uses the Linux clipboard bridge for an empty WebView paste without replaci
   await editor.dispatchEvent("keydown", { key: "v", ctrlKey: true, bubbles: true });
   await expect(page.getByRole("button", { name: /^移除附件 图片 \d{2}-\d{2}-\d{2} \d{8}\.png$/ })).toBeVisible();
   await expect(editor).toHaveValue("保留文字");
+});
+
+test("uses Linux titlebar controls and requests a guarded close", async ({ page }, info) => {
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await mockNativeBridge(page);
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Linux x86_64" }));
+  await page.goto("/#chat");
+  const bar = page.locator(".linux-titlebar");
+  await expect(bar).toHaveAttribute("data-tauri-drag-region", "deep");
+  await bar.getByRole("button", { name: "最大化" }).press("Enter");
+  await expect(page.locator(".linux-edge")).toHaveCount(0);
+  await bar.getByRole("button", { name: "还原" }).click();
+  await expect(page.locator(".linux-edge")).toHaveCount(8);
+  await bar.getByRole("button", { name: "最小化" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-window-command", "plugin:window|minimize");
+  await bar.getByRole("button", { name: "关闭窗口" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-window-command", "plugin:window|close");
+  await page.screenshot({ path: info.outputPath("linux-window.png"), animations: "disabled" });
 });

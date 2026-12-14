@@ -192,7 +192,8 @@ export function ChannelsPage(p: {
                       <div class="day">{new Date(message.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} · {stamp(message.createdAt)}</div>
                     </Show>
                     <Show when={unread() === message.id}><UnreadMarker clear={() => p.w.messageMarks.markUnread(id())} /></Show>
-                    <article class="channel-message" style={{ "--bot-color": botColor(agent(message.authorAgentId)) }}
+                    <article class="channel-message" style={{ "--bot-color": message.authorAgentId
+                      ? botColor(agent(message.authorAgentId) ?? { id: message.authorAgentId }) : undefined }}
                       classList={{ "channel-user": !message.authorAgentId,
                       "channel-continuation": continues(), "channel-followed": followedBySameBot() }}
                       data-message-id={message.id} tabIndex={-1}>

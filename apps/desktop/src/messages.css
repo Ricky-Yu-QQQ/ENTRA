@@ -169,11 +169,12 @@
 .message-turn.collaboration-message .bubble,
 .channel-message:not(.channel-user) .channel-bubble,
 .assistant-chat-bubble {
-  background: var(--bg-bot-reply);
+  background: color-mix(in srgb, var(--bot-color, var(--bg-bot-reply)) 14%, var(--bg-bot-reply));
   color: var(--text-bot-reply);
 }
 :root[data-reply-background="off"] :is(
-  .message-turn.assistant:not(.workspace-origin-message) .bubble,
+  .message-turn.assistant .bubble,
+  .message-turn.collaboration-message .bubble,
   .channel-message:not(.channel-user) .channel-bubble,
   .assistant-chat-bubble
 ) {

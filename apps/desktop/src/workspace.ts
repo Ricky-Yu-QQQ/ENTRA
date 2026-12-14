@@ -278,7 +278,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const report = (e: unknown) => {
     if (!disposed && !(e instanceof RemoteHostConnectionError)) setError(e instanceof Error ? e.message : String(e));
   };
-  const draftKey = () => `${scope}.draft.${id() || `new.${agent()?.id || ""}`}`;
+  type SideDraft = { parentId: string; title: string; key: string };
+  const [sideDraft, setSideDraft] = createSignal<SideDraft>();
+  const draftKey = () => {
+    const workspace = sideDraft();
+    const key = workspace ? `workspace.${workspace.key}` : id() || `new.${agent()?.id || ""}`;
+    return `${scope}.draft.${key}`;
+  };
   const pendingHere = () => {
     const entry = pending();
     return entry && (entry.key === draftKey() || (entry.target && entry.target === id())) ? entry : undefined;
@@ -318,7 +324,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
   function writeDraft(value: string) {
     setDraft(value);
-    save(draftKey(), value || null);
+    if (!sideDraft()) save(draftKey(), value || null);
   }
   function writeReply(messageId?: string, partIndex?: number) {
     const value = messageId && partIndex !== undefined
@@ -371,15 +377,23 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (historyRequests.get(current) === request) historyRequests.delete(current);
     }
   }
-  function select(value: string, forAgent?: string, remember = true) {
+  function startSideDraft(parentId: string, title: string) {
+    select("", agent()?.id, false, { parentId, title, key: requestId() });
+  }
+  function select(value: string, forAgent?: string, remember = true, workspace?: SideDraft) {
     selectionVersion++;
     const owner = value ? chats().find(({ id }) => id === value)?.agentId : forAgent ?? agent()?.id;
     batch(() => {
+      if (sideDraft() && !pending()) {
+        const abandoned = draftKey();
+        setDraftFiles(({ [abandoned]: _, ...rest }) => rest);
+      }
+      setSideDraft(workspace);
       setId(value);
       if (owner) {
         setDraftAgent(owner);
         save(`${scope}.draftAgent`, owner);
-        save(lastChatKey(owner), value);
+        if (!workspace) save(lastChatKey(owner), value);
       }
       const cached = histories.get(value) ?? remoteCache.read(value);
       if (cached?.messages.length && !histories.has(value) && !historySync[value]) setHistorySync(value, "saved");
@@ -388,7 +402,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       setDraft(read(draftKey()) || "");
       setSavedReply(read(`${draftKey()}.reply`) ?? undefined);
     });
-    save(`${scope}.conversation`, value);
+    if (!workspace) save(`${scope}.conversation`, value);
     const shared = directory();
     if (remember && value && shared && shared.hosts.length > 1) {
       const address = parseWorkspaceItemId(value);
@@ -835,9 +849,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     addConversation(conversation, thread);
     return conversation.id;
   }
-  async function createSideThread(parentId: string, title: string, branchMessageId?: string) {
+  async function createSideThread(parentId: string, title: string, branchMessageId?: string, draftId?: string) {
     const { conversation, thread } = await api<{ conversation: Conversation; thread: ConversationThread }>(
-      `conversations/${encodeURIComponent(parentId)}/side-threads`, "POST", { title, branchMessageId },
+      `conversations/${encodeURIComponent(parentId)}/side-threads${draftId ? "?draftId=" + draftId : ""}`, "POST", { title, branchMessageId },
     );
     addConversation(conversation, thread);
     return conversation.id;
@@ -861,6 +875,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       report(t("无法引用这段历史回复，请重新选择。", "This reply part is unavailable. Select it again."));
       return;
     }
+    const workspace = sideDraft();
     const originalKey = draftKey(), originalDraft = draft(), originalReply = savedReply();
     // The ID lets the host match a stop even before the send has been acknowledged.
     const retry = retries.get(originalKey);
@@ -890,8 +905,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       const encoded = await Promise.all(files.map(encodeAttachment));
       if (pending()?.stopped) return;
       if (!target) {
-        target = await createConversation(author.id, author.name);
-        const currentDraft = read(originalKey) ?? originalDraft;
+        target = workspace ? await createSideThread(workspace.parentId, workspace.title, undefined, workspace.key)
+          : await createConversation(author.id, author.name);
+        const currentDraft = draftKey() === originalKey ? draft() : read(originalKey) ?? originalDraft;
         const targetKey = `${scope}.draft.${target}`;
         save(targetKey, currentDraft);
         setDraftFiles((previous) => {
@@ -1010,6 +1026,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     threadFor,
     archivedChats,
     createSideThread,
+    sideDraft,
+    startSideDraft,
+    workspaceTitle: () => sideDraft()?.title ?? (threadFor(id())?.kind === "side" ? chat()?.title : undefined),
     updateWorkspaceArchive,
     lastChatFor,
     previewFor,

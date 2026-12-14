@@ -167,6 +167,15 @@ test("keeps all usage columns readable beside long workspace titles", async ({ p
     }
     await page.screenshot({ path: info.outputPath(`long-usage-titles-${width}.png`) });
   }
+  const first = await report.locator("tbody tr").first().elementHandle();
+  await page.route("**/api/usage?days=365", route => route.fulfill({ status: 503, json: { message: "报表暂不可用" } }), { times: 1 });
+  await usage.getByRole("button", { name: "刷新用量" }).click();
+  const alert = usage.getByRole("alert").filter({ hasText: "报表暂不可用" });
+  await expect(alert).toBeVisible();
+  await expect(report.locator("tbody tr")).toHaveCount(2);
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect(alert).toBeHidden();
+  expect(await first!.evaluate(row => row.isConnected)).toBe(true);
   await report.getByRole("link", { name: titles[0], exact: true }).click();
   await expect(page.getByRole("tabpanel", { name: titles[0] })).toContainText("用量核对完成");
 });
@@ -309,10 +318,12 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   const { agent, conversation } = await seedChat(request, "入库检查助手", "入库检查对话");
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
-  const panel = page.locator(".context, .planning-page");
+  const panel = page.locator(".context");
+  const panelWidth = await panel.evaluate(element => element.clientWidth);
   const goalTitle = "跟踪发布包入库";
   const automationTitle = "校验新入库的发布包";
   await panel.getByRole("button", { name: "目标", exact: true }).click();
+  expect(await panel.evaluate(element => element.clientWidth)).toBe(panelWidth);
   await panel.getByRole("button", { name: "新建目标", exact: true }).click();
   const goal = page.getByRole("dialog", { name: "新建目标", exact: true });
   await goal.getByRole("textbox", { name: "名称", exact: true }).fill(goalTitle);
@@ -325,7 +336,8 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   expect(outcomes).toContainEqual(expect.objectContaining({ title: goalTitle, agentId: agent.id }));
 
   const backToOverview = async () => {
-    await page.getByRole("button", { name: /返回对话/u }).click();
+    await panel.getByRole("button", { name: "返回列表" }).click();
+    await panel.getByRole("button", { name: "返回助手资料" }).click();
   };
   await backToOverview();
   await panel.getByRole("button", { name: "自动化", exact: true }).click();
@@ -358,7 +370,7 @@ test("starts, collapses and cancels an approval task and retries it from its act
   });
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
-  const details = page.locator(".context, .planning-page");
+  const details = page.locator(".context");
   await details.getByRole("button", { name: "任务", exact: true }).click();
   await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
   const task = details.locator(".context-record");

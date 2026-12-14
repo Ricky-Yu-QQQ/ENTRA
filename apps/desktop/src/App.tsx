@@ -18,8 +18,9 @@ import {
 } from "./icons";
 import { CreateAgentPane } from "./agent-create";
 import { AvatarConnectivity } from "./avatar";
-import { AgentSectionContent, AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
-import { ApiError, api, connect, connectionInfo, native } from "./api";
+import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
+import { ApiError, api, connect, connectionInfo, linuxNative, native } from "./api";
+import { LinuxTitlebar } from "./linux-titlebar";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
@@ -324,7 +325,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       title: branchMessageId ? t("从这条消息创建工作区", "Fork workspace from message") : t("新建工作区", "New workspace"),
       fields: [textField("title", t("名称", "Name"))],
       confirm: t("创建工作区", "Create workspace"),
-      submit: async ({ title }) => openChat(await w.createSideThread(parent.id, title, branchMessageId)),
+      submit: async ({ title }) => {
+        if (branchMessageId) return openChat(await w.createSideThread(parent.id, title, branchMessageId));
+        w.startSideDraft(parent.id, title);
+        openChat("", parent.agentId);
+      },
     });
   }
   function archiveAction(id: string) {
@@ -406,7 +411,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   });
   createEffect(() => {
     const agentId = view().draftAgentId;
-    if (!chatActive() || !agentId || !parseWorkspaceItemId(agentId)) return;
+    if (w.sideDraft() || !chatActive() || !agentId || !parseWorkspaceItemId(agentId)) return;
     const existing = w.lastChatFor(agentId);
     if (existing && parse().draftAgentId === agentId) openChat(existing.id);
   });
@@ -451,17 +456,13 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     setDetail({ agentId, section, recordId });
     revealDetails();
   }
-  const planningView = createMemo(() => {
-    const view = activeDetail();
-    return detailsOpen() && view && ["tasks", "outcomes", "automations"].includes(view.section) ? view : undefined;
-  });
   function backDetail() {
     const view = activeDetail();
     if (view?.recordId) openDetail(view.section);
     else setDetail(undefined);
   }
   function openChatFromDetails(id: string, messageId?: string) {
-    if (planningView() || innerWidth <= 880) closeDetails(false);
+    if (innerWidth <= 880) closeDetails(false);
     if (messageId) openMessage({ conversationId: id, messageId, requestId: messageId, kind: "reply" });
     else openChat(id);
   }
@@ -516,7 +517,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           preview={(id) => w.previewFor(id)?.content}
           pin={togglePin} create={() => { close(true); newChat(); }} />}
         </WorkspacePopover>
-        <Show when={sideChat() && w.chat()?.title}>{(title) =>
+        <Show when={w.workspaceTitle()}>{(title) =>
           <span class="chat-workspace-title" data-hint={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
         }</Show>
         <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
@@ -530,7 +531,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         onClick={toggleDetails}>
         <Avatar agent={agent()} size="tiny" state={w.avatarState(agent())} gaze={chatActive() ? "nearby" : undefined} />
         <span class="chat-bot-title" data-hint={agent().name}>{agent().name}</span>
-        <Show when={sideChat() && w.chat()?.title}>{(title) =>
+        <Show when={w.workspaceTitle()}>{(title) =>
           <span class="chat-compact-workspace-title" data-hint={title()}>{title()}</span>
         }</Show>
         <Show when={!connected(agent().id)}>
@@ -817,23 +818,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                 focus={messageFocus()} clearFocus={() => setMessageFocus(undefined)} branch={addSideThread} identity={chatHeader(agent)} />
             )}
           </Show>
-          <Show when={planningView()}>{(view) =>
-            <main class="planning-page">
-              <div class="planning-body">
-                <header>
-                  <button onClick={() => innerWidth <= 880 ? closeDetails() : setDetail(undefined)}>
-                    <ArrowLeft size={16} /> {t("返回对话", "Back to chat")}
-                  </button>
-                  <strong>{w.agent()?.name}</strong>
-                </header>
-                <AgentSectionContent w={w} agent={w.agent()!} view={view()} open={openDetail} openChat={openChatFromDetails} />
-              </div>
-            </main>}
-          </Show>
           <Show when={detailsOpen() && w.agent()}>
             {(agent) => (
               <AgentDetails w={w} agent={agent()} provider={provider()}
-                running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={planningView() ? undefined : activeDetail()}
+                running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
                 close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
                 switchRunner={(trigger) => openRunner(trigger, "details")} runnerOpen={runnerTarget()?.source === "details"} />
             )}
@@ -1020,6 +1008,8 @@ export default function App() {
     window.removeEventListener("entra-unauthorized", unauthorized);
   });
   return (
+    <>
+    <Show when={linuxNative}><LinuxTitlebar /></Show>
     <Show
       when={scope()}
       keyed
@@ -1087,5 +1077,6 @@ export default function App() {
     >
       {(id) => <WorkspaceView scope={id} endpoint={native ? `127.0.0.1:${port()}` : location.host} desktopUpdates={desktopUpdates} />}
     </Show>
+    </>
   );
 }

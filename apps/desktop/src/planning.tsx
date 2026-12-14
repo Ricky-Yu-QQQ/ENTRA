@@ -110,10 +110,9 @@ function PlanningList<T extends { id: string; title: string }>(p: {
     return Array.from(counts, ([label, count]) => count + " " + label).join(" · ");
   });
   return <>
-    <h1 aria-label={p.title}>{p.title} ({p.rows.length})</h1>
     <p class="muted">{p.hint}</p>
     <Show when={p.rows.length} fallback={<p class="muted">{t("还没有", "No ")}{p.title}</p>}>
-      <p class="planning-summary">{summary()}</p>
+      <p class="planning-summary">{p.title} ({p.rows.length}) · {summary()}</p>
       <section class="planning-list" aria-label={p.title}>
         <For each={p.rows}>{row =>
           <button aria-expanded={p.selected === row.id} onClick={() => p.open(row.id)}>
@@ -139,9 +138,24 @@ type TaskDetails = {
 };
 
 function TaskMessages(p: { task: Task; detail?: TaskDetails; open: AgentSectionProps["openChat"] }) {
-  const updates = createMemo(() => [...(p.detail?.updates ?? []), ...(p.detail?.reports ?? []).map(report =>
-    ({ ...report, kind: "progress" as const }))].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
-  const results = () => p.detail?.results.filter(item => item.summary || item.artifacts.length || item.messageId);
+  const activity = createMemo(() => {
+    const updates = [...(p.detail?.updates ?? []), ...(p.detail?.reports ?? []).map(report =>
+      ({ ...report, kind: "progress" as const }))];
+    return [
+      ...updates.map(update => ({
+        target: update, at: update.createdAt, text: update.description, artifacts: [],
+        title: t("任务更新", "Task updates"),
+        label: (update.kind === "progress" ? t("Bot 进展", "Bot progress")
+          : update.kind === "change" ? t("用户变更", "User change") : t("用户补充", "User addition"))
+          + (update.status ? " · " + stateText(update.status) : ""),
+      })),
+      ...(p.detail?.results ?? []).filter(item => item.summary || item.artifacts.length || item.messageId)
+        .map(result => ({
+          target: result, at: result.finishedAt, text: result.summary, artifacts: result.artifacts,
+          title: t("任务结果", "Task results"), label: t("Bot 输出", "Bot output"),
+        })),
+    ].sort((a, b) => a.at.localeCompare(b.at));
+  });
   function heading(title: string, target?: TaskMessage, { timestamp, label, input }: {
     timestamp?: string; label?: string; input?: boolean;
   } = {}) {
@@ -160,37 +174,26 @@ function TaskMessages(p: { task: Task; detail?: TaskDetails; open: AgentSectionP
   }
   return <div class="task-messages">
     <section>
-      {heading(t("任务输入", "Task input"), p.detail?.input, { input: true })}
+      {heading(t("任务输入", "Task input"), p.detail?.input, { input: true, timestamp: p.task.createdAt, label: t("发起", "Started") })}
       <p>{p.task.description || p.task.title}</p>
     </section>
-    <section>
-      <For each={results()} fallback={<>
+    <For each={activity()}>{entry =>
+      <section>
+        <div class="task-entry">
+          {heading(entry.title, entry.target, { timestamp: entry.at, label: entry.label })}
+          <Show when={entry.text}><p>{entry.text}</p></Show>
+          <For each={entry.artifacts}>{file => <small>{file.name}</small>}</For>
+        </div>
+      </section>}
+    </For>
+    <Show when={p.detail?.progress?.length}>
+      <ul class="outcome-notes"><For each={p.detail?.progress}>{step => <li>{step}</li>}</For></ul>
+    </Show>
+    <Show when={!p.detail?.results.length}>
+      <section>
         {heading(t("任务结果", "Task results"), p.task.conversationId && p.task.status !== "WAITING_APPROVAL"
           ? { conversationId: p.task.conversationId } : undefined)}
         <p class="task-empty">{taskGroup(p.task.status) === "closed" ? t("没有可显示的结果", "No result available") : t("暂无结果", "No results yet")}</p>
-      </>}>{(result, i) =>
-        <div class="task-entry">
-          {heading(i() === 0 ? t("任务结果", "Task results") : "", result, { timestamp: result.finishedAt })}
-          <Show when={result.summary}><p>{result.summary}</p></Show>
-          <For each={result.artifacts}>{file => <small>{file.name}</small>}</For>
-        </div>}
-      </For>
-    </section>
-    <Show when={updates().length || p.detail?.progress?.length}>
-      <section>
-        <For each={updates()} fallback={<h4>{t("任务更新", "Task updates")}</h4>}>{(update, i) => {
-          const label = () => update.kind === "progress" ? t("进展", "Progress")
-            : update.kind === "change" ? t("变更", "Change") : t("补充", "Addition");
-          return <div class="task-entry">
-            {heading(i() === 0 ? t("任务更新", "Task updates") : "", update, {
-              timestamp: update.createdAt, label: label() + (update.status === "QUEUED" ? " · " + stateText(update.status) : ""),
-            })}
-            <p>{update.description}</p>
-          </div>;
-        }}</For>
-        <Show when={p.detail?.progress?.length}>
-          <ul class="outcome-notes"><For each={p.detail?.progress}>{step => <li>{step}</li>}</For></ul>
-        </Show>
       </section>
     </Show>
   </div>;

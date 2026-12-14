@@ -422,28 +422,16 @@ progress::-moz-progress-bar {
   }
 }
 
-.chat-content-host:has(.planning-page) > .chat-panel { display: none; }
-.planning-page {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-  container-type: inline-size;
-}
-.planning-body { max-width: 672px; margin: auto; padding: 18px 24px 64px; }
-.planning-body header, .planning-body header button, .planning-list button {
+.planning-list button {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
 }
-.planning-body header { min-height: 32px; margin-bottom: 24px; font-size: 13px; }
-.planning-body header button, .planning-list button { background: transparent; }
-.planning-body .context-section-actions { float: right; margin-top: -54px; }
-.planning-body h1 { font-size: 21px; margin: 0; }
-.planning-body > p { margin: 8px 0 14px; }
-.planning-body p, .planning-summary { font-size: 13px; line-height: 1.6; }
+.planning-list button { background: transparent; }
+.planning-summary { font-size: 13px; line-height: 1.6; }
 .planning-summary, .planning-list small, .planning-list svg { color: var(--muted); }
-.planning-list, .planning-body .context-record, .schedule-list .rule-card {
+.planning-list, .schedule-list .rule-card {
   background: var(--bubble);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -472,6 +460,7 @@ progress::-moz-progress-bar {
 }
 @keyframes planning-spin { to { transform: rotate(360deg); } }
 .task-messages section {
+  position: relative;
   margin-top: 16px;
   padding-top: 16px;
   border-top: 1px solid var(--border-active);
@@ -480,7 +469,7 @@ progress::-moz-progress-bar {
 .task-messages h4 { margin: 0; color: var(--text-primary); font-size: 14px; font-weight: 600; }
 .task-messages p { margin: 6px 0 0; white-space: pre-wrap; line-height: 1.75; }
 .task-section-head {
-  position: relative;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   min-height: 28px;
@@ -499,24 +488,25 @@ progress::-moz-progress-bar {
   color: var(--muted);
   background: transparent;
 }
-.task-section-head time:not(:first-child) + .task-jump { margin-inline-start: 0; }
-.task-jump::after { content: ""; position: absolute; inset: -4px; border-radius: 6px; }
+.task-messages section:has(.task-jump) .task-section-head { padding-inline-end: 21px; }
+.task-messages .task-jump {
+  position: absolute;
+  inset: 4px -4px -4px;
+  margin: 0;
+  justify-items: end;
+  align-items: start;
+  padding: 18px 4px 0;
+}
+.task-jump::after { content: ""; position: absolute; inset: 0; border-radius: 6px; }
 .task-section-head:has(.task-jump:is(:hover, :focus-visible)) :is(h4, .task-jump) { color: var(--accent-text); }
 .task-jump:focus-visible { outline: none; }
 .task-jump:focus-visible::after { outline: 2px solid var(--accent); }
-.task-entry + .task-entry { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+.task-messages section:has(.task-jump) p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .task-entry small { display: block; color: var(--muted); margin-top: 4px; }
-.planning-body summary { color: var(--muted); cursor: pointer; margin: 10px 0; }
-.planning-body .detail-actions:empty { display: none; }
-.planning-body .context-record > h3:not(:first-child) { margin-top: 18px; color: var(--muted); font-size: 13px; }
+.context-section summary { color: var(--muted); cursor: pointer; margin: 10px 0; }
+.context-section .detail-actions:empty { display: none; }
+.context-section .context-record > h3:not(:first-child) { margin-top: 18px; color: var(--muted); font-size: 13px; }
 .schedule-list .rule-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 10px; }
 .rule-card .routine-switch { grid-area: 1 / 2; }
 .rule-card .next-run { grid-column: 1 / -1; }
 .rule-card .schedule-rule p { margin-left: 0; white-space: normal; }
-@container (max-width: 370px) {
-  .planning-body { padding: 12px; }
-  .planning-body .context-section-actions { float: none; margin: 0 0 12px; }
-}
-@media (max-width: 880px) {
-  .chat-content-host:has(.planning-page) > .context { display: none; }
-}

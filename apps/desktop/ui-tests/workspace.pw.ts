@@ -97,8 +97,8 @@ test("shows a remote Bot’s automation and its run in both workspace and Bot vi
     await tab.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
     const detail = tab.getByRole("complementary", { name: "助手资料", exact: true });
     await detail.getByRole("button", { name: "自动化", exact: true }).click();
-    await tab.locator(".planning-page").getByRole("button", { name: /远端签名复核/u }).click();
-    await expect(tab.locator(".planning-page .work-result")).toContainText("已完成");
+    await tab.locator(".context").getByRole("button", { name: /远端签名复核/u }).click();
+    await expect(tab.locator(".context .work-result")).toContainText("已完成");
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();

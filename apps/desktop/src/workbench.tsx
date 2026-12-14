@@ -1,5 +1,6 @@
 import {
   For,
+  Index,
   Show,
   createEffect,
   createMemo,
@@ -65,15 +66,17 @@ export const agentName = (w: Workspace, id: string) =>
 export function Read<T>(p: {
   source: () => string | number;
   load(): Promise<T>;
+  retainOnError?: boolean;
   missingEndpoint?: string;
   pollWhile?(value: NonNullable<T>): boolean;
   children: (value: Accessor<NonNullable<T>>, loading: Accessor<boolean>) => JSX.Element;
 }) {
-  const [result, { refetch }] = createResource(p.source, async () => {
+  const [result, { refetch }] = createResource<{ value?: T; error: string }, string | number>(p.source, async (_, previous) => {
     try {
       return { value: await p.load(), error: "" };
     } catch (err) {
       return {
+        value: p.retainOnError ? previous.value?.value : undefined,
         error:
           err instanceof ApiError && err.status === 404 && p.missingEndpoint
             ? p.missingEndpoint
@@ -90,18 +93,16 @@ export function Read<T>(p: {
     onCleanup(() => clearTimeout(timer));
   });
   return (
-    <Show
-      when={!result()?.error}
-      fallback={
+    <>
+      <Show when={result()?.value} fallback={!result()?.error && <p class="muted">{t("正在读取…", "Loading…")}</p>}>
+        {(value) => p.children(value, () => result.loading)}
+      </Show>
+      <Show when={result()?.error}>
         <p class="load-error" role="alert">
           {result()?.error} <button onClick={() => void refetch()}>{t("重试", "Retry")}</button>
         </p>
-      }
-    >
-      <Show when={result()?.value} fallback={<p class="muted">{t("正在读取…", "Loading…")}</p>}>
-        {(value) => p.children(value, () => result.loading)}
       </Show>
-    </Show>
+    </>
   );
 }
 export function Filters(p: {
@@ -328,14 +329,14 @@ export function PanelRecord<T extends { id: string }>(p: {
 export function Facts(p: { entries: [string, JSX.Element][] }) {
   return (
     <dl class="record-facts">
-      <For each={p.entries}>
-        {([name, value]) => (
+      <Index each={p.entries}>
+        {(entry) => (
           <div>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
+            <dt>{entry()[0]}</dt>
+            <dd>{entry()[1]}</dd>
           </div>
         )}
-      </For>
+      </Index>
     </dl>
   );
 }

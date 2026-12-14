@@ -129,6 +129,10 @@ test("opens an archived thread from the conversation menu and restores its draft
   await create.getByRole("button", { name: "创建工作区" }).click();
   const side = tabs.getByRole("tab", { name: "等待评审的线程" });
   await expect(create).toBeHidden();
+  const firstMessage = page.getByRole("textbox", { name: "消息", exact: true });
+  await firstMessage.fill("开始评审");
+  await firstMessage.press("Enter");
+  await expect(page.locator(".transcript .assistant").last()).toBeVisible();
   await picker.press("ArrowDown");
   await expect(side).toHaveAttribute("aria-selected", "true");
   await expect(side).toContainText("用户发起");
@@ -179,4 +183,44 @@ test("opens an archived thread from the conversation menu and restores its draft
   await expect(page.locator(".chat-compact-workspace-title")).toBeVisible();
   await expect(page.getByRole("button", { name: "归档工作区", exact: true })).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: info.outputPath("reopened-workspace-narrow.png") });
+});
+
+test("abandons empty workspaces and retries a lost creation response without duplicating the thread", async ({ page, request }) => {
+  const response = await request.post("/api/agents", { data: {
+    name: "工作区草稿助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  const { conversation } = await response.json();
+  const url = `/#chat/${conversation.id}`;
+  await page.goto(url);
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const create = async () => {
+    await editor.focus();
+    await page.keyboard.press("ControlOrMeta+n");
+    const dialog = page.getByRole("dialog", { name: "新建工作区" });
+    await dialog.getByRole("textbox", { name: "名称" }).fill("未发送工作区");
+    await dialog.getByRole("button", { name: "创建工作区" }).click();
+    await expect(editor).toHaveAttribute("placeholder", "在「未发送工作区」中发消息");
+  };
+  const saved: string[] = [];
+  await page.route("**/side-threads**", async route => {
+    const result = await route.fetch();
+    saved.push((await result.json()).conversation.id);
+    if (saved.length === 1) return route.fulfill({ status: 503, json: { message: "确认超时" } });
+    await route.fulfill({ response: result });
+  });
+  await create();
+  await editor.fill("   ");
+  await editor.press("Enter");
+  await page.goto(url);
+  await expect(editor).toHaveValue("");
+  expect(saved).toEqual([]);
+  await create();
+  await editor.fill("第一次发送");
+  await editor.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("确认超时");
+  await expect(editor).toHaveValue("第一次发送");
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("");
+  expect(saved).toHaveLength(2);
+  expect(saved[1]).toBe(saved[0]);
 });

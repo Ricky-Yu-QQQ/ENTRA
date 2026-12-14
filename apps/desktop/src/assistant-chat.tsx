@@ -5,6 +5,7 @@ import { ArtifactPreview, ArtifactTile } from "./artifact-preview";
 import { Repeat2 } from "./icons";
 import { Markdown } from "./markdown";
 import { language, stamp, t } from "./preferences";
+import { botColor } from "./avatar";
 import { Avatar } from "./ui";
 
 export function AssistantChatPane(p: {
@@ -34,7 +35,8 @@ export function AssistantChatPane(p: {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }));
-  const avatar = (id: string) => <Avatar agent={p.agents.find((agent) => agent.id === id) ?? { id }} size="tiny" />;
+  const speaker = (id: string) => p.agents.find((agent) => agent.id === id) ?? { id };
+  const avatar = (id: string) => <Avatar agent={speaker(id)} size="tiny" />;
   return (
     <section class="assistant-chat-pane" aria-label={t("Bot 私聊记录", "Bot chat history")} onKeyDown={(event) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
@@ -67,6 +69,7 @@ export function AssistantChatPane(p: {
                 <div class="day">{new Date(message.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })}</div>
               </Show>
               <article class="assistant-chat-message" data-assistant-message={message.id}
+                style={{ "--bot-color": botColor(speaker(message.authorAgentId)) }}
                 classList={{ "assistant-chat-message-focused": message.id === chat().focusMessageId }}>
                 {avatar(message.authorAgentId)}
                 <div class="assistant-chat-message-body">

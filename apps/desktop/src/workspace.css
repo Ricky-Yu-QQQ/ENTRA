@@ -1541,9 +1541,6 @@ table {
   color: var(--muted);
   font-size: 13px;
 }
-.context:has(.context-section) {
-  width: clamp(310px, 34vw, 384px);
-}
 .artifact-dialog .modal-head h2 {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -2419,3 +2416,41 @@ dialog::backdrop {
 .host-unreachable {
   color: var(--danger);
 }
+
+#root:has(> .linux-titlebar) { padding-top: 36px; }
+.linux-titlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 36px;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 10px;
+  background: var(--frame);
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 100;
+}
+.linux-titlebar button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  padding: 0;
+  color: var(--text);
+}
+.linux-titlebar button:last-child:hover { background: #c53238; color: white; }
+.linux-titlebar svg { width: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.linux-edge { position: fixed; z-index: 101; }
+.linux-edge[data-edge^="North"] { top: 0; height: 5px; cursor: ns-resize; }
+.linux-edge[data-edge^="South"] { bottom: 0; height: 5px; cursor: ns-resize; }
+.linux-edge[data-edge$="East"] { right: 0; width: 5px; cursor: ew-resize; }
+.linux-edge[data-edge$="West"] { left: 0; width: 5px; cursor: ew-resize; }
+.linux-edge:is([data-edge="North"], [data-edge="South"]) { inset-inline: 9px; }
+.linux-edge:is([data-edge="West"], [data-edge="East"]) { inset-block: 9px; }
+.linux-edge[data-edge^="North"][data-edge$="West"],
+.linux-edge[data-edge^="South"][data-edge$="East"] { width: 9px; height: 9px; cursor: nwse-resize; }
+.linux-edge[data-edge^="South"][data-edge$="West"],
+.linux-edge[data-edge^="North"][data-edge$="East"] { width: 9px; height: 9px; cursor: nesw-resize; }

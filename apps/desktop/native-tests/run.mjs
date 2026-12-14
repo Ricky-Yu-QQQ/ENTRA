@@ -372,16 +372,16 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await win.click("创建工作区", { root: "dialog" });
   await waitFor("workspace creation to finish", () => win.evaluate(() =>
     !document.querySelector("dialog[open]") && !!document.querySelector(".chat-workspace-title")));
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Check the desktop package");
+  await win.key("\r", 36);
+  await win.text(".transcript", "Check the desktop package");
   await win.click("会话列表");
   await win.text('.conversation-tab[aria-selected="true"]', "Package verification");
 
   const selected = '.conversation-tab[aria-selected="true"]';
   const workspaceId = (await win.read(selected, "id")).replace(/^conversation-tab-/, "");
   await win.click("会话列表");
-  await win.click(null, { selector: composer });
-  await win.replaceText(composer, "Check the desktop package");
-  await win.key("\r", 36);
-  await win.text(".transcript", "Check the desktop package");
   await waitFor("workspace response", async () => {
     const { messages } = await host.api(`conversations/${workspaceId}/messages`);
     return messages.some(({ role }) => role === "assistant");

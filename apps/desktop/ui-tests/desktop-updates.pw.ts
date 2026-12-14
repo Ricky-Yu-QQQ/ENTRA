@@ -12,6 +12,7 @@ test("shows desktop download progress, opens the release after a 403 and allows 
     Object.assign(window, {
       isTauri: true,
       __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
         transformCallback: () => 1,
         async invoke(command: string, args: { path: string; method: string; version: string; url: string }) {
           if (command === "connection_info") return [3192, true];
@@ -117,6 +118,7 @@ test("checks releases automatically, remembers dismissal, and reports every inst
     Object.assign(window, {
       isTauri: true,
       __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
         transformCallback: () => ++callbackId,
         async invoke(command: string, args: {
           path: string; method: string; version: string; progress: { onmessage(progress: DesktopUpdateProgress): void };

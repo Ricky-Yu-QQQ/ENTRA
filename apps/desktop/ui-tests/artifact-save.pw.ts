@@ -21,6 +21,7 @@ test("shows a save failure and supports retrying the desktop file chooser", asyn
   await page.addInitScript(() => {
     const saveFixtureFile = Reflect.get(window, "saveFixtureFile") as (item: { id: string; name: string }) => Promise<string>;
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
       transformCallback: () => 1,
       async invoke(command: string, args: { path: string; method: string; id: string; name: string }) {
         if (command === "connection_info") return [Number(location.port), true];
