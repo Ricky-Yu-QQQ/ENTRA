@@ -1020,3 +1020,31 @@ describe("ConversationService", () => {
     expect(conversations.listMessages(conversation.id)).toMatchObject([{ role: "user" }, { role: "assistant" }]);
   });
 });
+
+it("moves portable managed worktrees and installed executables without rewriting external paths", async () => {
+  vi.stubEnv("ENTRA_PORTABLE", "1");
+  const { agents, db, files, conversations } = await setup();
+  const previous = join(files.dataDir, "previous location");
+  const managed = agents.createAgent({ name: "Portable", providerId: "simulated" });
+  const external = agents.createAgent({ name: "External", providerId: "simulated" });
+  const project = join(previous, "project");
+  db.upsertAgent({ ...managed, workspacePath: join(previous, "worktrees", managed.id) });
+  db.upsertAgent({ ...external, workspacePath: project });
+  const main = conversations.createConversation(managed.id, "Portable session");
+  const side = conversations.createConversation(managed.id, "Second thread");
+  const other = conversations.createConversation(external.id, "External session");
+  const binary = ".runtimes/codex-app-server/1.0.0-1234567890abcdef/bin/codex.exe";
+  for (const id of ["codex-app-server", "grok-acp"]) {
+    const profile = db.getProvider(id)!;
+    db.upsertProvider({ ...profile, isolatedHomeDir: join(previous, "homes", ".host", id, ".profile"),
+      command: id === "grok-acp" ? join(previous, "external", "grok.exe") : join(previous, "homes", binary) });
+  }
+  await new AgentService(db, files, { simulatedProviders: true }).initialize();
+  expect(db.getAgent(managed.id)?.workspacePath).toBe(managed.workspacePath);
+  expect(db.getAgent(external.id)?.workspacePath).toBe(project);
+  expect(db.getConversation(main.id)?.workspacePath).toBe(managed.workspacePath);
+  expect(db.getConversation(side.id)?.workspacePath).toBe(managed.workspacePath);
+  expect(db.getConversation(other.id)?.workspacePath).toBe(project);
+  expect(db.getProvider("codex-app-server")?.command).toBe(files.resolvePath("homes", binary));
+  expect(db.getProvider("grok-acp")?.command).toBe(join(previous, "external", "grok.exe"));
+});

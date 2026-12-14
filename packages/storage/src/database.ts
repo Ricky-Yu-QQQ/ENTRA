@@ -218,6 +218,17 @@ export class EntraDatabase {
   );
   deleteAgent = (id: string): boolean => this.agents.deleteById(id);
 
+  relocateAgentWorkspace(agent: Agent, destination: string): void {
+    this.transaction(() => {
+      // Conversations and pending deliveries keep their original scope when the managed folder moves.
+      this.sqlite.prepare("UPDATE conversations SET workspace_path = ? WHERE agent_id = ? AND workspace_path = ?")
+        .run(destination, agent.id, agent.workspacePath);
+      this.sqlite.prepare("UPDATE assistant_messages SET recipient_workspace_path = ? WHERE recipient_agent_id = ? AND recipient_workspace_path = ?")
+        .run(destination, agent.id, agent.workspacePath);
+      this.upsertAgent({ ...agent, workspacePath: destination });
+    });
+  }
+
   getWorkspaceAgentCreation(requestId: string) {
     return this.sqlite.prepare("SELECT fingerprint, conversation_id FROM workspace_agent_creations WHERE request_id = ?")
       .get(requestId) as { fingerprint: string; conversation_id: string | null } | undefined;

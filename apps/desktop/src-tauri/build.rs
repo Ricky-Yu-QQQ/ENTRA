@@ -2,6 +2,7 @@ fn main() {
     // The Tauri context embeds icons when compiling the desktop binary.
     println!("cargo:rerun-if-changed=icons");
     const COMMANDS: &[&str] = &[
+        "notify_background",
         "connection_info",
         "connect",
         "restart_daemon",

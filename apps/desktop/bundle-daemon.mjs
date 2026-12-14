@@ -16,8 +16,9 @@ const repository = resolve(import.meta.dirname, "../..");
 const output = process.env.ENTRA_DESKTOP_DAEMON_STAGE;
 if (!output) throw new Error("Run the desktop build through tauri.mjs.");
 const web = join(import.meta.dirname, "dist");
-const node = await realpath(process.execPath);
-const nodeLicense = await readFile(resolve(dirname(node), "../LICENSE")).catch(() =>
+const windowsNode = process.env.ENTRA_WINDOWS_NODE_DIR;
+const node = await realpath(windowsNode ? join(windowsNode, "node.exe") : process.execPath);
+const nodeLicense = await readFile(resolve(dirname(node), windowsNode ? "LICENSE" : "../LICENSE")).catch(() =>
   readFile("/usr/share/doc/nodejs/copyright").catch(() => {
     throw new Error("Build the ENTRA desktop with a Node.js 24 distribution that includes its license.");
   }));
@@ -49,12 +50,12 @@ const { metafile } = await build({
 const licenses = join(output, "licenses");
 await mkdir(licenses);
 await Promise.all([
-  copyFile(node, join(output, "node")),
+  copyFile(node, join(output, windowsNode ? "node.exe" : "node")),
   cp(web, join(output, "web"), { recursive: true }),
   writeFile(join(licenses, "Node.js.txt"), nodeLicense),
 ]);
 const nativeHelper = join(output, "entra-tailnet");
-if (process.platform === "linux") {
+if (!windowsNode && process.platform === "linux") {
   const target = process.arch === "x64" ? "amd64" : process.arch;
   execFileSync(process.execPath, [
     join(repository, "apps/server/native-tailnet/build.mjs"), nativeHelper,
@@ -64,7 +65,7 @@ if (process.platform === "linux") {
 
 const bundledPackages = new Set();
 for (const input of Object.keys(metafile.inputs)) {
-  const path = resolve(repository, input);
+  const path = resolve(repository, input).replaceAll("\\", "/");
   const marker = path.lastIndexOf("/node_modules/");
   if (marker < 0) continue;
   const root = path.slice(0, marker + "/node_modules/".length);
@@ -84,7 +85,7 @@ for (const path of bundledPackages) {
 // Bundles from before runtime leases can still have daemons using their cached files.
 const buildId = createHash("sha256").update("ENTRA daemon runtime lease v1\0");
 const runtimeContents = [node, server, join(web, "index.html"), join(web, "a2ui.html")];
-if (process.platform === "linux") runtimeContents.push(nativeHelper);
+if (!windowsNode && process.platform === "linux") runtimeContents.push(nativeHelper);
 for (const path of runtimeContents) {
   for await (const chunk of createReadStream(path)) buildId.update(chunk);
 }

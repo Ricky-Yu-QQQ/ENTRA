@@ -3,7 +3,7 @@
 **版本**：1.0  
 **日期**：2026-12-01  
 **项目定位**：个人自主可控的多 Agent 工作平台（Personal & Multi-Agent Workspace）  
-**目标平台**：macOS / Linux（Tauri 2 + SolidJS）、Android（Kotlin + Jetpack Compose）、iOS（SwiftUI + UIKit），共用单机 TypeScript Daemon。现有 Flutter 客户端是原生移动端的迁移基线。
+**目标平台**：macOS / Linux / Windows x64（Tauri 2 + SolidJS）、Android（Kotlin + Jetpack Compose）、iOS（SwiftUI + UIKit），共用单机 TypeScript Daemon。现有 Flutter 客户端是原生移动端的迁移基线。
 
 ---
 

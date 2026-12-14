@@ -7,6 +7,8 @@ mod desktop_updates;
 mod linux_launcher;
 #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
 mod native_ui;
+#[cfg(windows)]
+mod windows_tray;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
@@ -71,6 +73,21 @@ fn quit_desktop(app: &AppHandle) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    let portable = {
+        let exe = std::env::current_exe().expect("Cannot locate ENTRA");
+        let root = exe.parent().unwrap();
+        let browser = root.join("WebView2");
+        if browser.join("msedgewebview2.exe").is_file() {
+            std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", browser);
+        }
+        root.join("portable.flag").is_file().then(|| {
+            let data = root.join("data");
+            std::env::set_var("ENTRA_PORTABLE", "1");
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", data.join("WebView2"));
+            data
+        })
+    };
     let context = tauri::generate_context!();
     #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
     let context = native_ui::isolated_context(context);
@@ -78,12 +95,21 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
-            let launch = daemon_launch::DaemonLaunch::discover(
-                app.path().resource_dir()?,
+        .setup(move |app| {
+            #[cfg(windows)]
+            windows_tray::install(app.handle())?;
+            #[cfg(windows)]
+            let (data, config) = {
+                let root = portable.unwrap_or(app.path().local_data_dir()?.join("ENTRA"));
+                (root.clone(), root)
+            };
+            #[cfg(unix)]
+            let (data, config) = (
                 app.path().app_local_data_dir()?,
+                app.path().app_config_dir()?,
             );
-            app.manage(daemon::Daemon::new(app.path().app_config_dir()?, launch)?);
+            let launch = daemon_launch::DaemonLaunch::discover(app.path().resource_dir()?, data);
+            app.manage(daemon::Daemon::new(config, launch)?);
             app.manage(desktop_updates::DesktopUpdates::default());
             app.manage(QuitRequest::default());
             #[cfg(target_os = "macos")]
@@ -99,6 +125,10 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                #[cfg(windows)]
+                if windows_tray::available() && window.hide().is_ok() {
+                    return;
+                }
                 quit_desktop(window.app_handle());
             }
         })
@@ -119,6 +149,7 @@ fn main() {
 fn desktop_commands<R: tauri::Runtime>(
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        daemon::notify_background,
         daemon::connection_info,
         daemon::connect,
         daemon::restart_daemon,

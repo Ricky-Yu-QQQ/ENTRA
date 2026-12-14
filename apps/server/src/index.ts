@@ -42,9 +42,13 @@ async function main(): Promise<void> {
   try {
     await app.listen({ port, host });
     if (process.argv.includes("--desktop-control")) {
-      // FD 3 is a private socket shared only with the Tauri process that launched us.
-      // Stdin continues to keep the installed runtime lease open.
-      const socket = control = new Socket({ fd: 3, readable: true, writable: true });
+      // Unix keeps stdin for the runtime lease. Windows uses a private local named pipe.
+      const pipe = process.env.ENTRA_DESKTOP_CONTROL_PIPE;
+      delete process.env.ENTRA_DESKTOP_CONTROL_PIPE;
+      if (process.platform === "win32" && !pipe) throw new Error("Missing desktop control pipe");
+      const socket = control = process.platform === "win32"
+        ? new Socket().connect(pipe!)
+        : new Socket({ fd: 3, readable: true, writable: true });
       socket.on("data", (request) => {
         if (request.length !== 1 || request[0] !== 0) return socket.destroy();
         if (!app.beginDesktopShutdown()) return socket.write(Buffer.from([1]));

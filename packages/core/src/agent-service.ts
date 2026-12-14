@@ -490,6 +490,23 @@ export class AgentService {
   private async initializeProfiles(): Promise<void> {
     const profiles = new Map(this.database.listProviders().map((profile) => [profile.id, profile.isolationMode === "l2-sandbox" && credentialPath(profile.kind)
       ? { ...profile, isolationMode: "host" as const } : profile]));
+    const previousRoots = new Set<string>();
+    if (process.env.ENTRA_PORTABLE === "1") {
+      // Only relocate ENTRA-owned paths. User-selected CLIs and external projects stay absolute.
+      for (const profile of profiles.values()) {
+        if (!DEFAULT_PROVIDERS.some(({ id }) => id === profile.id)) continue;
+        const suffix = join("homes", runnerDirectory(profile), ".profile");
+        if (!profile.isolatedHomeDir.endsWith(sep + suffix)) continue;
+        const root = profile.isolatedHomeDir.slice(0, -suffix.length - 1);
+        if (!isAbsolute(root) || root === this.files.dataDir) continue;
+        previousRoots.add(root);
+        const managed = join(root, "homes", ".runtimes", profile.id);
+        const file = relative(managed, profile.command).split(sep).join("/");
+        if (/^\d+\.\d+\.\d+-[a-f0-9]{16}\/bin\/[a-z]+\.exe$/u.test(file)) {
+          profile.command = this.files.resolvePath("homes", `.runtimes/${profile.id}/${file}`);
+        }
+      }
+    }
     for (const preset of DEFAULT_PROVIDERS) {
       if (profiles.has(preset.id)) continue;
       const isolationMode = preset.kind === "simulated" ? "l1-home" : "host";
@@ -504,6 +521,13 @@ export class AgentService {
     const initialized = await Promise.all([...profiles.values()].map((profile) => this.initializeProfile(profile)));
     this.database.transaction(() => {
       for (const profile of initialized) this.database.upsertProvider(profile);
+      if (previousRoots.size) {
+        for (const agent of this.database.listAgents()) {
+          if ([...previousRoots].some((root) => agent.workspacePath === join(root, "worktrees", agent.id))) {
+            this.database.relocateAgentWorkspace(agent, this.files.resolvePath("worktrees", agent.id));
+          }
+        }
+      }
       this.removeUnusedStarterAgents();
       // Existing external workspaces gain membership for new conversations. Keep old conversation scopes intact.
       for (const agent of this.database.listAgents()) {
