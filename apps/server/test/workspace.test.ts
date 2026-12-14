@@ -219,11 +219,29 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     try {
       expect(await api(second, "workspace/join", "POST", invite, 504)).toMatchObject({ code: "WORKSPACE_JOIN_REDEEM_TIMEOUT" });
     } finally { redeemTimeout.mockRestore(); }
+    const sockets: WebSocket[] = [];
+    vi.stubGlobal("WebSocket", class extends WebSocket {
+      constructor(...args: ConstructorParameters<typeof WebSocket>) {
+        super(...args);
+        sockets.push(this);
+      }
+    });
     await api(second, "workspace/join", "POST", { ...invite, endpoint: `[${endpoint}](${endpoint})` }, 204);
     const secondId = (await api(second, "workspace")).hostId;
     const secondHost = `workspace/hosts/${secondId}`;
     await linked(first, secondId);
     await linked(second, firstId);
+    const stale = sockets.find(socket => new URL(socket.url).port === new URL(endpoint).port && socket.readyState === 1)!;
+    // Keep the transport alive so its close callback cannot trigger recovery.
+    Object.defineProperty(stale, "readyState", { configurable: true, value: WebSocket.CLOSING });
+    try {
+      expect((await api(second, "workspace?cached=1")).hosts)
+        .toContainEqual(expect.objectContaining({ id: firstId, online: false, reconnecting: true }));
+      await linked(second, firstId);
+    } finally {
+      Reflect.deleteProperty(stale, "readyState");
+      stale.close();
+    }
     await api(second, firstHost, "PATCH", { name: "Mac 回归机" }, 204);
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: firstId, name: "Mac 回归机" }));
     await api(first, secondHost, "PATCH", { name: "Linux 测试机" }, 204);
@@ -320,6 +338,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     await api(second, "workspace/join", "POST", invite, 400);
     expect((await api(second, "agents")).agents[0].id).toBe(b.agent.id);
   } finally {
+    vi.unstubAllGlobals();
     await Promise.allSettled([second.close(), first.close()]);
     await rm(root, { recursive: true, force: true });
   }

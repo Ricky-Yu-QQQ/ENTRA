@@ -501,7 +501,7 @@ export class AgentService {
       });
     }
 
-    const initialized = await Promise.all([...profiles.values()].map((profile) => this.initializeProfile(profile)));
+    const initialized = await Promise.all([...profiles.values()].map((profile) => this.initializeProfile(profile, undefined, AbortSignal.timeout(7_000))));
     this.database.transaction(() => {
       for (const profile of initialized) this.database.upsertProvider(profile);
       this.removeUnusedStarterAgents();
@@ -564,7 +564,7 @@ export class AgentService {
     return !!dreamTable && !!db.prepare("SELECT 1 FROM cognition_dream_runs WHERE agent_id = ? LIMIT 1").get(id);
   }
 
-  private async initializeProfile(profile: ProviderProfile, candidate?: AgentProvider): Promise<ProviderProfile> {
+  private async initializeProfile(profile: ProviderProfile, candidate?: AgentProvider, deadline?: AbortSignal): Promise<ProviderProfile> {
     if (profile.kind === "acp-generic" && !this.registry.get(profile.id)) {
       return { ...profile, status: "unavailable", diagnostic: null, executableSource: null };
     }
@@ -580,7 +580,14 @@ export class AgentService {
     const provider = candidate ?? this.registry.get(profile.id) ?? this.createDriver({ ...profile, isolatedHomeDir });
     try {
       if (!provider) return { ...profile, isolatedHomeDir, status: "unavailable", updatedAt };
-      const { authStatus, authMethods: _authMethods, version, executableSource, ...capabilities } = await provider.initialize();
+      const probe = provider.initialize(deadline);
+      // Bound the whole startup probe, including process setup and driver-specific version checks.
+      const result = deadline ? await Promise.race([probe, new Promise<never>((_, reject) => {
+        const timeout = () => reject(new RunnerStartupError("startup_timeout", "Runner startup timed out"));
+        if (deadline.aborted) timeout();
+        else deadline.addEventListener("abort", timeout, { once: true });
+      })]) : await probe;
+      const { authStatus, authMethods: _authMethods, version, executableSource, ...capabilities } = result;
       if (!candidate && !this.registry.get(provider.id)) this.registry.register(provider);
       return { ...profile, isolatedHomeDir, capabilities, version: version ?? profile.version, status: authStatus ?? "ready",
         diagnostic: null, executableSource: executableSource ?? null, updatedAt };

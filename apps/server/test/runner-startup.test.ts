@@ -10,6 +10,7 @@ import type { FastifyInstance } from "fastify";
 import { expect, it, vi } from "vitest";
 import * as resolver from "../../../packages/providers/src/runner-executable.js";
 import * as sandbox from "../../../packages/providers/src/sandbox.js";
+import { installRunner } from "../src/runner-install.js";
 import { createEntraServer } from "../src/app.js";
 
 const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
@@ -188,7 +189,7 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
       corruptUpdate = true;
       await install("opencode-acp");
       await vi.waitFor(async () => expect((await updates()).find(({ id }) => id === original.id))
-        .toMatchObject({ phase: "failed", error: expect.stringContaining("integrity") }));
+        .toMatchObject({ phase: "failed", downloadedBytes: 7, error: expect.stringContaining("integrity") }));
       expect(await profile("opencode-acp")).toMatchObject({ version: original.version, command: original.command, status: "ready" });
       corruptUpdate = false;
       downloadGate = new Promise<void>((resolve) => { releaseDownload = resolve; });
@@ -304,6 +305,41 @@ it("reads account windows from authorized runtimes without exposing provider res
     await app.close();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("opens the workspace even when Codex never answers initialize", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-stalled-")));
+  const bin = await fixtureEnvironment(root);
+  const app = createEntraServer({ ...options, dataDir: join(root, "data") });
+  try {
+    await writeFile(join(bin, "codex"), `#!${process.execPath}\nprocess.stdin.resume();`, { mode: 0o700 });
+    await app.ready();
+    const response = await request(app, "providers");
+    expect(response.json().providers).toContainEqual(expect.objectContaining({
+      id: "codex-app-server", status: "unavailable", diagnostic: "startup_timeout",
+    }));
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 12_000);
+
+it("distinguishes interrupted, stalled and malformed downloads without exposing the URL", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-install-errors-"));
+  const release = { id: "antigravity-acp" as const, version: "1.0.0", url: "https://github.com/private-path",
+    integrity: "sha256:" + createHash("sha256").update("invalid archive").digest("hex") };
+  const install = (request: typeof fetch, signal = new AbortController().signal) =>
+    installRunner(root, release, request, signal, () => undefined);
+  try {
+    const interrupted = async () => { throw new Error(release.url); };
+    await expect(install(interrupted)).rejects.toThrow(/^Runner download was interrupted\. Retry from Runtime settings\.$/);
+    await expect(install(interrupted, AbortSignal.abort(new DOMException("", "TimeoutError")))).rejects.toThrow("download timed out");
+    await expect(install(async () => new Response("invalid archive"))).rejects.toThrow("unpacking failed");
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

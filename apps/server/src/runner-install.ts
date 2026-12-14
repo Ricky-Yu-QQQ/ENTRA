@@ -131,6 +131,7 @@ export async function installRunner(directory: string, release: RunnerRelease, r
       await access(executable, constants.X_OK).then(() => true, () => false)) return executable;
 
   const staging = await mkdtemp(join(directory, ".install-"));
+  let unpacking = false;
   try {
     const response = await fetchArchive(release, request, signal);
     const [algorithm, expected] = release.integrity.split(":", 2);
@@ -149,13 +150,17 @@ export async function installRunner(directory: string, release: RunnerRelease, r
       throw new ServiceError(502, "The runner download failed its integrity check.");
     }
     const payload = join(staging, "payload");
+    unpacking = true;
     await stageRunner(release, archive, payload, signal);
     await writeFile(join(payload, marker), release.integrity, { mode: 0o600 });
     await rename(payload, installed);
     return executable;
   } catch (error) {
     if (error instanceof ServiceError) throw error;
-    throw new ServiceError(502, "The runner could not be downloaded and unpacked. Retry from Runtime settings.", { cause: error });
+    const stage = unpacking ? "Runner unpacking" : "Runner download";
+    const reason = signal.aborted ? (signal.reason?.name === "TimeoutError" ? "timed out" : "was cancelled")
+      : unpacking ? "failed" : "was interrupted";
+    throw new ServiceError(502, `${stage} ${reason}. Retry from Runtime settings.`, { cause: error });
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

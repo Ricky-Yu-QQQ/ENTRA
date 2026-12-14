@@ -31,7 +31,7 @@ type HostRow = {
   revoked: number; snapshot: string | null; display_name: string | null;
 };
 type Socket = ServerSocket | WebSocket;
-type Link = { id: string; socket: Socket; wire?: WorkspaceWire; mesh: boolean };
+type Link = { id: string; socket: Socket; wire?: WorkspaceWire; dispose?: () => void; mesh: boolean };
 type ReadyLink = Link & { wire: WorkspaceWire };
 type ConnectionDiagnostic = {
   stage: "join" | "tailnet" | "socket" | "handshake" | "directory" | "roster";
@@ -601,7 +601,7 @@ export class WorkspaceHosts {
       previous?.wire?.close();
       previous?.socket.close(1012, "Host reconnected");
       clearTimeout(timeout);
-      link = { id, socket, mesh: parsed.data.mesh === 1 };
+      link = { id, socket, mesh: parsed.data.mesh === 1, dispose: () => clearInterval(heartbeat) };
       this.inbound.set(id, link);
       this.openLink(id, link);
       this.reconnectUntil.delete(id);
@@ -623,7 +623,7 @@ export class WorkspaceHosts {
   private legacyPrimary(): ReadyLink | undefined {
     const id = this.bootstrapId;
     const link = id && this.outbound.get(id);
-    return link && link.wire && !link.mesh ? link as ReadyLink : undefined;
+    return link && link.socket.readyState === 1 && link.wire && !link.mesh ? link as ReadyLink : undefined;
   }
 
   private connect(id: string, publicKey: string, endpoint: string): void {
@@ -646,9 +646,12 @@ export class WorkspaceHosts {
     const timeout = setTimeout(() => close("handshake_timeout"), 10_000).unref();
     socket.addEventListener("open", () => this.diagnostic("socket", "open", started, { direction: "outbound" }));
     socket.addEventListener("error", () => close("transport_error"));
-    socket.addEventListener("close", (event) => {
+    link.dispose = () => {
       clearTimeout(timeout);
       clearInterval(heartbeat);
+    };
+    socket.addEventListener("close", (event) => {
+      link.dispose?.();
       link.wire?.close();
       this.diagnostic("socket", closeOutcome, started, { direction: "outbound", closeCode: event.code });
       if (this.outbound.get(id) !== link) return;
@@ -658,6 +661,7 @@ export class WorkspaceHosts {
       this.changed();
     });
     socket.addEventListener("message", (event) => {
+      if (this.outbound.get(id) !== link || socket.readyState !== 1) return;
       const frame = workspaceFrame(event.data);
       if (link.wire) return link.wire.receive(frame);
       if (!challengeNonce) {
@@ -719,9 +723,9 @@ export class WorkspaceHosts {
 
   private link(id: string): ReadyLink | undefined {
     const outgoing = this.outbound.get(id);
-    if (outgoing?.wire) return outgoing as ReadyLink;
+    if (outgoing?.wire && outgoing.socket.readyState === 1) return outgoing as ReadyLink;
     const incoming = this.inbound.get(id);
-    return incoming?.wire ? incoming as ReadyLink : undefined;
+    return incoming?.wire && incoming.socket.readyState === 1 ? incoming as ReadyLink : undefined;
   }
 
   private disconnect(id: string, code = revokedClose): void {
@@ -729,6 +733,7 @@ export class WorkspaceHosts {
     for (const links of [this.inbound, this.outbound]) {
       const link = links.get(id);
       links.delete(id);
+      link?.dispose?.();
       link?.wire?.close();
       link?.socket.close(code, code === revokedClose ? "Host removed" : "Workspace stopped");
     }
@@ -830,6 +835,17 @@ export class WorkspaceHosts {
     const tailnet = this.membership?.embedded_tailnet ? this.options.tailnet : undefined;
     let needsTailnet = false;
     for (const { id, publicKey } of this.activeHosts()) {
+      for (const links of [this.outbound, this.inbound]) {
+        const stale = links.get(id);
+        if (!stale || stale.socket.readyState < 2) continue;
+        links.delete(id);
+        stale.dispose?.();
+        stale.wire?.close();
+        if (stale.wire) {
+          this.disconnected(id, 1006);
+          this.changed();
+        }
+      }
       if (this.outbound.has(id) || this.inbound.has(id)) continue;
       const endpoint = this.replica.get("endpoint", id)?.endpoint;
       if (!endpoint) continue;
@@ -933,6 +949,11 @@ export class WorkspaceHosts {
     return this.readingDirectory ??= this.readDirectory().finally(() => { this.readingDirectory = undefined; });
   }
 
+  private reconnecting(id: string) {
+    return !this.link(id) && (Date.now() < (this.reconnectUntil.get(id) ?? 0) ||
+      !!this.outbound.get(id)?.wire || !!this.inbound.get(id)?.wire);
+  }
+
   private cachedDirectory(): Directory {
     const bootstrap = this.bootstrapId;
     const legacy = this.legacyPrimary();
@@ -946,7 +967,7 @@ export class WorkspaceHosts {
       const online = !!this.link(id);
       hosts.set(id, {
         id, name: this.replica.get("name", id)?.name ?? name, platform, online,
-        reconnecting: !online && Date.now() < (this.reconnectUntil.get(id) ?? 0),
+        reconnecting: this.reconnecting(id),
         agents: typeof previous?.snapshot === "string" ? agentDirectory.parse(JSON.parse(previous.snapshot)) : hosts.get(id)?.agents ?? [],
       });
     }
@@ -981,7 +1002,7 @@ export class WorkspaceHosts {
       }
       const cached = this.knownDirectory?.hosts.find((host) => host.id === id);
       const agents = typeof previous?.snapshot === "string" ? agentDirectory.parse(JSON.parse(previous.snapshot)) : cached?.agents ?? [];
-      return { id, name, platform, online: false, agents };
+      return { id, name, platform, online: false, reconnecting: this.reconnecting(id), agents };
     }));
     const hosts = remote.flatMap((host) => this.replica.get("host", host.id)?.revoked === false
       ? [{ ...host, name: this.replica.get("name", host.id)?.name ?? host.name }] : []);
