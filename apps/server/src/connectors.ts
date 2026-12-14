@@ -8,7 +8,7 @@ import type { LocalFileStore } from "@entra/storage";
 import { GitHubStreams } from "./github-stream.js";
 import { installationToken } from "./github-app.js";
 import { z } from "zod";
-import { ConnectorOAuth, ConnectorOAuthError, OAuthApplicationSchema,
+import { ConnectorOAuth, ConnectorOAuthError, OAuthApplicationSchema, validateApplication,
   type ConnectorToken, type OAuthApplication } from "./connector-auth.js";
 
 import { accountSchema, ConnectorReplica, replicaSchema } from "./connector-replica.js";
@@ -74,11 +74,13 @@ export class ConnectorService {
       }
     };
     this.peers = new ConnectorReplica<State>(hosts, () => this.state, state => {
-      const changed = JSON.stringify(state.applications) !== JSON.stringify(this.state.applications);
+      const changed = ConnectorKindSchema.options.filter(kind =>
+        JSON.stringify(state.applications[kind]) !== JSON.stringify(this.state.applications[kind]));
       this.save(state, true);
-      if (changed) {
+      if (changed.length) {
         this.oauth.setApplications(state.applications);
-        this.restartStreams?.();
+        for (const kind of changed) this.cancelPending(kind);
+        if (changed.includes("github")) this.restartStreams?.();
       }
     }, bots, kind => this.oauth.sharedApplication(kind), () => !!this.webhookSecret, drainTickets, changed);
     hosts.connectorPeer = this.peers;
@@ -126,6 +128,7 @@ export class ConnectorService {
     const { grants, nativeDisabled } = this.state;
     return {
       ...this.peers?.settings(),
+      workspaceApplications: ConnectorKindSchema.options.filter(kind => !!this.state.applications[kind]),
       accounts: this.state.accounts.map((account) => ConnectorAccountSchema.parse(account)),
       github: {
         relayUrl: this.oauth.github.relay, configuredLocally: !!this.state.applications.github,
@@ -150,20 +153,11 @@ export class ConnectorService {
   }
 
   setApplication(kind: ConnectorKind, application: OAuthApplication): void {
-    if (kind === "gmail" && !application.secret) throw new ServiceError(400, "Gmail requires a desktop OAuth client secret.");
-    if ((kind !== "outlook" && application.tenant) || (kind === "outlook" && application.secret)) {
-      throw new ServiceError(400, "The OAuth client has fields for a different service.");
-    }
-    if (kind !== "github" && (application.githubSlug || application.githubRelayUrl)) {
-      throw new ServiceError(400, "Only GitHub supports a relay.");
-    }
-    if (application.githubRelayUrl && (!application.githubSlug || application.secret)) {
-      throw new ServiceError(400, "A GitHub relay requires the App slug. Keep the client secret on the Worker.");
-    }
+    validateApplication(kind, application);
     this.replaceApplication(kind, application);
   }
 
-  clearGitHubApplication() { this.replaceApplication("github", undefined); }
+  clearApplication(kind: ConnectorKind) { this.replaceApplication(kind, undefined); }
 
   private replaceApplication(kind: ConnectorKind, application?: OAuthApplication) {
     if (JSON.stringify(this.state.applications[kind]) === JSON.stringify(application)) return;
@@ -175,6 +169,10 @@ export class ConnectorService {
     this.save({ ...this.state, applications, accounts });
     this.oauth.setApplications(applications);
     if (kind === "github") this.restartStreams?.();
+    this.cancelPending(kind);
+  }
+
+  private cancelPending(kind: ConnectorKind) {
     for (const entry of this.logins.values()) {
       if (entry.login.kind === kind && entry.login.status === "pending") this.abortLogin(entry.login.id);
     }

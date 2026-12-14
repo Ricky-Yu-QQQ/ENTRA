@@ -1,3 +1,4 @@
+import { createRemoteRecords } from "./remote-records";
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { createRuntimeCatalog } from "./runtime-catalog";
 import {
@@ -35,7 +36,7 @@ import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type Wor
 export type LiveRun = {
   id: string;
   startedAt: string;
-  parts: ReadonlyMap<string, { content: string; createdAt: string; afterMessageSeq?: number }>;
+  parts: ReadonlyMap<string, { messageId?: string; stepEnd: number; content: string; createdAt: string; afterMessageSeq?: number }>;
   steps: TraceStep[];
   surfaces: A2uiSurface[];
   metrics?: TraceMetrics;
@@ -96,6 +97,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const remoteReads = new Map<string, Promise<ChatIndex>>();
   const remoteCursors = new Map<string, Cursor>();
   const histories = new Map<string, ChatHistory>();
+  const remoteRecords = createRemoteRecords(scope);
   const remoteCache = createRemoteChatCache(scope);
   const historyRequests = new Map<string, number>();
   const [historySync, writeHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
@@ -575,6 +577,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const publishedAgents = [...a.agents, ...others.flatMap((host) => addressWorkspaceData(host.id, host.agents))];
     const publishedIds = new Set(publishedAgents.map(({ id }) => id));
     batch(() => {
+      remoteRecords.sync(workspace);
       setDirectory(workspace);
       setRemoteIndexes(known);
       if (clearHistory) {
@@ -722,13 +725,18 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
             queueRefresh();
             return;
           }
+          const updated = new Set<"tasks" | "outcomes" | "routines">();
           for (const item of page.events) {
             const event = TaskEventSchema.safeParse(item);
             if (!event.success || event.data.seq <= cursor.lastSeq) continue;
             cursor.lastSeq = event.data.seq;
             cursor.lastEventId = event.data.id;
+            if (event.data.type === "task_updated") updated.add("tasks");
+            if (event.data.type === "outcome_updated") updated.add("outcomes");
+            if (event.data.type === "routine_updated") updated.add("routines");
             apply(addressWorkspaceData(id, event.data), false);
           }
+          for (const resource of updated) remoteRecords.invalidate(id, resource);
         } catch { queueRefresh(); }
       }));
       if (peers.some(({ id, online }) => online && !remoteCursors.has(id) && !remoteReads.has(id))) queueRefresh();
@@ -801,7 +809,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (previous) parts.set(itemId, { ...previous, content: previous.content + payload.delta });
         else {
           const position = ReplyPositionSchema.safeParse(payload.replyPosition).data;
-          parts.set(itemId, { content: payload.delta, createdAt: event.createdAt, ...position });
+          parts.set(itemId, { messageId: typeof payload.messageId === "string" ? payload.messageId : undefined,
+            stepEnd: next.steps.length, content: payload.delta, createdAt: event.createdAt, ...position });
         }
         next.parts = parts;
         break;
@@ -1064,6 +1073,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   return {
     agents,
     directory,
+    remoteRecords,
     hostFor,
     providers,
     runtimeCatalog,

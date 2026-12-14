@@ -86,3 +86,5 @@
   .quota-pool:first-of-type::before { top: -6px; }
   .quota-name small, .quota-cell time { font-size: 11px; }
 }
+
+.quota-name small { display: block; margin-top: 3px; }

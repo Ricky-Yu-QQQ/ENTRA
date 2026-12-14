@@ -687,6 +687,44 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 27,
+    sql: `
+      CREATE INDEX IF NOT EXISTS assistant_messages_task_idx ON assistant_messages(task_id) WHERE route = 'task';
+      CREATE INDEX IF NOT EXISTS messages_run_steps_idx ON messages(run_id, seq) WHERE role = 'assistant';
+      CREATE INDEX IF NOT EXISTS messages_progress_idx ON messages(json_extract(assistant_interaction, '$.requestId'), seq)
+        WHERE json_extract(assistant_interaction, '$.workspaceActivity') = 'progress';
+      -- Older daemons put every step on the final reply. Only redistribute
+      -- those runs, leaving single replies and already partitioned data intact.
+      CREATE TEMP TABLE reply_windows AS
+      SELECT id, run_id, created_at,
+        max(created_at) OVER (PARTITION BY run_id ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_at,
+        lead(seq) OVER replies AS next_seq,
+        last_value(id) OVER replies AS final_id,
+        count(*) OVER replies AS total,
+        sum(json_array_length(trace_steps)) OVER replies AS steps
+      FROM messages
+      WHERE role = 'assistant' AND run_id IS NOT NULL AND assistant_interaction IS NULL
+      WINDOW replies AS (PARTITION BY run_id ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING);
+      CREATE TEMP TABLE reply_traces AS
+      SELECT w.id, (
+        SELECT json_group_array(json(step.value)) FROM json_each(last.trace_steps) AS step
+        WHERE (w.previous_at IS NULL OR coalesce(json_extract(step.value, '$.startedAt'), 'Z') > w.previous_at)
+          AND (w.next_seq IS NULL OR json_extract(step.value, '$.startedAt') <= w.created_at)
+      ) AS steps
+      FROM reply_windows AS w JOIN messages AS last ON last.id = w.final_id
+      WHERE w.total > 1 AND w.steps = json_array_length(last.trace_steps);
+      UPDATE messages SET trace_steps = part.steps
+      FROM reply_traces AS part WHERE messages.id = part.id;
+      UPDATE task_runs SET trace_steps = '[]'
+      WHERE finished_at IS NOT NULL AND trace_steps <> '[]' AND json(trace_steps) = (
+        SELECT json_group_array(json(step.value) ORDER BY m.seq, step.key)
+        FROM messages m, json_each(m.trace_steps) step WHERE m.run_id = task_runs.id AND m.role = 'assistant'
+      );
+      DROP TABLE reply_traces;
+      DROP TABLE reply_windows;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

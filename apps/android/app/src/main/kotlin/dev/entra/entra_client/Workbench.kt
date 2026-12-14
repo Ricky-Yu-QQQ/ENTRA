@@ -151,7 +151,6 @@ internal class Workbench(
     private val reactions = mutableStateMapOf<String, Pair<String, String>>()
     private val opening = mutableSetOf<String>()
     private val pins = mutableStateMapOf<String, Boolean>()
-    private val pinnedMessages = mutableStateMapOf<String, List<MessagePin>>()
     private val read = mutableStateMapOf<String, Long>()
     private val groupRepliesSeq = mutableStateMapOf<String, Long>()
 
@@ -576,7 +575,6 @@ internal class Workbench(
         approvalDecisions.clear()
         drafts.clear()
         pins.clear()
-        pinnedMessages.clear()
         opening.clear()
         read.clear()
         groupRepliesSeq.clear()
@@ -1010,22 +1008,6 @@ internal class Workbench(
         val value = !pinned(bot)
         pins[key] = value
         local.edit { putBoolean(key, value) }
-    }
-
-    fun messagePins(chat: ChatKey): List<MessagePin> {
-        val storageKey = key(chat, "messagePins")
-        return pinnedMessages[storageKey] ?: runCatching {
-            val rows = JSONArray(local.getString(storageKey, "[]"))
-            List(rows.length()) { rows.getJSONObject(it) }.map { MessagePin(it.text("id"), it.text("excerpt")) }
-        }.getOrDefault(emptyList())
-    }
-
-    fun setMessagePin(chat: ChatKey, pin: MessagePin, pinned: Boolean) {
-        val storageKey = key(chat, "messagePins")
-        val existing = messagePins(chat).filterNot { it.id == pin.id }
-        val next = if (pinned) (listOf(pin) + existing).take(100) else existing
-        pinnedMessages[storageKey] = next
-        local.edit { putString(storageKey, JSONArray(next.map { json("id" to it.id, "excerpt" to it.excerpt) }).toString()) }
     }
 
     fun anchor(chat: ChatKey): Pair<String, Int>? {

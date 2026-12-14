@@ -242,13 +242,17 @@ test("keeps a fallback link for blocked browser windows and cancels the pending 
     expect((await (await request.get("/api/connectors")).json()).accounts).toEqual([]);
   });
 
-test("defaults to direct GitHub and saves or clears a personal Cloudflare relay", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+test("offers GitHub OAuth before token entry and saves or clears a workspace relay", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   await page.goto("/");
   await page.locator(".workspace-account").getByRole("button", { name: "连接器", exact: true }).click();
   await page.getByRole("link", { name: /^GitHub/u }).click();
   const panel = page.getByRole("region", { name: "GitHub", exact: true });
   await expect(panel.getByText(/个人令牌直连 GitHub/)).toBeVisible();
   await panel.getByRole("button", { name: "连接账号", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "连接 GitHub" });
+  await expect(setup.getByRole("button", { name: "配置 OAuth" })).toBeVisible();
+  await expect(page.getByLabel("细粒度访问令牌")).toHaveCount(0);
+  await setup.getByRole("button", { name: "使用令牌" }).click();
   await expect(page.getByLabel("细粒度访问令牌")).toBeVisible();
   await page.keyboard.press("Escape");
   await panel.getByText("连接设置", { exact: true }).click();
@@ -262,12 +266,13 @@ test("defaults to direct GitHub and saves or clears a personal Cloudflare relay"
   await expect(panel.getByRole("link", { name: /安装 GitHub App/ })).toHaveAttribute("href", "https://github.com/apps/personal-app/installations/new");
   await page.reload();
   await expect(panel.getByText(/entra-github.example.workers.dev/)).toBeVisible();
+  await expect(panel.getByText("工作区已配置浏览器登录")).toBeVisible();
   await panel.getByRole("button", { name: "连接账号", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "连接 GitHub" }).getByRole("button", { name: "连接", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await panel.getByText("连接设置", { exact: true }).click();
   await panel.getByRole("button", { name: "清除应用配置" }).click();
-  await page.getByRole("dialog", { name: /清除 GitHub App/ }).getByRole("button", { name: "确认" }).click();
+  await page.getByRole("dialog", { name: /清除 GitHub 应用配置/ }).getByRole("button", { name: "确认" }).click();
   await expect(panel.getByText(/个人令牌直连 GitHub/)).toBeVisible();
   expect((await (await request.get("/api/connectors")).json()).github.relayUrl).toBeUndefined();
 });

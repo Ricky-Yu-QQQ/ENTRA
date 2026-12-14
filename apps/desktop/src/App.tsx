@@ -124,7 +124,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [messageFocus, setMessageFocus] = createSignal<MessageFocus>();
   const activeDetail = createMemo(() => detail()?.agentId === w.agent()?.id ? detail() : undefined);
   const [pinned, setPinned] = createSignal(read(`${p.scope}.pin`) || "");
-  const provider = createMemo(() => w.providers().find((x) => x.id === w.agent()?.providerId));
+  const currentProviders = () => {
+    const host = parseWorkspaceItemId(w.agent()?.id)?.hostId;
+    return host ? w.remoteRecords.get(host)?.providers ?? [] : w.providers();
+  };
+  const provider = createMemo(() => currentProviders().find((x) => x.id === w.agent()?.providerId));
   const updateDismissalKey = (id: string) => `${p.scope}.runner-update.${id}`;
   const [daemonDismissed, setDaemonDismissed] = createSignal(false);
   const [dismissedUpdates, dismissUpdates] = createSignal(Object.fromEntries(
@@ -144,7 +148,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     return thread && (thread.kind === "side" || thread.kind === "task") ? w.chat() : undefined;
   };
   const chatRuntime = () => runtimeConversation()?.runtimeOverride ?? w.agent();
-  const chatProvider = () => w.providers().find(({ id }) => id === chatRuntime()?.providerId);
+  const chatProvider = () => currentProviders().find(({ id }) => id === chatRuntime()?.providerId);
   const chatRuntimeBusy = () => {
     const conversation = runtimeConversation();
     return conversation ? w.runtimeSaving(conversation.id) || w.isRunning(conversation) : defaultRuntimeBusy();
@@ -853,7 +857,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               runners={w.providers()}
               catalog={w.runtimeCatalog}
               hostId={hostId}
-              workspaceId={w.directory()?.workspaceId}
+              w={w}
               source={target.source}
               trigger={target.trigger}
               conversation={target.conversationId ? { overridden: !!conversation()?.runtimeOverride } : undefined}

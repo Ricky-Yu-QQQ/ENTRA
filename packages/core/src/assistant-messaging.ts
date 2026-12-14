@@ -345,6 +345,7 @@ export class AssistantMessaging {
     };
     return {
       input: requestLink(task.id, true),
+      dispatch: requestLink(task.id, false),
       update: (taskId: string) => requestLink(taskId, false),
       reports: this.database.listWorkspaceTaskReports(task).flatMap(message => {
         const peer = message.assistantInteraction;

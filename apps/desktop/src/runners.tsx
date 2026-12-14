@@ -1,13 +1,14 @@
-import { Match, Show, Switch, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import type { Workspace } from "./workspace";
+import { Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
 import { Check, Copy, ExternalLink } from "./icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ProviderProfileSchema, RunnerLoginSchema, type Agent, type ConversationRuntime, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
-import { ApiError, api, apiAt, native, pickRunnerExecutable } from "./api";
-import { read, save, t } from "./preferences";
+import { RunnerLoginSchema, type Agent, type ConversationRuntime, type ProviderProfile, type RunnerLogin } from "@entra/contracts";
+import { ApiError, api, native, pickRunnerExecutable } from "./api";
+import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
 import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
-import { createRuntimeCatalog, type RuntimeCatalog } from "./runtime-catalog";
+import { remoteRuntime, type RuntimeCatalog } from "./runtime-catalog";
 import { runnerName } from "./runtime-display";
 
 export const connectLabel = (runner: ProviderProfile) => t(`连接 ${runnerName(runner)}`, `Connect ${runnerName(runner)}`);
@@ -99,7 +100,7 @@ export function RunnerPicker(p: {
   runners: readonly ProviderProfile[];
   catalog: RuntimeCatalog;
   hostId?: string;
-  workspaceId?: string;
+  w: Workspace;
   trigger: HTMLButtonElement;
   source: "chat" | "details";
   conversation?: { overridden: boolean };
@@ -114,22 +115,7 @@ export function RunnerPicker(p: {
   });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const cacheKey = p.hostId && "runtime." + JSON.stringify([p.workspaceId, p.hostId]);
-  const cached = () => {
-    if (!cacheKey) return;
-    try { return ProviderProfileSchema.array().parse(JSON.parse(read(cacheKey) ?? "null")); }
-    catch { return; }
-  };
-  const [remoteRunners, { refetch }] = createResource(() => p.hostId, async (hostId) => {
-    try {
-      const { providers } = await apiAt<{ providers: ProviderProfile[] }>(hostId, "providers");
-      if (cacheKey) save(cacheKey, JSON.stringify(providers.map(({ id, name, kind, status, capabilities, isolationMode, updatedAt, version }) =>
-        ({ id, name, kind, status, capabilities, isolationMode, updatedAt, version, command: "", args: [], isolatedHomeDir: "" }))));
-      return providers;
-    } catch { return cached() ?? null; }
-  }, { initialValue: cached() });
-  const remoteCatalog = p.hostId && createRuntimeCatalog(() => remoteRunners() ?? [],
-    (id) => apiAt<{ models: unknown }>(p.hostId!, `providers/${encodeURIComponent(id)}/models`), cacheKey);
+  const { runners: remoteRunners, refetch, catalog: remoteCatalog } = remoteRuntime(p.w, p.hostId);
   const catalog = remoteCatalog || p.catalog;
   const [bounds, setBounds] = createSignal(p.trigger.getBoundingClientRect());
   const [viewport, setViewport] = createSignal([window.innerWidth, window.innerHeight]);

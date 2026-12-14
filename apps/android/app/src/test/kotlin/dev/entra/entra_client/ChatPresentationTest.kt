@@ -9,6 +9,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatPresentationTest {
+    @Test fun taskPreviewKeepsReadableLabelsWithoutFilePaths() {
+        assertEquals("核对报告。", taskSummary("**核对[报告](./docs/report.md)。**\n- 验证签名"))
+        assertEquals("Published.", taskSummary("Published. Check the log."))
+        assertEquals("😀".repeat(100) + "…", taskSummary("😀".repeat(110)))
+    }
+
     @Test fun cachedRunsAndReplayedCommandsCannotMakeAnIdleBotBusy() {
         val row = json("id" to "other", "agentId" to "bot", "title" to "Other", "activeRunId" to "old")
         val cached = Thread(row, null, cached = true)

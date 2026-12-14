@@ -93,15 +93,19 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 - Gmail 需要在 Google Cloud 启用 Gmail API 并注册桌面 OAuth 客户端。将 ID 和密钥设为 ENTRA_GMAIL_CLIENT_ID、ENTRA_GMAIL_CLIENT_SECRET。在运行 ENTRA 守护进程的电脑上打开 Google 登录页，以便回到本机回环地址。发布使用受限 Gmail 权限的应用时，按 Google 的授权要求完成验证。[Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限](https://developers.google.com/workspace/gmail/api/auth/scopes)
 - Outlook 需要注册 Microsoft 应用、允许公用客户端流，并配置委托权限 User.Read、Mail.Read。允许发送时再配置 Mail.Send。将客户端 ID 设为 ENTRA_OUTLOOK_CLIENT_ID。ENTRA_OUTLOOK_TENANT 默认是 common，可指定租户或 consumers。登录页支持用设备代码授权。[Microsoft 设备代码登录](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code) · [Microsoft Graph 权限](https://learn.microsoft.com/en-us/graph/permissions-reference)
 
-每项服务首次启用浏览器登录前，管理员需在该主机上配置一次 OAuth 应用。可以从首次连接提示或应用详情的「连接设置 → 配置 OAuth」保存参数，也可以通过守护进程环境变量提供默认参数。GitHub 还可以从「连接设置 → 使用令牌」连接。页面保存的参数优先，修改它们后用新客户端重新登录。凭据和 Bot 授权保存在守护进程数据目录下的 connectors 加密文件中。操作记录可通过 /api/connectors/activity 查看。
+每项服务首次启用浏览器登录前，在工作区任意一台电脑通过首次连接提示或「连接设置 → 配置 OAuth」保存应用参数。界面保存的配置会加密同步到工作区的其他电脑。守护进程环境变量只提供主机默认值，不会单独发布到工作区。GitHub 还可以从「连接设置 → 使用令牌」连接。页面保存的参数优先，修改它们后用新客户端重新登录。凭据和 Bot 授权保存在守护进程数据目录下的 connectors 加密文件中。操作记录可通过 /api/connectors/activity 查看。
 
 Codex 和 Grok Build 会话通过 ENTRA 的本地 MCP 使用这些连接。关闭「运行时自带连接器」会分别关闭 ENTRA 会话里的 Codex Apps 或 Grok Build 托管 MCP。空闲时可以切换，下一次打开或恢复会话时应用。此设置的范围是上述运行时的原生集成，项目和宿主机另行安装的自定义 MCP 由各自的配置管理。[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Grok Build 配置](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)
 
 ### 工作区共享连接器
 
-同一工作区的主机自动发现在线成员已连接的 GitHub、Gmail 和 Outlook 账号。打开对应连接器，点「加入连接器」。只要有一台已加入的主机在线，就可以从它获取配置和授权。无需重新输入 Client ID、Worker 地址或访问令牌。每台主机按账号选择是否加入。已配对手机继续使用 Bot 所在主机的授权。
+同一工作区的主机通过签名加密通道同步 GitHub、Gmail 和 Outlook 登录配置，包括在界面保存的客户端 ID、客户端密钥、租户及 GitHub App 标识和 Worker 地址。只将可信电脑加入工作区。即使尚未连接账号，新电脑同步后也能选择「连接账号」直接打开浏览器。旧版本需要升级守护进程才能在加入账号前接收配置。
 
-- 只把可信电脑加入工作区。工作区主机管理员可以主动加入发现的账号，加入后会获得账号凭据和所需 OAuth 配置。凭据通过签名加密通道传递，加密保存在各自的数据目录，GitHub App 的 Worker 私钥留在 Worker。已有本地同名账号以服务商用户身份判断冲突，不会直接覆盖。
+配置分别保存在各台电脑的加密文件中。原电脑离线后，其他已同步电脑可以继续提供配置。在任一台电脑更改或清除应用配置都会同步，受影响的 OAuth 账号需要重新登录。清除后各台电脑恢复自己的环境变量默认值。退出某个账号会保留工作区的登录配置。
+
+工作区也会自动发现在线成员已连接的 GitHub、Gmail 和 Outlook 账号。打开对应连接器，点「加入连接器」。只要有一台已加入的主机在线，就可以从它获取配置和授权。无需重新输入 Client ID、Worker 地址或访问令牌。每台主机按账号选择是否加入。已配对手机继续使用 Bot 所在主机的授权。
+
+- 只把可信电脑加入工作区。工作区主机管理员可以主动加入发现的账号，加入后才会获得该账号的凭据和权限记录。凭据通过签名加密通道传递，加密保存在各自的数据目录，GitHub App 的 Worker 私钥留在 Worker。已有本地同名账号以服务商用户身份判断冲突，不会直接覆盖。
 - 从任一已加入的主机点「授权 Bot」，远端 Bot 名称旁显示主机名。可跨机编辑仓库、可写范围和自动化。每次写入仍需审批。离线时可修改已缓存的 Bot 权限，网络恢复后生效。不同 Bot 的修改独立同步，同时编辑同一授权时保留版本较新的一份。
 - 「本机退出」只移除本机副本。「工作区主机 → 撤销访问」会阻止该主机再次加入，直到恢复允许。「全部断开」会同步断开所有副本。离线机器在重新同步前可能仍持有有效授权。设备丢失时还应在服务商处撤销或轮换凭据。
 - Webhook 事件按所有匹配规则分发，执行任务的主机由 Bot 身份决定。无需另选接收主机。任一已同步规则的在线成员收到事件，就可以为离线 Bot 暂存投递记录。每台主机保留最近 512 条跨机投递记录。若全部订阅端离线，Worker 不保留原始通知。

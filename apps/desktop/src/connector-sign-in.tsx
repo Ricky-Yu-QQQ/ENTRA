@@ -161,8 +161,8 @@ export function ConnectorSignIn(p: {
     <Switch>
       <Match when={!p.configured}>
         <h3>{t("此工作区尚未启用 " + name + " 登录", name + " sign-in is not set up")}</h3>
-        <p>{t("管理员需先为这台主机配置 OAuth 应用。完成后，每位用户都可以在浏览器中授权自己的账号。",
-          "An administrator needs to set up OAuth on this host once. You can then sign in with your own account in the browser.")}</p>
+        <p>{t("在工作区配置一次 OAuth 应用，应用参数和客户端密钥会加密同步到已配对的电脑。每台电脑可自行登录或加入已有账号。",
+          "Set up OAuth once for this workspace. App settings and client secrets sync over encrypted connections to paired computers. Sign in separately or join an existing account.")}</p>
         <div class="form-footer">
           <Show when={p.kind === "github"}>
             <button type="button" onClick={p.token}>{t("使用令牌", "Use token")}</button>

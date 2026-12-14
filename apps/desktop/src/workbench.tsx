@@ -11,8 +11,8 @@ import {
   type JSX,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { CalendarClock, Database, FileText, ListCheck, MoonStar, Search, Sparkles, Target } from "./icons";
-import { ApiError } from "./api";
+import { CalendarClock, Database, FileText, ListCheck, MoonStar, Search, Sparkles, Target, WifiOff } from "./icons";
+import { ApiError, RemoteHostConnectionError } from "./api";
 import type { Agent } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { language, t } from "./preferences";
@@ -66,17 +66,30 @@ export const agentName = (w: Workspace, id: string) =>
 export function Read<T>(p: {
   source: () => string | number;
   load(): Promise<T>;
+  cache?: ReturnType<Workspace["remoteRecords"]["entry"]>;
+  snapshot?: () => T | undefined;
+  fallback?: () => T | undefined;
   retainOnError?: boolean;
   missingEndpoint?: string;
   pollWhile?(value: NonNullable<T>): boolean;
-  children: (value: Accessor<NonNullable<T>>, loading: Accessor<boolean>) => JSX.Element;
+  children: (value: Accessor<NonNullable<T>>, loading: Accessor<boolean>, offline: Accessor<boolean>) => JSX.Element;
 }) {
-  const [result, { refetch }] = createResource<{ value?: T; error: string }, string | number>(p.source, async (_, previous) => {
+  const source = () => JSON.stringify([p.source(), p.cache?.name]);
+  let request = 0;
+  const [result, { refetch }] = createResource<{ value?: T; name?: string; error: string; offline: boolean }, string>(source, async (_, previous) => {
+    const current = ++request;
+    const cache = p.cache;
+    const name = cache?.name;
     try {
-      return { value: await p.load(), error: "" };
+      const value = await p.load();
+      if (current === request) cache?.put(value);
+      return { value, name, error: "", offline: false };
     } catch (err) {
+      const offline = err instanceof RemoteHostConnectionError;
+      if (!offline && current === request) cache?.put(undefined);
       return {
-        value: p.retainOnError ? previous.value?.value : undefined,
+        name, offline,
+        value: (p.retainOnError || offline) && previous.value?.name === name ? previous.value?.value : undefined,
         error:
           err instanceof ApiError && err.status === 404 && p.missingEndpoint
             ? p.missingEndpoint
@@ -86,21 +99,40 @@ export function Read<T>(p: {
       };
     }
   });
+  const offline = () => result()?.name === p.cache?.name && !!result()?.offline;
+  const displayed = createMemo(() => {
+    const data = result();
+    const same = data?.name === p.cache?.name;
+    if (same && data?.error && !data.offline && !result.loading) return data.value;
+    return p.snapshot?.() ?? (same ? data?.value : undefined) ?? (p.cache?.value as T | undefined) ?? p.fallback?.();
+  });
+  createEffect(() => {
+    if (!result()?.offline || result.loading) return;
+    const timer = setTimeout(() => void refetch(), 8000);
+    onCleanup(() => clearTimeout(timer));
+  });
   createEffect(() => {
     const value = result()?.value;
     if (value == null || result.loading || !p.pollWhile?.(value)) return;
     const timer = setTimeout(() => void refetch(), 1500);
     onCleanup(() => clearTimeout(timer));
   });
+  const cachedOffline = () => offline() && displayed() != null;
+  const retry = () => <button type="button" disabled={result.loading} onClick={() => void refetch()}>{t("重试", "Retry")}</button>;
   return (
     <>
-      <Show when={result()?.value} fallback={!result()?.error && <p class="muted">{t("正在读取…", "Loading…")}</p>}>
-        {(value) => p.children(value, () => result.loading)}
+      <Show when={cachedOffline()}>
+        <div class="cached-offline" role="alert">
+          <WifiOff size={15} aria-hidden="true" />
+          <span>{t("主机断连，正在显示缓存", "Host offline · Showing saved data")}</span>
+          {retry()}
+        </div>
       </Show>
-      <Show when={result()?.error}>
-        <p class="load-error" role="alert">
-          {result()?.error} <button onClick={() => void refetch()}>{t("重试", "Retry")}</button>
-        </p>
+      <Show when={displayed()} fallback={!result()?.error && <p class="muted">{t("正在读取…", "Loading…")}</p>}>
+        {(value) => p.children(value, () => result.loading, offline)}
+      </Show>
+      <Show when={!cachedOffline() && result()?.name === p.cache?.name && result()?.error}>
+        <p class="load-error" role="alert">{result()?.error} {retry()}</p>
       </Show>
     </>
   );
@@ -204,7 +236,7 @@ export function createRecordActions(w: Workspace) {
       try {
         await job();
       } catch (error) {
-        w.report(error);
+        w.report(error instanceof RemoteHostConnectionError ? new Error(error.message) : error);
       } finally {
         setBusy(false);
       }

@@ -69,12 +69,7 @@ test("supports keyboard transcript actions and preserves a file draft across a f
   })).toBe(greeting);
 
   await bubble.click({ button: "right" });
-  await menu.getByRole("menuitem", { name: "置顶消息", exact: true }).click();
-  const pins = page.getByRole("region", { name: "置顶消息" });
-  await expect(pins).toContainText(greeting);
-  await pins.getByRole("button", { name: "取消置顶" }).click();
-  await expect(pins).toBeHidden();
-  await bubble.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "置顶消息" })).toHaveCount(0);
   await menu.getByRole("menuitem", { name: "标为未读" }).click();
   await expect(page.getByText("从这里未读")).toBeVisible();
   await page.getByRole("button", { name: "标为已读" }).click();
@@ -223,4 +218,44 @@ test("abandons empty workspaces and retries a lost creation response without dup
   await expect(editor).toHaveValue("");
   expect(saved).toHaveLength(2);
   expect(saved[1]).toBe(saved[0]);
+});
+
+test("stores separate traces on replies from one turn", async ({ page, request }, info) => {
+  const response = await request.post("/api/agents", { data: { name: "轨迹回放", providerId: "codex-app-server", greetingLanguage: "zh-CN" } });
+  await expect(response).toBeOK();
+  const { conversation } = await response.json();
+  const endpoint = "/api/conversations/" + conversation.id;
+  await expect(await request.post(endpoint + "/prompt", { data: { content: "Fixture independent traces" } })).toBeOK();
+  const history = async () => (await (await request.get(endpoint + "/messages")).json()).messages
+    .filter((row: { role: string; runId?: string }) => row.role === "assistant" && row.runId);
+  await expect.poll(async () => (await history()).length).toBe(4);
+  const messages = await history();
+  const labels = ["检查提交", "查看构建", "合入主线"];
+  expect(new Set(messages.map((row: { runId: string }) => row.runId)).size).toBe(1);
+  expect(messages.map((row: { traceSteps: { label: string }[] }) => row.traceSteps.map(step => step.label)))
+    .toEqual([[], ...labels.map(label => [label])]);
+  expect(messages[1].traceSteps[0].status).toBe("completed");
+  expect(messages.filter((m: { traceMetrics?: unknown }) => m.traceMetrics)).toHaveLength(1);
+  expect(messages.at(-1).traceMetrics.outputTokens).toBe(10);
+  const aggregate = await (await request.get("/api/runs/" + messages[0].runId + "/trace")).json();
+  expect(aggregate.traceSteps).toEqual(messages.flatMap((m: { traceSteps: unknown[] }) => m.traceSteps));
+  await page.goto(`/#chat/${conversation.id}`);
+  const rows = page.locator(".transcript article.assistant").filter({ hasText: /准备检查|检查提交|查看构建|已合入/u });
+  const summaries = page.locator(".transcript .run-process");
+  await expect(rows).toHaveCount(4);
+  await expect(summaries).toHaveCount(3);
+  await page.reload();
+  const dialog = page.getByRole("dialog", { name: "运行轨迹" });
+  for (const [i, row] of messages.entries()) {
+    await rows.nth(i).getByRole("button", { name: "消息操作" }).click();
+    await expect(page.getByRole("menuitem", { name: "置顶消息" })).toHaveCount(0);
+    await page.getByRole("menuitem", { name: "查看 Trace" }).click();
+    await expect(dialog).not.toContainText(/第 \d+ \/ \d+ 条回复/u);
+    if (!i) await expect(dialog).toContainText("本条回复没有记录步骤");
+    else await expect(dialog.locator(".trace-step-label")).toHaveText([labels[i - 1]]);
+    if (i === 2) await page.screenshot({ path: info.outputPath("reply-trace.png") });
+    await expect(dialog.getByRole("button", { name: "查看完整运行" })).toHaveCount(0);
+    await dialog.getByRole("button", { name: "关闭" }).click();
+    await expect(rows.nth(i)).toContainText(row.content);
+  }
 });

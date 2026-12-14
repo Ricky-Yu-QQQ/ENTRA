@@ -308,6 +308,31 @@ progress::-moz-progress-bar {
 .routine-times dd {
   margin: 0;
 }
+.cached-offline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  padding: 6px 0;
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 500;
+}
+.context .cached-offline {
+  position: sticky;
+  top: -8px;
+  z-index: 2;
+  background: var(--bg-sidebar);
+}
+.cached-offline svg { flex: none; }
+.cached-offline button {
+  margin-inline-start: auto;
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+.cached-offline button:hover { background: var(--control); }
 .load-error {
   color: var(--danger);
 }
@@ -448,6 +473,15 @@ progress::-moz-progress-bar {
 }
 .planning-list button:hover, .planning-list button[aria-expanded=true] { background: var(--control); }
 .planning-list strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.task-preview {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted);
+}
+.task-section-head span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .plan-dot.done, .plan-dot.enabled { background: var(--green); }
 .plan-dot.running {
@@ -503,6 +537,19 @@ progress::-moz-progress-bar {
 .task-jump:focus-visible::after { outline: 2px solid var(--accent); }
 .task-messages .task-jump:is(:hover, :focus, :active) { background: transparent; }
 .task-entry .markdown :is(a, .markdown-file-reference, .markdown-table) { position: relative; z-index: 1; }
+.task-messages .task-expand {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 4px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--accent-text);
+  background: transparent;
+}
+.task-expand[aria-expanded="true"] svg { transform: rotate(180deg); }
 .task-entry .markdown p { white-space: normal; }
 .planning-list button[aria-current=true] { background: var(--control); }
 .task-entry small { display: block; color: var(--muted); margin-top: 4px; }

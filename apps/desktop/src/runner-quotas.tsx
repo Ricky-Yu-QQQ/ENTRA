@@ -35,17 +35,25 @@ function QuotaCell(p: { value?: QuotaWindow }) {
   </div>;
 }
 
-function ProviderQuota(p: { host: string; id: Provider; revision: number }) {
-  const [result] = createResource(() => p.revision, async () => {
+function ProviderQuota(p: { w: Workspace; online: boolean; host: string; id: Provider; revision: number }) {
+  const cache = p.w.remoteRecords.quota(p.host, p.id);
+  const [sample] = createResource(() => p.online && String(p.revision), async () => {
     const path = "providers/" + p.id + "/quota";
+    let quota: RunnerQuota;
     try {
-      return RunnerQuotaSchema.parse(await (p.host ? apiAt(p.host, path) : api(path)));
+      quota = RunnerQuotaSchema.parse(await (p.host ? apiAt(p.host, path) : api(path)));
     } catch (error) {
-      return { status: error instanceof ApiError && error.status === 404 ? "unsupported" : "failed", windows: [] } as RunnerQuota;
+      quota = { status: error instanceof ApiError && error.status === 404 ? "unsupported" : "failed", windows: [] };
     }
-  });
+    if (quota.status === "failed" && cache.value) return { ...cache.value, stale: true };
+    const value = { quota, at: Date.now(), stale: false };
+    cache.put(value);
+    return value;
+  }, { initialValue: cache.value });
+  const displayed = () => sample() ?? cache.value;
+  const result = () => displayed()?.quota;
   const status = () => {
-    if (result.loading) return t("读取中…", "Loading…");
+    if (!result()) return p.online ? t("读取中…", "Loading…") : t("设备离线", "Device offline");
     switch (result()?.status) {
       case "auth_required": return t("需要登录", "Sign-in required");
       case "unavailable": return t("运行时不可用", "Runtime unavailable");
@@ -62,6 +70,11 @@ function ProviderQuota(p: { host: string; id: Provider; revision: number }) {
         <div><RuntimeIcon kind={p.id} size={16} />{title}</div>
         <Show when={!status() && (!grouped || result()?.account)}>
           <small>{result()?.account ?? t("当前账号", "Current account")}</small>
+        </Show>
+        <Show when={result()?.status === "ready"}>
+          <small>{displayed()?.stale ? t("刷新失败 · 缓存", "Refresh failed · Saved")
+            : !p.online ? t("缓存", "Saved") : sample.loading ? t("更新中", "Refreshing") : t("更新于", "Updated")}{" "}
+            {new Date(displayed()!.at).toLocaleString(language(), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
         </Show>
       </div>
       <Show when={!status()} fallback={<span class="quota-state">{status()}</span>}>
@@ -90,13 +103,15 @@ export function RunnerQuotas(p: { w: Workspace; revision: number }) {
       const host = () => id ? p.w.directory()?.hosts.find((item) => item.id === id) : p.w.hostFor("");
       return <section class="quota-device">
         <h2><Monitor size={16} />{host()?.name || t("当前主机", "Connected host")}</h2>
-        <Show when={!id || host()?.online} fallback={<p class="muted">{t("设备离线", "Device offline")}</p>}>
+        <Show when={!id || host()?.online || QuotaProviderSchema.options.some(provider =>
+          p.w.remoteRecords.quota(id, provider).value)}
+          fallback={<p class="muted">{t("设备离线", "Device offline")}</p>}>
           <div class="quota-panel">
             <div class="quota-grid quota-head">
               <span>{t("运行时与模型", "Runtime & models")}</span><span>{t("5 小时", "5 hours")}</span><span>{t("每周", "Weekly")}</span>
             </div>
             <For each={QuotaProviderSchema.options}>{(provider) => (
-              <ProviderQuota host={id} id={provider} revision={p.revision} />
+              <ProviderQuota w={p.w} online={!id || !!host()?.online} host={id} id={provider} revision={p.revision} />
             )}</For>
           </div>
         </Show>

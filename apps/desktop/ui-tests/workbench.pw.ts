@@ -281,8 +281,8 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await detailsButton(page).click();
   const details = page.getByRole("complementary", { name: "助手资料" });
   await expect(details.getByRole("heading", { name: "值班助手" })).toBeVisible();
-  await details.getByRole("button", { name: "助手设置", exact: true }).click();
-  await details.getByRole("navigation", { name: "助手设置" }).getByRole("button", { name: "运行时与模型", exact: true }).click();
+  await expect(details.getByRole("button", { name: "助手设置" })).toHaveCount(0);
+  await details.getByRole("button", { name: "切换运行时与模型", exact: true }).click();
   const switcher = page.getByRole("dialog", { name: "切换运行时" });
   await expect(switcher.getByRole("button", { name: "Grok Deep", exact: true })).toHaveAttribute("aria-pressed", "true");
   await switcher.getByRole("button", { name: "OpenCode" }).click();
@@ -708,6 +708,9 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const history = async (id: string) => (await (await request.get(`/api/conversations/${id}/messages`)).json()).messages;
   const start = (await history(conversation.id)).find((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
     message.assistantInteraction?.workspaceActivity === "started");
+  const preview = async () => (await (await request.get("/api/tasks")).json()).tasks
+    .find((task: { id: string }) => task.id === start.assistantInteraction.taskId)?.preview;
+  expect(await preview()).toBe("已核对安装包清单。");
   const source = feed.getByRole("button", { name: "查看发起消息", exact: true });
   const pickerX = (await chatPicker(page).boundingBox())!.x;
   await started.click();
@@ -748,7 +751,8 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const completed = feed.getByRole("button", { name: "完成任务 安装包验收", exact: true }).first();
   await expectCentered(completed);
   await expect(feed.getByText("安装包验收结果已汇总。", { exact: true })).toHaveCount(1);
-  await expect(feed.locator(".bubble").filter({ hasText: "安装包验收结果已汇总。" })).toContainText("验收记录已核对。");
+  await expect(feed.locator(".bubble").filter({ hasText: "安装包验收结果已汇总。" })).not.toContainText("验收记录已核对。");
+  await expect(feed.getByText("验收记录已核对。", { exact: true })).toBeVisible();
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toHaveCount(0);
   await expect(conversationList(page).getByRole("button", { name: agentName, exact: true }))
     .not.toContainText("测试操作已批准。");
@@ -758,16 +762,16 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await completed.click();
   const section = (name: string) => task.locator("section").filter({ has: page.getByRole("heading", { name, exact: true }) });
   const jump = (name: string) => section(name).getByRole("button", {
-    name: name === "任务输入" ? "在主聊天中查看消息" : "在工作台中查看消息",
+    name: "在工作台中查看消息",
   }).first().click();
-  await expect(section("任务输入")).toContainText("等待安装包验收确认。");
+  await expect(section("任务创建")).toContainText("等待安装包验收确认。");
   await expect(section("任务更新").filter({ hasText: "已核对安装包清单。" }).first()).toContainText("已核对安装包清单。");
-  await expect(section("任务结果")).toContainText("测试操作已批准。");
+  await expect(section("任务完成")).toContainText("测试操作已批准。");
   await expect(task.getByRole("button", { name: /执行工作台|查看结果/ })).toHaveCount(0);
   await expect(task.locator(".task-jump").first()).toHaveText("");
   for (const theme of ["light", "dark"]) {
     await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
-    for (const label of ["任务输入", "任务结果"]) {
+    for (const label of ["任务创建", "任务完成"]) {
       const overlay = section(label).locator(".task-jump");
       await overlay.hover();
       await expect(overlay).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -776,16 +780,19 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
     }
     await screenshot(page, info, "task-hover-" + theme);
   }
+  expect(await preview()).toBe("测试操作已批准。");
   await screenshot(page, info, "task-sections");
-  await jump("任务输入");
-  await expect(feed.locator(`[data-message-id="${start.id}"]`)).toBeFocused();
-  await expect(task).toBeVisible();
+  await jump("任务创建");
+  await expect(feed.locator(`[data-message-id="${start.assistantInteraction.peerMessageId}"]`)).toBeFocused();
+  await openChatPicker(page);
+  await main.click();
+  await completed.click();
   await jump("任务更新");
   await expect(feed.locator(".message-activity:focus")).toContainText("已向主聊天更新");
   await openChatPicker(page);
   await main.click();
   await completed.click();
-  await jump("任务结果");
+  await jump("任务完成");
   await expect(feed.locator(".message-turn:focus")).toContainText("测试操作已批准。");
   await page.keyboard.press("Escape");
   const restore = page.getByRole("button", { name: "恢复工作区", exact: true });
@@ -813,7 +820,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await screenshot(page, info, "main-chat-workspace-completed-mobile");
   await updated.click();
   await expect(task.getByRole("heading", { name: "安装包验收", exact: true })).toBeVisible();
-  await expect(task.getByRole("heading", { name: "任务结果" })).toHaveCount(2);
+  await expect(task.getByRole("heading", { name: "任务完成" })).toHaveCount(2);
   await expect(section("任务更新").filter({ hasText: "复核校验和。" }).first()).toContainText("复核校验和。");
   await expect(task.locator(".task-timeline")).toHaveCount(0);
   const arrows = await task.locator(".task-jump").evaluateAll(buttons => buttons.map(btn => btn.getBoundingClientRect().right));
@@ -1218,6 +1225,9 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect.poll(yaw).toBeCloseTo(rest, 2);
   const pixels = () => eye.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
   const restingPortrait = await pixels();
+  const row = (await mainBot.boundingBox())!;
+  await page.mouse.move(row.x + row.width - 5, row.y + row.height / 2);
+  await expect.poll(yaw).toBeLessThan(rest - 0.08);
   await page.mouse.move(box.x + box.width + 28, box.y + box.height / 2);
   await expect.poll(yaw).toBeLessThan(rest - 0.08);
   await expect.poll(yaw).toBeGreaterThan(0.1);
@@ -1999,21 +2009,15 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await screenshot(page, info, "private-message-trace");
   await trace.getByRole("button", { name: "关闭" }).click();
   await menu();
-  await action("置顶消息").click();
-  await menu();
+  await expect(action("置顶消息")).toHaveCount(0);
   await action("标为未读").click();
   await expect(transcript.getByText("从这里未读")).toBeVisible();
   await page.reload();
-  const pins = page.getByRole("region", { name: "置顶消息" });
+  await expect(page.getByRole("region", { name: "置顶消息" })).toHaveCount(0);
   await expect(replyBody).toBeHidden();
-  await pins.getByRole("button", { name: /签名检查通过/u }).click();
-  await expect(reply).toBeFocused();
   await expect(privateChat).toHaveCount(0);
   await transcript.getByRole("button", { name: "标为已读" }).click();
   await expect(transcript.getByText("从这里未读")).toHaveCount(0);
-  await pins.getByRole("button", { name: "取消置顶" }).click();
-  await expect(pins).toHaveCount(0);
-
   await menu();
   await action("回复").click();
   await expect(page.locator(".composer-reply")).toContainText("签名检查通过。");
@@ -2144,12 +2148,7 @@ test("reveals actions for only the hovered or tapped message in a legacy reply",
 
   const secondTrigger = second.getByRole("button", { name: "消息操作" });
   await secondTrigger.click();
-  await action(page, "置顶消息").click();
-  const pins = page.getByRole("region", { name: "置顶消息" });
-  await expect(pins.getByRole("button", { name: /第二条历史消息/u })).toBeVisible();
-  await pins.getByRole("button", { name: /第二条历史消息/u }).click();
-  await expect(second).toBeFocused();
-  await secondTrigger.click();
+  await expect(action(page, "置顶消息")).toHaveCount(0);
   await action(page, "标为未读").click();
   await expect(page.locator(".message-unread + article")).toHaveAttribute("data-reply-part-index", "1");
   await secondTrigger.click();
@@ -2585,7 +2584,8 @@ test("branches a conversation and manages a channel with directed messages from 
   await screenshot(page, info, "channel-desktop");
 
   await verdict.getByRole("button", { name: "消息操作" }).click();
-  await page.getByRole("menuitem", { name: "置顶消息", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "置顶消息" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await input.fill("先保留这条群聊草稿");
   await title.click();
   const panel = page.getByRole("complementary", { name: "群聊资料", exact: true });
@@ -2598,10 +2598,7 @@ test("branches a conversation and manages a channel with directed messages from 
   await panel.getByRole("button", { name: "保存", exact: true }).click();
   await expect(title).toHaveText("发布验收群");
   await expect(conversationList(page).getByRole("button", { name: "发布验收群", exact: true })).toBeVisible();
-  await panel.getByRole("button", { name: "资料库", exact: true }).click();
-  await panel.getByRole("button", { name: /签名检查通过。验收结果/ }).click();
-  await expect(verdict).toBeFocused();
-
+  await expect(panel.getByRole("button", { name: "资料库" })).toHaveCount(0);
   await panel.getByRole("button", { name: "成员", exact: true }).click();
   const members = panel.getByRole("list", { name: "群成员", exact: true });
   await expect(members.getByRole("link", { name: "群聊验收", exact: true })).toBeVisible();
@@ -2650,18 +2647,8 @@ test("branches a conversation and manages a channel with directed messages from 
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await screenshot(mobile, info, "channel-members-mobile");
 
-    await mobilePanel.getByRole("button", { name: "资料库", exact: true }).click();
-    await mobilePanel.getByRole("button", { name: /签名检查通过。验收结果/ }).click();
-    await expect(mobilePanel).toHaveCount(0);
-    await expect(mobile.getByRole("log", { name: "群聊消息", exact: true }).locator("article")
-      .filter({ hasText: "签名检查通过。验收结果已记入发布清单。" })).toBeFocused();
-
-    await mobileTitle.click();
-    await mobilePanel.getByRole("button", { name: "资料库", exact: true }).click();
-    await mobilePanel.getByRole("button", { name: "取消置顶", exact: true }).click();
-    await expect(mobilePanel.getByText("暂无置顶消息", { exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: "置顶消息", exact: true })).toHaveCount(0);
-    await mobilePanel.getByRole("button", { name: "资料库", exact: true }).press("Escape");
+    await expect(mobilePanel.getByRole("button", { name: "资料库" })).toHaveCount(0);
+    await mobilePanel.getByRole("button", { name: "成员", exact: true }).press("Escape");
     await expect(mobilePanel).toHaveCount(0);
     await expect(mobileTitle).toBeFocused();
   } finally {

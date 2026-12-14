@@ -30,7 +30,7 @@ import org.json.JSONObject
 @Composable
 internal fun ColumnScope.GroupProfile(
     model: Workbench, group: Group, tabs: List<WorkbenchEntry>, tab: String, changeTab: (String) -> Unit,
-    chat: ChatKey, download: (JSONObject) -> Unit, jump: (String) -> Unit, close: () -> Unit,
+    chat: ChatKey, download: (JSONObject) -> Unit, close: () -> Unit,
 ) {
     val members = model.groupMembers(group)
     val path = "api/channels/${group.id}"
@@ -55,20 +55,9 @@ internal fun ColumnScope.GroupProfile(
             DetailRow("刷新群聊", enabled = model.connected) { model.load(chat) }
         }
         "library" -> {
-            val pins = model.messagePins(chat)
-            if (pins.isEmpty()) EmptyState("暂无置顶消息", "在群聊里打开消息菜单，即可置顶。")
-            else Panel {
-                for ((index, pin) in pins.withIndex()) {
-                    if (index > 0) PanelDivider()
-                    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(pin.excerpt, Modifier.weight(1f).clickable(role = Role.Button) { jump(pin.id) }.padding(vertical = 12.dp),
-                            maxLines = 2, style = MaterialTheme.typography.bodyMedium)
-                        TextButton({ model.setMessagePin(chat, pin, false) }) { Text("取消置顶") }
-                    }
-                }
-            }
             val files = model.transcript(chat).messages.flatMap(Message::artifacts).distinctBy { it.text("id") }
-            if (files.isNotEmpty()) {
+            if (files.isEmpty()) EmptyState("暂无附件", "群聊中的附件会显示在这里。")
+            else {
                 Text("附件", style = MaterialTheme.typography.titleSmall)
                 Panel {
                     for ((index, file) in files.withIndex()) {

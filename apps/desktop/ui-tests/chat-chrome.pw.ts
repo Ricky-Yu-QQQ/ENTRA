@@ -23,6 +23,9 @@ for (const scale of [1, 2]) {
         await page.goto(`/#chat/${conversation.id}`);
         await expect(picker).toHaveAccessibleDescription("2 个活跃会话");
         await expect(picker).toContainText("会话 2");
+        const model = page.locator(".chat-header-tools .runner");
+        await model.hover();
+        await expect(model).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
         const x = (await picker.boundingBox())!.x;
         await page.goto(`/#chat/${workspace.id}`);
         const title = page.locator(".chat-workspace-title");

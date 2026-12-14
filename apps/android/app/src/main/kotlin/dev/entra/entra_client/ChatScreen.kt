@@ -157,10 +157,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     }
 
     if (sheet == "profile") {
-        ProfilePage(model, chat, snackbar, openArtifact, jump = {
-            jumpTarget = it
-            sheet = null
-        }, workbenches = { sheet = "profile-workbenches" }, initialSection = planningSection, initialRecord = planningRecord) {
+        ProfilePage(model, chat, snackbar, openArtifact, workbenches = { sheet = "profile-workbenches" }, initialSection = planningSection, initialRecord = planningRecord) {
             sheet = null
             planningSection = null
             planningRecord = null
@@ -927,7 +924,9 @@ private fun MessageBubble(
             }
         }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            ChatActivity({ openPlanning("tasks", taskId) }, plain = true) {
+            ChatActivity({
+                if (activity == "started" && linkedThread != null) openLinked() else openPlanning("tasks", taskId)
+            }, plain = true) {
                 MobileIcon(R.drawable.kubai_list_check, 15.dp)
                 Text(label)
                 interaction.string("taskTitle")?.let { title ->
@@ -958,15 +957,6 @@ private fun MessageBubble(
     }
     val dark = LocalDarkAppearance.current
     val userColor = if (dark) colors.surfaceContainerHigh else Color(0xFF1C1C1E)
-    val pin = if (chat.group && selected) {
-        val pinned = model.messagePins(chat).any { it.id == message.id }
-        val excerpt = message.content.lineSequence().firstOrNull(String::isNotBlank).orEmpty().ifBlank {
-            message.artifacts.firstOrNull()?.text("name").orEmpty().ifBlank { "消息附件" }
-        }.take(200)
-        (if (pinned) "取消置顶" else "置顶消息") to {
-            model.setMessagePin(chat, MessagePin(message.id, excerpt), !pinned)
-        }
-    } else null
     val plainReply = !message.mine && (interaction == null || kind == "reply") && !model.replyBackground
     val groupReply = !message.mine && (chat.group || showAuthor)
     val author = model.bots.find { it.id == message.author }
@@ -991,7 +981,7 @@ private fun MessageBubble(
                     .coerceAtMost(680.dp)
                 val bubble = if (message.mine) Modifier.widthIn(max = cap) else Modifier.width(cap)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (message.mine && selected) MessageActions(message, reply, pin, branch, edit)
+                    if (message.mine && selected) MessageActions(message, reply, branch, edit)
                     Surface(
                         modifier = if (select == null) bubble else
                             bubble.clickable(interactionSource = null, indication = null, onClick = select),
@@ -1010,7 +1000,7 @@ private fun MessageBubble(
                             }
                         }
                     }
-                    if (!message.mine && selected) MessageActions(message, reply, pin, branch, edit)
+                    if (!message.mine && selected) MessageActions(message, reply, branch, edit)
                 }
             }
         }
@@ -1121,7 +1111,7 @@ private fun messageDay(value: String) =
 private val messageTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<String, () -> Unit>?, branch: (() -> Unit)?, edit: (() -> Unit)?) {
+private fun MessageActions(message: Message, reply: (() -> Unit)?, branch: (() -> Unit)?, edit: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     val time = remember(message.createdAt) {
@@ -1145,7 +1135,6 @@ private fun MessageActions(message: Message, reply: (() -> Unit)?, pin: Pair<Str
                 if (edit != null) DropdownMenuItem(text = { Text("编辑并重新处理") }, onClick = { edit(); menu = false })
                 if (reply != null) DropdownMenuItem(text = { Text("回复") }, onClick = { reply(); menu = false })
                 if (branch != null) DropdownMenuItem(text = { Text("从这条消息创建工作区") }, onClick = { branch(); menu = false })
-                if (pin != null) DropdownMenuItem(text = { Text(pin.first) }, onClick = { pin.second(); menu = false })
             }
         }
         if (!message.mine) clock()

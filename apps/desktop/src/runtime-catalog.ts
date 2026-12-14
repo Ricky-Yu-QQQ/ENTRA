@@ -1,8 +1,9 @@
-import { createEffect, on, onCleanup, onMount, type Accessor } from "solid-js";
+import type { Workspace } from "./workspace";
+import { createResource, createEffect, on, onCleanup, onMount, type Accessor } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { RuntimeModelSchema, type ProviderProfile, type RuntimeModel } from "@entra/contracts";
 import { read, save } from "./preferences";
-import { api } from "./api";
+import { api, apiAt } from "./api";
 
 const refreshInterval = 5 * 60_000;
 const retryInterval = 60_000;
@@ -89,3 +90,15 @@ export function createRuntimeCatalog(
 }
 
 export type RuntimeCatalog = ReturnType<typeof createRuntimeCatalog>;
+
+export function remoteRuntime(w: Workspace, host?: string) {
+  const cached = () => host ? w.remoteRecords.get(host)?.providers : undefined;
+  const [runners, { refetch }] = createResource(() => host, async id => {
+    try { return await w.remoteRecords.load(id, "providers"); }
+    catch { return cached() ?? null; }
+  }, { initialValue: cached() });
+  const catalog = host ? createRuntimeCatalog(() => runners() ?? [],
+    id => apiAt<{ models: unknown }>(host, `providers/${encodeURIComponent(id)}/models`),
+    "runtime." + JSON.stringify([w.directory()?.workspaceId, host])) : undefined;
+  return { runners, refetch, catalog };
+}

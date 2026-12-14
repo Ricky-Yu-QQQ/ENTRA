@@ -498,6 +498,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
       expect(await api("GET", `/api/tasks/${work.taskId}`)).toMatchObject({
         input: { conversationId: main.id, messageId: started.id },
+        dispatch: { conversationId: work.threadId, messageId: started.assistantInteraction?.peerMessageId },
         reports: [{ conversationId: work.threadId, messageId: update.assistantInteraction?.peerMessageId,
           description: "The package inventory is ready." }],
       });

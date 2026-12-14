@@ -28,9 +28,13 @@ test("shows historical trace timing and preserves the failed step details", asyn
     { id: "wait", label: "等待确认", kind: "approval", status: "waiting", startedAt, durationMs: 0 },
     { id: "check", label: "读取文件", kind: "tool", status: "failed", startedAt, durationMs: 63_000, detail: "原始附件已移除。" },
   ];
-  await page.route((url) => url.pathname === trace, (route) => route.fulfill({ json: {
-    ...saved, run: { ...saved.run, finishedAt }, traceSteps: steps,
-  } }));
+  await page.route(`**/api/conversations/${conversation.id}/messages?*`, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const message = data.messages.find((m: { role: string; runId: string }) => m.role === "assistant" && m.runId === runId);
+    Object.assign(message, { traceSteps: steps, createdAt: finishedAt, traceMetrics: saved.traceMetrics });
+    await route.fulfill({ json: data });
+  });
   await page.goto(`/#chat/${conversation.id}`);
   const reply = page.locator("article.message-turn.assistant[data-message-id]").filter({ hasText: text });
   await reply.getByRole("button", { name: "消息操作", exact: true }).click();

@@ -344,7 +344,7 @@ export function UsagePage(p: WorkbenchProps) {
         <button aria-pressed={quota()} onClick={() => setQuota(true)}>{t("账号额度", "Account limits")}</button>
       </div>
       <Show when={!quota()} fallback={<RunnerQuotas w={p.w} revision={revision()} />}>
-        <Read retainOnError source={source} load={() => loadReport(p.w)}>
+        <Read cache={p.w.remoteRecords.entry("", "usage")} retainOnError source={source} load={() => loadReport(p.w)}>
           {(report) => (
             <UsageReport w={p.w} report={report()} days={days()} />
           )}

@@ -65,6 +65,7 @@ export const GitHubDeliverySchema = z.object({
 export type GitHubDelivery = z.infer<typeof GitHubDeliverySchema>;
 
 export interface ConnectorSettings {
+  workspaceApplications?: ConnectorKind[];
   availableAccounts?: ConnectorAccount[];
   connectorHosts?: { id: string; name: string; accounts: string[]; blocked: string[]; bots: { id: string; name: string }[] }[];
   github?: { relayUrl?: string; configuredLocally?: boolean; managedAccounts?: string[]; bot: boolean; webhook: boolean; installUrl?: string; rules: GitHubRule[]; deliveries: GitHubDelivery[] };

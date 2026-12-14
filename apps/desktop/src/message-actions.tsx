@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Dynamic, Portal } from "solid-js/web";
-import { Check, Messages, Pin, Reply, X } from "./icons";
-import { messageExcerpt, type MessagePin } from "./message-marks";
+import { Check, Messages, Reply, X } from "./icons";
+import { messageExcerpt } from "./message-marks";
 import { stamp, t } from "./preferences";
 import { IconButton, copyText } from "./ui";
 
@@ -10,9 +10,7 @@ export function MessageActions(p: {
   requestId?: string | null;
   runId?: string | null;
   createdAt: string;
-  pinned?: boolean;
   unread?: boolean;
-  togglePin?(): void;
   toggleUnread?(): void;
   reply?(): void;
   edit?(): void;
@@ -112,8 +110,6 @@ export function MessageActions(p: {
     { label: () => t("查看引用消息", "Show quoted message"), enabled: () => !!p.jumpToReply, run: () => p.jumpToReply?.() },
     { label: () => t("查看 Trace", "View trace"), enabled: () => !!p.trace, run: () => p.trace?.() },
     { label: () => t("查看关联消息", "View linked message"), enabled: () => !!p.openThread, run: () => p.openThread?.() },
-    { label: () => p.pinned ? t("取消置顶", "Unpin message") : t("置顶消息", "Pin message"), enabled: () => !!p.togglePin,
-      run: () => p.togglePin?.() },
     { label: () => p.unread ? t("标为已读", "Mark as read") : t("标为未读", "Mark as unread"), enabled: () => !!p.toggleUnread,
       run: () => p.toggleUnread?.() },
     { label: () => t("从这条消息创建工作区", "Fork workspace from message"), enabled: () => !!p.branch, run: () => p.branch?.() },
@@ -164,23 +160,6 @@ export function MessageActions(p: {
         </Portal>
       </Show>
     </>
-  );
-}
-
-export function PinnedMessages(p: { pins: MessagePin[]; jump(pin: MessagePin): void; unpin(pin: MessagePin): void }) {
-  return (
-    <Show when={p.pins.length}>
-      <section class="message-pins" aria-label={t("置顶消息", "Pinned messages")}>
-        <For each={p.pins}>{(pin) => <div class="message-pin">
-          <button type="button" class="message-pin-link" onClick={() => p.jump(pin)}>
-            <Pin size={15} aria-hidden={true} />
-            <strong>{t("置顶", "Pinned")}</strong>
-            <span>{pin.preview || t("查看消息", "View message")}</span>
-          </button>
-          <IconButton class="unpin" icon={X} label={t("取消置顶", "Unpin message")} onClick={() => p.unpin(pin)} />
-        </div>}</For>
-      </section>
-    </Show>
   );
 }
 

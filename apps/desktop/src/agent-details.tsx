@@ -1,11 +1,11 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Agent, ArtifactRef, ProviderProfile } from "@entra/contracts";
-import { api } from "./api";
+import { api, RemoteHostConnectionError } from "./api";
 import { AgentInstructions } from "./agent-instructions";
 import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
 import { ArtifactPreview, AttachmentIcon, type PreviewArtifact } from "./artifact-preview";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Folder, Pencil, Settings, X } from "./icons";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Folder, Pencil, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
 import { AgentOutcomes, AgentRoutines, AgentTasks } from "./planning";
 import { t } from "./preferences";
@@ -17,20 +17,25 @@ import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { agentSectionOrder, agentSections, createRecordActions, sectionLabel, type AgentSection, type AgentSectionProps } from "./workbench";
 import type { Workspace } from "./workspace";
 import { hostStatusLabel } from "./workspace-hosts";
-import { WorkspacePopover } from "./workspace-popover";
 
 export const agentDetailsId = "bot-details";
 export type DetailSelection = { section: AgentSection; recordId?: string };
 type ListedArtifact = PreviewArtifact & Pick<ArtifactRef, "sizeBytes"> & { conversationTitle: string };
-function AgentFiles(p: { agentId: string; revision: number }) {
+function AgentFiles(p: { w: Workspace; agentId: string; revision: number }) {
   const [file, setFile] = createSignal<ListedArtifact>();
+  type Files = { artifacts: ListedArtifact[] };
+  const cache = p.w.remoteRecords.entry(p.agentId, "files");
   const [items, { refetch }] = createResource(() => p.revision, async () => {
     try {
-      return await api<{ artifacts: ListedArtifact[] }>(`agents/${encodeURIComponent(p.agentId)}/artifacts`);
+      const files = await api<Files>(`agents/${encodeURIComponent(p.agentId)}/artifacts`);
+      cache?.put(files);
+      return files;
     } catch (error) {
+      if (error instanceof RemoteHostConnectionError && cache?.value) return cache.value as Files;
+      cache?.put(undefined);
       return { error: error instanceof Error ? error.message : String(error) };
     }
-  });
+  }, { initialValue: cache?.value as Files | undefined });
   const [filter, setFilter] = createSignal<"all" | "media" | "files">("all");
   const shown = createMemo(() => {
     const data = items();
@@ -183,7 +188,7 @@ function AgentSummary(p: {
         </For>
       </div>
       <Show when={tab() === "info"} fallback={
-        <Show when={p.agent.id} keyed>{(id) => <AgentFiles agentId={id} revision={p.w.revision()} />}</Show>
+        <Show when={p.agent.id} keyed>{(id) => <AgentFiles w={p.w} agentId={id} revision={p.w.revision()} />}</Show>
       }>
         <Show when={editingAvatar()} keyed>{({ trigger }) => (
           <EditAgentAvatar agent={p.agent} trigger={trigger} save={p.w.updateAgentProfile} report={p.w.report}
@@ -270,7 +275,7 @@ export function AgentSectionContent(p: {
         <Match when={p.view?.section === "memory"}><AgentMemory {...props} /></Match>
         <Match when={p.view?.section === "dream"}><AgentDream {...props} /></Match>
         <Match when={p.view?.section === "skills"}><AgentSkills {...props} /></Match>
-        <Match when={p.view?.section === "instructions"}><AgentInstructions agent={p.agent} /></Match>
+        <Match when={p.view?.section === "instructions"}><AgentInstructions w={p.w} agent={p.agent} /></Match>
       </Switch>
       <Show when={actions.form()} keyed>
         {(form) => <EditDialog form={form} close={actions.closeForm} />}
@@ -305,19 +310,7 @@ export function AgentDetails(p: {
   return (
     <aside class="context" id={agentDetailsId} aria-label={t("助手资料", "Agent details")}>
       <div class="context-head" classList={{ "context-summary-head": !p.view }}>
-        <Show when={p.view} fallback={
-          <WorkspacePopover class="context-agent-settings" placement="bottom" label={t("助手设置", "Agent settings")}
-            trigger={<Settings size={16} />}>
-            {(close, _mode, trigger) => <nav aria-label={t("助手设置", "Agent settings")}>
-              <button type="button" class="nav-row" disabled={p.runtimeBusy} onClick={() => { close(); p.switchRunner(trigger); }}>
-                {t("运行时与模型", "Runtime and model")}
-              </button>
-              <button type="button" class="nav-row" onClick={() => { close(); p.open("instructions"); }}>
-                {t("指令", "Instructions")}
-              </button>
-            </nav>}
-          </WorkspacePopover>
-        }>
+        <Show when={p.view}>
           {(view) => <IconButton icon={ArrowLeft} label={view().recordId
             ? t("返回列表", "Back to list") : t("返回助手资料", "Back to agent details")} onClick={p.back} />}
         </Show>

@@ -148,6 +148,10 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
     await receiver.listen({ host: "127.0.0.1", port: 0 });
     await api(receiver, "workspace/join", (await api(source, "workspace/invites", { endpoint })).invite);
     await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(3), { timeout: 10000 });
+    const available = await api(receiver, "connectors");
+    expect(available.signInAvailable).toEqual({ github: true, gmail: true, outlook: true });
+    expect(available.accounts).toEqual([]);
+    expect(available.grants).toEqual([]);
     const path = "connectors/accounts/";
     for (const [i, account] of accounts.entries()) {
       const result = await api(receiver, path + account.id + "/join", {});
@@ -160,10 +164,68 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
     await api(receiver, list);
     expect(calls).toEqual(["renew", "list", "list"]);
     const after = await api(receiver, path + accounts[0]!.id + "/leave", {});
-    expect(after.github.relayUrl).toBeUndefined();
+    expect(after.github.relayUrl).toBe(relay);
+    expect(after.signInAvailable.github).toBe(true);
     expect(after.accounts.map((a: { kind: string }) => a.kind)).toEqual(["gmail", "outlook"]);
   } finally {
     await Promise.all([source.close(), receiver.close()]);
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it("replicates login settings before account creation and relays changes and deletion without the first host", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-app-mesh-"));
+  const live = new Set<ReturnType<typeof createEntraServer>>();
+  const start = async (name: string, port = 0) => {
+    const app = createEntraServer({ dataDir: join(root, name), workspaceName: name, simulatedProviders: true,
+      acpProviders: [], worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 });
+    const endpoint = await app.listen({ host: "127.0.0.1", port });
+    live.add(app);
+    async function api(path: string, method: "GET" | "POST" | "PATCH" | "DELETE" = "GET", payload?: object) {
+      const result = await app.inject({ url: "/api/" + path, method, payload, headers: { authorization: "Bearer " + app.authToken } });
+      expect(result.statusCode, path).toBeLessThan(300);
+      expect(result.body).not.toContain("desktop-secret-fixture");
+      return result.body ? result.json() : undefined;
+    }
+    return { api, port: Number(new URL(endpoint).port),
+      invite: async () => (await api("workspace/invites", "POST", { endpoint })).invite,
+      settings: (): Promise<ConnectorSettings> => api("connectors"),
+      stop: async () => { await app.close(); live.delete(app); } };
+  };
+  const check = (fn: () => Promise<void>) => vi.waitFor(fn, { timeout: 12000, interval: 100 });
+  const github = "connectors/oauth/github";
+  const relay = "https://test.fixture.workers.dev";
+  try {
+    const a = await start("A"), b = await start("B");
+    await b.api("workspace/join", "POST", await a.invite());
+    await a.api(github, "PATCH", { clientId: "sample", githubSlug: "example", githubRelayUrl: relay });
+    await a.api("connectors/oauth/gmail", "PATCH", { clientId: "desktop", secret: "desktop-secret-fixture" });
+    await b.api("connectors/oauth/outlook", "PATCH", { clientId: "microsoft" });
+    for (const host of [a, b]) await check(async () => {
+      const settings = await host.settings();
+      expect(settings.signInAvailable).toEqual({ github: true, gmail: true, outlook: true });
+      expect(settings.github?.relayUrl).toBe(relay);
+      expect(settings.accounts).toEqual([]);
+      expect(settings.availableAccounts).toEqual([]);
+    });
+    await a.stop();
+    await b.stop();
+    const restart = await start("B", b.port);
+    expect((await restart.settings()).github?.relayUrl).toBe(relay);
+    const c = await start("C");
+    await c.api("workspace/join", "POST", await restart.invite());
+    await check(async () => expect((await c.settings()).github?.relayUrl).toBe(relay));
+    await c.api(github, "PATCH", { clientId: "changed", githubSlug: "changed", githubRelayUrl: relay });
+    await check(async () => expect((await restart.settings()).github?.installUrl).toContain("/changed/"));
+    await c.api(github, "DELETE");
+    await restart.api("connectors/oauth/gmail", "DELETE");
+    await check(async () => expect((await c.settings()).signInAvailable.gmail).toBe(false));
+    await check(async () => expect((await restart.settings()).signInAvailable.github).toBe(false));
+    const returned = await start("A", a.port);
+    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, outlook: true, gmail: false }));
+    expect((await returned.settings()).github?.relayUrl).toBeUndefined();
+  } finally {
+    await Promise.all([...live].map(app => app.close()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);

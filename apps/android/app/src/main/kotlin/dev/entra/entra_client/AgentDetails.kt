@@ -43,7 +43,7 @@ private val assistantCapabilities = listOf(
 @Composable
 internal fun ProfilePage(
     model: Workbench, chat: ChatKey, snackbar: SnackbarHostState, download: (JSONObject) -> Unit,
-    jump: (String) -> Unit, workbenches: () -> Unit, initialSection: String? = null, initialRecord: String? = null, close: () -> Unit,
+    workbenches: () -> Unit, initialSection: String? = null, initialRecord: String? = null, close: () -> Unit,
 ) {
     val navigation = LocalWorkbenchNavigation.current
     val bot = model.bot(chat)
@@ -140,7 +140,7 @@ internal fun ProfilePage(
                 }
                 group != null -> Column(Modifier.fillMaxSize().imePadding().verticalScroll(detailScroll)
                     .padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    GroupProfile(model, group, tabs, tab, { tab = it }, chat, download, jump, close)
+                    GroupProfile(model, group, tabs, tab, { tab = it }, chat, download, close)
                 }
                 else -> EmptyState("资料暂不可用", "等待工作区同步。")
             }

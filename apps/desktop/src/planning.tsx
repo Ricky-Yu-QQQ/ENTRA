@@ -1,5 +1,5 @@
 import { Markdown } from "./markdown";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Index, Show, createMemo, createSignal } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import {
   CalendarClock,
@@ -20,7 +20,7 @@ import {
 } from "./icons";
 import type { Outcome, Routine, RoutineRun, Task, TaskResult, TaskStatus } from "@entra/contracts";
 import { parseWorkspaceItemId } from "@entra/contracts";
-import { ApiError, RemoteHostConnectionError, api, apiAt } from "./api";
+import { ApiError, api } from "./api";
 import { language, t } from "./preferences";
 import { Modal, options, textField, type Glyph } from "./ui";
 import type { Workspace } from "./workspace";
@@ -45,28 +45,19 @@ const taskGroup = (id: TaskStatus) =>
     : ["RUNNING", "QUEUED", "RETRYING"].includes(id)
       ? "running"
       : "todo";
-const hostResource = <T,>(resource: string, agentId?: string): Promise<T> => {
-  const address = agentId && parseWorkspaceItemId(agentId);
-  return address ? apiAt<T>(address.hostId, resource) : api<T>(resource);
-};
 const planningRevision = (w: Workspace) =>
   `${w.revision()}/${w.directory()?.hosts.filter(({ online }) => online).map(({ id }) => id).join(",") ?? ""}`;
 
-async function workspaceRecords<Row>(w: Workspace, resource: "tasks" | "outcomes" | "routines"): Promise<Row[]> {
+function workspaceRows(w: Workspace) {
   const directory = w.directory();
-  const peers = directory?.hosts.filter(({ id, online }) => online && id !== directory.hostId) ?? [];
-  const rows = await Promise.all([
-    api<Record<typeof resource, Row[]>>(resource).then((data) => data[resource]),
-    ...peers.map(async ({ id }) => {
-      try {
-        return (await apiAt<Record<typeof resource, Row[]>>(id, resource))[resource];
-      } catch (error) {
-        if (error instanceof RemoteHostConnectionError) return [];
-        throw error;
-      }
-    }),
-  ]);
-  return rows.flat();
+  return directory?.hosts.flatMap(({ id }) => w.remoteRecords.get(id) ?? []) ?? [];
+}
+
+function refreshPeers(w: Workspace, resources: ("tasks" | "routines" | "outcomes")[]) {
+  const directory = w.directory();
+  for (const { id, online } of directory?.hosts ?? []) {
+    if (online && id !== directory?.hostId) for (const resource of resources) w.remoteRecords.warm(id, resource);
+  }
 }
 export const outcomeText = (id: Outcome["status"]) =>
   ({
@@ -92,6 +83,7 @@ function PlanningList<T extends { id: string; title: string }>(p: {
   restore?: { id: string; top: number; done?: boolean };
   label(row: T): string;
   detail?(row: T): string;
+  preview?(row: T): string;
   tone(row: T): string;
   open(id: string, button: HTMLButtonElement): void;
 }) {
@@ -121,7 +113,8 @@ function PlanningList<T extends { id: string; title: string }>(p: {
             });
           }} onClick={e => p.open(row.id, e.currentTarget)}>
             <i class={"plan-dot " + p.tone(row)} />
-            <strong>{row.title}</strong>
+            <strong>{row.title}<Show when={p.preview?.(row)}>{line =>
+              <span class="task-preview">{line()}</span>}</Show></strong>
             <small>{p.detail?.(row) ?? p.label(row)}</small>
             <Dynamic component={p.selected === row.id ? ChevronDown : ChevronRight} size={15} />
           </button>}
@@ -137,9 +130,35 @@ type TaskUpdate = TaskMessage & {
   kind?: "supplement" | "change" | "progress"; description: string; status?: TaskStatus; createdAt: string;
 };
 type TaskDetails = {
-  task: Task; input?: TaskMessage; workspaceTitle?: string; waitingForWorkspaceInput?: boolean;
-  progress?: string[]; reports?: TaskUpdate[]; updates: TaskUpdate[]; results: TaskResult[];
+  task: Task; input?: TaskMessage; dispatch?: TaskMessage; workspaceTitle?: string; waitingForWorkspaceInput?: boolean;
+  progress?: string[]; reports?: TaskUpdate[]; updates: TaskUpdate[]; results: (TaskResult & { status?: TaskStatus })[];
 };
+
+// New briefs lead with a standalone sentence. Older records can be unstructured.
+function taskSummary(value: string) {
+  const text = value.trim().replace(/^#{1,6}\s+/u, "").replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1").replace(/[*`]+/gu, "");
+  const first = text.split(/\n|(?<=[。！？])|(?<=[.!?])\s/u)[0].trim();
+  const chars = Array.from(first || text);
+  return chars.slice(0, 100).join("") + (chars.length > 100 ? "…" : "");
+}
+
+function TaskText(p: { text: string; report(error: unknown): void; linked?: boolean }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const summary = () => taskSummary(p.text);
+  return <>
+    <Show when={p.linked || !expanded()} fallback={
+      <Markdown text={p.text} report={p.report} />
+    }>
+      <p>{summary()}</p>
+    </Show>
+    <Show when={!p.linked && summary() !== p.text.trim()}>
+      <button type="button" class="task-expand" aria-expanded={expanded()} onClick={() => setExpanded(v => !v)}>
+        {expanded() ? t("收起详情", "Show less") : t("展开详情", "Show details")}
+        <ChevronDown size={13} />
+      </button>
+    </Show>
+  </>;
+}
 
 function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: TaskDetails; open: AgentSectionProps["openChat"] }) {
   const activity = createMemo(() => {
@@ -156,7 +175,10 @@ function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: Ta
       ...(p.detail?.results ?? []).filter(item => item.summary || item.artifacts.length || item.messageId)
         .map(result => ({
           target: result, at: result.finishedAt, text: result.summary, artifacts: result.artifacts,
-          title: t("任务结果", "Task results"), label: t("Bot 输出", "Bot output"),
+          title: result.status === "FAILED" ? t("任务失败", "Task failed")
+            : result.status === "CANCELLED" ? t("任务取消", "Task cancelled")
+            : result.status === "COMPLETED" ? t("任务完成", "Task completed") : t("任务结果", "Task results"),
+          label: p.task.title,
         })),
     ].sort((a, b) => a.at.localeCompare(b.at));
   });
@@ -178,22 +200,22 @@ function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: Ta
   }
   return <div class="task-messages">
     <section>
-      {heading(t("任务输入", "Task input"), p.detail?.input, { input: true, timestamp: p.task.createdAt, label: t("发起", "Started") })}
-      <p>{p.task.description || p.task.title}</p>
+      {heading(t("任务创建", "Task created"), p.detail?.dispatch ?? p.detail?.input, { input: !p.detail?.dispatch, timestamp: p.task.createdAt, label: p.task.title })}
+      <TaskText linked={!!(p.detail?.dispatch ?? p.detail?.input)?.messageId} text={p.task.description || p.task.title} report={p.report} />
     </section>
-    <For each={activity()}>{entry =>
+    <Index each={activity()}>{entry =>
       <section>
         <div class="task-entry">
-          {heading(entry.title, entry.target, { timestamp: entry.at, label: entry.label })}
-          <Show when={entry.text}><Markdown text={entry.text!} report={p.report} /></Show>
-          <For each={entry.artifacts}>{file => <small>{file.name}</small>}</For>
+          {heading(entry().title, entry().target, { timestamp: entry().at, label: entry().label })}
+          <Show when={entry().text}><TaskText linked={!!entry().target.messageId} text={entry().text!} report={p.report} /></Show>
+          <Show when={!entry().target.messageId}><For each={entry().artifacts}>{file => <small>{file.name}</small>}</For></Show>
         </div>
       </section>}
-    </For>
+    </Index>
     <Show when={p.detail?.progress?.length}>
       <ul class="outcome-notes"><For each={p.detail?.progress}>{step => <li>{step}</li>}</For></ul>
     </Show>
-    <Show when={!p.detail?.results.length}>
+    <Show when={p.detail && !p.detail.results.length}>
       <section>
         {heading(t("任务结果", "Task results"), p.task.conversationId && p.task.status !== "WAITING_APPROVAL"
           ? { conversationId: p.task.conversationId } : undefined)}
@@ -204,6 +226,12 @@ function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: Ta
 }
 
 export function AgentTasks(p: AgentSectionProps) {
+  const host = () => parseWorkspaceItemId(p.agent.id)?.hostId;
+  const snapshot = () => {
+    const tasks = p.w.remoteRecords.get(host() ?? "")?.tasks;
+    if (!tasks) return;
+    return { tasks: tasks.filter(task => task.agentId === p.agent.id), record: undefined };
+  };
   let restore: { id: string; top: number } | undefined;
   const change = (task: Task, action: string) =>
     p.act(async () => {
@@ -212,8 +240,15 @@ export function AgentTasks(p: AgentSectionProps) {
     });
   return (
     <>
-      <Read source={() => `${p.w.revision()}/${p.recordId ?? ""}`} load={async () => {
+      <Read source={() => `${planningRevision(p.w)}/${p.agent.id}/${p.recordId ?? ""}`}
+        cache={p.w.remoteRecords.entry(p.agent.id, "tasks/" + (p.recordId ?? ""))}
+        snapshot={() => p.recordId ? undefined : snapshot()} fallback={() => p.recordId ? snapshot() : undefined} load={async () => {
         const id = p.recordId;
+        const peer = host();
+        if (peer && !id) {
+          const rows = await p.w.remoteRecords.load(peer, "tasks");
+          return { tasks: rows.filter(row => row.agentId === p.agent.id), record: undefined };
+        }
         const [{ tasks }, record] = await Promise.all([
           id ? { tasks: [] as Task[] } : api<{ tasks: Task[] }>("tasks?agentId=" + encodeURIComponent(p.agent.id)),
           id ? api<TaskDetails>(`tasks/${encodeURIComponent(id)}`).catch((error) => {
@@ -222,10 +257,12 @@ export function AgentTasks(p: AgentSectionProps) {
         ]);
         return { tasks, record: record?.task.agentId === p.agent.id ? record : undefined };
       }}>
-        {(data, loading) => {
+        {(data, loading, offline) => {
+          const disabled = () => p.busy || offline() || (!!host() && (loading() || !p.w.hostFor(p.agent.id)?.online));
           const current = () => data().record?.task.id === p.recordId ? data().record : undefined;
           return <>
             <Show when={!p.recordId && !data().record}><PlanningList restore={restore} rows={data().tasks} title={t("任务", "Tasks")} hint={t("跟踪独立派出的工作，补充要求与重试沿用同一项任务。", "Track assignments, follow-ups and retries together.")}
+              preview={(row: Task & { preview?: string }) => taskSummary(row.preview || row.description)}
               selected={p.recordId} label={row => row.status === "CREATED" ? t("待处理", "Pending")
                 : row.status === "RUNNING" ? t("进行中", "In progress") : stateText(row.status)}
               tone={row => status[row.status][3]} open={(id, button) => {
@@ -246,7 +283,7 @@ export function AgentTasks(p: AgentSectionProps) {
                       {(id) => <button onClick={() => p.openChat(id())}>{t("处理审批", "Review approval")}</button>}
                     </Show>
                     <Show when={task().status === "CREATED"}>
-                      <button class="primary" disabled={p.busy} onClick={() => change(task(), "start")}>
+                      <button class="primary" disabled={disabled()} onClick={() => change(task(), "start")}>
                         <Play size={14} />
                         {t("开始", "Start")}
                       </button>
@@ -257,7 +294,7 @@ export function AgentTasks(p: AgentSectionProps) {
                         ["FAILED", "CANCELLED", "WAITING_EXTERNAL"].includes(task().status)
                       }
                     >
-                      <button disabled={p.busy} onClick={() => change(task(), "retry")}>
+                      <button disabled={disabled()} onClick={() => change(task(), "retry")}>
                         {t("重试", "Retry")}
                       </button>
                     </Show>
@@ -268,12 +305,12 @@ export function AgentTasks(p: AgentSectionProps) {
                           ["QUEUED", "RETRYING"].includes(task().status))
                       }
                     >
-                      <button disabled={p.busy} onClick={() => change(task(), "resume")}>
+                      <button disabled={disabled()} onClick={() => change(task(), "resume")}>
                         {t("恢复", "Resume")}
                       </button>
                     </Show>
                     <Show when={taskGroup(task().status) !== "closed"}>
-                      <button disabled={p.busy} onClick={() => change(task(), "cancel")}>
+                      <button disabled={disabled()} onClick={() => change(task(), "cancel")}>
                         {t("取消任务", "Cancel task")}
                       </button>
                     </Show>
@@ -297,7 +334,7 @@ export function AgentTasks(p: AgentSectionProps) {
   );
 }
 
-function OutcomeDetails(p: { outcome: Outcome; tasks: Task[]; routines: Routine[]; edit(): void; inline?: boolean }) {
+function OutcomeDetails(p: { w: Workspace; outcome: Outcome; tasks: Task[]; routines: Routine[]; edit(): void; inline?: boolean }) {
   return <>
     <div class="detail-meta">
       <Flag size={15} />{outcomeText(p.outcome.status)}<time>{date(p.outcome.updatedAt)}</time>
@@ -326,7 +363,7 @@ function OutcomeDetails(p: { outcome: Outcome; tasks: Task[]; routines: Routine[
       </For>
     </div>
     <div class="detail-actions">
-      <button onClick={p.edit}><Pencil size={14} />{t("编辑目标", "Edit outcome")}</button>
+      <button disabled={p.w.remoteRecords.offline(p.outcome.id, "outcomes")} onClick={p.edit}><Pencil size={14} />{t("编辑目标", "Edit outcome")}</button>
     </div>
   </>;
 }
@@ -350,24 +387,39 @@ export function editOutcome(p: ManagementProps | AgentSectionProps, outcome: Out
   });
 }
 
-async function agentPlanningRecords(agentId: string) {
+async function localPlanning(agentId?: string) {
   const [{ outcomes }, { tasks }, { routines }] = await Promise.all([
-    api<{ outcomes: Outcome[] }>(`outcomes?agentId=${encodeURIComponent(agentId)}`),
-    hostResource<{ tasks: Task[] }>("tasks", agentId),
-    hostResource<{ routines: Routine[] }>("routines", agentId),
+    api<{ outcomes: Outcome[] }>("outcomes" + (agentId ? "?agentId=" + encodeURIComponent(agentId) : "")),
+    api<{ tasks: Task[] }>("tasks"),
+    api<{ routines: Routine[] }>("routines"),
   ]);
   return { outcomes, tasks, routines };
 }
 
 export function AgentOutcomes(p: AgentSectionProps) {
+  const host = () => parseWorkspaceItemId(p.agent.id)?.hostId;
+  const snapshot = createMemo(() => {
+    const rows = p.w.remoteRecords.get(host() ?? "");
+    if (!rows?.outcomes || !rows.tasks || !rows.routines) return;
+    const { tasks, routines } = rows;
+    const outcomes = rows.outcomes.filter(o => o.agentId != null ? o.agentId === p.agent.id :
+      tasks.some(task => task.agentId === p.agent.id && o.taskIds.includes(task.id)) ||
+      routines.some(rule => rule.agentId === p.agent.id && o.routineIds.includes(rule.id)));
+    return { tasks, routines, outcomes };
+  });
   return <>
-    <Read source={p.w.revision} load={() => agentPlanningRecords(p.agent.id)}>
+    <Read source={() => planningRevision(p.w)} snapshot={snapshot} load={async () => {
+      const peer = host();
+      if (!peer) return localPlanning(p.agent.id);
+      await Promise.all((["outcomes", "tasks", "routines"] as const).map(key => p.w.remoteRecords.load(peer, key)));
+      return snapshot()!;
+    }}>
       {(data, loading) => <>
         <PlanningList rows={data().outcomes} title={t("目标", "Outcomes")} hint={t("跟踪希望达成的成果，点击条目查看达成条件与关联工作。", "Select an outcome to see its criteria and linked work.")}
               selected={p.recordId} label={row => row.status === "completed" ? t("已达成", "Achieved") : outcomeText(row.status)}
               tone={row => row.status === "completed" ? "done" : row.status === "active" ? "running" : "pending"} open={id => p.open("outcomes", id === p.recordId ? undefined : id)} />
             <PanelRecord id={p.recordId} rows={data().outcomes} loading={loading()} title={(outcome) => outcome.title}>
-          {(outcome) => <OutcomeDetails outcome={outcome()} inline edit={() => editOutcome(p, outcome())}
+          {(outcome) => <OutcomeDetails w={p.w} outcome={outcome()} inline edit={() => editOutcome(p, outcome())}
             tasks={data().tasks.filter((task) => task.outcomeId === outcome().id || outcome().taskIds.includes(task.id))}
             routines={data().routines.filter((routine) => routine.outcomeId === outcome().id || outcome().routineIds.includes(routine.id))} />}
         </PanelRecord>
@@ -387,15 +439,19 @@ export function OutcomesPage(p: WorkbenchProps & { edit(value: Outcome): void })
     <Read
       source={() => planningRevision(p.w)}
       load={async () => {
-        const [outcomes, tasks, routines] = await Promise.all([
-          workspaceRecords<Outcome>(p.w, "outcomes"),
-          workspaceRecords<Task>(p.w, "tasks"),
-          workspaceRecords<Routine>(p.w, "routines"),
-        ]);
-        return { outcomes, tasks, routines };
+        refreshPeers(p.w, ["outcomes", "tasks", "routines"]);
+        return localPlanning();
       }}
     >
-      {(data) => {
+      {(local) => {
+        const data = createMemo(() => {
+          const peers = workspaceRows(p.w);
+          return {
+            outcomes: local().outcomes.concat(peers.flatMap(h => h.outcomes ?? [])),
+            tasks: local().tasks.concat(peers.flatMap(h => h.tasks ?? [])),
+            routines: local().routines.concat(peers.flatMap(h => h.routines ?? [])),
+          };
+        });
         const linked = (o: Outcome) =>
           data().tasks.filter((x) => x.outcomeId === o.id || o.taskIds.includes(x.id));
         const schedules = (o: Outcome) =>
@@ -480,7 +536,7 @@ export function OutcomesPage(p: WorkbenchProps & { edit(value: Outcome): void })
                       location.hash = "outcomes";
                     }}
                   >
-                    <OutcomeDetails outcome={o()} tasks={linked(o())} routines={schedules(o())} edit={() => p.edit(o())} />
+                    <OutcomeDetails w={p.w} outcome={o()} tasks={linked(o())} routines={schedules(o())} edit={() => p.edit(o())} />
                   </Modal>
                 )}
               </Show>
@@ -570,6 +626,7 @@ function runRoutine(p: WorkbenchProps, routine: Routine, showHistory?: () => voi
 
 function RoutineDetails(p: { workbench: ManagementProps | AgentSectionProps; routine: Routine }) {
   const { w, act } = p.workbench;
+  const disabled = () => p.workbench.busy || w.remoteRecords.offline(p.routine.id, "routines");
   const panel = "agent" in p.workbench ? p.workbench : undefined;
   return (
     <>
@@ -589,15 +646,15 @@ function RoutineDetails(p: { workbench: ManagementProps | AgentSectionProps; rou
         <dd>{nextRun(p.routine)}</dd>
       </dl>
       <div class="detail-actions">
-        <button type="button" class="primary" disabled={p.workbench.busy} onClick={() => runRoutine(p.workbench, p.routine)}>
+        <button type="button" class="primary" disabled={disabled()} onClick={() => runRoutine(p.workbench, p.routine)}>
           <Play size={14} />
           {t("立即运行", "Run now")}
         </button>
-        <button type="button" disabled={p.workbench.busy} onClick={() => toggleRoutine(p.workbench, p.routine)}>
+        <button type="button" disabled={disabled()} onClick={() => toggleRoutine(p.workbench, p.routine)}>
           {p.routine.enabled ? <Pause size={14} /> : <Check size={14} />}
           {p.routine.enabled ? t("暂停", "Pause") : t("启用", "Enable")}
         </button>
-        <button type="button" disabled={p.workbench.busy} onClick={() => act(() => editRoutine(p.workbench, p.routine))}>
+        <button type="button" disabled={disabled()} onClick={() => act(() => editRoutine(p.workbench, p.routine))}>
           <Pencil size={14} />
           {t("编辑", "Edit")}
         </button>
@@ -611,7 +668,7 @@ function RoutineDetails(p: { workbench: ManagementProps | AgentSectionProps; rou
         </Show>
       </div>
       <h3>{t("运行历史", "Run history")}</h3>
-      <Read source={() => `${w.revision()}/${p.routine.id}`} load={async () => {
+      <Read cache={w.remoteRecords.entry(p.routine.id, "runs")} source={() => `${planningRevision(w)}/${p.routine.id}`} load={async () => {
         try {
           return (await api<{ runs: RoutineRun[] }>(`routines/${encodeURIComponent(p.routine.id)}/runs`)).runs;
         } catch (error) {
@@ -643,8 +700,13 @@ export function AgentRoutines(p: AgentSectionProps) {
       <div class="context-section-actions">
           <a href="#routines">{t("全部规则", "All rules")}</a>
       </div>
-      <Read source={p.w.revision} load={async () => {
+      <Read source={() => planningRevision(p.w)} snapshot={() => {
+        const host = parseWorkspaceItemId(p.agent.id)?.hostId;
+        return host ? p.w.remoteRecords.get(host)?.routines?.filter(row => row.agentId === p.agent.id).sort(bySchedule) : undefined;
+      }} load={async () => {
         const id = p.agent.id;
+        const peer = parseWorkspaceItemId(id)?.hostId;
+        if (peer) return (await p.w.remoteRecords.load(peer, "routines")).filter(row => row.agentId === id).sort(bySchedule);
         const { routines } = await api<{ routines: Routine[] }>("routines?agentId=" + encodeURIComponent(id));
         return routines.filter((routine) => routine.agentId === id).sort(bySchedule);
       }}>
@@ -667,8 +729,13 @@ export function RoutinesPage(p: ManagementProps) {
   return (
     <>
       <PageHeading title={t("自动化", "Automations")} />
-      <Read source={() => planningRevision(p.w)} load={async () => (await workspaceRecords<Routine>(p.w, "routines")).sort(bySchedule)}>
-        {(rows) => (
+      <Read source={() => planningRevision(p.w)} load={async () => {
+        refreshPeers(p.w, ["routines"]);
+        return (await api<{ routines: Routine[] }>("routines")).routines;
+      }}>
+        {(local) => {
+          const rows = createMemo(() => local().concat(workspaceRows(p.w).flatMap(h => h.routines ?? [])).sort(bySchedule));
+          return (
           <>
             <Collection rows={rows()} groups={routineGroups()}
               text={(r) => [r.title, r.prompt, agentName(p.w, r.agentId)].join(" ")}
@@ -688,7 +755,7 @@ export function RoutinesPage(p: ManagementProps) {
                           </a>
                           <p title={r.prompt}>{r.prompt}</p>
                           <div class="detail-actions">
-                            <button type="button" disabled={p.busy}
+                            <button type="button" disabled={p.busy || p.w.remoteRecords.offline(r.id, "routines")}
                               onClick={() => runRoutine(p, r, () => { location.hash = path("routines", r.id); })}>
                               <Play size={13} />{t("立即运行", "Run now")}
                             </button>
@@ -698,7 +765,7 @@ export function RoutinesPage(p: ManagementProps) {
                         <span class="next-run">{t("下次运行", "Next run")} · {nextRun(r)}</span>
                         <button type="button" role="switch" aria-checked={r.enabled}
                           aria-label={t("调度", "Schedule") + " · " + r.title}
-                          class="routine-switch" disabled={p.busy} onClick={() => toggleRoutine(p, r)}>
+                          class="routine-switch" disabled={p.busy || p.w.remoteRecords.offline(r.id, "routines")} onClick={() => toggleRoutine(p, r)}>
                           <i />
                         </button>
                       </div>
@@ -711,7 +778,8 @@ export function RoutinesPage(p: ManagementProps) {
               {(r) => <RoutineDetails workbench={p} routine={r()} />}
             </RecordDetail>
           </>
-        )}
+          );
+        }}
       </Read>
     </>
   );

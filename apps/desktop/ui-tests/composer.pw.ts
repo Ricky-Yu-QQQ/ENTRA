@@ -32,7 +32,11 @@ test("keeps a steered automatic summary separate and preserves links at the end 
   await page.getByRole("menuitem", { name: "回复", exact: true }).click();
   await expect(page.locator(".composer-reply")).toContainText("正在汇总原始证据");
   await feed.getByRole("button", { name: "完成任务 Linux 验收", exact: true }).click();
-  const result = page.locator(".task-entry .markdown");
+  const entry = page.locator(".task-entry").filter({ hasText: "安装通过，启动通过，退出通过。" });
+  await expect(entry).not.toContainText("详细记录");
+  await expect(entry.getByRole("button", { name: "展开详情" })).toHaveCount(0);
+  await entry.getByRole("button", { name: "在工作台中查看消息" }).click();
+  const result = feed.locator(".message-turn .markdown").filter({ hasText: "详细记录" });
   await expect(result.getByRole("link", { name: "报告" })).toHaveAttribute("href", "https://example.test/report");
   await result.getByRole("button", { name: "验收文件" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("./证据/结果.txt");

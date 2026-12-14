@@ -154,7 +154,7 @@ interface Execution {
   home: string;
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
-  replies: Map<string, { boundary?: string; chunks: string[]; position: ReplyPosition }>;
+  replies: Map<string, { messageId: string; stepEnd: number; chunks: string[]; position: ReplyPosition }>;
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
   previousSessionId?: string;
@@ -394,7 +394,8 @@ export class ConversationService {
   getRunTrace(id: string) {
     const run = this.database.getTaskRun(id);
     if (!run) throw new ServiceError(404, `Run ${id} was not found`);
-    return { run, traceMetrics: run.traceMetrics ?? null, traceSteps: run.traceSteps };
+    const traceSteps = this.database.runSteps(run);
+    return { run: { ...run, traceSteps }, traceMetrics: run.traceMetrics ?? null, traceSteps };
   }
 
   private getConversation(id: string): Conversation {
@@ -1296,6 +1297,7 @@ export class ExecutionCoordinator {
     const { run } = execution;
     let steps: StepUpdate[] | undefined;
     let replyPosition: ReplyPosition | undefined;
+    let messageId: string | undefined;
     let traceMetrics = run.traceMetrics;
 
     switch (event.type) {
@@ -1325,7 +1327,8 @@ export class ExecutionCoordinator {
         if (reply) reply.chunks.push(event.delta);
         else {
           replyPosition = { afterMessageSeq: this.database.latestMessageSeq(run.conversationId), createdAt: now };
-          execution.replies.set(itemId, { boundary, chunks: [event.delta], position: replyPosition });
+          messageId = randomUUID();
+          execution.replies.set(itemId, { messageId, stepEnd: run.traceSteps.length, chunks: [event.delta], position: replyPosition });
         }
         break;
       }
@@ -1398,7 +1401,7 @@ export class ExecutionCoordinator {
         }
       }
       const { type: _type, ...detail } = payload;
-      append(runEvent(run, type, { ...detail, ...trace, ...(replyPosition && { replyPosition }) }, now));
+      append(runEvent(run, type, { ...detail, ...trace, ...(replyPosition && { replyPosition, messageId }) }, now));
     });
   }
 
@@ -1495,12 +1498,8 @@ export class ExecutionCoordinator {
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = outcome.artifacts ?? run.artifacts;
     const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
-    const replies: { content: string; position: ReplyPosition; boundary?: string }[] = [];
-    for (const { chunks, position, boundary } of execution.replies.values()) {
-      const previous = replies.at(-1);
-      if (workspaceNotice && previous && previous.boundary === boundary) previous.content += "\n\n" + chunks.join("");
-      else replies.push({ content: chunks.join(""), position, boundary });
-    }
+    const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
+      ({ ...reply, content: chunks.join("") }));
     const content = replies.map((reply) => reply.content).join("\n\n");
     const last = replies.pop();
     const finalContent = last?.content ?? "";
@@ -1517,20 +1516,26 @@ export class ExecutionCoordinator {
           status: status === "COMPLETED" && step.status === "running" ? "completed" : "failed",
         };
       });
-      // The last message anchors run metrics, artifacts and the completed native turn.
+      // replaceSteps preserves insertion order. Snapshot the boundary at the first
+      // delta, then take final step states even for tools that completed later.
+      let stepStart = 0;
       for (const reply of replies) {
         const message = this.database.upsertMessage({
-          id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant",
+          id: reply.messageId, conversationId: run.conversationId, runId: run.id, role: "assistant",
+          traceSteps: traceSteps.slice(stepStart, reply.stepEnd),
           content: reply.content, createdAt: reply.position.createdAt, replyToMessageId: workspaceNotice?.id,
         });
+        stepStart = reply.stepEnd;
         append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
       }
       const message = this.database.upsertMessage({
-        id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
+        id: last?.messageId ?? randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
         replyToMessageId: workspaceNotice?.id,
-        traceSteps, traceMetrics: run.traceMetrics, artifacts, a2uiSurfaces, createdAt: now,
+        // Usage accounting reads one metrics sample per turn, on its final reply.
+        traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
+        artifacts, a2uiSurfaces, createdAt: now,
       });
-      const savedTask = this.updateStatus({ ...run, status, traceSteps, artifacts, finishedAt: now }, now, append, error);
+      const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;
       const scope = execution.historyScope;
       if (outcome.type === "run_finished" && outcome.nativeTurn && run.sessionId && nativeCwd && scope) {

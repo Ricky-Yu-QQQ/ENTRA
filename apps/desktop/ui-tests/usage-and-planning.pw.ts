@@ -364,6 +364,7 @@ test("restores the task list position, follows a reordered task after cancellati
   const details = page.locator(".context");
   await details.getByRole("button", { name: "任务", exact: true }).click();
   const selected = details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u });
+  await expect(selected.locator(".task-preview")).toHaveText("Fixture approval: 确认发布条件");
   await selected.scrollIntoViewIfNeeded();
   const scrollTop = () => details.locator(".context-scroll").evaluate(el => el.scrollTop);
   const before = await scrollTop();
@@ -463,8 +464,14 @@ test.describe("Quota display", () => {
     await page.screenshot({ path: info.outputPath("account-limits-light.png") });
     refresh = true;
     await settings.getByRole("button", { name: "刷新用量" }).click();
-    await expect(local).toContainText("读取失败");
-    await expect(local).not.toContainText("85%");
+    await expect(local).toContainText("刷新失败 · 缓存");
+    await page.setViewportSize({ width: 990, height: 865 });
+    await page.goto("/#chat");
+    await page.reload();
+    await openUsage(page);
+    await settings.getByRole("button", { name: "账号额度" }).click();
+    await expect(local).toContainText("刷新失败 · 缓存");
+    await expect(local).toContainText("85%");
     await expect(local).toContainText("70%");
     await settings.getByRole("button", { name: "Token 用量" }).click();
     await expect(settings.locator(".usage-totals")).toBeVisible();

@@ -71,7 +71,7 @@ internal fun PlanningPage(title: String, bot: Bot?, summary: String, back: () ->
 }
 
 @Composable
-internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, selected: Boolean, click: () -> Unit) {
+internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, selected: Boolean, preview: String? = null, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(4.dp, 2.dp).clip(RoundedCornerShape(10.dp))
         .background(if (selected) colors.surfaceContainerHighest else Color.Transparent)
@@ -82,8 +82,11 @@ internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, sele
             "COMPLETED", "completed" -> Box(Modifier.size(8.dp).background(Color(0xff18c964), CircleShape))
             else -> Box(Modifier.size(8.dp).background(colors.onSurfaceVariant, CircleShape))
         }
-        Text(item.text("title"), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelMedium)
+        Column(Modifier.weight(1f)) {
+            Text(item.text("title"), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+            if (!preview.isNullOrBlank()) Text(preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
         Text(state, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         Box(Modifier.rotate(if (selected) 180f else 0f)) { MobileIcon(R.drawable.kubai_chevron_down, 16.dp, colors.onSurfaceVariant) }
     }
@@ -112,7 +115,8 @@ private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, back: 
         if (records.isNotEmpty()) PhoneCard {
             records.forEach { task ->
                 val id = task.text("id")
-                PlanningRow(model, task, taskLabel(task), selected == id) { selected = if (selected == id) null else id }
+                PlanningRow(model, task, taskLabel(task), selected == id,
+                    taskSummary(task.string("preview") ?: task.text("description"))) { selected = if (selected == id) null else id }
             }
         }
         records.find { it.text("id") == selected }?.let { task ->

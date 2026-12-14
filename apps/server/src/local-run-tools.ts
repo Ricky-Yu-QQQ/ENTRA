@@ -251,7 +251,7 @@ export function createRunToolServer(
     const title = z.string().trim().min(1).max(160);
     const message = z.string().trim().min(1).max(4000);
     if (startTask) mcp.registerTool("start_task", {
-      description: "Create a task with title and description, or dispatch an existing draft by taskId. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+      description: "Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
       inputSchema: z.object({
         title: title.optional(), description: message.optional(), taskId: id.optional(), outcomeId: id.optional(),
         threadId: id.optional(), newWorkspace: title.optional(), sourceTaskId: id.optional(),
@@ -265,7 +265,7 @@ export function createRunToolServer(
     }, input => reply(() => startTask(input)));
 
     if (updateTask) mcp.registerTool("update_task", {
-      description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace.",
+      description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
       inputSchema: z.object({ taskId: id, message }).strict(), annotations: mutation,
     }, ({ taskId, message }) => reply(() => updateTask(taskId, message)));
 
@@ -305,7 +305,7 @@ export function createRunToolServer(
 
     const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
     if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: "Report a milestone or blocker. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
+      description: "Report a milestone or blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
       inputSchema: z.object({ message: z.string().trim().min(1).max(2000), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict()
         .refine(input => !(input.needsUserInput && input.needsCoordination), "Choose one escalation target."),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
