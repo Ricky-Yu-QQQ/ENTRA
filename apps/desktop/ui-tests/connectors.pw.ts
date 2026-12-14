@@ -239,3 +239,73 @@ test("keeps a fallback link for blocked browser windows and cancels the pending 
     await expect(panel).toBeVisible();
     expect((await (await request.get("/api/connectors")).json()).accounts).toEqual([]);
   });
+
+test("defaults to direct GitHub and saves or clears a personal Cloudflare relay", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+  await page.goto("/");
+  await page.locator(".workspace-account").getByRole("button", { name: "连接器", exact: true }).click();
+  await page.getByRole("link", { name: /^GitHub/u }).click();
+  const panel = page.getByRole("region", { name: "GitHub", exact: true });
+  await expect(panel.getByText(/个人令牌直连 GitHub/)).toBeVisible();
+  await panel.getByRole("button", { name: "连接账号", exact: true }).click();
+  await expect(page.getByLabel("细粒度访问令牌")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await panel.getByText("连接设置", { exact: true }).click();
+  await panel.getByRole("button", { name: "配置 Cloudflare 中转" }).click();
+  const form = page.getByRole("dialog", { name: "配置自己的 GitHub App" });
+  await form.getByLabel("客户端 ID").fill("Iv23fixture");
+  await form.getByLabel(/应用标识/).fill("personal-app");
+  await form.getByLabel(/自己的 Worker 地址/).fill("https://entra-github.example.workers.dev/");
+  await page.screenshot({ path: info.outputPath("github-setup.png") });
+  await form.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByRole("link", { name: /安装 GitHub App/ })).toHaveAttribute("href", "https://github.com/apps/personal-app/installations/new");
+  await page.reload();
+  await expect(panel.getByText(/entra-github.example.workers.dev/)).toBeVisible();
+  await panel.getByRole("button", { name: "连接账号", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "连接 GitHub" }).getByRole("button", { name: "连接", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await panel.getByText("连接设置", { exact: true }).click();
+  await panel.getByRole("button", { name: "清除应用配置" }).click();
+  await page.getByRole("dialog", { name: /清除 GitHub App/ }).getByRole("button", { name: "确认" }).click();
+  await expect(panel.getByText(/个人令牌直连 GitHub/)).toBeVisible();
+  expect((await (await request.get("/api/connectors")).json()).github.relayUrl).toBeUndefined();
+});
+
+test("joins a discovered account and grants a remote Bot without entering credentials", { tag: "@fresh-daemon" }, async ({ page }, info) => {
+  const account = { id: "22ba65e3-7b53-49aa-9829-7a86b37ab6b8", kind: "github", label: "team-demo", canWrite: true, needsSignIn: false };
+  const host = "a".repeat(64);
+  const remote = { id: host + "~build", name: "构建助手" };
+  let joined = false;
+  const grants: Record<string, unknown>[] = [];
+  await page.route("**/api/connectors", async route => {
+    const result = await route.fetch();
+    await route.fulfill({ json: { ...await result.json(), accounts: joined ? [account] : [], grants,
+      availableAccounts: joined ? [] : [account],
+      connectorHosts: [{ id: host, name: "Ubuntu", accounts: [account.id], blocked: [], bots: [remote] }] } });
+  });
+  await page.route("**/api/connectors/accounts/" + account.id + "/join", async route => {
+    expect(route.request().method()).toBe("POST");
+    joined = true;
+    await route.fulfill({ json: {} });
+  });
+  await page.route("**/api/connectors/grants", async route => {
+    grants.push(route.request().postDataJSON());
+    await route.fulfill({ json: {} });
+  });
+  await page.goto("/#connectors");
+  await page.getByRole("link", { name: /^GitHub/u }).click();
+  const panel = page.getByRole("region", { name: "GitHub", exact: true });
+  await expect(panel.getByText("team-demo")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("discovered.png"), animations: "disabled" });
+  await panel.getByRole("button", { name: "加入连接器" }).click();
+  await panel.getByRole("button", { name: "授权 Bot", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "授权 Bot" });
+  await dialog.getByRole("combobox", { name: "Bot", exact: true }).click();
+  await dialog.getByRole("option", { name: "构建助手 · Ubuntu" }).click();
+  await dialog.getByLabel(/仓库 owner\/repo/u).fill("team/demo");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(panel.getByText("只读 · team/demo")).toBeVisible();
+  expect(grants[0]).toMatchObject({ agentId: remote.id, connectionId: account.id, repositories: ["team/demo"] });
+  await panel.getByText("工作区主机", { exact: true }).click();
+  await expect(panel.getByRole("button", { name: "撤销访问" })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("joined.png"), animations: "disabled" });
+});

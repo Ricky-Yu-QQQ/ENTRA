@@ -29,10 +29,6 @@ const { metafile } = await build({
   entryPoints: ["apps/server/src/index.ts"],
   outfile: server,
   bundle: true,
-  define: {
-    __ENTRA_GITHUB_CLIENT_ID__: JSON.stringify(process.env.ENTRA_GITHUB_CLIENT_ID ?? ""),
-    __ENTRA_GITHUB_APP_SLUG__: JSON.stringify(process.env.ENTRA_GITHUB_APP_SLUG ?? ""),
-  },
   platform: "node",
   target: "node24",
   format: "esm",

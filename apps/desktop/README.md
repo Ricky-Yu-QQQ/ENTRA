@@ -83,7 +83,7 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 
 ## 连接 GitHub、Gmail 和 Outlook
 
-从桌面侧栏底部或工作区菜单打开「连接器」。点应用旁的「连接」，选择账号权限（默认只读）并确认，ENTRA 会打开服务商的授权页。Gmail 在浏览器中选择 Google 账号，GitHub 和 Outlook 按页面提示输入设备代码。如果浏览器没有自动打开，可以点「打开登录页」继续，也可以取消登录。
+从桌面侧栏底部或工作区菜单打开「连接器」。点应用旁的「连接」，选择账号权限（默认只读）并确认，按提示完成授权。GitHub 默认使用个人访问令牌。Gmail 在浏览器中选择 Google 账号，Outlook 和已配置 GitHub App 的 GitHub 连接使用设备代码。如果浏览器没有自动打开，可以点「打开登录页」继续，也可以取消登录。
 
 已连接的应用点「管理 → 添加另一个账号」，可选填「工作」「个人」等标签。只有授权成功后才会保存新账号。标签可以修改，原始账号名会保留。重新授权时请选择原来的账号。
 
@@ -97,12 +97,23 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 
 Codex 和 Grok Build 会话通过 ENTRA 的本地 MCP 使用这些连接。关闭「运行时自带连接器」会分别关闭 ENTRA 会话里的 Codex Apps 或 Grok Build 托管 MCP。空闲时可以切换，下一次打开或恢复会话时应用。此设置的范围是上述运行时的原生集成，项目和宿主机另行安装的自定义 MCP 由各自的配置管理。[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Grok Build 配置](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)
 
+### 工作区共享连接器
+
+同一工作区的主机自动发现在线成员已连接的 GitHub、Gmail 和 Outlook 账号。打开对应连接器，点「加入连接器」。只要有一台已加入的主机在线，就可以从它获取配置和授权。无需重新输入 Client ID、Worker 地址或访问令牌。每台主机按账号选择是否加入。已配对手机继续使用 Bot 所在主机的授权。
+
+- 只把可信电脑加入工作区。工作区主机管理员可以主动加入发现的账号，加入后会获得账号凭据和所需 OAuth 配置。凭据通过签名加密通道传递，加密保存在各自的数据目录，GitHub App 的 Worker 私钥留在 Worker。已有本地同名账号以服务商用户身份判断冲突，不会直接覆盖。
+- 从任一已加入的主机点「授权 Bot」，远端 Bot 名称旁显示主机名。可跨机编辑仓库、可写范围和自动化。每次写入仍需审批。离线时可修改已缓存的 Bot 权限，网络恢复后生效。不同 Bot 的修改独立同步，同时编辑同一授权时保留版本较新的一份。
+- 「本机退出」只移除本机副本。「工作区主机 → 撤销访问」会阻止该主机再次加入，直到恢复允许。「全部断开」会同步断开所有副本。离线机器在重新同步前可能仍持有有效授权。设备丢失时还应在服务商处撤销或轮换凭据。
+- Webhook 事件按所有匹配规则分发，执行任务的主机由 Bot 身份决定。无需另选接收主机。任一已同步规则的在线成员收到事件，就可以为离线 Bot 暂存投递记录。每台主机保留最近 512 条跨机投递记录。若全部订阅端离线，Worker 不保留原始通知。
+
 ### GitHub 仓库与自动化
 
+- 默认用个人令牌直连 GitHub。需要独立 Bot 身份、自动接收提及和 CI 事件时，请按[使用 Cloudflare 免费方案配置个人 GitHub App](../edge-relay/GITHUB.md)部署自己的 Worker。在「连接设置 → 配置 Cloudflare 中转」填写客户端 ID、应用标识和自己的 Worker 地址。桌面包不预置项目维护者的应用或中转。
+- 使用个人 Worker 时，令牌续期、应用身份和订阅事件经过该 Worker。个人令牌始终直连 GitHub。断线会重连。其他已加入主机收到的事件可以通过工作区补发。
 - 在「连接器 → GitHub → 浏览仓库」输入关键词过滤已加载列表，点「搜索 GitHub 公开仓库」才向 GitHub 发送关键词。选择仓库后点「授权所选仓库」并选择 Bot。可手动输入 owner/repo。可写范围必须在可读范围内。建仓时先手动授权目标名称，再以有建仓权限的用户身份提交审批。
-- 桌面打包可预置公开的 ENTRA_GITHUB_CLIENT_ID 和 ENTRA_GITHUB_APP_SLUG。默认使用连接账号。要使用 GitHub App 身份，在主机配置 ENTRA_GITHUB_APP_ID、ENTRA_GITHUB_APP_PRIVATE_KEY_FILE（受保护的 PEM 路径）和 ENTRA_GITHUB_APP_SLUG，重启服务并安装应用到指定仓库。在授权中切换「操作身份」。每次操作先检查用户权限，再为单个仓库签发[安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)。私钥应放在运行器不可读的位置。
+- 如果选择在本机签发 GitHub App 令牌，在主机配置 ENTRA_GITHUB_APP_ID、ENTRA_GITHUB_APP_PRIVATE_KEY_FILE（受保护的 PEM 路径）和 ENTRA_GITHUB_APP_SLUG，重启服务并安装应用到指定仓库。在授权中切换「操作身份」。每次操作先检查用户权限，再为单个仓库签发[安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)。私钥应放在运行器不可读的位置。
 - 按需授予 Contents、Issues、Pull requests 权限，CI 查询用 Actions、Checks 和 Commit statuses 读权限。修改工作流文件另需 Workflows 写权限。评审和合并须提供提交 SHA。github_attach_file 可将当前会话可见的附件提交为仓库中的新文件，审批时展示文件名、大小、目标路径、分支及 SHA-256。将返回的链接发布到评论还需要单独审批。配置工作目录且主机安装 Git 后，可克隆、快进拉取或推送指定提交。本地检出变更和远程写入均需审批。安装 gh 后可通过 github_gh 查询仓库、Issue、PR 和工作流运行。ENTRA 使用本地 MCP，不向运行器下发令牌或开放任意 CLI 参数。
-- 自动化需要在主机设置独立随机密钥 ENTRA_GITHUB_WEBHOOK_SECRET。只对外反代 HTTPS 的 POST /hooks/github，保留原文和[签名头](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)，不要开放管理 API。GitHub Webhook 使用相同密钥和 JSON 格式，按需订阅 issues、issue_comment、pull_request、pull_request_review、check_suite。在授权项下点「添加自动化」，选择仓库和事件，填写任务要求。可按标题、来源及目标分支、标签、机器人和首次贡献者筛选。缺少对应字段的通知不会命中该筛选。通过「最近触发的任务」查看结果。撤销仓库权限会移除相关规则范围，已创建的任务保留。任务中的 GitHub 写入仍需审批。
+- 不使用 Worker 而直接接收 GitHub Webhook 时，请在主机设置独立随机密钥 ENTRA_GITHUB_WEBHOOK_SECRET。只对外反代 HTTPS 的 POST /hooks/github，保留原文和[签名头](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)，不要开放管理 API。GitHub Webhook 使用相同密钥和 JSON 格式，按需订阅 issues、issue_comment、pull_request、pull_request_review、check_suite。在授权项下点「添加自动化」，选择仓库和事件，填写任务要求。可按标题、来源及目标分支、标签、机器人和首次贡献者筛选。缺少对应字段的通知不会命中该筛选。通过「最近触发的任务」查看结果。撤销仓库权限会移除相关规则范围，已创建的任务保留。任务中的 GitHub 写入仍需审批。
 - 「已配对设备」默认不共享。管理员开启后，Android 设置可查看对应仓库、权限与近期任务状态，或确认撤销单个仓库。
 
 ## 加入多机工作区

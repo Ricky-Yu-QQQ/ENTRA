@@ -1,0 +1,169 @@
+import { createHmac } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { workspaceItemId, type ConnectorSettings } from "@entra/contracts";
+import { LocalFileStore } from "@entra/storage";
+import { ConnectorOAuth } from "../src/connector-auth.js";
+import { ConnectorService } from "../src/connectors.js";
+import { createEntraServer } from "../src/app.js";
+
+it("shares only after joining, replicates grants, fans out and catches up without the original host", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-connector-mesh-"));
+  const key = "fixture-only-signature";
+  const live = new Set<ReturnType<typeof createEntraServer>>();
+  const start = async (name: string, port = 0) => {
+    const app = createEntraServer({ dataDir: join(root, name), workspaceName: name,
+      acpProviders: [], simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0,
+      connectors: { githubWebhookSecret: key, fetch: async input => {
+        if (new URL(String(input)).pathname === "/user") return Response.json({ id: 42, login: "fixture" });
+        return Response.json([{ full_name: "team/demo", private: true }]);
+      } } });
+    const endpoint = await app.listen({ host: "127.0.0.1", port });
+    live.add(app);
+    async function api(route: string, body?: object, method: "POST" | "GET" | "PATCH" | "DELETE" = body ? "POST" : "GET") {
+      const response = await app.inject({ method, url: "/api/" + route, payload: body, headers: { authorization: "Bearer " + app.authToken } });
+      expect(response.statusCode, route + " " + response.body.slice(0, 100)).toBeLessThan(300);
+      return response.body ? response.json() : undefined;
+    }
+    const hostId = (await api("workspace")).hostId;
+    const bot = port ? undefined : (await api("agents", { name: "Bot " + name, providerId: "simulated" })).agent.id;
+    return { app, endpoint, api, hostId, bot, port: Number(new URL(endpoint).port),
+      stop: async () => { await app.close(); live.delete(app); },
+      settings: (): Promise<ConnectorSettings> => api("connectors") };
+  };
+  type Node = Awaited<ReturnType<typeof start>>;
+  const pair = async (a: Node, b: Node) => {
+    const { invite } = await a.api("workspace/invites", { endpoint: a.endpoint });
+    await b.api("workspace/join", invite);
+  };
+  const eventually = (fn: () => Promise<void>) => vi.waitFor(fn, { timeout: 15000, interval: 150 });
+  const event = async (node: Node, number: number) => {
+    const payload = JSON.stringify({ action: "opened", repository: { full_name: "team/demo" },
+      sender: { login: "other", type: "User" }, issue: { number } });
+    const result = await node.app.inject({ method: "POST", url: "/hooks/github", payload, headers: {
+      "content-type": "application/json", "x-github-event": "issues",
+      "x-hub-signature-256": "sha256=" + createHmac("sha256", key).update(payload).digest("hex"),
+    } });
+    expect(result.statusCode).toBe(204);
+  };
+  try {
+    const a = await start("one"), b = await start("two"), c = await start("three");
+    await pair(a, b);
+    const { id } = await a.api("connectors/github/token", { token: "github_pat_fixture" });
+    const accountPath = "connectors/accounts/" + id;
+    const joinConnector = async (node: Node) => {
+      await eventually(async () => expect((await node.settings()).availableAccounts?.[0]?.id).toBe(id));
+      expect((await node.settings()).accounts).toHaveLength(0);
+      expect(JSON.stringify(await node.settings())).not.toContain("github_pat_fixture");
+      await node.api(accountPath + "/join", {});
+      expect((await node.settings()).accounts[0]?.id).toBe(id);
+    };
+    await joinConnector(b);
+    await a.stop();
+    await pair(b, c);
+    await joinConnector(c);
+    expect((await c.api("connectors/github/" + id + "/repositories?page=1")).repositories).toHaveLength(1);
+    const remote = workspaceItemId(c.hostId, c.bot);
+    await eventually(async () => expect((await b.settings()).connectorHosts?.find(h => h.id === c.hostId)?.accounts).toContain(id));
+    for (const agentId of [remote, b.bot]) {
+      const grant = { connectionId: id, repositories: ["team/demo"], agentId };
+      await b.api("connectors/grants", { ...grant, access: "read" }, "PATCH");
+      await b.api("connectors/github/rules", { ...grant, events: ["issue.opened"], instruction: "Summarize" });
+    }
+    await eventually(async () => expect((await c.settings()).github?.rules).toHaveLength(2));
+    await event(b, 1);
+    await eventually(async () => expect((await c.settings()).github?.deliveries).toHaveLength(1));
+    await event(c, 1);
+    for (const node of [b, c]) expect((await node.settings()).github?.deliveries?.map(d => d.agentId)).toEqual([node.bot]);
+    await c.stop();
+    await b.api("connectors/grants", { agentId: remote, connectionId: id, access: "read", repositories: ["team/demo", "team/docs"] }, "PATCH");
+    await event(b, 2);
+    const d = await start("three", c.port);
+    await eventually(async () => expect((await d.settings()).github?.deliveries?.map(v => v.number)).toEqual([2, 1]));
+    expect((await d.settings()).grants.find(g => g.agentId === c.bot)?.repositories).toContain("team/docs");
+    await b.api("connectors/grants/revoke", { connectionId: id, agentId: remote });
+    await eventually(async () => expect((await d.settings()).github?.rules).toHaveLength(1));
+    await b.api(accountPath + "/hosts", { host: c.hostId, blocked: true }, "PATCH");
+    await eventually(async () => expect((await d.settings()).accounts).toHaveLength(0));
+    expect((await b.settings()).accounts).toHaveLength(1);
+    expect((await d.settings()).availableAccounts).toHaveLength(0);
+    await b.api(accountPath + "/hosts", { host: c.hostId, blocked: false }, "PATCH");
+    await joinConnector(d);
+    expect((await d.settings()).grants.some(g => g.agentId === c.bot)).toBe(false);
+    await d.api(accountPath + "/leave", {});
+    expect((await b.settings()).accounts).toHaveLength(1);
+    await joinConnector(d);
+    await d.api(accountPath, undefined, "DELETE");
+    await eventually(async () => expect((await b.settings()).accounts).toHaveLength(0));
+  } finally {
+    await Promise.all([...live].map(app => app.close()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 90000);
+
+it("joins GitHub App, Gmail and Outlook independently and renews through the personal Worker with the publisher offline", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-connector-oauth-"));
+  const calls: string[] = [];
+  const relay = "https://fixture.localtest.workers.dev";
+  const options = { simulatedProviders: true, worktrees: false, acpProviders: [], dreamIntervalMs: 0, routinePollIntervalMs: 0,
+    connectors: { fetch: async (input: URL | Request | string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/user") return Response.json({ id: 42, login: "fixture" });
+      if (url.pathname.endsWith("/profile")) return Response.json({ emailAddress: "me@example.test" });
+      if (url.pathname.endsWith("/me")) return Response.json({ id: "42", userPrincipalName: "office@example.test" });
+      if (url.href === relay + "/github/refresh") {
+        calls.push("renew");
+        return Response.json({ access_token: "renewed-fixture", refresh_token: "rotated-fixture", expires_in: 3600 });
+      }
+      if (url.pathname === "/user/repos" && new Headers(init?.headers).get("authorization") === "Bearer renewed-fixture") {
+        calls.push("list");
+        return Response.json([]);
+      }
+      throw new Error("Unexpected request");
+    } } };
+  const origin = join(root, "origin");
+  const initial = new ConnectorService(new LocalFileStore(origin), new ConnectorOAuth(options.connectors));
+  initial.setApplication("github", { clientId: "sample", githubSlug: "demo", githubRelayUrl: relay });
+  initial.setApplication("gmail", { clientId: "sample", secret: "sensitive-fixture" });
+  initial.setApplication("outlook", { clientId: "sample", tenant: "common" });
+  const accounts = [];
+  for (const kind of ["github", "gmail", "outlook"] as const) {
+    accounts.push(await initial.connect(kind, { access: "token-fixture", refresh: "refresh-fixture", expiresAt: 1 },
+      false, AbortSignal.timeout(5000), {}));
+  }
+  initial.close();
+  const source = createEntraServer({ ...options, dataDir: origin });
+  const receiver = createEntraServer({ ...options, dataDir: join(root, "receiver") });
+  const api = async (app: typeof source, route: string, payload?: object) => {
+    const res = await app.inject({ url: "/api/" + route, method: payload ? "POST" : "GET", payload,
+      headers: { authorization: "Bearer " + app.authToken } });
+    expect(res.statusCode, route).toBeLessThan(300);
+    expect(res.body).not.toMatch(/(?:sensitive|token|refresh|renewed|rotated)-fixture/u);
+    return res.body ? res.json() : null;
+  };
+  try {
+    const endpoint = await source.listen({ host: "127.0.0.1", port: 0 });
+    await receiver.listen({ host: "127.0.0.1", port: 0 });
+    await api(receiver, "workspace/join", (await api(source, "workspace/invites", { endpoint })).invite);
+    await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(3), { timeout: 10000 });
+    const path = "connectors/accounts/";
+    for (const [i, account] of accounts.entries()) {
+      const result = await api(receiver, path + account.id + "/join", {});
+      expect(result.accounts).toHaveLength(i + 1);
+      expect(result.github.relayUrl).toBe(relay);
+    }
+    await source.close();
+    const list = "connectors/github/" + accounts[0]!.id + "/repositories?page=1";
+    await api(receiver, list);
+    await api(receiver, list);
+    expect(calls).toEqual(["renew", "list", "list"]);
+    const after = await api(receiver, path + accounts[0]!.id + "/leave", {});
+    expect(after.github.relayUrl).toBeUndefined();
+    expect(after.accounts.map((a: { kind: string }) => a.kind)).toEqual(["gmail", "outlook"]);
+  } finally {
+    await Promise.all([source.close(), receiver.close()]);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
