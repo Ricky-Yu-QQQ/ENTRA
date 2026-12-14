@@ -343,9 +343,9 @@ export class EntraDatabase {
       typeof id === "string" && typeof reply === "number" ? [[id, reply]] : []));
   }
 
-  latestConversationPreviews(): Record<string, { content: string; attachmentCount: number }> {
+  latestConversationPreviews(): Record<string, { seq: number; content: string; attachmentCount: number }> {
     const rows = this.sqlite.prepare(`
-      SELECT c.id, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
+      SELECT c.id, m.seq, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
         SELECT id FROM messages WHERE conversation_id = c.id AND assistant_interaction IS NULL AND (
@@ -355,7 +355,7 @@ export class EntraDatabase {
           AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
         ORDER BY seq DESC LIMIT 1
       )
-    `).all() as { id: string; content: string; attachmentCount: number }[];
+    `).all() as { id: string; seq: number; content: string; attachmentCount: number }[];
     return Object.fromEntries(rows.map(({ id, ...preview }) => [id, preview]));
   }
 
@@ -475,6 +475,21 @@ export class EntraDatabase {
     this.assistantMessages.find("dedupeKey" in key
       ? eq(schema.assistantMessages.dedupeKey, key.dedupeKey) : eq(schema.assistantMessages.taskId, key.taskId));
 
+  planTask(id: string, runId: string, dependencies: string[], sourceTaskId?: string) {
+    this.sqlite.prepare("INSERT INTO task_plans(task_id, origin_run_id, depends_on, source_task_id) VALUES (?, ?, ?, ?)")
+      .run(id, runId, JSON.stringify(dependencies), sourceTaskId ?? null);
+  }
+
+  taskDependencies(id: string): string[] {
+    const row = this.sqlite.prepare("SELECT depends_on FROM task_plans WHERE task_id = ?").get(id);
+    return row ? JSON.parse(String(row.depends_on)) : [];
+  }
+
+  taskSource(id: string) {
+    const source = this.sqlite.prepare("SELECT source_task_id FROM task_plans WHERE task_id = ?").get(id);
+    return typeof source?.source_task_id === "string" ? source.source_task_id : undefined;
+  }
+
   listRequestedTasks(
     origin: Pick<TaskRun, "agentId" | "conversationId">,
     { historyAfterSeq, taskId, limit, offset = 0 }: {
@@ -484,9 +499,10 @@ export class EntraDatabase {
     const { assistantMessages: mail, taskRuns: runs, tasks, messages } = schema;
     return this.tasks.query(sql`
       SELECT ${tasks}.* FROM ${tasks}
-      JOIN ${mail} ON ${mail.taskId} = ${tasks.id} AND ${mail.recipientAgentId} = ${tasks.agentId}
-      JOIN ${runs} ON ${runs.id} = ${mail.senderRunId}
-      WHERE ${mail.route} = 'task' AND ${runs.agentId} = ${origin.agentId} AND ${runs.conversationId} = ${origin.conversationId}
+      LEFT JOIN task_plans plan ON plan.task_id = ${tasks.id}
+      LEFT JOIN ${mail} ON ${mail.taskId} = ${tasks.id} AND ${mail.recipientAgentId} = ${tasks.agentId} AND ${mail.route} = 'task'
+      JOIN ${runs} ON ${runs.id} = coalesce(plan.origin_run_id, ${mail.senderRunId})
+      WHERE ${runs.agentId} = ${origin.agentId} AND ${runs.conversationId} = ${origin.conversationId}
         ${historyAfterSeq > 0 ? sql`AND EXISTS (
           SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
             AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}

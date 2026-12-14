@@ -309,6 +309,36 @@ it("reads account windows from authorized runtimes without exposing provider res
   }
 });
 
+it("recovers a slow Codex after opening the workspace without launching a second probe", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-slow-")));
+  const bin = await fixtureEnvironment(root);
+  const app = createEntraServer({ ...options, dataDir: join(root, "data") });
+  try {
+    const home = join(root, "host-codex");
+    await mkdir(home);
+    await writeFile(join(home, "auth.json"), JSON.stringify({ fixture: true }));
+    const slow = fixtureExecutable().replace('case "initialize":', `case "initialize":
+        require("node:fs").appendFileSync(join(home, "starts"), "1");
+        while (!existsSync(join(home, "release"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);`);
+    await writeFile(join(bin, "codex"), slow, { mode: 0o700 });
+    await app.ready();
+    const profile = async () => (await request(app, "providers")).json().providers
+      .find((p: { id: string }) => p.id === "codex-app-server");
+    expect(await profile()).toMatchObject({ status: "unavailable", startupPending: true });
+    await writeFile(join(home, "release"), "");
+    await vi.waitFor(async () => expect(await profile()).toMatchObject({
+      status: "ready", diagnostic: null, version: "0.171.0",
+    }), { timeout: 3500 });
+    expect((await profile()).startupPending).toBeUndefined();
+    expect(await readFile(join(home, "starts"), "utf8")).toBe("1");
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
 it("opens the workspace even when Codex never answers initialize", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "entra-stalled-")));
   const bin = await fixtureEnvironment(root);

@@ -61,6 +61,7 @@ for (const scale of [1, 2]) {
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await expect(action).toHaveAccessibleName("停止生成");
         await expect(activity).toHaveText("思考中 · Fixture hold for follow-up");
+        const emptyEditor = await editor.boundingBox();
         const box = await action.boundingBox();
         const fill = avatarId === "ocean" ? "rgb(17, 109, 210)" : "rgb(120, 69, 215)";
         await expect(action).toHaveCSS("background-color", fill);
@@ -70,6 +71,7 @@ for (const scale of [1, 2]) {
         await expect(action).toHaveAccessibleName("追加发送");
         await expect(action).toHaveCSS("background-color", fill);
         expect(await action.boundingBox()).toEqual(box);
+        expect(await editor.boundingBox()).toEqual(emptyEditor);
         await editor.fill("");
         await expect(action).toHaveAccessibleName("停止生成");
       }

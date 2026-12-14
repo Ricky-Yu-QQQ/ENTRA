@@ -138,7 +138,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
-  const defaultRuntimeBusy = createMemo(() => w.chats().some((chat) =>
+  const defaultRuntimeBusy = createMemo(() => w.runtimeSaving(w.agent()?.id) || w.chats().some((chat) =>
     chat.agentId === w.agent()?.id && !chat.runtimeOverride && w.isRunning(chat)));
   const runtimeConversation = () => {
     const thread = w.threadFor(w.id());
@@ -148,7 +148,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const chatProvider = () => w.providers().find(({ id }) => id === chatRuntime()?.providerId);
   const chatRuntimeBusy = () => {
     const conversation = runtimeConversation();
-    return conversation ? w.isRunning(conversation) : defaultRuntimeBusy();
+    return conversation ? w.runtimeSaving(conversation.id) || w.isRunning(conversation) : defaultRuntimeBusy();
   };
   const connected = (agentId: string) => w.online() && w.hostFor(agentId)?.online !== false;
   function chatActivity(chat: Conversation): ChatActivity {
@@ -855,13 +855,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               runners={w.providers()}
               catalog={w.runtimeCatalog}
               hostId={hostId}
+              workspaceId={w.directory()?.workspaceId}
               source={target.source}
               trigger={target.trigger}
               conversation={target.conversationId ? { overridden: !!conversation()?.runtimeOverride } : undefined}
               close={() => setRunnerTarget((current) => current === target ? undefined : current)}
               use={async (choice) => {
-                if (target.conversationId) await w.updateConversationRuntime(target.conversationId, choice);
-                else if (choice) await w.updateAgentRuntime(target.agentId, choice);
+                const pending = w.saveRuntime(target.agentId, target.conversationId, choice);
+                if (hostId) void pending.catch(w.report);
+                else await pending;
               }}
               details={hostId ? undefined : (id) => {
                 setRunnerTarget(undefined);

@@ -52,6 +52,7 @@ export const ProviderProfileSchema = z.object({
   status: z.enum(["ready", "unavailable", "auth_required", "disabled"]),
   version: z.string().nullable().optional(),
   diagnostic: RunnerDiagnosticSchema.nullish(),
+  startupPending: z.boolean().optional(),
   executableSource: RunnerExecutableSourceSchema.nullish(),
   updatedAt: z.string(),
 });

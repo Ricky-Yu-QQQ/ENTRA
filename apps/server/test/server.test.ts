@@ -1388,6 +1388,7 @@ describe("Entra server", () => {
           ALTER TABLE tasks DROP COLUMN source;
           ALTER TABLE routines DROP COLUMN schedule;
           ALTER TABLE conversations DROP COLUMN runtime_override;
+          DROP TABLE task_plans;
           PRAGMA user_version = 12;
         `);
       });
@@ -1470,7 +1471,7 @@ describe("Entra server", () => {
     const stored = MessageSchema.array().parse((await http(`${path}/messages`, 200)).messages);
     expect(stored).toEqual([expect.objectContaining({ role: "user", content, runId: run.runId, seq: 1 }), assistant]);
     const { previews } = await http("/api/conversations?previews=1", 200);
-    expect(previews).toEqual({ [conversation.id]: { content: [...assistant.content.trimStart()].slice(0, 240).join(""), attachmentCount: 1 } });
+    expect(previews).toEqual({ [conversation.id]: { seq: 2, content: [...assistant.content.trimStart()].slice(0, 240).join(""), attachmentCount: 1 } });
     const asset = assistant.artifacts[0];
     const listing = `/api/agents/${agent.id}/artifacts`;
     expect(await http(listing, 200)).toEqual({

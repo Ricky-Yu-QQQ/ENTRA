@@ -166,6 +166,7 @@ class ProviderProfile {
   final String status;
   final String? version;
   final String? diagnostic;
+  final bool? startupPending;
   final String? executableSource;
   final String updatedAt;
 
@@ -181,6 +182,7 @@ class ProviderProfile {
     required this.status,
     this.version,
     this.diagnostic,
+    this.startupPending,
     this.executableSource,
     required this.updatedAt,
   });
@@ -198,6 +200,7 @@ class ProviderProfile {
       status: (json['status'] as String?) ?? '',
       version: json['version'] as String?,
       diagnostic: json['diagnostic'] as String?,
+      startupPending: json['startupPending'] as bool?,
       executableSource: json['executableSource'] as String?,
       updatedAt: (json['updatedAt'] as String?) ?? '',
     );
@@ -216,6 +219,7 @@ class ProviderProfile {
       'status': status,
       'version': version,
       'diagnostic': diagnostic,
+      'startupPending': startupPending,
       'executableSource': executableSource,
       'updatedAt': updatedAt,
     };

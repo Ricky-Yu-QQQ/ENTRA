@@ -1,3 +1,4 @@
+import { Markdown } from "./markdown";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import {
@@ -96,10 +97,11 @@ function PlanningList<T extends { id: string; title: string }>(p: {
   title: string;
   hint: string;
   selected?: string;
+  restore?: { id: string; top: number; done?: boolean };
   label(row: T): string;
   detail?(row: T): string;
   tone(row: T): string;
-  open(id: string): void;
+  open(id: string, button: HTMLButtonElement): void;
 }) {
   const summary = createMemo(() => {
     const counts = new Map<string, number>();
@@ -115,7 +117,17 @@ function PlanningList<T extends { id: string; title: string }>(p: {
       <p class="planning-summary">{p.title} ({p.rows.length}) · {summary()}</p>
       <section class="planning-list" aria-label={p.title}>
         <For each={p.rows}>{row =>
-          <button aria-expanded={p.selected === row.id} onClick={() => p.open(row.id)}>
+          <button aria-expanded={p.selected === row.id} aria-current={p.restore?.id === row.id ? "true" : undefined} ref={button => {
+            const restore = p.restore;
+            if (restore?.id === row.id && !restore.done) requestAnimationFrame(() => {
+              const panel = button.closest(".context-scroll");
+              if (!button.isConnected || !panel || restore.done) return;
+              restore.done = true;
+              panel.scrollTop = restore.top;
+              button.focus({ preventScroll: true });
+              button.scrollIntoView({ block: "nearest" });
+            });
+          }} onClick={e => p.open(row.id, e.currentTarget)}>
             <i class={"plan-dot " + p.tone(row)} />
             <strong>{row.title}</strong>
             <small>{p.detail?.(row) ?? p.label(row)}</small>
@@ -137,7 +149,7 @@ type TaskDetails = {
   progress?: string[]; reports?: TaskUpdate[]; updates: TaskUpdate[]; results: TaskResult[];
 };
 
-function TaskMessages(p: { task: Task; detail?: TaskDetails; open: AgentSectionProps["openChat"] }) {
+function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: TaskDetails; open: AgentSectionProps["openChat"] }) {
   const activity = createMemo(() => {
     const updates = [...(p.detail?.updates ?? []), ...(p.detail?.reports ?? []).map(report =>
       ({ ...report, kind: "progress" as const }))];
@@ -181,7 +193,7 @@ function TaskMessages(p: { task: Task; detail?: TaskDetails; open: AgentSectionP
       <section>
         <div class="task-entry">
           {heading(entry.title, entry.target, { timestamp: entry.at, label: entry.label })}
-          <Show when={entry.text}><p>{entry.text}</p></Show>
+          <Show when={entry.text}><Markdown text={entry.text!} report={p.report} /></Show>
           <For each={entry.artifacts}>{file => <small>{file.name}</small>}</For>
         </div>
       </section>}
@@ -200,6 +212,7 @@ function TaskMessages(p: { task: Task; detail?: TaskDetails; open: AgentSectionP
 }
 
 export function AgentTasks(p: AgentSectionProps) {
+  let restore: { id: string; top: number } | undefined;
   async function createTask() {
     const selectedId = p.recordId;
     const agentId = p.agent.id;
@@ -236,16 +249,16 @@ export function AgentTasks(p: AgentSectionProps) {
     });
   return (
     <>
-      <div class="context-section-actions">
+      <Show when={!p.recordId}><div class="context-section-actions">
           <button type="button" class="primary compact" disabled={p.busy} onClick={() => p.act(createTask)}>
             <Plus size={15} />
             {t("新建任务", "New task")}
           </button>
-      </div>
+      </div></Show>
       <Read source={() => `${p.w.revision()}/${p.recordId ?? ""}`} load={async () => {
         const id = p.recordId;
         const [{ tasks }, record] = await Promise.all([
-          api<{ tasks: Task[] }>("tasks?agentId=" + encodeURIComponent(p.agent.id)),
+          id ? { tasks: [] as Task[] } : api<{ tasks: Task[] }>("tasks?agentId=" + encodeURIComponent(p.agent.id)),
           id ? api<TaskDetails>(`tasks/${encodeURIComponent(id)}`).catch((error) => {
             if (!(error instanceof ApiError && error.status === 404)) throw error;
           }) : undefined,
@@ -255,10 +268,13 @@ export function AgentTasks(p: AgentSectionProps) {
         {(data, loading) => {
           const current = () => data().record?.task.id === p.recordId ? data().record : undefined;
           return <>
-            <PlanningList rows={data().tasks} title={t("任务", "Tasks")} hint={t("跟踪独立派出的工作，补充要求与重试沿用同一项任务。", "Track assignments, follow-ups and retries together.")}
+            <Show when={!p.recordId && !data().record}><PlanningList restore={restore} rows={data().tasks} title={t("任务", "Tasks")} hint={t("跟踪独立派出的工作，补充要求与重试沿用同一项任务。", "Track assignments, follow-ups and retries together.")}
               selected={p.recordId} label={row => row.status === "CREATED" ? t("待处理", "Pending")
                 : row.status === "RUNNING" ? t("进行中", "In progress") : stateText(row.status)}
-              tone={row => status[row.status][3]} open={id => p.open("tasks", id === p.recordId ? undefined : id)} />
+              tone={row => status[row.status][3]} open={(id, button) => {
+                restore = { id, top: button.closest(".context-scroll")?.scrollTop ?? 0 };
+                p.open("tasks", id);
+              }} /></Show>
             <PanelRecord id={p.recordId} rows={current() ? [current()!.task] : data().tasks} loading={loading()} title={(task) => task.title}>
               {(task) => (
                 <>
@@ -313,7 +329,7 @@ export function AgentTasks(p: AgentSectionProps) {
                       )}
                     </Show>
                   </div>
-                  <TaskMessages task={task()} detail={current()} open={p.openChat} />
+                  <TaskMessages report={p.w.report} task={task()} detail={current()} open={p.openChat} />
                 </>
               )}
             </PanelRecord>

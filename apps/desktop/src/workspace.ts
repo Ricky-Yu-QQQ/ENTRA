@@ -56,13 +56,12 @@ function encodeAttachment(file: File) {
 
 const noChats: readonly Conversation[] = [];
 const emptyHistory: ChatHistory = { messages: [] };
-const historyCurrentDuration = 2200;
-type ChatPreview = { content: string; attachmentCount: number };
+type ChatPreview = { seq?: number; content: string; attachmentCount: number };
 type ChatIndex = {
   conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
-type HistorySync = "saved" | "refreshing" | "retrying" | "failed" | "current";
+type HistorySync = "saved" | "retrying" | "failed";
 type ReplyReference = { replyToMessageId: string; replyToPartIndex?: number };
 type AgentProfileChanges = Partial<Pick<Agent, "name" | "avatarId" | "avatarDesign">>;
 export type AgentCreation = { agent: Agent; conversation?: Conversation; thread?: ConversationThread };
@@ -100,30 +99,27 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const remoteCache = createRemoteChatCache(scope);
   const historyRequests = new Map<string, number>();
   const [historySync, writeHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
-  const historyNotices = new Map<string, ReturnType<typeof setTimeout>>();
-  function setHistorySync(conversationId: string, status: HistorySync | undefined) {
-    if (historySync[conversationId] === status) return;
-    clearTimeout(historyNotices.get(conversationId));
-    historyNotices.delete(conversationId);
-    writeHistorySync(conversationId, status);
-    if (status === "current") {
-      historyNotices.set(conversationId, setTimeout(() => {
-        setHistorySync(conversationId, undefined);
-      }, historyCurrentDuration));
-    }
-  }
+  const setHistorySync = (conversationId: string, status: HistorySync | undefined) => writeHistorySync(conversationId, status);
   const hostFor = (id: string) => {
     const data = directory();
     if (!data) return;
     const address = parseWorkspaceItemId(id);
     return data.hosts.find((host) => host.id === (address?.hostId ?? data.hostId));
   };
-  const [agents, setAgents] = createSignal<Agent[]>([]);
+  const [pendingModels, setPendingModels] = createSignal(new Map<string, ConversationRuntime | null>());
+  const runtimeSaving = (key?: string) => !!key && pendingModels().has(key);
+  const [savedAgents, setAgents] = createSignal<Agent[]>([]);
+  const agents = createMemo(() => savedAgents().map(row => {
+    const pending = pendingModels().get(row.id);
+    return pending ? { ...row, ...pending } : row;
+  }));
   const profileWrites = new Map<string, Promise<void>>();
   const [providers, setProviders] = createSignal<ProviderProfile[]>([]);
   const runtimeCatalog = createRuntimeCatalog(providers);
   const runnerUpdates = createRunnerUpdates(refresh, (error) => report(error));
-  const [chats, setChats] = createSignal<Conversation[]>([]);
+  const [savedChats, setChats] = createSignal<Conversation[]>([]);
+  const chats = createMemo(() => savedChats().map(row => runtimeSaving(row.id)
+    ? { ...row, runtimeOverride: pendingModels().get(row.id) } : row));
   const [threads, setThreads] = createSignal<Record<string, ConversationThread>>({});
   const threadFor = (id: string) => threads()[id];
   const chatsByAgent = createMemo(() => {
@@ -173,6 +169,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const unread = (conversationId: string) => Boolean(messageMarks.unread(conversationId))
     || (replySeqs()[conversationId] ?? 0) > (readReplies()?.[conversationId] ?? 0);
   const [id, setId] = createSignal(read(`${scope}.conversation`) || "");
+  const [historyChecked, setHistoryChecked] = createSignal(false);
   const [historyLoaded, setHistoryLoaded] = createSignal(false);
   const [historyState, setHistoryState] = createStore<ChatHistory>({ messages: [], replyParts: {} });
   const messages = () => historyState.messages;
@@ -332,18 +329,43 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     setSavedReply(value);
     save(`${draftKey()}.reply`, value ?? null);
   }
-  async function history() {
+  const remoteHistoryPending = new Map<string, { again: boolean; promise: Promise<void> }>();
+  function history() {
+    const target = id();
+    if (!parseWorkspaceItemId(target)) return readHistory();
+    const pending = remoteHistoryPending.get(target);
+    if (pending && historyRequests.has(target)) {
+      pending.again = true;
+      return pending.promise;
+    }
+    const job = { again: false, promise: Promise.resolve() };
+    remoteHistoryPending.set(target, job);
+    job.promise = readHistory().finally(() => {
+      if (remoteHistoryPending.get(target) !== job) return;
+      remoteHistoryPending.delete(target);
+      if (job.again && !disposed && target === id() && !historySync[target]) return history();
+    });
+    return job.promise;
+  }
+  async function readHistory() {
     const current = id(),
       request = ++historyRequest;
     if (!current) return;
     const peer = parseWorkspaceItemId(current);
     if (peer && hostFor(current)?.online === false) return;
     historyRequests.set(current, request);
-    const sync = historySync[current];
-    if (peer && (sync === "saved" || sync === "failed")) setHistorySync(current, "refreshing");
+    const cached = peer && (histories.get(current) ?? remoteCache.read(current));
+    const version = cached?.historyVersion;
+    const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") : "";
+    if (peer && historySync[current] === "saved") setHistorySync(current, undefined);
     const finishedRun = live()[current]?.finished ? live()[current].id : undefined;
     try {
-      const result = await api<ChatHistory>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1`);
+      const delta = await api<ChatHistory & { from?: number }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
+      const result = cached && delta.from && delta.from === cached.messages.length ? {
+        ...delta, messages: cached.messages.concat(delta.messages),
+        replyParts: { ...cached.replyParts, ...delta.replyParts },
+        replyPositions: { ...cached.replyPositions, ...delta.replyPositions },
+      } : delta;
       if (disposed || historyRequests.get(current) !== request) return;
       histories.delete(current);
       histories.set(current, result);
@@ -353,10 +375,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         setHistorySync(oldest, undefined);
       }
       batch(() => {
-        if (peer && historySync[current]) setHistorySync(current, "current");
+        if (peer && historySync[current]) setHistorySync(current, undefined);
         if (current === id()) {
           setHistory(result);
           setHistoryLoaded(true);
+          setHistoryChecked(true);
         }
         const streamed = live()[current];
         if (streamed && (streamed.id === finishedRun ||
@@ -396,8 +419,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (!workspace) save(lastChatKey(owner), value);
       }
       const cached = histories.get(value) ?? remoteCache.read(value);
-      if (cached?.messages.length && !histories.has(value) && !historySync[value]) setHistorySync(value, "saved");
       setHistory(cached ?? emptyHistory);
+      setHistoryChecked(false);
       setHistoryLoaded(!value || !!cached);
       setDraft(read(draftKey()) || "");
       setSavedReply(read(`${draftKey()}.reply`) ?? undefined);
@@ -409,7 +432,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       const selection = { hostId: address?.hostId ?? shared.hostId, conversationId: address?.id ?? value };
       selectionWrite = selectionWrite.then(() => api("workspace/selection", "POST", selection)).catch(() => undefined);
     }
-    void history().catch(report);
+    if (!historyRequests.has(value)) void history().catch(report);
   }
   function addConversation(conversation: Conversation, thread?: ConversationThread) {
     batch(() => {
@@ -450,6 +473,26 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       await pending;
     } finally {
       if (profileWrites.get(id) === pending) profileWrites.delete(id);
+    }
+  }
+  async function saveRuntime(agentId: string, conversationId: string | undefined, choice: ConversationRuntime | null) {
+    const key = conversationId ?? agentId;
+    if (runtimeSaving(key)) return;
+    const remote = parseWorkspaceItemId(key);
+    if (remote) setPendingModels(previous => new Map(previous).set(key, choice));
+    try {
+      if (conversationId) await updateConversationRuntime(conversationId, choice);
+      else if (choice) await updateAgentRuntime(agentId, choice);
+    } catch (error) {
+      if (!remote) throw error;
+      setError(t("保存模型失败，请重新选择后重试。", "Could not save model. Select it again to retry. ") +
+        (error instanceof Error ? error.message : String(error)));
+    } finally {
+      if (remote) setPendingModels(previous => {
+        const next = new Map(previous);
+        next.delete(key);
+        return next;
+      });
     }
   }
   async function updateAgentRuntime(id: string, runtime: ConversationRuntime) {
@@ -538,7 +581,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         setHistory(emptyHistory);
         setHistoryLoaded(false);
       }
-      const current = new Map(agents().map((agent) => [agent.id, agent]));
+      const current = new Map(savedAgents().map((agent) => [agent.id, agent]));
       const roster = new Map([
         ...Array.from(remoteCreations.values(), ({ agent }) => agent),
         ...publishedAgents,
@@ -871,6 +914,16 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const selected = threadFor(id());
     const files = attachments();
     if ((!text && !files.length) || !author || (!id() && remoteIndexPending(author.id)) || pending() || selected?.archivedAt || selected?.kind === "channel") return;
+    if (runtimeSaving(id()) || runtimeSaving(author.id)) {
+      report(t("模型正在保存，请稍后发送。", "Saving the model. Send again when ready."));
+      return;
+    }
+    const latestSeq = Math.max(replySeqs()[id()] ?? 0, previewFor(id())?.seq ?? 0);
+    if (historyLoaded() && parseWorkspaceItemId(id()) && latestSeq > (messages().at(-1)?.seq ?? 0)) {
+      report(t("有新消息尚未同步，请阅读后再发送。", "New messages are syncing. Review them before sending."));
+      await history().catch(report);
+      return;
+    }
     const reference = replyReference();
     if (reference?.replyToPartIndex !== undefined && (!canReplyToParts() || replyTo()?.partContent === undefined)) {
       report(t("无法引用这段历史回复，请重新选择。", "This reply part is unavailable. Select it again."));
@@ -1006,7 +1059,6 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     clearTimeout(refreshTimer);
     for (const timer of reactionTimers.values()) clearTimeout(timer);
     clearInterval(remoteTimer);
-    for (const timer of historyNotices.values()) clearTimeout(timer);
     window.removeEventListener("storage", syncReadReplies);
   });
   return {
@@ -1020,7 +1072,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     chatsFor,
     mainChatFor,
     remoteIndexPending,
-    historyLoaded,
+    historyLoaded, historyChecked,
     queuedPrompts,
     remoteHistoryStatus,
     chatTitle,
@@ -1074,8 +1126,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     select,
     selectNewAgent,
     updateAgentProfile,
-    updateAgentRuntime,
-    updateConversationRuntime,
+    saveRuntime, runtimeSaving,
     send,
     reprocess,
     cancel,

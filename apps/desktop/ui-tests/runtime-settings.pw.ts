@@ -124,6 +124,7 @@ test("reports the daemon's runtime diagnostics after each check", async ({ page,
   const { providers }: { providers: ProviderProfile[] } = await response.json();
   const codex = providers.find(({ id }) => id === "codex-app-server")!;
   const cases = [
+    { diagnostic: "startup_timeout", message: "正在启动" },
     { diagnostic: "executable_missing", message: "守护进程找不到 CLI" },
     { diagnostic: "executable_unusable", message: "CLI 无法执行" },
     { diagnostic: "launcher_dependency_missing", message: "CLI 启动器缺少依赖" },
@@ -134,7 +135,7 @@ test("reports the daemon's runtime diagnostics after each check", async ({ page,
     { diagnostic: "startup_failed", message: "CLI 启动或握手失败" },
   ] as const;
   let index = 0;
-  const profile = () => ({ ...codex, status: "unavailable", diagnostic: cases[index].diagnostic });
+  const profile = () => ({ ...codex, status: "unavailable", startupPending: index === 0, diagnostic: cases[index].diagnostic });
   await page.route("**/api/providers", (route) => route.fulfill({ json: { providers: [profile()] } }));
   await page.route("**/api/providers/updates", (route) => route.fulfill({ json: { updates: [] } }));
   await page.route("**/api/providers/codex-app-server/check", (route) => {
@@ -144,7 +145,8 @@ test("reports the daemon's runtime diagnostics after each check", async ({ page,
 
   await page.goto("/#providers/codex-app-server");
   const details = page.getByRole("dialog", { name: "Codex", exact: true });
-  await expect(details.getByText(/守护进程找不到 CLI/u)).toBeVisible();
+  await expect(details.getByText("正在启动", { exact: true })).toBeVisible();
+  await expect(details.getByText(/等待 CLI 握手超时/u)).toHaveCount(0);
   const check = details.getByRole("button", { name: "检查 Codex", exact: true });
   for (const { message } of cases.slice(1)) {
     await check.click();

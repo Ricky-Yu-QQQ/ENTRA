@@ -187,7 +187,7 @@ describe("EntraDatabase", () => {
 
   it("indexes pre-existing workspace input notices on upgrade without changing messages", () => {
     const { agent, conversation, task } = seedRun(db);
-    db.sqlite.exec("DROP INDEX messages_workspace_input_idx; PRAGMA user_version = 24;");
+    db.sqlite.exec("DROP TABLE task_plans; DROP INDEX messages_workspace_input_idx; PRAGMA user_version = 24;");
     db.upsertMessage({
       id: "input", conversationId: conversation.id, role: "system", content: "Which package?", createdAt: now,
       assistantInteraction: { requestId: "request", kind: "reply", peerAgentId: agent.id, peerName: agent.name,
@@ -254,6 +254,7 @@ describe("EntraDatabase", () => {
     legacy.sqlite.exec(`
       DROP TABLE workspace_agent_creations;
       ALTER TABLE approvals DROP COLUMN interaction;
+      DROP TABLE task_plans;
       ALTER TABLE conversation_threads DROP COLUMN workspace_origin;
       ALTER TABLE conversation_threads DROP COLUMN auto_archive;
       ALTER TABLE outcomes DROP COLUMN agent_id;
@@ -306,6 +307,7 @@ describe("EntraDatabase", () => {
       });
     }
     legacy.sqlite.exec(`
+      DROP TABLE task_plans;
       ALTER TABLE conversation_threads DROP COLUMN workspace_origin;
       ALTER TABLE conversation_threads DROP COLUMN auto_archive;
       ALTER TABLE outcomes DROP COLUMN agent_id;

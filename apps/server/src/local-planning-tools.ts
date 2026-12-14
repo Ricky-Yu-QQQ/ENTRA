@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { OutcomeManager, RoutineScheduler } from "@entra/cognition";
 import { OutcomeStatusSchema, RoutineScheduleSchema } from "@entra/contracts";
-import { type AssistantMessaging, type EventJournal, ServiceError } from "@entra/core";
+import { type AssistantMessaging, type EventJournal, type TaskEngine, ServiceError } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -10,6 +10,7 @@ import type { LocalRunMcpContext } from "./local-mcp.js";
 
 export type PlanningRunTools = {
   outcomes: OutcomeManager;
+  tasks: Pick<TaskEngine, "taskSummary">;
   routines: RoutineScheduler;
   journal: EventJournal;
   messaging: AssistantMessaging;
@@ -47,12 +48,37 @@ export function registerPlanningTools(server: McpServer, context: LocalRunMcpCon
     inputSchema: z.object({}).strict(), annotations: readOnly,
   }, () => reply(() => ({ outcomes: outcomes.listOutcomes(undefined, run.agentId).slice(0, 30) })));
 
+  server.registerTool("outcome_status", {
+    description: "Read a goal, its acceptance criteria and the current status of linked tasks and automations.",
+    inputSchema: z.object({ id }).strict(), annotations: readOnly,
+  }, ({ id }) => reply(() => {
+    const outcome = checkGoal(id);
+    const tasks = outcome.taskIds.flatMap(taskId => {
+      if (database.getTask(taskId)?.agentId !== run.agentId) return [];
+      const { title, status, updatedAt } = planning.tasks.taskSummary(taskId);
+      return [{ taskId, title, status, updatedAt }];
+    });
+    const automations = outcome.routineIds.flatMap(routineId => {
+      const routine = database.getRoutine(routineId);
+      return routine?.agentId === run.agentId ? [{ routineId, title: routine.title, enabled: routine.enabled }] : [];
+    });
+    return { outcome, tasks, automations };
+  }));
+
   server.registerTool("save_outcome", {
-    description: "Create or update this Bot's goal when the user asks. Supply title and aim for a new goal. Use taskIds and routineIds to record the full set of linked work, and record the evidence in results.",
-    inputSchema: z.object({ id: id.optional(), title: title.optional(), aim: note.optional(), status: OutcomeStatusSchema.optional(),
+    description: "Create a goal only for an explicit user request to track an outcome (including a release plan), or sustained work spanning days or sessions with distinct milestones and acceptance criteria. Multiple Bots, tasks, steps or a long runtime alone never qualify. If uncertain, use ordinary tasks first. Supply title, aim and creationReason. For long_term include at least two distinct milestones and acceptance criteria in needs. Use taskIds and routineIds to record the full set of linked work, and record the evidence in results.",
+    inputSchema: z.object({ creationReason: z.enum(["user_requested", "long_term"]).optional(),
+      milestones: z.array(title).min(2).max(12).optional(), id: id.optional(), title: title.optional(), aim: note.optional(), status: OutcomeStatusSchema.optional(),
       needs: z.array(note).max(12).optional(), results: z.array(note).max(12).optional(),
       taskIds: z.array(id).max(24).optional(), routineIds: z.array(id).max(24).optional() }).strict(), annotations: write,
-  }, ({ id: outcomeId, ...changes }) => reply(() => journal.commit((append) => {
+  }, ({ id: outcomeId, creationReason, milestones, ...changes }) => reply(() => journal.commit((append) => {
+    if (!outcomeId && !creationReason) throw new ServiceError(400, "Specify user_requested or long_term when creating a goal.");
+    if (!outcomeId && creationReason === "long_term") {
+      if (!milestones || new Set(milestones).size < 2 || !changes.needs?.length) {
+        throw new ServiceError(400, "Long-term goals require distinct milestones and acceptance criteria.");
+      }
+      changes.needs = [...new Set([...milestones, ...changes.needs])];
+    }
     const key = stableId("goal-notice", [outcomeId, changes]);
     const goalId = outcomeId ?? stableId("goal", [changes.title, changes.aim]);
     const saved = database.getOutcome(goalId);

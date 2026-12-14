@@ -90,6 +90,18 @@ export class TaskEngine {
     });
   }
 
+  dispatchTask(id: string, threadId: string): Task {
+    return this.journal.commit(append => {
+      const task = this.getTask(id);
+      if (task.status !== "CREATED" || task.conversationId) throw this.invalidTransition("dispatch", task);
+      this.requireConversation(threadId, task.agentId);
+      this.checkThreadAllowsTask(this.database.getThread(threadId));
+      const queued = this.saveTask(append, { ...task, conversationId: threadId, status: "QUEUED", updatedAt: new Date().toISOString() });
+      this.database.afterCommit(() => this.startIfReady(id));
+      return queued;
+    });
+  }
+
   respondToAssistantReply(reply: Message): void {
     const conversation = this.database.getConversation(reply.conversationId);
     const thread = this.database.getThread(reply.conversationId);
@@ -138,13 +150,13 @@ export class TaskEngine {
     return this.taskFocus(this.taskExecutions(id));
   }
 
-  taskResult(id: string): TaskResult | null {
+  taskResult(id: string, options?: { fullText: boolean }): TaskResult | null {
     const run = this.database.listTaskRuns(id).at(-1);
     if (!run?.finishedAt) return null;
     const replies = this.database.listRunReplies(run.id);
     return {
       runId: run.id, conversationId: run.conversationId, messageId: replies.at(-1)?.id,
-      summary: replies.at(-1)?.content.slice(0, 4000) ?? "",
+      summary: replies.at(-1)?.content.slice(0, options?.fullText ? undefined : 4000) ?? "",
       artifacts: run.artifacts, finishedAt: run.finishedAt,
     };
   }
@@ -371,8 +383,14 @@ export class TaskEngine {
     }, run?.id);
   }
 
+  private blocked(task: Task) {
+    const root = this.database.findAssistantMessage({ taskId: task.id })?.targetTaskId ?? task.id;
+    return this.database.taskDependencies(root).some(id => this.taskSummary(id).status !== "COMPLETED");
+  }
+
   private claim(append: AppendEvent, task: Task, resumed?: TaskRun): Task {
     if (this.stopped) throw new ServiceError(503, "The task engine is shutting down");
+    if (!resumed && this.blocked(task)) throw new ServiceError(409, "Finish prerequisite tasks before starting this task.");
     if (!resumed) this.checkAttemptLimit(task);
     const agent = this.requireAgent(task.agentId);
     const now = new Date().toISOString();
@@ -416,7 +434,7 @@ export class TaskEngine {
     if (this.stopped) return;
     this.journal.commit((append) => {
       const task = this.database.getTask(id);
-      if (!task || task.status !== "QUEUED") return;
+      if (!task || task.status !== "QUEUED" || this.blocked(task)) return;
       if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {

@@ -22,10 +22,17 @@ it("queues follow-ups in submission order, preserves their images and quote, and
     const resource = `conversations/${conversation.id}`;
     const warmup = await api(resource + "/prompt", { content: "Inspect this fixture" }, 202);
     await vi.waitFor(async () => expect((await api(`runs/${warmup.runId}/trace`)).run.status).toBe("COMPLETED"), { timeout: 5000 });
-    const { messages } = await api(resource + "/messages?replyParts=1");
+    const sync = resource + "/messages?replyParts=1&historyVersion=";
+    const { messages, historyVersion } = await api(sync + "0");
+    expect(await api(sync + historyVersion)).toMatchObject({ from: messages.length, messages: [], historyVersion });
+    expect(await api(sync + "1-invalid")).toMatchObject({ from: 0, messages });
     const quoted = messages.at(-1);
     const active = await api(resource + "/prompt", { content: "Request approval for the fixture inspection" }, 202);
     await vi.waitFor(async () => expect((await api(`runs/${active.runId}/trace`)).run.status).toBe("WAITING_APPROVAL"));
+    const delta = await api(sync + historyVersion);
+    expect(delta.from).toBe(messages.length);
+    expect(delta.messages[0]).toMatchObject({ role: "user", runId: active.runId });
+    expect([...messages, ...delta.messages]).toEqual((await api(resource + "/messages?replyParts=1")).messages);
     const first = { runId: randomUUID(), content: "First queued message", allowFollowUp: true, replyToMessageId: quoted.id,
       attachments: [{ name: "fixture.png", mimeType: "image/png", bytes: "iVBORw0KGgo=" }] };
     const second = { runId: randomUUID(), content: "Second queued message", allowFollowUp: true };

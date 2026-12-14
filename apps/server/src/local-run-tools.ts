@@ -233,24 +233,54 @@ export function createRunToolServer(
     }, (input) => reply(() => send({ ...input, route: input.taskId ? "follow_up" : "message" })));
 
     mcp.registerTool("delegate_task", {
-      description: "Send an authorized assignment to the other Bot's main chat. That Bot can open a workspace for the work. Returns a task ID for follow-ups. The result is delivered here.",
-      inputSchema: envelope.strict(),
+      description: "Send an authorized assignment to the other Bot's main chat. That Bot can open a workspace for the work. Returns a task ID for follow-ups. The result is delivered here. For a handoff, include sourceTaskId and summarize evidence and remaining work in message. No goal is required.",
+      inputSchema: envelope.extend({ sourceTaskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, (input) => reply(() => send({ ...input, priority: true, route: "task" })));
+    }, (input) => reply(() => {
+      if (input.sourceTaskId) {
+        const source = assistantTools.taskStatus(input.sourceTaskId).task;
+        if (source.agentId !== run.agentId || database.getTask(source.id)?.source !== "task") {
+          throw new ServiceError(404, "The source task is outside this Bot's work.");
+        }
+      }
+      return send({ ...input, priority: true, route: "task" });
+    }));
 
-    mcp.registerTool("start_task", {
-      description: "Start a separately tracked assignment in this Bot's workspace. Pass threadId to reuse an open workspace for a distinct assignment, or omit it to create one. Returns the assignment's taskId and threadId for follow-ups.",
-      inputSchema: z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().min(1).max(4000),
-        threadId: id.optional(), outcomeId: id.optional() }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ title, description, threadId, outcomeId }) => reply(() => assistantTools.startTask(title, description, { threadId, outcomeId })));
+    const { startTask, updateTask, createWorkspace, listWorkspaces } = assistantTools;
+    const mutation = { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true };
+    const title = z.string().trim().min(1).max(160);
+    const message = z.string().trim().min(1).max(4000);
+    if (startTask) mcp.registerTool("start_task", {
+      description: "Create a task with title and description, or dispatch an existing draft by taskId. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+      inputSchema: z.object({
+        title: title.optional(), description: message.optional(), taskId: id.optional(), outcomeId: id.optional(),
+        threadId: id.optional(), newWorkspace: title.optional(), sourceTaskId: id.optional(),
+        key: id.optional(), dependsOn: z.array(id).max(32).optional(),
+      }).strict().refine(input => !(input.threadId && input.newWorkspace), "Choose only one destination.")
+        .refine(input => input.taskId
+          ? !!(input.threadId || input.newWorkspace) && !input.title && !input.description && !input.outcomeId &&
+            !input.sourceTaskId && !input.key && !input.dependsOn
+          : !!input.title && !!input.description, "Supply a new brief, or a draft ID and its destination."),
+      annotations: mutation,
+    }, input => reply(() => startTask(input)));
 
-    const createWorkspace = assistantTools.createWorkspace;
+    if (updateTask) mcp.registerTool("update_task", {
+      description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace.",
+      inputSchema: z.object({ taskId: id, message }).strict(), annotations: mutation,
+    }, ({ taskId, message }) => reply(() => updateTask(taskId, message)));
+
+    if (listWorkspaces) mcp.registerTool("list_workspaces", {
+      description: "Find compatible private workspaces of this Bot, including archived ones.",
+      inputSchema: z.object({ limit, offset: position.default(0) }).strict(), annotations: readOnly,
+    }, ({ limit, offset }) => reply(() => {
+      const rows = listWorkspaces();
+      return { workspaces: rows.slice(offset, offset + limit), nextOffset: rows.length > offset + limit ? offset + limit : null };
+    }));
+
     if (createWorkspace) mcp.registerTool("create_workspace", {
-      description: "Open a workspace for this Bot when the user asks to create one. Returns its threadId, which can be passed to start_task to track an assignment there. The workspace stays open until archived by the user.",
-      inputSchema: z.object({ title: z.string().trim().min(1).max(160) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ title }) => reply(() => createWorkspace(title)));
+      description: "Create an empty workspace. Set autoArchive for temporary work. Keep it open for ongoing work or when requested.",
+      inputSchema: z.object({ title, autoArchive: z.boolean().default(false) }).strict(), annotations: mutation,
+    }, ({ title, autoArchive }) => reply(() => createWorkspace(title, autoArchive)));
 
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
@@ -258,6 +288,13 @@ export function createRunToolServer(
       inputSchema: z.object({ threadId: id, message: z.string().trim().min(1).max(4000), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, ({ threadId, message, taskId }) => reply(() => messageWorkspace(threadId, message, taskId)));
+
+    const reopenWorkspace = assistantTools.reopenWorkspace;
+    if (reopenWorkspace) mcp.registerTool("reopen_workspace", {
+      description: "Reopen this Bot's archived workspace only on an explicit user request to resume that work. Ask which workspace if ambiguous. Then use update_task for existing work, start_task for a new one.",
+      inputSchema: z.object({ threadId: id }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+    }, ({ threadId }) => reply(() => reopenWorkspace(threadId)));
 
     const archiveWorkspace = assistantTools.archiveWorkspace;
     if (archiveWorkspace) mcp.registerTool("archive_workspace", {
@@ -268,13 +305,14 @@ export function createRunToolServer(
 
     const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
     if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: "Report a milestone or blocker for the current assignment. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
-      inputSchema: z.object({ message: z.string().trim().min(1).max(2000), needsUserInput: z.boolean().optional() }).strict(),
+      description: "Report a milestone or blocker. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
+      inputSchema: z.object({ message: z.string().trim().min(1).max(2000), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict()
+        .refine(input => !(input.needsUserInput && input.needsCoordination), "Choose one escalation target."),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    }, ({ message, needsUserInput }) => reply(() => reportWorkspaceProgress(message, needsUserInput)));
+    }, ({ message, needsUserInput, needsCoordination }) => reply(() => reportWorkspaceProgress(message, needsUserInput, needsCoordination)));
 
     mcp.registerTool("list_tasks", {
-      description: "List tasks started or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",
+      description: "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",
       inputSchema: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
       annotations: readOnly,
     }, ({ limit, offset, status }) => reply(() => {

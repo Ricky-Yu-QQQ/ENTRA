@@ -53,6 +53,8 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
       return [];
     }
   });
+  const statusText = (runner: ProviderProfile) => runner.startupPending
+    ? t("正在启动", "Starting") : runnerStatus(runner.status);
   const supportsCheck = (runner: ProviderProfile) => supportsDeviceLogin(runner) || runner.kind === "opencode-acp";
   async function check(runner: ProviderProfile) {
     await p.act(async () => {
@@ -187,7 +189,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
                     <span class="library-copy">
                       <strong>{runnerName(r)}</strong>
                       <span classList={{ "runner-ready": r.status === "ready", "runner-auth": r.status === "auth_required" }}>
-                        {runnerStatus(r.status)} <span class="runner-isolation">· {executionMode(r.isolationMode)}</span>
+                        {statusText(r)} <span class="runner-isolation">· {executionMode(r.isolationMode)}</span>
                       </span>
                     </span>
                     <ChevronRight class="row-chevron" size={15} />
@@ -197,7 +199,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
                   <Show when={imported() === r.id}>
                     <p class="muted provider-check-result" role="status">{t("已导入本机授权。", "Local authorization imported.")}</p>
                   </Show>
-                  <Show when={supportsCheck(r) && r.status === "unavailable" && (r.diagnostic || checked() === r.id)}>
+                  <Show when={supportsCheck(r) && !r.startupPending && r.status === "unavailable" && (r.diagnostic || checked() === r.id)}>
                     <p class="error provider-check-result" role={checked() === r.id ? "status" : undefined}>{runnerDiagnostic(r)}</p>
                   </Show>
                 </div>
@@ -211,7 +213,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
           <>
             <Facts
               entries={[
-                [t("状态", "Status"), runnerStatus(r().status)],
+                [t("状态", "Status"), statusText(r())],
                 [t("版本", "Version"), r().version || t("未报告", "Not reported")],
                 [t("CLI 来源", "CLI source"), runnerSource(r().executableSource)],
                 [t("执行方式", "Execution"), executionMode(r().isolationMode)],
@@ -220,7 +222,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
             />
             <div class="actions"><RunnerAction runner={r()} detail /></div>
             <RunnerInstallStatus id={r().id} />
-            <Show when={supportsCheck(r()) && r().status === "unavailable"}>
+            <Show when={supportsCheck(r()) && !r().startupPending && r().status === "unavailable"}>
               <p class="error runner-dialog-note" role={checked() === r().id ? "status" : undefined}>{runnerDiagnostic(r())}</p>
             </Show>
             <Show when={r().kind === "opencode-acp"}>

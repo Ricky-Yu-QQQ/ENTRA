@@ -363,18 +363,31 @@ test("creates a Bot goal and runs its event automation from the Bot panel", asyn
   await expect(page.locator(".transcript")).toContainText("入库发布包校验通过。");
 });
 
-test("starts, collapses and cancels an approval task and retries it from its activity panel", async ({ page, request }) => {
+test("restores the task list position, follows a reordered task after cancellation and retries it", async ({ page, request }) => {
   const { agent, conversation } = await seedChat(request, "任务回归助手", "任务审批入口");
   const { task: seeded } = await post<{ task: Task }>(request, "tasks", {
     agentId: agent.id, title: "等待审批的验收", description: "Fixture approval: 确认发布条件", maxAttempts: 2,
   });
+  for (let index = 0; index < 30; index++) {
+    await post(request, "tasks", { agentId: agent.id, title: "其他任务" + index, description: "列表位置回归" });
+  }
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: `查看助手资料：${agent.name}`, exact: true }).click();
   const details = page.locator(".context");
   await details.getByRole("button", { name: "任务", exact: true }).click();
-  await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
+  const selected = details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u });
+  await selected.scrollIntoViewIfNeeded();
+  const scrollTop = () => details.locator(".context-scroll").evaluate(el => el.scrollTop);
+  const before = await scrollTop();
+  expect(before).toBeGreaterThan(0);
+  await selected.click();
   const task = details.locator(".context-record");
   await expect(task.locator(".task-state")).toHaveText("待开始");
+  await expect(details.locator(".planning-list")).toBeHidden();
+  await details.getByRole("button", { name: "返回列表" }).click();
+  await expect(selected).toBeFocused();
+  await expect.poll(scrollTop).toBe(before);
+  await selected.click();
   await task.getByRole("button", { name: "开始", exact: true }).click();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
   await expect(task.getByRole("button", { name: "处理审批" })).toBeVisible();
@@ -382,8 +395,11 @@ test("starts, collapses and cancels an approval task and retries it from its act
   await expect(task.getByRole("button", { name: "恢复", exact: true })).toBeVisible();
   await task.getByRole("button", { name: "取消任务", exact: true }).click();
   await expect(task.locator(".task-state")).toHaveText("已取消");
-  await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
+  await expect(details.locator(".planning-list")).toBeHidden();
+  await details.getByRole("button", { name: "返回列表" }).click();
   await expect(task).toBeHidden();
+  await expect(details.locator(".planning-list button[aria-current=true]")).toBeFocused();
+  await expect(details.locator(".planning-list button[aria-current=true]")).toBeInViewport();
   await details.locator(".planning-list").getByRole("button", { name: /等待审批的验收/u }).click();
   await task.getByRole("button", { name: "重试", exact: true }).click();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
@@ -464,5 +480,6 @@ test.describe("Quota display", () => {
     await expect(local).toContainText("70%");
     await settings.getByRole("button", { name: "Token 用量" }).click();
     await expect(settings.locator(".usage-totals")).toBeVisible();
+    await page.unrouteAll({ behavior: "wait" });
   });
 });
