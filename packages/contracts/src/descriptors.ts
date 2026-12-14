@@ -71,6 +71,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "status", type: "String" },
       { name: "version", type: "String", nullable: true },
       { name: "diagnostic", type: "String", nullable: true },
+      { name: "startupPending", type: "bool", nullable: true },
       { name: "executableSource", type: "String", nullable: true },
       { name: "updatedAt", type: "String" },
     ],

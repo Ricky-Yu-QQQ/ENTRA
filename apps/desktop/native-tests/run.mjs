@@ -204,6 +204,43 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await host.stopped();
 });
 
+test("macOS keeps a long quote within the chat dock", async (t) => {
+  const host = await workspace(fixture, `${root}/quote`, "Long quote");
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("the native daemon", () => host.api("health"));
+  await bot(host, "Quote Bot");
+  await win.click("Quote Bot", { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  const centered = () => win.evaluate(() => {
+    const box = document.querySelector(".chat-dock .composer");
+    const mid = el => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+    return Array.from(box.querySelectorAll("textarea, button")).filter(el => el.clientWidth)
+      .every(el => Math.abs(mid(el) - mid(box)) <= 1);
+  });
+  await waitFor("centered empty composer", centered);
+  await win.replaceText(composer, "输入一行");
+  await waitFor("centered single line", centered);
+  await win.screenshot("single-line");
+  await win.replaceText(composer, "长消息预览不应挤出发送按钮".repeat(32));
+  await win.click("发送", { root: ".composer" });
+  await win.text(".transcript article.user", "长消息预览");
+  await waitFor("the reply to finish", () => win.evaluate(() => !!document.querySelector(".composer button.send")));
+  const bounds = () => win.evaluate(() => {
+    const frame = document.querySelector(".chat-dock .composer").getBoundingClientRect();
+    return [frame.left, frame.right];
+  });
+  const before = await bounds();
+  await win.click("消息操作", { root: ".transcript article.user" });
+  await win.click("回复", { root: '[role="menu"]' });
+  await win.text(".message-reply-draft", "长消息预览");
+  assert.deepEqual(await bounds(), before);
+  await win.screenshot("long-quote");
+  await win.click("取消回复", { root: ".composer" });
+  assert.deepEqual(await bounds(), before);
+  await exitDesktop(win, host, "close");
+});
+
 test("macOS opens the Bot menu at the caret and fits a multi-image preview", async (t) => {
   const host = await workspace(fixture, `${root}/composer`, "Native chat fixture");
   t.after(host.dispose);
@@ -319,6 +356,7 @@ test("macOS creates a Bot on a peer and sends from the resulting main chat", asy
   await waitFor("the native create target to connect", async () => (await local.api("workspace"))
     .hosts.some(({ id, online }) => id === hostId && online));
 
+  await win.screenshot("peer-before-create");
   await win.click("新建");
   await win.click("新建助手", { root: ".workspace-popover-panel" });
   const form = ".agent-create-form";

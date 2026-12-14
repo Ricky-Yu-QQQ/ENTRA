@@ -149,24 +149,39 @@ test("sets and runs a remote workspace model through the owning daemon", async (
     const apply = picker.getByRole("button", { name: "应用", exact: true });
     const legacy = [
       { status: 403, message: "This operation is outside the workspace connection" },
+      { status: 503, message: "Model save unavailable" },
       { status: 404, message: `Route PATCH /api/${resource} not found` },
     ];
-    await tab.route(relay, (route) => {
+    const releaseModels = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    await tab.route(relay, async (route) => {
       const sent = route.request().postDataJSON();
+      if (sent.resource.startsWith("providers")) await releaseModels.promise;
       if (sent.method !== "PATCH" || sent.resource !== resource) return route.continue();
       expect(sent).toEqual(patch(resource));
       const failure = legacy.shift();
+      if (!failure) await releaseSave.promise;
       return failure ? route.fulfill({ status: failure.status, json: { message: failure.message } }) : route.continue();
     });
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (const status of [403, 503, 404]) {
       const response = tab.waitForResponse((entry) => entry.url() === relay && entry.request().postDataJSON().resource === resource);
       await apply.click();
-      expect((await response).status()).toBe(attempt === 0 ? 403 : 404);
-      await expect(picker.getByRole("alert")).toContainText("升级工作区守护进程");
-      await expect(apply).toBeEnabled();
+      expect((await response).status()).toBe(status);
+      await expect(picker).toBeHidden();
+      await expect(tab.locator(".workspace-alert")).toContainText(status === 503 ? "保存模型失败" : "升级工作区守护进程");
+      await expect(chat).toContainText("codex-fast");
+      await tab.getByRole("button", { name: "关闭提示" }).click();
+      await chat.click();
+      await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
+      await picker.getByRole("slider", { name: "推理强度" }).press("End");
     }
     await apply.click();
+    await expect(picker).toBeHidden();
     await expect(chat).toContainText("codex-deep");
+    await expect(chat).toBeDisabled();
+    releaseSave.resolve();
+    releaseModels.resolve();
+    await expect(chat).toBeEnabled();
     const composer = tab.locator(".composer textarea");
     await composer.fill("Report your workspace model.");
     await composer.press("Enter");
@@ -175,6 +190,12 @@ test("sets and runs a remote workspace model through the owning daemon", async (
     expect(conversations).toContainEqual(expect.objectContaining({ id: conversation.id, runtimeOverride: selection.runtime }));
     const local = await (await owner.context.request.get(mac.url + "/api/conversations")).json();
     expect(local.conversations).not.toContainEqual(expect.objectContaining({ id: conversation.id }));
+    await tab.route(relay, route => route.request().postDataJSON().resource.startsWith("providers")
+      ? route.fulfill({ status: 503, json: { message: "Offline" } }) : route.fallback());
+    await tab.reload();
+    await expect(chat).toContainText("codex-deep");
+    await chat.click();
+    await expect(picker.getByRole("button", { name: "Codex Deep", exact: true })).toBeVisible();
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();
@@ -481,7 +502,7 @@ test("imports an invitation and keeps peer chats working after the first host st
       const refreshHistory = Promise.withResolvers<void>();
       await left.tab.route(relay, async (route) => {
         const { resource } = route.request().postDataJSON();
-        if (resource === `conversations/${linux.conversationId}/messages?replyParts=1`) await refreshHistory.promise;
+        if (resource.startsWith(`conversations/${linux.conversationId}/messages?replyParts=1`)) await refreshHistory.promise;
         await route.fallback();
       });
       try {
@@ -665,6 +686,15 @@ test("keeps saved remote history until that conversation has refreshed", async (
       async function signalWorkspaceChange(name: string) {
         await expect(await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
       }
+      await expect(transcript.locator("article.assistant").last()).toContainText("simulated review is complete");
+      const cachedRead = tab.waitForResponse(response => response.url().endsWith("/relay") &&
+        /historyVersion=\d+-[a-f0-9]{64}/u.test(response.request().postDataJSON().resource));
+      await local.click();
+      await remote.click();
+      const delta = await (await cachedRead).json();
+      expect(delta.from).toBeGreaterThan(0);
+      expect(delta.messages).toEqual([]);
+      await expect(tab.locator(".chat-dock")).not.toContainText(/正在刷新消息|已是最新|正在显示已保存/u);
       holdHistory = true;
       await local.click();
       await remote.click();
@@ -676,7 +706,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
       const current = dock.getByText("已是最新", { exact: true });
       await expect(saved).toBeVisible();
       const obsolete = tab.waitForResponse((response) =>
-        response.url().endsWith("/relay") && response.request().postDataJSON().resource === `conversations/${linux.conversationId}/messages?replyParts=1`);
+        response.url().endsWith("/relay") && response.request().postDataJSON().resource.startsWith(`conversations/${linux.conversationId}/messages?replyParts=1`));
       releaseStaleRead.resolve();
       await (await obsolete).finished();
       await expect(transcript).toContainText("Saved history fixture");
@@ -702,6 +732,11 @@ test("keeps saved remote history until that conversation has refreshed", async (
       await expect(saved).toBeVisible();
       await expect(current).toBeHidden();
 
+      await editor.fill("等待同步后再发送");
+      await editor.press("Enter");
+      await expect(tab.locator(".workspace-alert")).toContainText("有新消息尚未同步");
+      await expect(editor).toHaveValue("等待同步后再发送");
+      await editor.fill("");
       historyError = 0;
       await entered.promise;
       await local.click();
@@ -709,8 +744,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
       release.resolve();
       await expect(current).toBeHidden();
       await remote.click();
-      await expect(current).toBeVisible();
-      await expect(current).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(current).toBeHidden();
       await expect(transcript).toContainText("Saved history fixture");
       await expect(transcript).toContainText(missed);
       await tab.screenshot({ path: info.outputPath("refreshed-remote-messages.png") });

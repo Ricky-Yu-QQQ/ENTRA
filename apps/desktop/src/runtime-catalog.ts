@@ -1,6 +1,7 @@
 import { createEffect, on, onCleanup, onMount, type Accessor } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { RuntimeModelSchema, type ProviderProfile, type RuntimeModel } from "@entra/contracts";
+import { read, save } from "./preferences";
 import { api } from "./api";
 
 const refreshInterval = 5 * 60_000;
@@ -12,7 +13,9 @@ type CatalogTarget = { kind: ProviderProfile["kind"]; version: string; refreshAt
 export function createRuntimeCatalog(
   providers: Accessor<readonly ProviderProfile[]>,
   readModels = (id: string) => api<{ models: unknown }>(`providers/${encodeURIComponent(id)}/models`),
+  cacheKey?: string,
 ) {
+  const modelKey = (id: string) => cacheKey + "." + encodeURIComponent(id);
   const [entries, setEntries] = createStore<Record<string, CatalogEntry | undefined>>(Object.create(null));
   const targets = new Map<string, CatalogTarget>();
   const pending = new Set<string>();
@@ -35,7 +38,10 @@ export function createRuntimeCatalog(
     try {
       const data = await readModels(id);
       const models = RuntimeModelSchema.array().parse(data.models);
-      if (!disposed && targets.get(id) === target) setEntries(id, reconcile({ models, failed: false }));
+      if (!disposed && targets.get(id) === target) {
+        setEntries(id, reconcile({ models, failed: false }));
+        if (cacheKey) save(modelKey(id), JSON.stringify(models));
+      }
     } catch {
       if (!disposed && targets.get(id) === target) {
         target.refreshAt = Date.now() + retryInterval;
@@ -57,6 +63,12 @@ export function createRuntimeCatalog(
       setEntries(id, undefined);
     }
     for (const { id, kind, updatedAt } of ready.values()) {
+      if (cacheKey && !targets.has(id)) {
+        try {
+          const models = RuntimeModelSchema.array().parse(JSON.parse(read(modelKey(id)) ?? "null"));
+          setEntries(id, { models, failed: false });
+        } catch { /* Missing or outdated cache. */ }
+      }
       if (targets.get(id)?.version !== updatedAt) targets.set(id, { kind, version: updatedAt, refreshAt: 0 });
     }
     refreshDue();

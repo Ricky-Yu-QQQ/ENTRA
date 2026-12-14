@@ -703,7 +703,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(approval.locator(".chat-approval")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const approvalId = await approval.getAttribute("data-approval-id");
   expect(approvalId).toBeTruthy();
-  await started.click();
+  await progress.click();
   await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
   await expect(task.getByRole("heading", { name: "安装包验收", exact: true })).toBeVisible();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
@@ -715,7 +715,8 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
     message.assistantInteraction?.workspaceActivity === "started");
   const source = feed.getByRole("button", { name: "查看发起消息", exact: true });
   const pickerX = (await chatPicker(page).boundingBox())!.x;
-  await openWorkspace();
+  await started.click();
+  await expect(feed.locator(`[data-message-id="${start.assistantInteraction.peerMessageId}"]`)).toBeFocused();
   await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
   await expect(page.locator(".chat-workspace-title")).toHaveText("安装包验收");
   await expect(page.locator(".chat-workspace-title")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -738,7 +739,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await observer.goto(`/#chat/${conversation.id}`);
   const mirrored = observer.locator(`[data-approval-id="${approvalId}"]`);
   await expect(mirrored.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
-  await started.click();
+  await progress.click();
   await task.getByRole("button", { name: "处理审批", exact: true }).click();
   await page.keyboard.press("Escape");
   await feed.locator(`[data-approval-id="${approvalId}"]`).getByRole("button", { name: "批准", exact: true }).click();
@@ -769,6 +770,17 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(section("任务结果")).toContainText("测试操作已批准。");
   await expect(task.getByRole("button", { name: /执行工作台|查看结果/ })).toHaveCount(0);
   await expect(task.locator(".task-jump").first()).toHaveText("");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+    for (const label of ["任务输入", "任务结果"]) {
+      const overlay = section(label).locator(".task-jump");
+      await overlay.hover();
+      await expect(overlay).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await overlay.focus();
+      await expect(overlay).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    await screenshot(page, info, "task-hover-" + theme);
+  }
   await screenshot(page, info, "task-sections");
   await jump("任务输入");
   await expect(feed.locator(`[data-message-id="${start.id}"]`)).toBeFocused();
@@ -1035,20 +1047,25 @@ test("opens the named task from each dispatch card when two tasks share a worksp
   await editor.fill("Fixture assign two release tasks");
   await editor.press("Enter");
   const feed = page.locator(".transcript");
-  const task = page.locator(".context .context-record");
   const installer = feed.getByRole("button", { name: "派发任务 核对安装包签名", exact: true });
   const notes = feed.getByRole("button", { name: "派发任务 撰写发布说明", exact: true });
   await expect(notes).toBeVisible();
   await expect(feed.getByRole("button", { name: /派发任务.*桌面发布/u })).toHaveCount(0);
   await screenshot(page, info, "two-task-dispatch-cards");
   await installer.click();
-  await expect(task.getByRole("heading", { name: "核对安装包签名", exact: true })).toBeVisible();
-  await expect(task).toContainText("核对 macOS 签名和公证记录。");
-  await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
-  await page.keyboard.press("Escape");
+  const focused = feed.locator("[data-message-id]:focus");
+  await expect(focused).toContainText("核对 macOS 签名和公证记录。");
+  const workspace = page.url();
+  await page.goto(`/#chat/${conversation.id}`);
   await notes.click();
-  await expect(task.getByRole("heading", { name: "撰写发布说明", exact: true })).toBeVisible();
-  await expect(task).toContainText("汇总面向用户的版本变更。");
+  await expect(focused).toContainText("汇总面向用户的版本变更。");
+  expect(page.url()).toBe(workspace);
+  await page.goto(`/#chat/${conversation.id}`);
+  const target = workspace.split("/").at(-1);
+  await page.route(`**/api/conversations/${target}/messages?*`, route => route.fulfill({ json: { messages: [] } }));
+  await page.reload();
+  await notes.click();
+  await expect(page.locator(".workspace-alert")).toContainText("找不到关联消息");
 });
 
 test("shows bot details and saved attachments and turns avatars toward nearby mouse input", async ({ page, request }, info) => {
@@ -1281,7 +1298,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await untouched();
   await panelButton("取消任务").click();
   await expect(record.locator(".task-state")).toHaveText("已取消");
-  await panelButton(/整理本周资料/u).click();
+  await panelButton("返回列表").click();
   await expect(panelButton(/整理本周资料/u)).toBeVisible();
   await expect(panelButton(/其他 Bot 的任务/u)).toHaveCount(0);
   await panelButton("新建任务").click();

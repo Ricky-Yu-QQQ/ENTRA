@@ -1,3 +1,5 @@
+import { copyText } from "./ui";
+import { t } from "./preferences";
 import MarkdownIt from "markdown-it";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { native } from "./api";
@@ -9,14 +11,20 @@ md.renderer.rules.table_open = (tokens, i, opts, _env, renderer) =>
 md.renderer.rules.table_close = (tokens, i, opts, _env, renderer) =>
   renderer.renderToken(tokens, i, opts) + "</div>";
 const webLink = (url: string) => /^https?:\/\//iu.test(url);
-const fileReference = (url: string) => /^\/(?![\/\\])/u.test(url);
+function fileReference(url: string) {
+  if (!/^\.?\/(?!\/)/u.test(url)) return false;
+  try {
+    const path = decodeURIComponent(url);
+    return !/\\|\p{Cc}|^\.?\/\/|(?:^|\/)\.\.(?:\/|$)/u.test(path);
+  } catch { return false; }
+}
 md.validateLink = (url) => webLink(url) || fileReference(url);
 md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   const token = tokens[i];
   const href = token.attrGet("href") ?? "";
   if (fileReference(href)) {
     token.tag = "span";
-    token.attrs = [["class", "markdown-file-reference"], ["data-hint", md.normalizeLinkText(href)]];
+    token.attrs = [["class", "markdown-file-reference"], ["role", "button"], ["tabindex", "0"], ["data-hint", md.normalizeLinkText(href)]];
     // Keep the label and its inline formatting without navigating to a filesystem path.
     const end = tokens.findIndex((candidate, index) => index > i && candidate.type === "link_close" && candidate.level === token.level);
     if (end >= 0) tokens[end].tag = "span";
@@ -32,7 +40,22 @@ export function Markdown(p: { text: string; report(error: unknown): void }) {
     <div
       class="markdown"
       innerHTML={md.render(p.text)}
+      onKeyDown={e => {
+        if (e.target instanceof HTMLElement && e.target.matches(".markdown-file-reference") && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          e.target.click();
+        }
+      }}
       onClick={(e) => {
+        const file = e.target instanceof Element && e.target.closest<HTMLElement>(".markdown-file-reference");
+        if (file && file.dataset.hint) {
+          const path = file.dataset.hint;
+          void copyText(path).then(() => {
+            file.dataset.copied = t("已复制", "Copied");
+            setTimeout(() => delete file.dataset.copied, 1500);
+          }, p.report);
+          return;
+        }
         const link = e.target instanceof Element && e.target.closest("a");
         if (native && link) {
           e.preventDefault();

@@ -425,6 +425,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await vi.waitFor(() => expect(inputs.has(runId)).toBe(true));
       return runId as string;
     }
+    async function assign(run: string, input: { title: string; description: string; threadId?: string; outcomeId?: string }) {
+      return callTool(run, "start_task", input.threadId ? input : { ...input, newWorkspace: input.title });
+    }
     const history = async (id: string): Promise<Message[]> => (await api("GET", `/api/conversations/${id}/messages`)).messages;
     const state = async (id: string) => (await api("GET", "/api/tasks?view=executions")).tasks.find((task: { id: string }) => task.id === id)?.status;
     const thread = async (id: string) => (await api("GET", "/api/conversations?threads=1")).threads.find((entry: { id: string }) => entry.id === id);
@@ -455,9 +458,24 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await history(empty.threadId)).toEqual([]);
       expect(await thread(empty.threadId)).toMatchObject({ workspaceOrigin: "user", autoArchive: false });
       const brief = { title: "Release verification", description: "Verify the release artifacts" };
-      const work = await callTool(origin, "start_task", brief);
+      const draft = await callTool(origin, "start_task", brief);
+      expect(draft).toEqual({ taskId: expect.any(String) });
+      expect(await state(draft.taskId)).toBe("CREATED");
+      expect(await callTool(origin, "list_tasks", {})).toMatchObject({ tasks: [{ id: draft.taskId, status: "CREATED" }] });
+      expect(await callTool(origin, "list_workspaces", {})).toMatchObject({
+        workspaces: expect.arrayContaining([{ threadId: empty.threadId, title: "Future work", archived: false }]),
+      });
+      expect(await callTool(origin, "start_task", { taskId: draft.taskId, threadId: foreignSide.id })).toMatchObject({ isError: true });
+      expect(await state(draft.taskId)).toBe("CREATED");
+      expect(await callTool(origin, "start_task", { ...brief, threadId: empty.threadId, newWorkspace: "Conflict" }))
+        .toMatchObject({ isError: true });
+      expect(await callTool(origin, "start_task", { title: "Rollback", description: "No orphan draft", threadId: foreignSide.id }))
+        .toMatchObject({ isError: true });
+      expect((await callTool(origin, "list_tasks", {})).tasks).toHaveLength(1);
+      const work = await assign(origin, brief);
+      expect(work.taskId).toBe(draft.taskId);
       expect(work).toMatchObject({ taskId: expect.any(String), threadId: expect.any(String) });
-      expect(await callTool(origin, "start_task", brief)).toEqual(work);
+      expect(await assign(origin, brief)).toEqual(work);
       const worker = await vi.waitFor(() => {
         const entry = [...inputs].find(([, input]) => input.text.includes('"body":"Verify the release artifacts"'));
         expect(entry).toBeDefined();
@@ -553,11 +571,16 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
       expect(await callTool(maintenance, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
       await api("POST", `/api/conversations/${work.threadId}/prompt`, { content: "Archived" }, 409);
-      await api("PATCH", `/api/conversations/${work.threadId}/archive`, { archived: false });
+      expect(await callTool(maintenance, "task_status", { taskId: work.taskId })).toMatchObject({
+        task: { archived: true, threadId: work.threadId },
+      });
+      expect(await callTool(maintenance, "message_workspace", { threadId: work.threadId, message: "Still archived" })).toMatchObject({ isError: true });
+      expect(await callTool(maintenance, "reopen_workspace", { threadId: main.id })).toMatchObject({ isError: true });
+      expect(await callTool(maintenance, "reopen_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: null });
       await send(work.threadId, "Reopened workspace");
       await waitForIdle(work.threadId);
 
-      const complete = await callTool(maintenance, "start_task", { title: "Signature check", description: "Check the signature" });
+      const complete = await assign(maintenance, { title: "Signature check", description: "Check the signature" });
       await vi.waitFor(async () => expect(await thread(complete.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
       const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
         assistantInteraction?.peerConversationId === complete.threadId && assistantInteraction?.workspaceActivity === "completed");
@@ -568,32 +591,58 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await waitForIdle(complete.threadId);
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
 
-      const kept = await callTool(maintenance, "start_task", { title: "Checksum check", description: "Check the checksum" });
+      const kept = await assign(maintenance, { title: "Checksum check", description: "Check the checksum" });
       await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("RUNNING"));
       expect(await api("PATCH", `/api/conversations/${kept.threadId}/archive`, { autoArchive: false })).toMatchObject({
         thread: { archivedAt: null, autoArchive: false },
       });
+      const checksum = await vi.waitFor(() => {
+        const worker = [...inputs].find(([, input]) => input.text.includes('"body":"Check the checksum"'));
+        expect(worker).toBeDefined();
+        return worker![0];
+      });
+      const blocker = { message: "Linux needed for the final checksum", needsCoordination: true };
+      expect(await callTool(checksum, "report_workspace_progress", blocker)).toEqual({ reported: true });
+      expect(await callTool(checksum, "report_workspace_progress", blocker)).toEqual({ reported: true });
+      expect((await history(main.id)).filter(message => message.content.includes(blocker.message))).toHaveLength(1);
       keptTurn.resolve();
       await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("COMPLETED"));
       expect(await thread(kept.threadId)).toMatchObject({ archivedAt: null, autoArchive: false });
 
       const goalFields = { title: "Release criteria", aim: "Verify both deliverables", needs: ["Signature accepted"] };
-      const { outcome } = await callTool(maintenance, "save_outcome", goalFields);
+      expect(await callTool(maintenance, "save_outcome", goalFields)).toMatchObject({ isError: true });
+      expect(await callTool(maintenance, "save_outcome", { ...goalFields, creationReason: "long_term",
+        milestones: ["Delegate", "Delegate"] })).toMatchObject({ isError: true });
+      expect((await api("GET", `/api/outcomes?agentId=${agent.id}`)).outcomes).toEqual([]);
+      const { outcome } = await callTool(maintenance, "save_outcome", { ...goalFields, creationReason: "user_requested" });
       expect(outcome).toMatchObject({ ...goalFields, agentId: agent.id });
-      expect(await callTool(maintenance, "save_outcome", goalFields)).toEqual({ outcome });
+      expect(await callTool(maintenance, "save_outcome", { ...goalFields, creationReason: "user_requested" })).toEqual({ outcome });
       expect((await api("GET", `/api/outcomes?agentId=${other.id}`)).outcomes).toEqual([]);
       const { routine } = await callTool(maintenance, "create_automation", {
         title: "Review release status", prompt: "Review the release", intervalMinutes: 60, enabled: false, outcomeId: outcome.id,
       });
       expect(routine).toMatchObject({ agentId: agent.id, outcomeId: outcome.id, enabled: false });
 
-      const first = await callTool(maintenance, "start_task", {
+      const first = await assign(maintenance, {
         threadId: manual.id, title: "Audit installer", description: "Verify the installer", outcomeId: outcome.id,
       });
-      const second = await callTool(maintenance, "start_task", {
+      const second = await assign(maintenance, {
         threadId: manual.id, title: "Write release notes", description: "Summarize the changes", outcomeId: outcome.id,
       });
       expect(first.taskId).not.toBe(second.taskId);
+      expect(await callTool(maintenance, "start_task", {
+        taskId: first.taskId, threadId: empty.threadId,
+      })).toMatchObject({ isError: true });
+      const dependent = await callTool(maintenance, "start_task", {
+        title: "Publish report", description: "Await installer", dependsOn: [first.taskId],
+      });
+      expect(await callTool(maintenance, "update_task", { taskId: dependent.taskId, message: "Prepare the final report" }))
+        .toEqual(dependent);
+      expect(await callTool(maintenance, "start_task", { ...dependent, threadId: empty.threadId }))
+        .toMatchObject({ ...dependent, threadId: empty.threadId });
+      expect(await state(dependent.taskId)).toBe("QUEUED");
+      expect(await history(empty.threadId)).toHaveLength(1);
+      expect((await history(empty.threadId))[0].content).toContain("Prepare the final report");
       const noteForBoth = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "The release date is Friday." });
       expect(noteForBoth.trackedTaskId).toBeUndefined();
       const updatePath = `/api/tasks/${first.taskId}/updates`;
@@ -649,7 +698,37 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect.objectContaining({ id: outcome.id, taskIds: [first.taskId, second.taskId], routineIds: [routine.id] }),
       ]);
       expect((await api("GET", `/api/tasks?agentId=${agent.id}&conversationId=${main.id}`)).tasks).toEqual([]);
+      await vi.waitFor(async () => expect(await state(dependent.taskId)).toBe("COMPLETED"), { timeout: 5000 });
+      expect(await callTool(maintenance, "start_task", { taskId: second.taskId, threadId: empty.threadId }))
+        .toMatchObject({ isError: true });
+      const handoff = { title: "Linux check", description: "Release notes complete. Check the package on Linux.",
+        sourceTaskId: second.taskId, threadId: empty.threadId };
+      const next = await callTool(maintenance, "start_task", handoff);
+      expect(next.taskId).not.toBe(second.taskId);
+      expect(await callTool(maintenance, "start_task", handoff)).toEqual(next);
+      expect(await api("GET", "/api/tasks/" + next.taskId)).toMatchObject({
+        sourceTaskId: second.taskId, task: { conversationId: empty.threadId, outcomeId: null },
+      });
+      const extra = await callTool(maintenance, "update_task", { taskId: second.taskId, message: "Also cover Linux" });
+      expect(extra.threadId).toBe(manual.id);
+      await vi.waitFor(async () => expect(await state(extra.executionId)).toBe("COMPLETED"));
+      const detail = await api("GET", "/api/tasks/" + second.taskId);
+      expect(detail.task).toMatchObject({ id: second.taskId, conversationId: manual.id, status: "COMPLETED" });
+      expect(detail.results).toHaveLength(2);
+      const { outcome: sustained } = await callTool(maintenance, "save_outcome", {
+        title: "Release rollout", aim: "Ship stable packages over two weeks", creationReason: "long_term",
+        milestones: ["Pilot", "General release"], needs: ["Both builds signed"], taskIds: [next.taskId],
+      });
+      expect(await callTool(maintenance, "outcome_status", { id: sustained.id }))
+        .toMatchObject({ tasks: [{ taskId: next.taskId }], automations: [] });
+      expect(sustained).toMatchObject({ taskIds: [next.taskId], needs: ["Pilot", "General release", "Both builds signed"] });
       expect(await thread(manual.id)).toMatchObject({ archivedAt: null });
+      maintenanceTurn.resolve();
+      await vi.waitFor(() => {
+        expect([...inputs.values()].filter(({ text }) =>
+          text.includes("A workspace requests coordination") && text.includes(blocker.message),
+        )).toHaveLength(1);
+      }, { timeout: 10_000 });
     } finally {
       mainTurn.resolve();
       workerTurn.resolve();
@@ -826,6 +905,9 @@ it.each([
     const { result } = await response.json();
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
+  async function assign(runId: string, brief: { title: string; description: string }) {
+    return tool(runId, "start_task", { ...brief, newWorkspace: brief.title });
+  }
   const messages = async (id: string) => (await api("GET", `/api/conversations/${id}/messages`)).messages;
   const task = async (id: string) => (await api("GET", "/api/tasks?view=executions")).tasks.find((item: { id: string }) => item.id === id);
   const waitForIdle = async (id: string) => {
@@ -914,7 +996,7 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
-      "assistant_search", "send_message", "delegate_task", "start_task", "create_workspace", "message_workspace", "archive_workspace",
+      "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
       "list_tasks", "task_status",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
@@ -1009,7 +1091,7 @@ it.each([
     await waitForIdle(normalChat.id);
     expect(await task(normal.taskId)).toBeUndefined();
 
-    const selfTask = await tool(routingRun, "start_task", {
+    const selfTask = await assign(routingRun, {
       title: "Prepare a verification checklist", description: "List two candidate verification steps.",
     });
     await vi.waitFor(async () => {
@@ -1033,7 +1115,7 @@ it.each([
       expect(runId).toBeDefined();
       return runId!;
     });
-    const owned = await tool(intake, "start_task", { title: "Verification work", description: "Verification workspace output" });
+    const owned = await assign(intake, { title: "Verification work", description: "Verification workspace output" });
     expect(await tool(routingRun, "list_tasks", { status: "RUNNING" })).toMatchObject({
       tasks: [{ id: delegation.taskId, agentId: recipient.id, status: "RUNNING", attemptCount: 1 }], nextOffset: null,
     });
@@ -1119,7 +1201,7 @@ it.each([
     const scopedRun = await start(origin.id, "Check task scope after access changes");
     expect(await tool(scopedRun, "list_tasks", {})).toEqual({ tasks: [], nextOffset: null });
     expect(await tool(scopedRun, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
-    const newTask = await tool(scopedRun, "start_task", { title: "New task", description: "Run a check under current access." });
+    const newTask = await assign(scopedRun, { title: "New task", description: "Run a check under current access." });
     expect(await tool(scopedRun, "list_tasks", {})).toMatchObject({ tasks: [{ id: newTask.taskId }], nextOffset: null });
     await vi.waitFor(async () => expect(await task(newTask.taskId)).toMatchObject({ status: "COMPLETED" }));
     hold.get("Check task scope after access changes")!.resolve();
@@ -1549,8 +1631,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       for (const text of ["## Conversation history", "history_search", "history_read", "history_threads",
         "## Private and shared memory", "agent.private", "project.shared", "user.public", "remember", "forget_memory",
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
-        "send_message", "## Tasks and results", "delegate_task", "start_task", "list_tasks", "task_status",
-        "give the update after the tool succeeds", "one short, natural sentence"]) {
+        "send_message", "## Tasks and results", "delegate_task", "start_task", "update_task", "list_tasks", "task_status",
+        "give the update after the tool succeeds", "one short, natural sentence", "One input can combine",
+        "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {
         expect(firstPrefix).toContain(text);
       }
       expect(rpc.mock.calls).toContainEqual(expect.arrayContaining(providerId === "codex-app-server"
@@ -1564,9 +1647,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(firstPrompt).not.toContain("Verify the fixture response.");
       const inventory = await (await mcp(first, "tools/list")).json();
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
-        "list_outcomes", "save_outcome", "create_automation",
+        "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "assistant_search", "send_message", "delegate_task", "start_task", "create_workspace", "message_workspace", "archive_workspace", "list_tasks", "task_status",
+        "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });
@@ -2036,8 +2119,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     }
     const { agents } = await tool("assistant_search", { query: "Linux regression" });
     expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
-    const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression" };
+    const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
+    const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
     const receipt = await tool("delegate_task", args);
+    expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { sourceTaskId: sourcePlan.taskId } });
     expect(await tool("delegate_task", args)).toMatchObject({ taskId: receipt.taskId });
     const incoming = turns.get('"body":"Perform the Linux regression"')!;
     const intake = await waitTurn('"body":"Perform the Linux regression"');
@@ -2045,7 +2130,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const { messages: recipientMessages }: { messages: Message[] } = await api(linux, entryPath);
     const received = recipientMessages.find(({ assistantInteraction }) => assistantInteraction?.requestId === receipt.taskId)!;
     expect(received).toMatchObject({ runId: intake, content: expect.stringContaining(args.message) });
-    const work = await tool("start_task", { title: "Linux packages", description: "Verify the Linux packages" }, intake);
+    const work = await tool("start_task", { title: "Linux packages", description: "Verify the Linux packages", newWorkspace: "Linux packages" }, intake);
     const worker = turns.get('"body":"Verify the Linux packages"')!;
     await waitTurn('"body":"Verify the Linux packages"');
     incoming.done.resolve();

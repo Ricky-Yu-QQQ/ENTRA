@@ -501,7 +501,10 @@ progress::-moz-progress-bar {
 .task-section-head:has(.task-jump:is(:hover, :focus-visible)) :is(h4, .task-jump) { color: var(--accent-text); }
 .task-jump:focus-visible { outline: none; }
 .task-jump:focus-visible::after { outline: 2px solid var(--accent); }
-.task-messages section:has(.task-jump) p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.task-messages .task-jump:is(:hover, :focus, :active) { background: transparent; }
+.task-entry .markdown :is(a, .markdown-file-reference, .markdown-table) { position: relative; z-index: 1; }
+.task-entry .markdown p { white-space: normal; }
+.planning-list button[aria-current=true] { background: var(--control); }
 .task-entry small { display: block; color: var(--muted); margin-top: 4px; }
 .context-section summary { color: var(--muted); cursor: pointer; margin: 10px 0; }
 .context-section .detail-actions:empty { display: none; }

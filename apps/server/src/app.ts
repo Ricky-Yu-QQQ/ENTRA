@@ -449,7 +449,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         mountMcp: (context) => mcp.mount({ ...context,
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
             database!.hasUserPrompt(context.run) && !context.fromAssistant
-            ? { outcomes, routines, journal, messaging: assistantMessaging } : undefined,
+            ? { outcomes, tasks, routines, journal, messaging: assistantMessaging } : undefined,
           workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
             (taskId, requestId, message) => execution!.steerTask(taskId, requestId, message)),
@@ -480,7 +480,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
           app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
       const started = performance.now();
-      await Promise.all([agents.initialize(), refreshTailscale(), reconcile]);
+      await Promise.all([agents.initialize((profile) => {
+        app.log.info({ runnerId: profile.id, phase: "background", status: profile.status,
+          diagnostic: profile.diagnostic, elapsedMs: Math.round(performance.now() - started) }, "Runner startup check completed");
+        publishResource("workspace_updated", {});
+      }), refreshTailscale(), reconcile]);
       for (const { id, diagnostic } of agents.listProviders()) {
         if (diagnostic === "startup_timeout") app.log.warn({ runnerId: id, phase: "initialize",
           elapsedMs: Math.round(performance.now() - started) }, "Runner startup timed out");
@@ -512,6 +516,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
     } catch (error) {
+      await agents?.stopStartupChecks();
       connectors?.close();
       await workspaceHosts?.stop();
       await workspaceDelegations?.stop();
@@ -535,6 +540,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
+    await agents?.stopStartupChecks();
     connectors?.close();
     await edgeRelay.stop();
     clearInterval(dreamTimer);
@@ -1075,6 +1081,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const work = tasks.taskExecutions(id);
       const messages = assistantMessaging.taskMessages(task);
       return { task, input: messages.input, reports: messages.reports,
+        sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
         waitingForWorkspaceInput: task.status === "WAITING_USER" && tasks.taskActionTarget(id).status !== "WAITING_USER",
@@ -1086,7 +1093,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           return run?.traceSteps.filter(step => step.kind === "thinking" && /^plan-\d+$/.test(step.id) &&
             (step.status === "running" || step.status === "completed")).map(step => step.label) ?? [];
         }),
-        results: work.flatMap(({ id }) => tasks.taskResult(id) ?? []) };
+        results: work.flatMap(({ id }) => tasks.taskResult(id, { fullText: true }) ?? []) };
     });
     routes.post("/api/tasks", (request, reply) => {
       const outcomeActor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
@@ -1096,7 +1103,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post("/api/tasks/:id/updates", (request, reply) => {
       const { id } = parseBody(idParams, request.params);
       const { requestId, message } = parseBody(taskUpdateBody, request.body);
-      const task = tasks.getTask(id);
+      const task = tasks.taskSummary(id);
       if (!tasks.isTrackedTask(task)) throw new ServiceError(404, "Tracked task not found");
       return reply.code(202).send(assistantMessaging.addTaskUpdate(task, requestId, message, tasks));
     });
@@ -1402,7 +1409,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", (request, reply) =>
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
-    routes.get<{ Params: { id: string }; Querystring: { replyParts?: string } }>(
+    routes.get<{ Params: { id: string }; Querystring: { replyParts?: string; historyVersion?: string } }>(
       "/api/conversations/:id/messages", ({ params, query }) => {
         const messages = conversations.listMessages(params.id);
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
@@ -1413,11 +1420,28 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             ...approval, commandOrArgs: "", interaction: undefined,
           })];
         });
+        const parts = query.replyParts === "1" ? database!.listReplyParts(params.id) : {};
+        const positions = query.replyParts === "1" ? database!.listReplyPositions(params.id) : {};
+        // Bind the cursor to the complete prefix, including edits, quotes and ordering metadata.
+        let from = 0, historyVersion: string | undefined;
+        if (typeof query.historyVersion === "string" && query.replyParts === "1") {
+          const length = Number(query.historyVersion.split("-")[0]);
+          const hash = createHash("sha256");
+          for (const [index, message] of messages.entries()) {
+            hash.update(JSON.stringify([message, parts[message.id], positions[message.id]]));
+            if (index + 1 === length && query.historyVersion === length + "-" + hash.copy().digest("hex")) from = length;
+          }
+          historyVersion = messages.length + "-" + hash.digest("hex");
+          for (let i = 0; i < from; i++) {
+            delete parts[messages[i].id];
+            delete positions[messages[i].id];
+          }
+        }
         return {
-          messages, ...(approvals.length && { approvals }),
+          messages: messages.slice(from), ...(historyVersion && { historyVersion, from }), ...(approvals.length && { approvals }),
           editableMessageId: conversations.latestEditableMessageId(params.id),
           ...(query.replyParts === "1" ? {
-            replyParts: database!.listReplyParts(params.id), replyPositions: database!.listReplyPositions(params.id),
+            replyParts: parts, replyPositions: positions,
             canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
           } : {}),
           ...journal.snapshot(),

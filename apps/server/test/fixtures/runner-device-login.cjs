@@ -364,6 +364,16 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete };
           break;
         }
+        const steerMode = lines.find(line => line.startsWith("Fixture reply boundary "));
+        if (steerMode) {
+          const key = index => steerMode.endsWith("missing") ? undefined : steerMode.endsWith("same") ? "same" : "part-" + index;
+          emitDelta("原先的半句", key(0));
+          heldForSteer = { ...scope, complete: () => {
+            emitDelta("第一次的答复", key(1));
+            heldForSteer = { ...scope, complete: () => complete("第二次的答复", key(2)) };
+          } };
+          break;
+        }
         if (lines.includes("Fixture hold for follow-up")) {
           heldForSteer = { ...scope, complete };
           break;
@@ -424,6 +434,7 @@ if (agyUsage) {
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };
+        const assign = brief => call("start_task", brief.threadId ? brief : { ...brief, newWorkspace: brief.title });
         const workspaceReport = lines.indexOf("<workspace_results>");
         const results = workspaceReport < 0 ? "" : lines[workspaceReport + 1];
         if (lines.includes("<workspace_input_request>")) {
@@ -438,6 +449,21 @@ if (agyUsage) {
           complete("补充的校验和检查已结束。");
           break;
         }
+        if (results.includes("Linux 验收三项检查")) {
+          emitDelta("正在汇总原始证据", "summary");
+          heldForSteer = { ...scope, complete: () => complete("新要求已单独记录", "summary") };
+          break;
+        }
+        if (lines.includes("Fixture Linux acceptance")) {
+          void assign({ title: "Linux 验收", description: "Linux 验收三项检查" })
+            .then(() => complete("已派发三项检查。")).catch(() => complete("派发失败。"));
+          break;
+        }
+        if (lines.some(line => line.includes("Linux 验收三项检查"))) {
+          complete("安装通过，启动通过，退出通过。\n" + "详细记录".repeat(1020) +
+            "\n[验收文件](./证据/结果.txt) · [报告](https://example.test/report)");
+          break;
+        }
         if (results.includes("等待安装包验收确认。")) {
           emitDelta("验收记录已核对。", "workspace-overview");
           complete("安装包验收结果已汇总。", "workspace-result");
@@ -447,7 +473,7 @@ if (agyUsage) {
         const interleavedUpdate = "交错验收的补充正文。";
         if (codexMcp && lines.includes("Fixture interleaved workspace")) {
           emitDelta("主聊天先发出的片段。", "before-assignment");
-          void call("start_task", { title: "交错验收", description: interleavedTask }).then(({ threadId }) => {
+          void assign({ title: "交错验收", description: interleavedTask }).then(({ threadId }) => {
             emitDelta("主聊天下发后的片段。", "before-update");
             askForApproval("发送工作区补充", (result) => {
               if (result?.decision !== "accept") return complete("未发送补充。", "after-update");
@@ -490,14 +516,14 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("Fixture start a workspace")) {
-          void call("start_task", { title: "安装包验收", description: "等待安装包验收确认。" })
+          void assign({ title: "安装包验收", description: "等待安装包验收确认。" })
             .then(() => complete("我先验收安装包，结果出来告诉你。"))
             .catch(() => complete("无法启动验收工作区。"));
           break;
         }
         if (codexMcp && lines.includes("Fixture start a task needing input")) {
-          void call("start_task", { title: "核对签名证书", description: "核对发行签名证书名称。" })
-            .then(({ threadId }) => call("start_task", { threadId, title: "核对安装路径", description: "确认安装路径。" }))
+          void assign({ title: "核对签名证书", description: "核对发行签名证书名称。" })
+            .then(({ threadId }) => assign({ threadId, title: "核对安装路径", description: "确认安装路径。" }))
             .then(() => complete("我先安排核对。"))
             .catch(() => complete("无法开始核对。"));
           break;
@@ -511,7 +537,7 @@ if (agyUsage) {
         if (codexMcp && lines.includes("用发行签名证书。")) {
           void call("list_tasks", { status: "WAITING_USER" }).then(({ tasks }) => {
             const task = tasks.find(({ title }) => title === "核对签名证书");
-            return call("message_workspace", { threadId: task.threadId, taskId: task.id, message: "采用发行签名证书继续核对。" });
+            return call("update_task", { taskId: task.id, message: "采用发行签名证书继续核对。" });
           }).then(() => complete("我让验收任务继续了。"))
             .catch(() => complete("无法把补充信息传回任务。"));
           break;
@@ -519,8 +545,8 @@ if (agyUsage) {
         if (codexMcp && lines.includes("Fixture assign two release tasks")) {
           void call("history_threads", {}).then(async ({ threads }) => {
             const threadId = threads.find(({ title }) => title === "桌面发布").id;
-            await call("start_task", { threadId, title: "核对安装包签名", description: "核对 macOS 签名和公证记录。" });
-            await call("start_task", { threadId, title: "撰写发布说明", description: "汇总面向用户的版本变更。" });
+            await assign({ threadId, title: "核对安装包签名", description: "核对 macOS 签名和公证记录。" });
+            await assign({ threadId, title: "撰写发布说明", description: "汇总面向用户的版本变更。" });
           }).then(() => complete("两项发布任务已派发。"))
             .catch(() => complete("无法派发发布任务。"));
           break;
@@ -528,7 +554,7 @@ if (agyUsage) {
         if (codexMcp && lines.includes("Fixture update a workspace")) {
           void call("list_tasks", {}).then(({ tasks }) => {
             const task = tasks.find(({ title }) => title === "安装包验收");
-            return call("message_workspace", { threadId: task.threadId, taskId: task.id, message: "复核校验和。" });
+            return call("update_task", { taskId: task.id, message: "复核校验和。" });
           }).then(() => complete("我把补充说明发过去了。"))
             .catch(() => complete("无法更新验收工作区。"));
           break;

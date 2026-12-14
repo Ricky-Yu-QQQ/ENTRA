@@ -1280,7 +1280,8 @@ table {
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.markdown-file-reference { color: var(--text-secondary); text-decoration: underline dotted; }
+.markdown-file-reference[data-copied]::after { content: " " attr(data-copied); }
+.markdown-file-reference { cursor: copy; color: var(--text-secondary); text-decoration: underline dotted; }
 .context-editor {
   display: grid;
   gap: 10px;

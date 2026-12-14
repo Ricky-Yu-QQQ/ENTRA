@@ -427,7 +427,13 @@ export function Chat(p: {
       assistantInteraction?.requestId === target.requestId && assistantInteraction.kind === target.kind)
       ?? (target.kind === "reply" && target.runId ? w.messages().findLast((message) =>
         message.runId === target.runId && message.role === "assistant") : undefined);
-    if (!match) return;
+    if (!match) {
+      if (w.historyChecked()) {
+        p.clearFocus();
+        w.report(new Error(t("找不到关联消息", "Linked message not found")));
+      }
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       if (jumpToMessage(scroll, match.id)) {
         follow = false;
@@ -735,7 +741,13 @@ export function Chat(p: {
                           <ListChecks size={14} aria-hidden="true" />
                           <span>{taskActivityLabel(interaction())}</span>
                           <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
-                        </>, () => p.go("tasks", id()), interaction().taskTitle)
+                        </>, () => {
+                          if (interaction().workspaceActivity !== "started") return p.go("tasks", id());
+                          if (!linkedThread() || linkedThread() === w.id()) {
+                            return w.report(new Error(t("找不到派发消息对应的工作台", "Dispatch workspace unavailable")));
+                          }
+                          openLinkedMessage();
+                        }, interaction().taskTitle)
                       }</Match>
                       <Match when={linkedThread()}>
                         {activity(<>
@@ -817,13 +829,11 @@ export function Chat(p: {
           </Show>
           <Show when={w.sendConnectionFailed()} fallback={
             <Switch>
-              <Match when={w.remoteHistoryStatus() === "current" && !disconnected()}>{t("已是最新", "Up to date")}</Match>
-              <Match when={w.remoteHistoryStatus() && w.remoteHistoryStatus() !== "current"}>
+              <Match when={w.remoteHistoryStatus()}>
                 <span>{t("正在显示已保存的消息", "Showing saved messages")}</span>
                 <Switch>
                   <Match when={w.remoteHistoryStatus() === "retrying"}><span>{t("暂时无法刷新，正在自动重试", "Could not refresh. Retrying automatically")}</span></Match>
                   <Match when={w.remoteHistoryStatus() === "failed"}><span>{t("刷新消息失败", "Could not refresh messages")}</span></Match>
-                  <Match when={w.remoteHistoryStatus() === "refreshing"}><span>{t("正在刷新消息…", "Refreshing messages…")}</span></Match>
                 </Switch>
               </Match>
             </Switch>

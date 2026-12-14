@@ -41,6 +41,7 @@ type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" |
   hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
 type Outgoing = WorkspaceDelegation & {
+  sourceTaskId?: string;
   agentId: string; sourceName: string; ancestors: string[]; artifactIds: string[]; expectsReply: boolean;
   respondToReply?: boolean;
   followUps: FollowUp[]; retryAttempt?: number; repliedAttempt?: number; replyMessageId?: string; deliveredRunId?: string;
@@ -107,7 +108,7 @@ export class WorkspaceDelegations {
       return this.receipt(record);
     }
     return this.submit(origin, input.targetAgentId, input.message, input.artifactIds ?? [], input.expectsReply ?? true,
-      this.ancestors(run), run.id, authorize, randomUUID(), historyAfterSeq);
+      this.ancestors(run), run.id, authorize, randomUUID(), historyAfterSeq, input.sourceTaskId);
   }
 
   async userDelegate(conversationId: string, target: string, brief: string, artifactIds: string[], requestId: string) {
@@ -125,7 +126,7 @@ export class WorkspaceDelegations {
   }
 
   private async submit(origin: Origin, target: string, brief: string, artifactIds: string[], expectsReply: boolean,
-    ancestors: string[], originRunId: string | undefined, authorize: () => boolean, requestId: string, historyAfterSeq = 0) {
+    ancestors: string[], originRunId: string | undefined, authorize: () => boolean, requestId: string, historyAfterSeq = 0, sourceTaskId?: string) {
     const address = parseWorkspaceItemId(target);
     if (!address || address.hostId === this.hosts.id) throw new ServiceError(400, "Choose a Bot on another workspace host");
     if (ancestors.length >= 8 || ancestors.includes(target)) throw new ServiceError(409, "The recipient is already in the delegation chain");
@@ -134,7 +135,7 @@ export class WorkspaceDelegations {
     const recipient = host?.agents.find(({ id, status }) => id === address.id && status !== "paused");
     if (!host || !recipient) throw new ServiceError(404, "The recipient Bot is unavailable");
     if (!authorize()) throw new ServiceError(409, "This run is no longer active");
-    const dedupe = createHash("sha256").update(JSON.stringify([originRunId ?? requestId, target, brief, [...artifactIds].sort(), expectsReply])).digest("hex");
+    const dedupe = createHash("sha256").update(JSON.stringify([originRunId ?? requestId, target, brief, [...artifactIds].sort(), expectsReply, ...(sourceTaskId ? [sourceTaskId] : [])])).digest("hex");
     return this.journal.commit((append) => {
       const row = this.database.sqlite.prepare("SELECT state FROM workspace_outgoing WHERE dedupe_key = ?").get(dedupe);
       if (typeof row?.state === "string") return this.receipt(JSON.parse(row.state) as Outgoing);
@@ -149,7 +150,7 @@ export class WorkspaceDelegations {
         id: requestId, conversationId: origin.id, agentId: sender.id, targetHostId: host.id, targetAgentId: recipient.id,
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
         attemptCount: 0, cancellationPending: false, followUps: [], artifactIds: assets.map(({ id }) => id),
-        ancestors, expectsReply, respondToReply: !!originRunId, updatedAt: now,
+        ancestors, expectsReply, sourceTaskId, respondToReply: !!originRunId, updatedAt: now,
       };
       this.database.sqlite.prepare(`
         INSERT INTO workspace_outgoing (id, conversation_id, agent_id, dedupe_key, state) VALUES (?, ?, ?, ?, ?)
@@ -214,7 +215,7 @@ export class WorkspaceDelegations {
     if (!entry || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
     const task = WorkspaceDelegationSchema.parse(entry);
     const result = entry.replyMessageId ? this.database.getMessage(entry.replyMessageId)?.content.slice(0, 4000) : undefined;
-    return { task: { ...task, agentId: workspaceItemId(task.targetHostId, task.targetAgentId), title: task.message.slice(0, 160) }, result };
+    return { task: { ...task, sourceTaskId: entry.sourceTaskId, agentId: workspaceItemId(task.targetHostId, task.targetAgentId), title: task.message.slice(0, 160) }, result };
   }
 
   tasksFor(run: TaskRun, floor: number) {

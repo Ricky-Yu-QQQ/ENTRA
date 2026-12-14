@@ -676,6 +676,17 @@ export const migrations: readonly Migration[] = [
       WHERE json_extract(assistant_interaction, '$.taskNeedsUserInput') = 1;
     `,
   },
+  {
+    version: 26,
+    sql: `
+      CREATE TABLE task_plans (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        origin_run_id TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
+        source_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        depends_on TEXT NOT NULL DEFAULT '[]'
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

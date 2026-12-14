@@ -113,6 +113,8 @@ export class AgentService {
   private readonly quotaReads = new Map<AgentProvider, Promise<RunnerQuota>>();
   private readonly modelCatalogs = new Map<string, { version: string; expires: number; result: Promise<RuntimeModel[]> }>();
   private initialization?: Promise<void>;
+  private readonly startupStop = new AbortController();
+  private readonly startupChecks = new Map<string, Promise<ProviderProfile>>();
 
   constructor(
     private readonly database: EntraDatabase,
@@ -131,15 +133,21 @@ export class AgentService {
     `);
   }
 
-  initialize(): Promise<void> {
-    return this.initialization ??= this.initializeProfiles().catch((error: unknown) => {
+  async stopStartupChecks(): Promise<void> {
+    this.startupStop.abort();
+    await Promise.allSettled(this.startupChecks.values());
+  }
+
+  initialize(onSettled?: (profile: ProviderProfile) => void): Promise<void> {
+    return this.initialization ??= this.initializeProfiles(onSettled).catch((error: unknown) => {
       this.initialization = undefined;
       throw error;
     });
   }
 
   listProviders(): ProviderProfile[] {
-    return this.database.listProviders().filter((profile) => this.simulatedProviders || profile.kind !== "simulated");
+    return this.database.listProviders().filter((profile) => this.simulatedProviders || profile.kind !== "simulated")
+      .map(profile => this.startupChecks.has(profile.id) ? { ...profile, startupPending: true } : profile);
   }
 
   listRunnerAuthImports(): string[] {
@@ -487,7 +495,7 @@ export class AgentService {
     throw new ServiceError(400, "Workspace path must be an accessible directory");
   }
 
-  private async initializeProfiles(): Promise<void> {
+  private async initializeProfiles(onSettled?: (profile: ProviderProfile) => void): Promise<void> {
     const profiles = new Map(this.database.listProviders().map((profile) => [profile.id, profile.isolationMode === "l2-sandbox" && credentialPath(profile.kind)
       ? { ...profile, isolationMode: "host" as const } : profile]));
     const previousRoots = new Set<string>();
@@ -518,7 +526,25 @@ export class AgentService {
       });
     }
 
-    const initialized = await Promise.all([...profiles.values()].map((profile) => this.initializeProfile(profile, undefined, AbortSignal.timeout(7_000))));
+    // The UI startup budget is shorter than a CLI's handshake budget. Keep the
+    // same process alive so slow probes can finish without a second launch.
+    const pending = new Map<string, Promise<ProviderProfile>>();
+    const initialized = await Promise.all([...profiles.values()].map(async (profile): Promise<ProviderProfile> => {
+      const deadline = AbortSignal.any([this.startupStop.signal, AbortSignal.timeout(30_000)]);
+      const probe = this.initializeProfile(profile, undefined, deadline);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([probe, new Promise<undefined>(resolve => {
+          timer = setTimeout(() => resolve(undefined), 7_000);
+        })]);
+        if (result) return result;
+        pending.set(profile.id, probe);
+        return { ...profile, status: "unavailable", diagnostic: "startup_timeout", executableSource: null,
+          updatedAt: new Date().toISOString() };
+      } finally {
+        clearTimeout(timer);
+      }
+    }));
     this.database.transaction(() => {
       for (const profile of initialized) this.database.upsertProvider(profile);
       if (previousRoots.size) {
@@ -545,6 +571,23 @@ export class AgentService {
         });
       }
     });
+    for (const [id, probe] of pending) {
+      const check = probe.then(profile => {
+        if (this.startupStop.signal.aborted) return profile;
+        const saved = this.database.upsertProvider({ ...profile, updatedAt: new Date().toISOString() });
+        this.startupChecks.delete(id);
+        onSettled?.(saved);
+        return saved;
+      }).finally(() => {
+        this.runnerChecks.delete(id);
+        this.startupChecks.delete(id);
+      });
+      this.runnerChecks.set(id, check);
+      this.startupChecks.set(id, check);
+      // The normal HTTP check can await the same promise. A background
+      // failure must not turn into an unhandled rejection during shutdown.
+      void check.catch(() => undefined);
+    }
   }
 
   private removeUnusedStarterAgents(): void {

@@ -152,7 +152,9 @@ interface Execution {
   provider: AgentProvider;
   workspacePath: string;
   home: string;
-  replies: Map<string, { chunks: string[]; position: ReplyPosition }>;
+  steerEvents?: ProviderEvent[];
+  replyBoundary?: string;
+  replies: Map<string, { boundary?: string; chunks: string[]; position: ReplyPosition }>;
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
   previousSessionId?: string;
@@ -646,28 +648,39 @@ export class ExecutionCoordinator {
         active.provider.steer && !waiting().length && (!inputFiles.length || active.handle.supportsMediaInput &&
         inputFiles.every(({ mimeType }) => /^image\/(?:png|jpeg|gif|webp)$/u.test(mimeType)))) {
       const files = attachments();
-      let accepted = false;
+      // Some transports deliver the acknowledgement and the next delta in one read.
+      // Settle the input before draining those events, including on rejection.
+      const events: ProviderEvent[] = [];
+      active.steerEvents = events;
       try {
-        await active.provider.steer(active.handle.id, {
-          runId: active.run.id, text: withReplyContext(content, replyTo),
-          attachments: inputFiles.map(({ content, mimeType }) => ({ type: "image", data: content.toString("base64"), mimeType })),
-        });
-        accepted = true;
-      } catch (error) {
-        if (!(error instanceof SteerUnavailableError)) {
-          throw new ServiceError(502, "Could not confirm the follow-up with the running provider. Try sending it again.");
-        }
-      }
-      if (accepted) {
-        const now = new Date().toISOString();
-        this.journal.commit((append) => {
-          const message = this.database.upsertMessage({
-            id: requestId, conversationId, runId: active.run.id, role: "user", content, createdAt: now,
-            artifacts: files, replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
+        let accepted = false;
+        try {
+          await active.provider.steer(active.handle.id, {
+            runId: active.run.id, text: withReplyContext(content, replyTo),
+            attachments: inputFiles.map(({ content, mimeType }) => ({ type: "image", data: content.toString("base64"), mimeType })),
           });
-          append(runEvent(active.run, "message_added", { message }, now));
-        });
-        return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
+          accepted = true;
+        } catch (error) {
+          if (!(error instanceof SteerUnavailableError)) {
+            throw new ServiceError(502, "Could not confirm the follow-up with the running provider. Try sending it again.");
+          }
+        }
+        if (accepted) {
+          const now = new Date().toISOString();
+          this.journal.commit((append) => {
+            const message = this.database.upsertMessage({
+              id: requestId, conversationId, runId: active.run.id, role: "user", content, createdAt: now,
+              artifacts: files, replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
+            });
+            append(runEvent(active.run, "message_added", { message }, now));
+          });
+          // Acknowledged input starts a new reply even if the provider reuses its item ID.
+          active.replyBoundary = requestId;
+          return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
+        }
+      } finally {
+        active.steerEvents = undefined;
+        for (const event of events) this.receiveProviderEvent(active, event);
       }
       return enqueue(files);
     }
@@ -1265,8 +1278,9 @@ export class ExecutionCoordinator {
   private receiveProviderEvent(execution: Execution, event: ProviderEvent): void {
     if (event.runId !== execution.run.id || event.sessionId !== execution.handle?.id
         || !this.isActive(execution) || execution.completion) return;
-    if (execution.approvalDelivery) {
-      execution.approvalDelivery.events.push(event);
+    const buffer = execution.steerEvents ?? execution.approvalDelivery?.events;
+    if (buffer) {
+      buffer.push(event);
       return;
     }
     try {
@@ -1304,12 +1318,14 @@ export class ExecutionCoordinator {
       }
       case "message_delta": {
         if (!event.delta) return;
-        const itemId = event.itemId ?? "";
+        const boundary = execution.replyBoundary;
+        const itemId = boundary ? JSON.stringify([boundary, event.itemId ?? ""]) : event.itemId ?? "";
+        if (boundary && payload.type === "message_delta") payload.itemId = itemId;
         const reply = execution.replies.get(itemId);
         if (reply) reply.chunks.push(event.delta);
         else {
           replyPosition = { afterMessageSeq: this.database.latestMessageSeq(run.conversationId), createdAt: now };
-          execution.replies.set(itemId, { chunks: [event.delta], position: replyPosition });
+          execution.replies.set(itemId, { boundary, chunks: [event.delta], position: replyPosition });
         }
         break;
       }
@@ -1479,11 +1495,16 @@ export class ExecutionCoordinator {
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = outcome.artifacts ?? run.artifacts;
     const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
-    const replies = [...execution.replies.values()].map(({ chunks, position }) => ({ content: chunks.join(""), position }));
+    const replies: { content: string; position: ReplyPosition; boundary?: string }[] = [];
+    for (const { chunks, position, boundary } of execution.replies.values()) {
+      const previous = replies.at(-1);
+      if (workspaceNotice && previous && previous.boundary === boundary) previous.content += "\n\n" + chunks.join("");
+      else replies.push({ content: chunks.join(""), position, boundary });
+    }
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const last = workspaceNotice ? undefined : replies.pop();
-    const finalContent = workspaceNotice ? content : last?.content ?? "";
-    const replyPosition = workspaceNotice ? replies[0]?.position : last?.position;
+    const last = replies.pop();
+    const finalContent = last?.content ?? "";
+    const replyPosition = last?.position;
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
@@ -1497,10 +1518,10 @@ export class ExecutionCoordinator {
         };
       });
       // The last message anchors run metrics, artifacts and the completed native turn.
-      for (const reply of workspaceNotice ? [] : replies) {
+      for (const reply of replies) {
         const message = this.database.upsertMessage({
           id: randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant",
-          content: reply.content, createdAt: reply.position.createdAt,
+          content: reply.content, createdAt: reply.position.createdAt, replyToMessageId: workspaceNotice?.id,
         });
         append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
       }

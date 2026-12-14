@@ -10,6 +10,72 @@ test.beforeEach(async ({ page, request }) => {
   await page.goto(`/#chat/${(await result.json()).conversation.id}`);
 });
 
+test("keeps a steered automatic summary separate and preserves links at the end of long results", async ({ page }) => {
+  const editor = page.locator(".composer textarea");
+  const feed = page.locator(".transcript");
+  await editor.fill("Fixture Linux acceptance");
+  await editor.press("Enter");
+  await expect(feed).toContainText("正在汇总原始证据");
+  await editor.fill("只处理新要求");
+  await page.getByRole("button", { name: "追加发送", exact: true }).click();
+  const turns = feed.locator(".message-turn").filter({ hasText: /原始证据|只处理新要求|单独记录/u });
+  const order = [/正在汇总原始证据/u, /只处理新要求/u, /新要求已单独记录/u];
+  await expect(turns).toHaveText(order);
+  await expect(feed.locator(".streaming")).toHaveCount(0);
+  await page.reload();
+  await expect(turns).toHaveText(order);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await turns.last().locator(".bubble").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "复制消息", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("新要求已单独记录");
+  await turns.first().locator(".bubble").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "回复", exact: true }).click();
+  await expect(page.locator(".composer-reply")).toContainText("正在汇总原始证据");
+  await feed.getByRole("button", { name: "完成任务 Linux 验收", exact: true }).click();
+  const result = page.locator(".task-entry .markdown");
+  await expect(result.getByRole("link", { name: "报告" })).toHaveAttribute("href", "https://example.test/report");
+  await result.getByRole("button", { name: "验收文件" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("./证据/结果.txt");
+  await expect(result).toBeVisible();
+});
+
+for (const mode of ["same", "missing", "different"]) {
+  test("separates consecutive accepted follow-ups with " + mode + " item IDs", async ({ page }) => {
+    const editor = page.locator(".composer textarea");
+    await editor.fill("Fixture reply boundary " + mode);
+    await editor.press("Enter");
+    const feed = page.locator(".transcript");
+    const ordered = ["原先的半句"];
+    const check = () => expect(feed.locator(".message-turn").filter({ hasText: new RegExp(ordered.join("|")) }))
+      .toHaveText(ordered.map(text => new RegExp(text)));
+    await check();
+    for (const n of ["一", "二"]) {
+      await editor.fill("第" + n + "次追问");
+      await page.getByRole("button", { name: "追加发送", exact: true }).click();
+      ordered.push("第" + n + "次追问", "第" + n + "次的答复");
+      await check();
+    }
+    await expect(feed.locator(".streaming")).toHaveCount(0);
+    await page.reload();
+    await check();
+  });
+}
+
+test("centers an empty or single line composer after resizing", async ({ page }) => {
+  const box = page.locator(".composer");
+  for (const width of [1200, 650, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const value of ["", "输入内容"]) {
+      await box.locator("textarea").fill(value);
+      await expect.poll(() => box.evaluate(element => {
+        const mid = (el: Element) => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+        return Math.max(...Array.from(element.querySelectorAll("textarea, button")).filter(el => el.clientWidth)
+          .map(el => Math.abs(mid(el) - mid(element))));
+      })).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
 test("lays out the capsule editor between the keyboard-accessible controls and continues Markdown lists", async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 640 });
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
@@ -314,13 +380,18 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
 
 test("renders local file references inside a Bot Markdown reply", async ({ page }) => {
   const editor = page.getByRole("textbox", { name: "消息", exact: true });
-  await editor.fill("Fixture reply: **报告** [发布](https://example.test/releases) · [草稿](</workspace/notes/Draft file.md>)");
+  await editor.fill("Fixture reply: **报告** [发布](https://example.test/releases) · [草稿](</workspace/notes/Draft file.md>) · [证据](./报告/验收.tar.gz) · [拒绝](./%2e%2e/private)");
   await editor.press("Enter");
   const reply = page.locator("article.message-turn.assistant").last();
   await expect(reply.locator("strong")).toHaveText("报告");
   await expect(reply.getByRole("link", { name: "发布" })).toHaveAttribute("href", "https://example.test/releases");
-  await expect(reply.locator(".markdown-file-reference")).toHaveText("草稿");
-  await expect(reply.locator(".markdown-file-reference")).toHaveAttribute("data-hint", "/workspace/notes/Draft file.md");
+  await expect(reply.locator(".markdown-file-reference")).toHaveText(["草稿", "证据"]);
+  const file = reply.getByRole("button", { name: "证据" });
+  await expect(file).toHaveAttribute("data-hint", "./报告/验收.tar.gz");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await file.press("Enter");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("./报告/验收.tar.gz");
+  await expect(reply.locator(".markdown-file-reference").first()).toHaveAttribute("data-hint", "/workspace/notes/Draft file.md");
   await expect(reply.getByRole("link", { name: "草稿" })).toHaveCount(0);
   await page.route("**/api/link-preview", route => route.fulfill({ json: {
     title: "发布记录", description: "最新版本与改动说明", image: "data:image/png;base64," + png,
@@ -604,4 +675,61 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await editor.press("Escape");
   await expect(viewer).toHaveCount(0);
   await expect(editor).toHaveValue("保留退出前的草稿");
+});
+
+test("keeps long quoted messages and both controls inside the chat when resizing", async ({ page }, info) => {
+  const dock = page.locator(".chat-dock");
+  const composer = dock.locator(".composer");
+  const editor = composer.getByRole("textbox", { name: "消息", exact: true });
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await editor.fill("Fixture reply: " + "长消息预览不应挤出发送按钮".repeat(32));
+  await editor.press("Enter");
+  const message = page.locator(".transcript article.assistant").last();
+  await expect(message).toContainText("长消息预览");
+  const cancel = composer.getByRole("button", { name: "取消回复" });
+  const send = composer.locator("button.send");
+  const bounds = () => composer.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return [rect.left, rect.right];
+  });
+  for (const width of [1200, 900, 650, 480]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect(send).toBeVisible();
+    if (width === 480) await expect.poll(() => dock.evaluate(node => node.getBoundingClientRect().left)).toBeLessThan(20);
+    const before = await bounds();
+    await message.hover();
+    await message.getByRole("button", { name: "消息操作" }).click();
+    await page.getByRole("menuitem", { name: "回复", exact: true }).click();
+    await editor.fill("确认引用");
+    await expect(cancel).toBeVisible();
+    await page.screenshot({ path: info.outputPath("quote-" + width + ".png") });
+    await expect.poll(bounds).toEqual(before);
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    expect(await dock.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await cancel.click();
+    await expect(cancel).toHaveCount(0);
+    await expect.poll(bounds).toEqual(before);
+    await editor.fill("");
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const details = page.locator("#bot-details");
+  if (!await details.isVisible()) await page.locator(".bot-details-toggle").click();
+  await expect(details).toBeVisible();
+  await message.hover();
+  await message.getByRole("button", { name: "消息操作" }).click();
+  await page.getByRole("menuitem", { name: "回复", exact: true }).click();
+  await editor.fill("确认引用");
+  await expect(cancel).toBeVisible();
+  expect((await bounds())[1]).toBeLessThanOrEqual((await details.boundingBox())!.x);
+  const preview = composer.locator(".message-reply-text span");
+  expect(await preview.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+  await send.click({ trial: true });
+  await details.getByRole("button", { name: "收起助手资料" }).click();
+  await expect(details).toBeHidden();
+  await page.setViewportSize({ width: 650, height: 820 });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await send.click();
+  await expect(cancel).toHaveCount(0);
+  await expect(page.locator(".transcript article.user").last()).toContainText("确认引用");
 });

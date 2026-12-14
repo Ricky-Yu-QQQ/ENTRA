@@ -320,6 +320,8 @@
   position: relative;
   flex: none;
   display: grid;
+  /* A single-line quote must not set the minimum width of the entire dock. */
+  grid-template-columns: minmax(0, 1fr);
   padding-bottom: max(2px, env(safe-area-inset-bottom));
   background: var(--bg-canvas);
 }
@@ -353,7 +355,9 @@
   padding-inline-start: 10px;
   margin-inline-start: 10px;
 }
-.chat-connection-host { white-space: nowrap; color: var(--text); }
+.chat-connection-host { display: flex; min-width: 0; white-space: nowrap; color: var(--text); }
+.chat-connection-host > span { min-width: 0; margin-inline-end: 3px; }
+.chat-connection-notice > span + span { overflow-wrap: anywhere; }
 .chat-connection-host span {
   display: inline-block;
   max-width: min(18cqw, 144px);
@@ -391,7 +395,7 @@
   align-items: end;
   gap: 0 8px;
 }
-.composer:not(.composer-stacked) { min-height: 50px; }
+.composer:not(.composer-stacked) { min-height: 50px; align-content: center; }
 .composer.composer-stacked {
   display: flex;
   flex-direction: column;
