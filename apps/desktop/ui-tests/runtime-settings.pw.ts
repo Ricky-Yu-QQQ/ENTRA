@@ -172,3 +172,29 @@ test("checks Antigravity and completes Google authorization", { tag: "@fresh-dae
   await dialog.getByRole("button", { name: "完成" }).click();
   await expect(connect).toBeHidden();
 });
+
+test("keeps Codex details at the same scroll position when a workspace event refreshes linked agents", async ({ page, request }) => {
+  const created = await request.post("/api/agents", { data: {
+    name: "运行时刷新检查", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } });
+  await expect(created).toBeOK();
+  const { conversation } = await created.json();
+  await page.setViewportSize({ width: 1100, height: 500 });
+  await page.goto("/#providers/codex-app-server");
+  const details = page.getByRole("dialog", { name: "Codex", exact: true });
+  const link = details.getByRole("link", { name: "运行时刷新检查", exact: true });
+  await expect(link).toBeVisible();
+  const first = await link.elementHandle();
+  const before = await details.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(before).toBeGreaterThan(0);
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/providers");
+  const workspace = await request.post(`/api/conversations/${conversation.id}/side-threads`, { data: { title: "后台事件" } });
+  await expect(workspace).toBeOK();
+  await (await refreshed).finished();
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  expect(await first!.evaluate(element => element.isConnected)).toBe(true);
+  expect(await details.evaluate(element => element.scrollTop)).toBeCloseTo(before, 0);
+});

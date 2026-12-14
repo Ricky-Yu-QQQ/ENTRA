@@ -125,7 +125,7 @@ export class SteerUnavailableError extends Error {}
 
 export interface AgentProvider {
   readonly id: string;
-  initialize(): Promise<InitializeResult>;
+  initialize(deadline?: AbortSignal): Promise<InitializeResult>;
   readQuota?(): Promise<RunnerQuota>;
   listModels?(): Promise<RuntimeModel[]>;
   createSession(config: SessionConfig): Promise<AgentSessionHandle>;

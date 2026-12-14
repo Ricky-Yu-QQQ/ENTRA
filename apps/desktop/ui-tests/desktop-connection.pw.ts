@@ -6,6 +6,7 @@ test("allows a failed desktop startup probe to be recovered by connecting to the
   await page.addInitScript(() => {
     const recordPort = Reflect.get(window, "recordFixturePort") as (port: number) => Promise<void>;
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
+        metadata: { currentWindow: { label: "main" } },
       transformCallback: () => 1,
       async invoke(command: string, args: { path: string; method: string; port: number }) {
         if (command === "connection_info") throw "本地守护进程没有响应";

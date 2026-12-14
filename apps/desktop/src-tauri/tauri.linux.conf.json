@@ -1,0 +1,17 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ENTRA",
+        "width": 1200,
+        "height": 820,
+        "minWidth": 650,
+        "minHeight": 480,
+        "center": true,
+        "backgroundColor": "#0b0b0c",
+        "decorations": false
+      }
+    ]
+  }
+}

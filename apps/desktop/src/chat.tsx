@@ -531,6 +531,11 @@ export function Chat(p: {
                 if (!m) return renderLivePart(id, i);
                 const createdAt = () => w.replyPosition(m.id)?.createdAt ?? m.createdAt;
                 const peer = () => m.assistantInteraction;
+                const speaker = () => {
+                  const interaction = peer();
+                  if (!interaction || interaction.kind === "sent") return w.agent();
+                  return w.agents().find(({ id }) => id === interaction.peerAgentId) ?? { id: interaction.peerAgentId };
+                };
                 const body = () => messageText(m);
                 const parts = () => w.replyParts(m.id);
                 const lastPart = (index?: number) => index === undefined || index === (parts()?.length ?? 0) - 1;
@@ -601,6 +606,7 @@ export function Chat(p: {
                       "message-joined-previous": (partIndex !== undefined && partIndex > 0) || consecutiveReplies(previous(), m),
                       "message-joined-next": !lastPart(partIndex) || consecutiveReplies(m, next()),
                     }}
+                      style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
                       <div class="message-line">
@@ -899,8 +905,8 @@ export function Chat(p: {
           aria-autocomplete="list"
           aria-controls={mentions.controls()}
           aria-activedescendant={mentions.activeOption()}
-          placeholder={w.threadFor(w.id())?.kind === "side" && w.chat()?.title
-            ? t("在「" + w.chat()!.title + "」中发消息", "Message in " + w.chat()!.title)
+          placeholder={w.workspaceTitle()
+            ? t("在「" + w.workspaceTitle() + "」中发消息", "Message in " + w.workspaceTitle())
             : t("发消息给", "Message") + " " + (w.agent()?.name || "ENTRA")}
           value={w.draft()}
           onInput={(e) => {

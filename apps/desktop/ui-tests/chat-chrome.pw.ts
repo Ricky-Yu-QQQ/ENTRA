@@ -163,21 +163,26 @@ test("keeps the sidebar head at its original size under both headphones", async 
   }
   await page.goto("/#chat");
   const rows = page.locator(".sidebar-agent");
-  const dimensions = async (name: string) => rows.filter({ hasText: name }).locator("canvas[data-ready]").evaluate((canvas: HTMLCanvasElement) => {
-    const slot = canvas.parentElement!.getBoundingClientRect().width;
-    const n = canvas.width;
-    const scale = canvas.getBoundingClientRect().width / n;
-    const data = canvas.getContext("2d")!.getImageData(0, 0, n, n).data;
-    let radius = 0, edge = 0;
-    for (let i = 0; i < n * n; ++i) {
-      if (data[4 * i + 3] < 128) continue;
-      const x = i % n - n / 2, y = Math.floor(i / n) - n / 2;
-      // The centre line below the eyes is clear of both ear cups.
-      if (x === 0) radius = Math.max(radius, y + 1);
-      edge = Math.max(edge, Math.abs(x + 0.5));
-    }
-    return { slot, radius: radius * scale, edge: edge * scale };
-  });
+  const dimensions = async (name: string) => {
+    const row = rows.filter({ hasText: name });
+    // Portraits are only painted once the sidebar row intersects the viewport.
+    await row.scrollIntoViewIfNeeded();
+    return row.locator("canvas[data-ready]").evaluate((canvas: HTMLCanvasElement) => {
+      const slot = canvas.parentElement!.getBoundingClientRect().width;
+      const n = canvas.width;
+      const scale = canvas.getBoundingClientRect().width / n;
+      const data = canvas.getContext("2d")!.getImageData(0, 0, n, n).data;
+      let radius = 0, edge = 0;
+      for (let i = 0; i < n * n; ++i) {
+        if (data[4 * i + 3] < 128) continue;
+        const x = i % n - n / 2, y = Math.floor(i / n) - n / 2;
+        // The centre line below the eyes is clear of both ear cups.
+        if (x === 0) radius = Math.max(radius, y + 1);
+        edge = Math.max(edge, Math.abs(x + 0.5));
+      }
+      return { slot, radius: radius * scale, edge: edge * scale };
+    });
+  };
   const bare = await dimensions("无耳机");
   expect(bare.radius).toBeGreaterThan(bare.slot * 0.43);
   for (const name of ["石墨耳机", "奶白耳机"]) {

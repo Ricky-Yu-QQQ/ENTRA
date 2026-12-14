@@ -36,12 +36,12 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     this.id = options.id ?? defaults[provider];
   }
 
-  initialize(): Promise<InitializeResult> {
+  initialize(deadline?: AbortSignal): Promise<InitializeResult> {
     return this.initializing ??= this.withClient(async (rpc, capabilities, _cwd, executableSource) => ({
       ...capabilities,
       ...await this.probe(rpc),
       executableSource,
-    })).finally(() => {
+    }), deadline).finally(() => {
       this.initializing = undefined;
     });
   }
@@ -163,8 +163,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   }
 
   protected async withClient<T>(fn: (rpc: StdioRpc, capabilities: ProviderCapabilities, cwd: string,
-    executableSource?: RunnerExecutableSource) => Promise<T>): Promise<T> {
-    const { rpc, capabilities, cwd, executableSource } = await this.connect();
+    executableSource?: RunnerExecutableSource) => Promise<T>, deadline?: AbortSignal): Promise<T> {
+    const { rpc, capabilities, cwd, executableSource } = await this.connect(undefined, undefined, deadline);
     try {
       return await fn(rpc, capabilities, cwd, executableSource);
     } finally {
@@ -218,12 +218,17 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     buildArgs?: (home: string) => readonly string[];
   } { return {}; }
 
-  protected async connect(workspace?: string, config?: SessionConfig) {
+  protected async connect(workspace?: string, config?: SessionConfig, deadline?: AbortSignal) {
     const launch = config && this.sessionLaunch(config);
     const { target, hostCwd, env, cleanup, cwd, home, sandboxed, executableSource } =
       await this.prepareProcess(workspace, launch?.buildArgs, launch?.providerEnv);
     const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000,
       sandboxed, cleanup);
+    if (deadline) {
+      const expire = () => void rpc.close(new RunnerStartupError("startup_timeout", "Runner startup timed out")).catch(() => undefined);
+      if (deadline.aborted) expire();
+      else deadline.addEventListener("abort", expire, { once: true });
+    }
     try {
       const capabilities = await this.handshake(rpc);
       return { rpc, capabilities, cwd, home, executableSource };

@@ -476,10 +476,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       });
       const dockerCommands = new Set(["docker", ...acpProviders.flatMap(({ docker }) =>
         docker?.dockerCommand ? [docker.dockerCommand] : [])]);
-      await Promise.all([...dockerCommands].map((dockerCommand) =>
+      const reconcile = Promise.all([...dockerCommands].map((dockerCommand) =>
         new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
           app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
-      await Promise.all([agents.initialize(), refreshTailscale()]);
+      const started = performance.now();
+      await Promise.all([agents.initialize(), refreshTailscale(), reconcile]);
+      for (const { id, diagnostic } of agents.listProviders()) {
+        if (diagnostic === "startup_timeout") app.log.warn({ runnerId: id, phase: "initialize",
+          elapsedMs: Math.round(performance.now() - started) }, "Runner startup timed out");
+      }
       if (!localDebug) {
         workspaceHosts.start();
         workspaceDelegations.start();
@@ -855,7 +860,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       requireAdmin(request);
       const { id } = parseBody(idParams.extend({ id: ManagedRunnerIdSchema }), request.params);
       parseBody(emptyBody, request.body);
-      void runnerUpdates.start(id).catch(() => undefined);
+      void runnerUpdates.start(id).catch((error: unknown) => app.log.warn({
+        runnerId: id, reason: error instanceof ServiceError ? error.message : "Installation failed",
+      }, "Runner installation failed"));
       return reply.header("Cache-Control", "no-store").code(202).send({ accepted: true });
     });
     routes.get("/api/providers/:id/quota", async (request, reply) => {
@@ -1319,7 +1326,20 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", (request, reply) => {
       const { title, branchMessageId } = parseBody(z.object({ title: conversationName, branchMessageId: requiredText.optional() }).strict(), request.body);
-      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId));
+      const { draftId } = parseBody(z.object({ draftId: z.string().uuid().optional() }), request.query);
+      // Query parameters let older hosts continue accepting the strict side-thread body.
+      const id = draftId && !branchMessageId
+        ? "draft-" + createHash("sha256").update(JSON.stringify([request.params.id, draftId])).digest("hex")
+        : undefined;
+      const existing = id && database!.getConversation(id);
+      if (existing) {
+        const thread = database!.getThread(existing.id);
+        if (thread?.parentThreadId !== request.params.id || existing.title !== title.trim()) {
+          throw new ServiceError(409, "This workspace draft was already used");
+        }
+        return reply.send({ conversation: existing, thread });
+      }
+      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId, { id }));
     });
     routes.patch("/api/conversations/:id/runtime", async (request) => {
       const { id } = parseBody(idParams, request.params);

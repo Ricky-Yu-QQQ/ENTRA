@@ -54,8 +54,8 @@ export class GrokAcpDriver extends AcpDriver {
     };
   }
 
-  override async initialize(): Promise<InitializeResult> {
-    const result = await super.initialize();
+  override async initialize(deadline?: AbortSignal): Promise<InitializeResult> {
+    const result = await super.initialize(deadline);
     if (result.version) return result;
     const version = await this.cliVersion().catch(() => undefined);
     return { ...result, version };

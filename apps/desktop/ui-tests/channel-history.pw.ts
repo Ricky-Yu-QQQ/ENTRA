@@ -147,3 +147,30 @@ test("keeps channel creation and edits after errors, including the lead and memb
   await expect(page.getByText("在群聊页面发送消息。", { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("channel-member-thread-readonly.png"), animations: "disabled" });
 });
+
+test("uses each channel speaker's avatar color in both themes", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+  async function post(resource: string, data: object) {
+    const response = await request.post(`/api/${resource}`, { data });
+    await expect(response).toBeOK();
+    return response.json();
+  }
+  const { agent: blue } = await post("agents", { name: "晴空", avatarId: "ocean", providerId: "codex-app-server" });
+  const { agent: green } = await post("agents", { name: "青叶", avatarId: "jade", providerId: "codex-app-server" });
+  const { channel } = await post("channels", { title: "配色验证", memberIds: [blue.id, green.id], leadAgentId: blue.id });
+  const resource = `channels/${channel.id}`;
+  for (const speaker of [blue, green]) {
+    await post(`${resource}/messages`, { content: `@${speaker.name} 请检查文档` });
+    await expect.poll(async () => (await (await request.get(`/api/${resource}`)).json()).pending).toBe(0);
+  }
+  await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
+  await page.goto(`/#${resource}`);
+  for (const theme of ["dark", "light"]) {
+    await page.evaluate(value => localStorage.setItem("entra.theme", value), theme);
+    await page.reload();
+    const bubbles = page.locator(".channel-message:not(.channel-user) .channel-bubble");
+    await expect(bubbles).toHaveCount(2);
+    const colors = await bubbles.evaluateAll(rows => rows.map(row => getComputedStyle(row).backgroundColor));
+    expect(colors[0]).not.toBe(colors[1]);
+    await page.screenshot({ path: info.outputPath(`${theme}-speakers.png`), animations: "disabled" });
+  }
+});

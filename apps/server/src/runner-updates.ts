@@ -128,7 +128,7 @@ export class RunnerUpdates {
       return provider;
     }).catch((error: unknown) => {
       const failure = error instanceof ServiceError ? error : new ServiceError(502, "Runner installation failed. Retry from Runtime settings.");
-      this.activity.set(id, { phase: "failed", error: failure.message });
+      this.activity.set(id, { ...this.activity.get(id), phase: "failed", error: failure.message });
       throw failure;
     }).finally(() => this.downloads.delete(id));
     this.downloads.set(id, operation);
@@ -166,10 +166,20 @@ export class RunnerUpdates {
       throw new ServiceError(409, "The installed runner is newer than the latest stable release.");
     }
     this.activity.set(id, { phase: "downloading" });
-    const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(5 * 60_000)]);
-    const command = await installRunner(this.files.ensureDirectory("homes", `.runtimes/${id}`), release, this.request, signal,
-      (downloadedBytes, totalBytes) => this.activity.set(id, { phase: "downloading", downloadedBytes, totalBytes }));
-    signal.throwIfAborted();
+    const idle = new AbortController();
+    const timer = setTimeout(() => idle.abort(new DOMException("Runner stalled", "TimeoutError")), 5 * 60_000).unref();
+    const signal = AbortSignal.any([this.shutdown.signal, idle.signal]);
+    let command: string;
+    try {
+      command = await installRunner(this.files.ensureDirectory("homes", `.runtimes/${id}`), release, this.request, signal,
+        (downloadedBytes, totalBytes) => {
+          timer.refresh();
+          this.activity.set(id, { phase: "downloading", downloadedBytes, totalBytes });
+        });
+      signal.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+    }
     this.activity.set(id, { phase: "applying" });
     return this.agents.configureRunnerExecutable(id, command, { version: release.version, previousCommand: previous.command });
   }

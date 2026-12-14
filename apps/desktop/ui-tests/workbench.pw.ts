@@ -443,8 +443,14 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await menu.getByRole("button", { name: "新建工作区", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建工作区", exact: true });
   await dialog.getByRole("textbox", { name: "名称" }).fill("实验记录");
-  const creation = page.waitForResponse(`**/api/conversations/${researchFirst.id}/side-threads`);
+  const creation = page.waitForResponse(`**/api/conversations/${researchFirst.id}/side-threads**`);
   await dialog.getByRole("button", { name: "创建工作区" }).click();
+  await expect(editor).toHaveAttribute("placeholder", "在「实验记录」中发消息");
+  await openChatPicker(page);
+  await expect(tabs.getByRole("tab", { name: "实验记录" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await editor.fill("初始化实验记录");
+  await editor.press("Enter");
   const { conversation: saved, thread } = await (await creation).json();
   expect(saved).toMatchObject({ agentId: research.id, title: "实验记录" });
   expect(thread).toMatchObject({ kind: "side", parentThreadId: researchFirst.id, branchMessageId: null });
@@ -456,6 +462,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(detailsButton(page)).toContainText("资料研究员");
   await expect(editor).toHaveAttribute("placeholder", "在「实验记录」中发消息");
   await expect(editor).toHaveValue("");
+  await expect(page.locator(".transcript .assistant")).toContainText("codex-fast");
   await editor.fill("新会话的第一条消息");
   await openChatPicker(page);
   await first.click();
@@ -472,7 +479,9 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(savedTab).toHaveAttribute("aria-selected", "true");
   await expect(tabs.getByRole("tab", { name: research.name, exact: true })).toHaveCount(1);
   await page.keyboard.press("Escape");
-  await expect(page.locator(".transcript .assistant")).toContainText("codex-fast");
+  const workspaceReplies = page.locator(".transcript .assistant");
+  await expect(workspaceReplies).toHaveCount(2);
+  await expect(workspaceReplies.last()).toContainText("codex-fast");
   await expect(researchBot.locator(".sidebar-agent-preview")).toContainText("codex-fast");
   const myBubble = page.locator(".turn.user .bubble").last();
   const botBubble = page.locator(".turn.assistant .bubble:not(.streaming)").last();
@@ -633,7 +642,8 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
       await page.keyboard.press("Escape");
       await page.reload();
     }
-    await expect(reply).toHaveCSS("background-color", background ? "rgb(30, 30, 32)" : "rgba(0, 0, 0, 0)");
+    if (background) await expect(reply).toHaveCSS("background-color", /^color\(srgb/u);
+    else await expect(reply).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(user).toHaveCSS("background-color", userColor);
     await screenshot(page, info, background ? "chat-bubbles" : "chat-plain");
   }
@@ -678,7 +688,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
 
   const started = feed.getByRole("button", { name: "派发任务 安装包验收", exact: true });
   const progress = feed.getByRole("button", { name: /收到任务更新.*安装包验收/ }).first();
-  const task = page.locator(".planning-page .context-record");
+  const task = page.locator(".context .context-record");
   const openWorkspace = async () => {
     await openChatPicker(page);
     await workspace.click();
@@ -712,7 +722,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   expect((await chatPicker(page).boundingBox())!.x).toBe(pickerX);
   const assignment = feed.locator(".workspace-origin-message").filter({ hasText: "等待安装包验收确认。" });
   await expect(assignment.locator(".message-line")).toHaveCSS("flex-direction", "row-reverse");
-  await expect(assignment.locator(".bubble")).toHaveCSS("background-color", "rgb(30, 30, 32)");
+  await expect(assignment.locator(".bubble")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expectCentered(source);
   await expect(source.locator(".avatar")).toHaveCount(0);
   await expect(feed.getByRole("button", { name: /消息来自.*后台验收助手/ })).toHaveCount(0);
@@ -755,14 +765,14 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
     name: name === "任务输入" ? "在主聊天中查看消息" : "在工作台中查看消息",
   }).first().click();
   await expect(section("任务输入")).toContainText("等待安装包验收确认。");
-  await expect(section("任务更新")).toContainText("已核对安装包清单。");
+  await expect(section("任务更新").filter({ hasText: "已核对安装包清单。" }).first()).toContainText("已核对安装包清单。");
   await expect(section("任务结果")).toContainText("测试操作已批准。");
   await expect(task.getByRole("button", { name: /执行工作台|查看结果/ })).toHaveCount(0);
   await expect(task.locator(".task-jump").first()).toHaveText("");
   await screenshot(page, info, "task-sections");
   await jump("任务输入");
   await expect(feed.locator(`[data-message-id="${start.id}"]`)).toBeFocused();
-  await completed.click();
+  await expect(task).toBeVisible();
   await jump("任务更新");
   await expect(feed.locator(".message-activity:focus")).toContainText("已向主聊天更新");
   await openChatPicker(page);
@@ -796,8 +806,8 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await screenshot(page, info, "main-chat-workspace-completed-mobile");
   await updated.click();
   await expect(task.getByRole("heading", { name: "安装包验收", exact: true })).toBeVisible();
-  await expect(task.getByRole("heading", { name: "任务结果" })).toBeVisible();
-  await expect(section("任务更新")).toContainText("复核校验和。");
+  await expect(task.getByRole("heading", { name: "任务结果" })).toHaveCount(2);
+  await expect(section("任务更新").filter({ hasText: "复核校验和。" }).first()).toContainText("复核校验和。");
   await expect(task.locator(".task-timeline")).toHaveCount(0);
   const arrows = await task.locator(".task-jump").evaluateAll(buttons => buttons.map(btn => btn.getBoundingClientRect().right));
   expect(Math.max(...arrows) - Math.min(...arrows)).toBeLessThan(1);
@@ -1025,7 +1035,7 @@ test("opens the named task from each dispatch card when two tasks share a worksp
   await editor.fill("Fixture assign two release tasks");
   await editor.press("Enter");
   const feed = page.locator(".transcript");
-  const task = page.locator(".planning-page .context-record");
+  const task = page.locator(".context .context-record");
   const installer = feed.getByRole("button", { name: "派发任务 核对安装包签名", exact: true });
   const notes = feed.getByRole("button", { name: "派发任务 撰写发布说明", exact: true });
   await expect(notes).toBeVisible();
@@ -1247,7 +1257,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await page.goto(`/#chat/${chat.id}`);
   const transcript = page.locator(".transcript");
   const editor = composer(page).getByRole("textbox");
-  const panel = page.locator(".context, .planning-page");
+  const panel = page.locator(".context");
   const panelButton = (name: string | RegExp) => panel.getByRole("button", { name, exact: typeof name === "string" });
   const record = panel.locator(".context-record");
   const hash = new RegExp(`#chat/${chat.id}$`);
@@ -1283,7 +1293,7 @@ test("opens the selected bot's tasks, memory, consolidation and skills inside th
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await untouched();
 
-  await panelButton(/返回对话/u).click();
+  await expect(transcript).toBeVisible();
   await transcript.getByRole("button", { name: /记忆.*已保存/u }).click();
   await expect(record.getByRole("heading", { name: "简报习惯" })).toBeVisible();
   await panelButton("编辑记忆").click();
@@ -1522,7 +1532,7 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
     await route.fulfill({ response, json: snapshot });
   });
   const instructions = `agents/${agent.id}/instructions`;
-  const panel = page.locator(".context, .planning-page");
+  const panel = page.locator(".context");
   const action = (name: string | RegExp) => panel.getByRole("button", { name, exact: typeof name === "string" });
   const record = panel.locator(".context-record");
   const draft = composer(page).getByRole("textbox");
@@ -1706,7 +1716,8 @@ test("edits a bot profile, instructions and schedules without leaving its chat",
   await expect(panel.getByRole("heading", { name: "自动化", exact: true })).toBeVisible();
   await expect(record.getByRole("heading", { name: "定时生成周报" })).toBeVisible();
   await expect(record.locator(".task-state")).toHaveText("已完成");
-  await action(/返回对话/u).click();
+  await action("返回列表").click();
+  await action("返回助手资料").click();
   await expect(page).toHaveURL(hash);
   await expect(draft).toHaveValue("这条对话草稿要保留");
 

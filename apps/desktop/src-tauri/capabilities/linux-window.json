@@ -1,0 +1,12 @@
+{
+  "identifier": "linux-window",
+  "description": "Linux main window controls and edge resizing.",
+  "windows": ["main"],
+  "platforms": ["linux"],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-start-resize-dragging"
+  ]
+}

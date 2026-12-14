@@ -1,4 +1,4 @@
-import { For, Show, createResource, createSignal, onMount } from "solid-js";
+import { For, Index, Show, createResource, createSignal, onMount } from "solid-js";
 import { Select } from "./select";
 import {
   ArrowLeft,
@@ -251,19 +251,19 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
             </ul>
             <h3>{t("使用此运行时的助手", "Agents using this runtime")}</h3>
             <ul class="linked-records">
-              <For
+              <Index
                 each={p.w.agents().filter((a) => a.providerId === r().id)}
                 fallback={<li class="muted">{t("暂无关联助手", "No linked agents")}</li>}
               >
                 {(a) => (
                   <li>
-                    <a href={path("agents", a.id)}>
-                      <span>{a.name}</span>
+                    <a href={path("agents", a().id)}>
+                      <span>{a().name}</span>
                       <ChevronRight size={14} />
                     </a>
                   </li>
                 )}
-              </For>
+              </Index>
             </ul>
           </>
         )}

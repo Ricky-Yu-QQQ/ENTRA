@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Index, Show, createMemo, createSignal } from "solid-js";
 import { RunnerQuotas } from "./runner-quotas";
 import { Select } from "./select";
 import { Activity, ChevronRight, RefreshCw } from "./icons";
@@ -239,26 +239,26 @@ function UsageReport(p: { w: Workspace; report: Report; days: Period }) {
               </tr>
             </thead>
             <tbody>
-              <For each={breakdown()}>
+              <Index each={breakdown()}>
                 {(r) => (
                   <tr>
                     <th scope="row">
-                      <Show when={r.href} fallback={<span class="usage-row-title" title={r.title}>{r.title}</span>}>
+                      <Show when={r().href} fallback={<span class="usage-row-title" title={r().title}>{r().title}</span>}>
                         {(url) => (
-                          <a href={url()} title={r.title}>
-                            <Show when={r.agent}>{(agent) => <Avatar agent={agent()} size="tiny" />}</Show>
-                            <span class="usage-row-title">{r.title}</span>
+                          <a href={url()} title={r().title}>
+                            <Show when={r().agent}>{(agent) => <Avatar agent={agent()} size="tiny" />}</Show>
+                            <span class="usage-row-title">{r().title}</span>
                             <ChevronRight size={13} />
                           </a>
                         )}
                       </Show>
                     </th>
                     <For each={usageColumns}>{(column) => (
-                      <td class={column.className} data-label={column.label()}>{column.format(r.value)}</td>
+                      <td class={column.className} data-label={column.label()}>{column.format(r().value)}</td>
                     )}</For>
                   </tr>
                 )}
-              </For>
+              </Index>
             </tbody>
           </table>
         </div>
@@ -289,7 +289,7 @@ export function UsagePage(p: WorkbenchProps) {
         <p class="usage-scope">{t("统计范围 · 当前主机", "Usage scope · Connected host")}
           <Show when={hostName()}>{(name) => <> · {name()}</>}</Show>
         </p>
-        <Read source={p.w.revision} load={loadReport}>
+        <Read retainOnError source={p.w.revision} load={loadReport}>
           {(report) => (
             <UsageReport w={p.w} report={report()} days={days()} />
           )}
