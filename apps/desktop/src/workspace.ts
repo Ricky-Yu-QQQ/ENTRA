@@ -25,7 +25,7 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, RemoteHostConnectionError, api, apiAt, followJournal, requestId, type Cursor } from "./api";
+import { ApiError, RemoteHostConnectionError, api, apiAt, followJournal, notifyBackground, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
 import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
@@ -711,6 +711,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }, { defer: true }));
   function apply(event: TaskEvent, replay: boolean) {
     const { type, payload, conversationId, runId } = event;
+    if (!replay) notifyBackground(type);
     if (type === "approval_requested" || type === "human_interrupt" || type === "approval_resolved") {
       const parsed = ApprovalSchema.safeParse(payload.approval);
       if (parsed.success) {

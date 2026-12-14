@@ -19,11 +19,12 @@ const githubRelease = z.object({
   assets: z.array(z.object({ name: z.string(), digest: z.string().nullish(), size: z.number().int().positive() })),
 });
 
-type Target = { platform: "darwin" | "linux"; arch: "arm64" | "x64" };
+type Target = { platform: "darwin" | "linux"; arch: "arm64" | "x64" } | { platform: "win32"; arch: "x64" };
 type Activity = Pick<RunnerUpdate, "phase" | "downloadedBytes" | "totalBytes" | "error">;
 
 function localTarget(): Target | undefined {
   const { platform, arch } = process;
+  if (platform === "win32" && arch === "x64") return { platform, arch };
   if ((platform === "darwin" || platform === "linux") && (arch === "arm64" || arch === "x64")) return { platform, arch };
 }
 
@@ -58,8 +59,10 @@ export async function latestRunnerRelease(id: ManagedRunnerId, target: Target, r
     const prefix = agy ? "" : "rust-v";
     if (!tag.startsWith(prefix)) throw new Error("Unexpected release tag");
     const releaseVersion = version.parse(tag.slice(prefix.length));
-    const triple = `${arch === "arm64" ? "aarch64" : "x86_64"}-${platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`;
-    const filename = agy ? `agy_cli_${platform === "darwin" ? "mac" : "linux"}_${arch}.tar.gz` : `codex-package-${triple}.tar.gz`;
+    const os = { darwin: "apple-darwin", linux: "unknown-linux-musl", win32: "pc-windows-msvc" }[platform];
+    const triple = `${arch === "arm64" ? "aarch64" : "x86_64"}-${os}`;
+    const agyAsset = platform === "win32" ? "agy_cli_windows_x64.zip" : `agy_cli_${platform === "darwin" ? "mac" : "linux"}_${arch}.tar.gz`;
+    const filename = agy ? agyAsset : `codex-package-${triple}.tar.gz`;
     const asset = release.assets.find(({ name }) => name === filename);
     if (!asset?.digest || !/^sha256:[a-f0-9]{64}$/u.test(asset.digest) || asset.size > maxRunnerArchiveBytes) {
       throw new Error("No verified runner package for this platform");
@@ -69,7 +72,8 @@ export async function latestRunnerRelease(id: ManagedRunnerId, target: Target, r
   }
   const umbrella = id === "grok-acp" ? "@xai-official/grok" : "@opencode/cli";
   const baseline = id === "opencode-acp" && arch === "x64" ? "-baseline" : "";
-  const npmPackage = `${umbrella}-${platform}-${arch}${baseline}`;
+  const npmPlatform = platform === "win32" && id === "opencode-acp" ? "windows" : platform;
+  const npmPackage = `${umbrella}-${npmPlatform}-${arch}${baseline}`;
   const release = npmRelease.parse(await metadata(`${registry}/${encodeURIComponent(umbrella)}/latest`, request, signal));
   if (release.name !== umbrella || release.optionalDependencies[npmPackage] !== release.version) {
     throw new Error("The official package does not publish this platform");

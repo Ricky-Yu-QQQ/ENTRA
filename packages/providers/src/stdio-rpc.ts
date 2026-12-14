@@ -50,7 +50,7 @@ export class StdioRpc {
   constructor(target: SpawnCommand, cwd: string, env: NodeJS.ProcessEnv,
     private readonly versioned: boolean, private readonly requestTimeoutMs: number, sandboxed: boolean,
     private readonly cleanup?: () => Promise<void>) {
-    this.child = spawn(target.command, target.args, { cwd, env, stdio: "pipe" });
+    this.child = spawn(target.command, target.args, { windowsHide: true, cwd, env, stdio: "pipe" });
     let stderrTail = "";
     let diagnostic: RunnerDiagnostic | undefined;
     this.child.stderr.setEncoding("utf8").on("data", (chunk: string) => {

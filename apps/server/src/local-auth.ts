@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { FastifyRequest } from "fastify";
@@ -44,6 +44,7 @@ export function loadLocalToken(dataDir: string): string {
   const path = join(dataDir, "local-token");
   let fd: number;
   try {
+    if (process.platform === "win32" && !lstatSync(path).isFile()) throw new Error("Unsafe local access token file");
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -60,7 +61,7 @@ export function loadLocalToken(dataDir: string): string {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) throw new Error("Unsafe local access token file");
-    if ((stat.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    if (process.platform !== "win32" && (stat.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
     return readFileSync(fd, "utf8").trim();
   } finally {
     closeSync(fd);

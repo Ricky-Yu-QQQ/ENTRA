@@ -66,7 +66,7 @@ export class GrokAcpDriver extends AcpDriver {
     try {
       return await new Promise((resolve) => {
         const child = execFile(target.command, target.args, {
-          cwd: hostCwd, env, timeout: 2_000, maxBuffer: 4096,
+          windowsHide: true, cwd: hostCwd, env, timeout: 2_000, maxBuffer: 4096,
         }, (error, stdout) => resolve(error ? undefined : /^grok\s+(\d+\.\d+\.\d+(?:-[\w.-]+)?)/imu.exec(stdout)?.[1]));
         child.stdin?.end();
       });
@@ -79,6 +79,7 @@ export class GrokAcpDriver extends AcpDriver {
     const { target, hostCwd, env, cleanup } = await this.prepareProcess(undefined,
       (home) => ["login", "--device-auth", "--leader-socket", join(home, "leader.sock")]);
     const child = spawn(target.command, target.args, {
+      windowsHide: true,
       cwd: hostCwd, env: { ...env, NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"],
     });
     let settle!: (verified: boolean) => void;

@@ -11,6 +11,7 @@ native-ui-tests = ["dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-fo
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+dunce = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -51,3 +52,6 @@ incremental = false
 
 [profile.release]
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

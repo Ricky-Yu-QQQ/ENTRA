@@ -21,8 +21,9 @@ export interface RunnerRelease {
 
 export const maxRunnerArchiveBytes = 384 * 1024 * 1024;
 const maxRunnerFileBytes = 512 * 1024 * 1024;
-const tar = "/usr/bin/tar";
-const tarEnv = { PATH: "/usr/bin:/bin", LANG: "C" };
+const windows = process.platform === "win32";
+const tar = windows ? join(process.env.SystemRoot!, "System32", "tar.exe") : "/usr/bin/tar";
+const tarEnv = windows ? { SystemRoot: process.env.SystemRoot } : { PATH: "/usr/bin:/bin", LANG: "C" };
 const execute = promisify(execFile);
 const githubAssets = new Set(["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
 
@@ -55,7 +56,7 @@ async function fetchArchive(release: RunnerRelease, request: typeof fetch, signa
 
 export async function extractArchiveMember(archive: string, member: string, output: string, signal: AbortSignal, compressed = false) {
   await mkdir(dirname(output), { recursive: true, mode: 0o700 });
-  const child = spawn(tar, ["-xOf", archive, member], { env: tarEnv, signal, stdio: ["ignore", "pipe", "ignore"] });
+  const child = spawn(tar, ["-xOf", archive, member], { windowsHide: true, env: tarEnv, signal, stdio: ["ignore", "pipe", "ignore"] });
   const exited = new Promise<void>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code) => code === 0 ? resolve() : reject(new Error("Invalid runner archive member")));
@@ -74,15 +75,15 @@ export async function extractArchiveMember(archive: string, member: string, outp
 }
 
 async function stageRunner(release: RunnerRelease, archive: string, destination: string, signal: AbortSignal) {
-  const { stdout } = await execute(tar, ["-tf", archive], { env: tarEnv, signal, maxBuffer: 256 * 1024 });
+  const { stdout } = await execute(tar, ["-tf", archive], { windowsHide: true, env: tarEnv, signal, maxBuffer: 256 * 1024 });
   const entries = new Map<string, string>();
-  for (const entry of stdout.trim().split("\n")) {
+  for (const entry of stdout.trim().split(/\r?\n/u)) {
     const path = entry.replace(/^\.\//u, "");
     if (entries.has(path)) throw new Error("Duplicate runner archive entry");
     entries.set(path, entry);
   }
   if (release.id === "antigravity-acp") {
-    const member = entries.get("antigravity");
+    const member = windows ? entries.get("antigravity.exe") ?? entries.get("agy.exe") : entries.get("antigravity");
     if (!member || entries.size !== 1) throw new Error("Unexpected Antigravity CLI archive layout");
     await extractArchiveMember(archive, member, join(destination, "bin", executableName(release.id)), signal);
     return;
@@ -90,7 +91,7 @@ async function stageRunner(release: RunnerRelease, archive: string, destination:
   const manifestPath = release.npmPackage ? "package/package.json" : "codex-package.json";
   const manifestEntry = entries.get(manifestPath);
   if (!manifestEntry) throw new Error("Missing runner archive manifest");
-  const manifest = JSON.parse((await execute(tar, ["-xOf", archive, manifestEntry], { env: tarEnv, signal, maxBuffer: 64 * 1024 })).stdout);
+  const manifest = JSON.parse((await execute(tar, ["-xOf", archive, manifestEntry], { windowsHide: true, env: tarEnv, signal, maxBuffer: 64 * 1024 })).stdout);
   if (manifest.version !== release.version || release.npmPackage && manifest.name !== release.npmPackage) {
     throw new Error("Runner archive manifest does not match the release");
   }
@@ -102,23 +103,24 @@ async function stageRunner(release: RunnerRelease, archive: string, destination:
     return;
   }
   const roots = new Set(["bin", "codex-package.json", "codex-path", "codex-resources"]);
-  if (!entries.has("bin/codex") || [...entries.keys()].some((path) => {
+  if (!entries.has(`bin/${executableName(release.id)}`) || [...entries.keys()].some((path) => {
     const parts = path.replace(/\/$/u, "").split("/");
     return !roots.has(parts[0]!) || parts.some((part) => !/^[\w.+-]+$/u.test(part) || part === "." || part === "..");
   })) throw new Error("Unexpected Codex package layout");
-  const details = await execute(tar, ["-tvf", archive], { env: tarEnv, signal, maxBuffer: 256 * 1024 });
-  const sizes = details.stdout.trim().split("\n").map((line) =>
+  const details = await execute(tar, ["-tvf", archive], { windowsHide: true, env: tarEnv, signal, maxBuffer: 256 * 1024 });
+  const sizes = details.stdout.trim().split(/\r?\n/u).map((line) =>
     Number(/^[d-][rwxSTst-]{9}\s+(?:\d+\s+\S+\s+\S+|\S+\/\S+)\s+(\d+)\s/u.exec(line)?.[1]));
   if (sizes.length !== entries.size || sizes.some((size) => !Number.isSafeInteger(size) || size > maxRunnerFileBytes) ||
       sizes.reduce((total, size) => total + size, 0) > 1024 * 1024 * 1024) {
     throw new Error("Codex package includes an unsupported file or size");
   }
   await mkdir(destination, { mode: 0o700 });
-  await execute(tar, ["--no-same-owner", "--no-same-permissions", "-xf", archive, "-C", destination], { env: tarEnv, signal });
+  await execute(tar, ["--no-same-owner", "--no-same-permissions", "-xf", archive, "-C", destination], { windowsHide: true, env: tarEnv, signal });
 }
 
 function executableName(id: ManagedRunnerId): string {
-  return { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode", "antigravity-acp": "agy" }[id];
+  const name = { "codex-app-server": "codex", "grok-acp": "grok", "opencode-acp": "opencode", "antigravity-acp": "agy" }[id];
+  return windows ? name + ".exe" : name;
 }
 
 export async function installRunner(directory: string, release: RunnerRelease, request: typeof fetch, signal: AbortSignal,
