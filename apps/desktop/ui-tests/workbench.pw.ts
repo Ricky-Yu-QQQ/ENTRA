@@ -462,6 +462,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(detailsButton(page)).toContainText("资料研究员");
   await expect(editor).toHaveAttribute("placeholder", "在「实验记录」中发消息");
   await expect(editor).toHaveValue("");
+  await expect(page.locator(".transcript .assistant")).toContainText("codex-fast");
   await editor.fill("新会话的第一条消息");
   await openChatPicker(page);
   await first.click();
@@ -478,7 +479,9 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(savedTab).toHaveAttribute("aria-selected", "true");
   await expect(tabs.getByRole("tab", { name: research.name, exact: true })).toHaveCount(1);
   await page.keyboard.press("Escape");
-  await expect(page.locator(".transcript .assistant")).toContainText("codex-fast");
+  const workspaceReplies = page.locator(".transcript .assistant");
+  await expect(workspaceReplies).toHaveCount(2);
+  await expect(workspaceReplies.last()).toContainText("codex-fast");
   await expect(researchBot.locator(".sidebar-agent-preview")).toContainText("codex-fast");
   const myBubble = page.locator(".turn.user .bubble").last();
   const botBubble = page.locator(".turn.assistant .bubble:not(.streaming)").last();
