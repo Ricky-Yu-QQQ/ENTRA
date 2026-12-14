@@ -148,7 +148,7 @@ test("keeps channel creation and edits after errors, including the lead and memb
   await page.screenshot({ path: info.outputPath("channel-member-thread-readonly.png"), animations: "disabled" });
 });
 
-test("uses each channel speaker's avatar color in both themes", async ({ page, request }, info) => {
+test("uses each channel speaker's avatar color in both themes", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   async function post(resource: string, data: object) {
     const response = await request.post(`/api/${resource}`, { data });
     await expect(response).toBeOK();
