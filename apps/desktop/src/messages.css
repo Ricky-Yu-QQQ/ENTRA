@@ -455,6 +455,8 @@
   font-size: var(--chat-body-size);
   line-height: var(--chat-body-leading);
 }
+/* A long workspace title must not expand the editor before the first keystroke. */
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer textarea::placeholder,
 .channel-compose textarea::placeholder {
   color: var(--text-secondary);
