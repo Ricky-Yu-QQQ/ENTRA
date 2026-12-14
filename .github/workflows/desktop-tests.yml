@@ -9,7 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Check for README-only changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      readme_only: ${{ steps.diff.outputs.readme_only }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        if: github.event_name == 'pull_request'
+        run: |
+          # Compare the PR merge commit with its base parent. Include both sides of renames.
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . ':(exclude,glob)**/README.md'; then
+            echo "readme_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
   chromium:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: TypeScript and Chromium clicks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -40,6 +62,8 @@ jobs:
             apps/desktop/build/ui-review/browser-coverage/**/session-runtime-*-anchor.png
 
   linux:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: Linux WebKitGTK clicks and screen checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -65,6 +89,8 @@ jobs:
           path: apps/desktop/build/ui-review/linux-native/**/clipboard-chat/*.png
 
   macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: macOS native clicks and Rust coverage
     runs-on: macos-15
     timeout-minutes: 45
@@ -87,6 +113,8 @@ jobs:
           path: apps/desktop/build/ui-review/native-regression/native-chat-*.png
 
   windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
     name: Windows x64 portable
     runs-on: windows-2025
     timeout-minutes: 40
