@@ -480,5 +480,6 @@ test.describe("Quota display", () => {
     await expect(local).toContainText("70%");
     await settings.getByRole("button", { name: "Token 用量" }).click();
     await expect(settings.locator(".usage-totals")).toBeVisible();
+    await page.unrouteAll({ behavior: "wait" });
   });
 });
