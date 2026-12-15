@@ -48,6 +48,7 @@
   padding: var(--chat-header-clearance) var(--chat-gutter) 54px;
 }
 .chat-main > .transcript { overflow-anchor: none; }
+.earlier-messages { align-self: center; background: transparent; color: var(--text-secondary); font-size: 12px; }
 .chat-loading { margin: auto; }
 .chat-host-status { flex: none; font-size: 11px; color: var(--text-secondary); }
 .chat-main > .transcript,
@@ -432,9 +433,17 @@
 .composer-toolbar { display: contents; }
 .composer .plus { grid-area: 2 / 1; }
 .composer textarea { grid-area: 2 / 2; }
-.composer.composer-stacked textarea { flex: none; }
-.draft-mentions { grid-column: 1 / -1; display: flex; gap: 10px; overflow-x: auto; padding: 4px; white-space: nowrap; }
-.draft-mentions:not(:has(.message-bot-mention)) { display: none; }
+.composer.composer-stacked :is(textarea, .inline-draft) { flex: none; }
+.inline-draft {
+  grid-area: 2 / 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.inline-draft .message-bot-mention { display: inline-block; max-width: 100%; }
 .assistant-chat-bubble .markdown > :first-child { margin-block-start: 0; }
 .assistant-chat-bubble .markdown > :last-child { margin-block-end: 0; }
 .composer-toolbar > :is(.send, .stop) { grid-area: 2 / 3; }
@@ -454,6 +463,7 @@
 .channel-composer-row { display: flex; align-items: flex-end; gap: 6px; }
 .composer:focus-within { border-color: var(--subtle); }
 .channel-compose:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.composer .inline-draft,
 .composer textarea,
 .channel-compose textarea {
   flex: 1;
@@ -641,7 +651,8 @@
   padding: 6px 0;
 }
 .assistant-chat-message-focused .assistant-chat-bubble { outline: 1px solid var(--muted); }
-.assistant-chat-feed > .workspace-delegation { margin: 18px auto 4px; }
+.delegation-details { margin: 4px auto; color: var(--text-secondary); font-size: 12px; }
+.delegation-details summary { cursor: pointer; text-align: center; }
 .assistant-chat-message > .avatar.tiny { width: var(--chat-avatar-size); height: var(--chat-avatar-size); }
 .assistant-chat-message-body { min-width: 0; max-width: var(--chat-bubble-max); }
 .assistant-chat-message header {
@@ -1295,7 +1306,7 @@ details[open].timeline-tasks > .timeline-link {
 .chat-image-mode > .transcript .feed { padding-block: 12px; }
 .chat-image-mode .chat-dock::before { display: none; }
 .chat-image-mode .composer { margin-bottom: 8px; }
-.chat-image-mode .composer textarea { max-height: 80px; }
+.chat-image-mode .composer :is(textarea, .inline-draft) { max-height: 80px; }
 .chat-image-history {
   display: flex;
   align-items: center;

@@ -320,9 +320,13 @@ test("warms remote planning before opening it and restores task input after disc
     await panel.locator(".context-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
     await expect(notice).toBeInViewport();
     await panel.getByRole("button", { name: "返回列表" }).click();
+    await expect(cached).toBeVisible();
+    await expect(notice).toContainText("正在显示缓存");
+    const retry = panel.getByRole("button", { name: "重试", exact: true });
+    await expect(retry).toBeVisible();
     await seed("恢复后新增任务");
     offline = false;
-    await panel.getByRole("button", { name: "重试", exact: true }).click();
+    await retry.click();
     await expect(panel).toContainText("恢复后新增任务");
     await expect(panel.getByRole("alert")).toHaveCount(0);
   } finally {
@@ -748,7 +752,10 @@ test("imports an invitation and keeps peer chats working after the first host st
       await left.tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
       const exchange = left.tab.getByRole("region", { name: "Bot 私聊记录" });
       await expect(exchange.getByText("Run Linux regression with approval", { exact: true })).toBeVisible();
-      const card = exchange.locator(".workspace-delegation");
+      await expect(exchange.locator(".workspace-delegation")).toHaveCount(0);
+      await left.tab.getByRole("button", { name: "关闭聊天" }).click();
+      await left.tab.locator(".delegation-details summary").click();
+      const card = left.tab.locator(".workspace-delegation");
       await expect(card.getByRole("status")).toContainText("等待审批");
       await read(left.tab, "批准").click();
       await expect(card.getByRole("status")).toContainText("已完成", { timeout: 12_000 });
@@ -813,7 +820,9 @@ test("imports an invitation and keeps peer chats working after the first host st
         await read(right.tab, "Linux 测试 Bot").click();
         await seedDelegation(right.context.request, linux, "Mac 开发 Bot", "Queue a review on the offline Mac");
         await right.tab.getByRole("button", { name: /等待发送给.*Mac 开发 Bot/u }).click();
-        const queued = right.tab.getByRole("region", { name: "Bot 私聊记录" }).locator(".workspace-delegation");
+        await right.tab.getByRole("button", { name: "关闭聊天" }).click();
+        await right.tab.locator(".delegation-details summary").last().click();
+        const queued = right.tab.locator(".workspace-delegation").last();
         await expect(queued.getByRole("status")).toContainText(/等待送达.*主机离线/u);
         await queued.getByRole("button", { name: "取消任务" }).click();
         await expect(queued.getByRole("status")).toContainText("等待确认取消");
@@ -888,7 +897,27 @@ test("keeps saved remote history until that conversation has refreshed", async (
       const remote = tab.getByRole("button", { name: "Linux 测试 Bot", exact: true });
       const local = tab.getByRole("button", { name: "Mac 开发 Bot", exact: true });
       const editor = tab.getByRole("textbox", { name: "消息", exact: true });
+      const first = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let attempts = 0;
+      await tab.route(`**/api/workspace/hosts/${hostId}/relay`, async (route) => {
+        if (!route.request().postDataJSON().resource.startsWith(`conversations/${linux.conversationId}/messages`)) return route.fallback();
+        if (++attempts > 2) return route.fallback();
+        first.resolve();
+        await resume.promise;
+        return route.fulfill({ status: 503, json: { message: "Host timed out" } });
+      });
       await remote.click();
+      await first.promise;
+      await local.click();
+      await remote.click();
+      resume.resolve();
+      const failed = tab.getByText("会话读取失败", { exact: false });
+      await expect(failed).toBeVisible();
+      await expect(tab.getByText("正在读取会话…")).toBeHidden();
+      await failed.getByRole("button", { name: "重试" }).click();
+      await expect(failed).toBeHidden();
+      expect(attempts).toBeGreaterThanOrEqual(3);
       await editor.fill("Saved history fixture");
       const buffer = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=", "base64");
       const choosing = tab.waitForEvent("filechooser");
@@ -1348,7 +1377,7 @@ test("waits for the target host memory preview before offering delegation approv
     });
     await owner.tab.goto(mac.url + "/#chat/" + mac.conversationId);
     await seedDelegation(owner.context.request, mac, "Linux 测试 Bot", "Request approval for the delegated fixture");
-    await owner.tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
+    await owner.tab.locator(".delegation-details summary").click();
     const card = owner.tab.locator(".workspace-delegation .chat-approval");
     const approve = card.getByRole("button", { name: "批准", exact: true });
     await expect(card.getByRole("status")).toContainText("无法读取待遗忘的记忆");
@@ -1530,7 +1559,10 @@ test("retries a failed follow-up and restarts a cancelled task from the two-Bot 
       await tab.getByRole("button", { name: /已发消息给.*Linux 测试 Bot/u }).click();
       const exchange = tab.getByRole("region", { name: "Bot 私聊记录" });
       await expect(exchange).toContainText(brief);
-      const card = exchange.locator(".workspace-delegation");
+      await expect(exchange.locator(".workspace-delegation")).toHaveCount(0);
+      await tab.getByRole("button", { name: "关闭聊天" }).click();
+      await tab.locator(".delegation-details summary").click();
+      const card = tab.locator(".workspace-delegation");
       await expect(card.getByRole("status")).toContainText("等待审批");
       const peerEvents = (url: URL) => /^\/api\/workspace\/hosts\/[^/]+\/events$/u.test(url.pathname);
       let resetSent = false;
@@ -1773,6 +1805,75 @@ test("开屏期间已连接事件流并从配对主机取回会话", { tag: "@la
     await expect(page.locator(".entra-launch")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
   } finally {
+    await close();
+  }
+});
+
+test("pages remote history, requests a single reply trace on demand and restores SQLite snapshots", async ({ browser }, info) => {
+  const { hosts: [mac, linux], service, close } = await startPairedWorkspaceFixture("--history-pages");
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  const { tab } = owner;
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    const joined = await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite });
+    expect(joined.status()).toBe(204);
+    const path = "conversations/" + linux.conversationId;
+    const prompt = await peer.context.request.post(linux.url + "/api/" + path + "/prompt", { data: { content: "Inspect this fixture" } });
+    const { runId } = await prompt.json();
+    await expect.poll(async () => (await (await peer.context.request.get(linux.url + "/api/runs/" + runId + "/trace")).json()).run.status).toBe("COMPLETED");
+    const log: string[] = [];
+    tab.on("request", req => { if (req.url().endsWith("/relay")) log.push(req.postDataJSON().resource); });
+    await tab.reload();
+    const remote = tab.getByRole("button", { name: "Linux 测试 Bot", exact: true });
+    const first = tab.waitForResponse(r => r.url().endsWith("/relay") && r.request().postDataJSON().resource.startsWith(path + "/messages?"));
+    await remote.click();
+    const page = await (await first).json();
+    expect(page.messages.length).toBe(30);
+    expect(page.messages.every((m: { traceSteps: unknown[] }) => !m.traceSteps.length)).toBe(true);
+    expect(Object.keys(page.traceRefs).length).toBeGreaterThan(0);
+    const feed = tab.locator(".transcript");
+    await expect(feed).toContainText("History row 65");
+    await expect(feed).not.toContainText("History row 01");
+    expect(log.some(resource => resource.includes("/trace?version="))).toBe(false);
+    const traceRow = page.messages.find((m: { id: string }) => page.traceRefs[m.id]);
+    const openTrace = async () => {
+      const row = feed.locator('[data-message-id$="' + traceRow.id + '"]').first();
+      await row.hover();
+      await row.getByRole("button", { name: "消息操作" }).click();
+      await tab.getByRole("menuitem", { name: "查看 Trace" }).click();
+      await expect(tab.locator(".run-step-count")).toHaveText("共 " + page.traceRefs[traceRow.id].count + " 步");
+      await tab.keyboard.press("Escape");
+    };
+    await openTrace();
+    expect(log.filter(resource => resource.includes("/trace?version="))).toHaveLength(1);
+    const older = feed.getByRole("button", { name: "查看更早消息" });
+    await feed.hover();
+    await tab.mouse.wheel(0, -10000);
+    await expect(feed).toContainText("History row 20");
+    await older.click();
+    await expect(feed.getByText("History row 01", { exact: true })).toHaveCount(1);
+    await expect(older).toBeHidden();
+    await tab.screenshot({ path: info.outputPath("older-remote-history.png") });
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const cache = await owner.context.request.get(mac.url + "/api/workspace/hosts/" + hostId + "/chat-cache?conversation=" + linux.conversationId);
+    expect((await cache.json()).cached.messages).toHaveLength(30);
+    await tab.evaluate(() => {
+      for (const key of Object.keys(localStorage)) if (key.endsWith(".remoteChats.v1")) localStorage.removeItem(key);
+    });
+    service.send("stop-second");
+    await expect.poll(async () => {
+      const response = await owner.context.request.get(mac.url + "/api/workspace?cached=1");
+      return (await response.json()).hosts.find((host: { id: string }) => host.id === hostId)?.online;
+    }).toBe(false);
+    await tab.reload();
+    await expect(feed).toContainText("History row 65");
+    await expect(tab.getByText("正在显示已保存的消息")).toBeVisible();
+    await openTrace();
+    await older.click();
+    await expect(feed).toContainText("History row 20");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
     await close();
   }
 });

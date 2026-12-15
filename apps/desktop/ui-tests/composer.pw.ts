@@ -200,24 +200,45 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await editor.fill(`@${prefix} Te`);
   await expect(menu.getByRole("option")).toHaveCount(1);
   await editor.press("Enter");
-  await expect(editor).toHaveValue(`@${tester} `);
-  const mentions = page.locator(".draft-mentions .message-bot-mention");
+  await expect(editor).toHaveText(`@${tester} `);
+  const mentions = page.locator(".inline-draft .message-bot-mention");
   await expect(mentions).toHaveText("@" + tester);
   await expect(mentions.locator(".avatar")).toBeVisible();
-  await editor.fill(`@${prefix} W`);
+  await expect(editor).toBeFocused();
+  await page.keyboard.insertText("复测一下");
+  await expect(editor).toHaveText(`@${tester} 复测一下`);
+  await editor.press("ControlOrMeta+a");
+  await editor.press("Backspace");
+  await editor.fill(`让 @${prefix} W`);
   await menu.getByRole("option", { name: new RegExp(writer, "u") }).click();
-  await expect(editor).toHaveValue(`@${writer} `);
+  await expect(editor).toHaveText(`让 @${writer} `);
   await expect(mentions).toHaveText("@" + writer);
-  await editor.fill(`@${tester} @${writer} `);
+  await page.keyboard.insertText("复测一下");
+  await expect(mentions.locator("canvas")).toHaveAttribute("data-ready", "true");
+  await page.screenshot({ path: info.outputPath("inline-draft.png") });
+  await expect(editor).toHaveText(`让 @${writer} 复测一下`);
+  await page.keyboard.insertText(` @${prefix} Te`);
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await editor.press("Enter");
+  await expect(mentions).toHaveText(["@" + writer, "@" + tester]);
+  await editor.press("Backspace");
+  await editor.press("Backspace");
+  await expect(mentions).toHaveText(["@" + writer]);
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText(`@${tester} @${writer} `);
   await expect(mentions).toHaveText(["@" + tester, "@" + writer]);
   const draft = `@${writer} 检查\n` + "这是仍然可以继续写的草稿。\n".repeat(38);
-  await editor.fill(draft);
-  await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0));
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText(draft);
+  await expect(page.locator(".composer textarea")).toHaveValue(draft);
+  await editor.evaluate((field) => window.getSelection()?.collapse(field, 0));
   await editor.press("Home");
   await editor.press("Shift+Enter");
+  await expect(page.locator(".composer textarea")).toHaveValue("\n" + draft);
   await expect.poll(() => editor.evaluate((field) => field.scrollTop)).toBeLessThan(40);
-  await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(field.value.length, field.value.length));
+  await editor.evaluate((field) => window.getSelection()?.collapse(field, field.childNodes.length));
   await editor.press("Shift+Enter");
+  await expect(page.locator(".composer textarea")).toHaveValue("\n" + draft + "\n");
   await expect.poll(() => editor.evaluate((field) => field.scrollHeight - field.clientHeight - field.scrollTop)).toBeLessThan(32);
   await editor.press("Enter");
   await expect(page.locator(".message-turn.user")).toContainText(`@${writer} 检查`);
@@ -253,7 +274,7 @@ test("positions the scrollable Bot menu at the caret and ignores IME confirmatio
   await page.screenshot({ path: info.outputPath("caret-bot-menu.png") });
   const choice = (await menu.getByRole("option", { selected: true }).locator("span").last().textContent())!;
   await editor.press("Enter");
-  await expect(editor).toHaveValue(draft + "@" + choice + " ");
+  await expect(page.locator(".composer textarea")).toHaveValue(draft + "@" + choice + " ");
 });
 
 test("keeps the Bot menu in view below a caret near the top of the window", async ({ page, request }) => {
@@ -279,8 +300,17 @@ test("keeps the Bot menu in view below a caret near the top of the window", asyn
   await editor.press("ArrowRight");
   await expect(menu.getByRole("option")).toHaveCount(2);
   await editor.press("Enter");
-  await expect(page.locator(".draft-mentions .message-bot-mention")).toHaveText("@同名候选");
-  await expect(editor).toHaveValue(/^@同名候选 \(Bot ID [^)]+\) \n草稿/u);
+  await expect(page.locator(".inline-draft .message-bot-mention")).toHaveText("@同名候选");
+  await expect(editor).not.toContainText("Bot ID");
+  const source = page.locator(".composer textarea");
+  await expect(source).toHaveValue(/^@同名候选 \(Bot ID [^)]+\) \n草稿/u);
+  const token = (await source.inputValue()).split("\n")[0].trim();
+  await page.keyboard.insertText("请复测");
+  await expect(source).toHaveValue(token + " 请复测" + "\n草稿".repeat(12));
+  await editor.press("Enter");
+  const sent = page.locator(".message-turn.user .message-bot-mention");
+  await expect(sent).toHaveText("@同名候选");
+  await expect(sent).toHaveAttribute("data-source", token);
 });
 
 test("fits and switches draft and sent images in a narrow gallery", async ({ page }, info) => {
@@ -838,4 +868,35 @@ test("widens long messages toward the opposite edge without clipping their actio
     }
     await page.screenshot({ path: info.outputPath(`message-width-${width}.png`) });
   }
+});
+
+test("drops files into the chat and composer without navigating or sending", async ({ page }, info) => {
+  const editor = page.locator(".composer textarea");
+  await editor.fill("草稿");
+  const drop = (selector: string, names: string[]) => page.locator(selector).evaluate((target, { names, png }) => {
+    const data = new DataTransfer();
+    for (const name of names) {
+      const image = name.endsWith(".png");
+      const body = image ? Uint8Array.from(atob(png), c => c.charCodeAt(0)) :
+        name.endsWith(".bin") ? "\0" : name === "large.txt" ? "a".repeat(262145) : "测试内容";
+      data.items.add(new File([body], name, { type: image ? "image/png" : "text/plain" }));
+    }
+    return ["dragover", "drop"].map(type => target.dispatchEvent(new DragEvent(type, {
+      bubbles: true, cancelable: true, dataTransfer: data,
+    })));
+  }, { names, png });
+  expect(await drop(".transcript", ["first.png"])).toEqual([false, false]);
+  await drop(".composer textarea", ["second.png", "内容.txt"]);
+  await expect(editor).toHaveValue("草稿\n\n内容.txt\n\n测试内容");
+  await expect(page.locator(".composer-files .artifact")).toHaveCount(2);
+  await page.screenshot({ path: info.outputPath("dropped-files.png") });
+  await drop(".transcript", ["large.txt"]);
+  await expect(page.locator(".workspace-alert")).toContainText("256 KB");
+  await drop(".transcript", ["unsupported.bin"]);
+  await expect(page.locator(".workspace-alert")).toContainText("只支持图片和文本文件");
+  await expect(page.locator(".transcript .message-turn.user")).toHaveCount(0);
+  await page.getByRole("button", { name: "移除附件 first.png" }).click();
+  await editor.press("Enter");
+  await expect(page.locator(".message-turn.user")).toContainText("测试内容");
+  await expect(page.locator(".message-turn.user img")).toBeVisible();
 });

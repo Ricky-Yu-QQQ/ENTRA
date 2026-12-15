@@ -185,8 +185,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({
-    messages, promptFailures = {}, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
-  }: ChatHistory) => setHistoryState(reconcile({ messages, promptFailures, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
+    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [inputRequests, setInputRequests] = createSignal(new Set<string>());
@@ -333,9 +333,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     save(`${draftKey()}.reply`, value ?? null);
   }
   const remoteHistoryPending = new Map<string, { again: boolean; promise: Promise<void> }>();
-  function history() {
+  const retryAfter = new Map<string, { delay: number; at: number }>();
+  function history(background = false) {
     const target = id();
     if (!parseWorkspaceItemId(target)) return readHistory();
+    if (background && (retryAfter.get(target)?.at ?? 0) > Date.now()) return Promise.resolve();
     const pending = remoteHistoryPending.get(target);
     if (pending && historyRequests.has(target)) {
       pending.again = true;
@@ -355,22 +357,42 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       request = ++historyRequest;
     if (!current) return;
     const peer = parseWorkspaceItemId(current);
-    if (peer && hostFor(current)?.online === false) return;
     historyRequests.set(current, request);
-    const cached = peer && (histories.get(current) ?? remoteCache.read(current));
+    let cached = peer && (histories.get(current) ?? remoteCache.read(current));
+    if (peer && !cached) {
+      const local = await api<{ cached?: ChatHistory }>(`workspace/hosts/${peer.hostId}/chat-cache?conversation=${encodeURIComponent(peer.id)}`)
+        .catch(() => undefined);
+      if (disposed || historyRequests.get(current) !== request) return;
+      if (local?.cached) {
+        const saved = addressWorkspaceData(peer.hostId, local.cached);
+        cached = saved;
+        histories.set(current, saved);
+        if (current === id()) batch(() => { setHistory(saved); setHistoryLoaded(true); });
+      }
+    }
+    if (peer && hostFor(current)?.online === false) {
+      historyRequests.delete(current);
+      return;
+    }
     const version = cached?.historyVersion;
-    const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") : "";
+    const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") + "&limit=30" : "";
     if (peer && historySync[current] === "saved") setHistorySync(current, undefined);
     const finishedRun = live()[current]?.finished ? live()[current].id : undefined;
     try {
       const delta = await api<ChatHistory & { from?: number }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
       // Acknowledged prompts may extend the cached prefix. Replace that tail with the authoritative delta.
-      const result = cached && delta.from && delta.from <= cached.messages.length && version?.startsWith(delta.from + "-") ? {
-        ...delta, messages: cached.messages.slice(0, delta.from).concat(delta.messages),
+      // A user may have paged backwards while this delta was in flight.
+      const latest = histories.get(current);
+      if (peer && latest && latest.historyVersion === version) cached = latest;
+      const count = (delta.from ?? 0) - (cached?.pageStart ?? 0);
+      const result = cached && delta.from && count >= 0 && count <= cached.messages.length && version?.startsWith(delta.from + "-") ? {
+        ...delta, pageStart: cached.pageStart, messages: cached.messages.slice(0, count).concat(delta.messages),
+        traceRefs: { ...cached.traceRefs, ...delta.traceRefs },
         replyParts: { ...cached.replyParts, ...delta.replyParts },
         replyPositions: { ...cached.replyPositions, ...delta.replyPositions },
       } : delta;
       if (disposed || historyRequests.get(current) !== request) return;
+      retryAfter.delete(current);
       histories.delete(current);
       histories.set(current, result);
       if (histories.size > 24) {
@@ -395,13 +417,54 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (conversation) remoteCache.remember(conversation, threadFor(current), result);
     } catch (error) {
       if (disposed || historyRequests.get(current) !== request) return;
-      if (peer && (histories.get(current) ?? remoteCache.read(current))?.messages.length) {
-        setHistorySync(current, error instanceof ApiError && error.status < 500 ? "failed" : "retrying");
+      if (peer) {
+        const transient = !(error instanceof ApiError) || error.status >= 500;
+        if (transient) {
+          const delay = Math.min(30_000, (retryAfter.get(current)?.delay ?? 500) * 2);
+          retryAfter.set(current, { delay, at: Date.now() + delay });
+        }
+        setHistorySync(current, transient ? "retrying" : "failed");
         return;
       }
-      if (!peer || !(error instanceof ApiError) || error.status !== 503) throw error;
+      throw error;
     } finally {
       if (historyRequests.get(current) === request) historyRequests.delete(current);
+    }
+  }
+  const [olderPending, setOlderPending] = createSignal("");
+  const [olderFailed, setOlderFailed] = createSignal("");
+  const hasOlder = () => (historyState.pageStart ?? 0) > 0;
+  async function loadOlder() {
+    const current = id();
+    const existing = histories.get(current) ?? remoteCache.read(current);
+    const before = existing?.messages[0]?.id;
+    if (!existing?.pageStart || !before || olderPending() === current) return false;
+    setOlderPending(current);
+    setOlderFailed("");
+    try {
+      const page = await api<ChatHistory>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1&historyVersion=${existing.historyVersion ?? "0"}&limit=30&before=${encodeURIComponent(before)}`);
+      if (disposed || id() !== current) return false;
+      const latest = histories.get(current) ?? remoteCache.read(current);
+      if (!latest || latest.messages[0]?.id !== before) return false;
+      if (page.pageStart === undefined || !page.messages.length || page.pageStart + page.messages.length !== latest.pageStart) {
+        throw Error("Invalid history page");
+      }
+      const merged = {
+        ...latest, pageStart: page.pageStart, messages: page.messages.concat(latest.messages),
+        replyParts: { ...page.replyParts, ...latest.replyParts }, replyPositions: { ...page.replyPositions, ...latest.replyPositions },
+        traceRefs: { ...page.traceRefs, ...latest.traceRefs },
+      };
+      histories.set(current, merged);
+      setHistory(merged);
+      return true;
+    } catch (error) {
+      if (!disposed && current === id()) {
+        setOlderFailed(current);
+        if (error instanceof ApiError && error.status === 409) void history().catch(report);
+      }
+      return false;
+    } finally {
+      if (olderPending() === current) setOlderPending("");
     }
   }
   function startSideDraft(parentId: string, title: string) {
@@ -565,6 +628,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (!peer) continue;
       if (workspaceChanged || !peerIds.has(peer.hostId)) {
         histories.delete(id);
+        retryAfter.delete(id);
         historyRequests.delete(id);
         setHistorySync(id, undefined);
       } else if (offlinePeers.has(peer.hostId)) {
@@ -598,6 +662,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       setProviders(p.providers);
       showIndexes(indexes(), false, publishedIds);
     });
+    for (const host of others) {
+      if (known.has(host.id)) continue;
+      void api<{ cached?: ChatIndex }>(`workspace/hosts/${host.id}/chat-cache`).then(({ cached }) => {
+        if (!cached || disposed || request !== indexRequest || remoteIndexes().has(host.id)) return;
+        const index = addressWorkspaceData(host.id, cached);
+        batch(() => {
+          setRemoteIndexes(previous => new Map(previous).set(host.id, index));
+          showIndexes(indexes(), false, publishedIds);
+        });
+      }).catch(() => undefined);
+    }
     const refreshPeers = async () => {
       await Promise.all(others.map(async (host) => {
         if (!host.online) {
@@ -669,8 +744,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
   async function readActive(index: ChatIndex, through: number) {
     const results = await Promise.all(index.conversations.flatMap((conversation) => !conversation.activeRunId ? [] : [(async () => {
-      const { run } = await api<{ run: { taskId: string } }>(`runs/${encodeURIComponent(conversation.activeRunId!)}/trace`);
-      const { events } = await api<{ events: TaskEvent[] }>(`tasks/${encodeURIComponent(run.taskId)}/events`);
+      const remote = !!parseWorkspaceItemId(conversation.id);
+      const { run } = await api<{ run: { taskId: string } }>(
+        `runs/${encodeURIComponent(conversation.activeRunId!)}/trace` + (remote ? "?summary=1" : ""));
+
+      const { events } = await api<{ events: TaskEvent[] }>(`tasks/${encodeURIComponent(run.taskId)}/events` +
+        (remote ? "?runId=" + encodeURIComponent(conversation.activeRunId!) : ""));
       return events.filter((event) => event.runId === conversation.activeRunId && event.seq <= through);
     })()]));
     return results.flat();
@@ -707,7 +786,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   async function pollHosts() {
     const selected = id();
     if (historySync[selected] === "retrying" && hostFor(selected)?.online && !historyRequests.has(selected)) {
-      void history().catch(report);
+      void history(true).catch(report);
     }
     const peers = directory()?.hosts.filter(({ id }) => id !== directory()?.hostId) ?? [];
     if (!peers.length || remotePoll || disposed) return;
@@ -753,7 +832,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       const offline = hostFor(selected)?.online === false;
       void Promise.all([refresh().then(() => {
         if (offline && selected === id() && hostFor(selected)?.online) return history();
-      }), history()]).catch((error) => {
+      }), history(!offline)]).catch((error) => {
         if (!restartingDaemon()) report(error);
       });
       setRevision((v) => v + 1);
@@ -1113,9 +1192,14 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     chatsFor,
     mainChatFor,
     remoteIndexPending,
-    historyLoaded, historyChecked,
+    historyLoaded, historyChecked, hasOlder, loadOlder,
+    loadingOlder: () => !!id() && olderPending() === id(),
+    olderFailed: () => !!id() && olderFailed() === id(),
+    traceRef: (messageId: string) => historyState.traceRefs?.[messageId],
     queuedPrompts,
     remoteHistoryStatus,
+    historyReadFailed: () => !historyLoaded() && (historySync[id()] === "failed" || historySync[id()] === "retrying"),
+    retryHistory: () => history().catch(report),
     chatTitle,
     threadFor,
     archivedChats,

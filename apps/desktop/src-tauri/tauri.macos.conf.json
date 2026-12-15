@@ -3,6 +3,7 @@
     "windows": [
       {
         "label": "main",
+        "dragDropEnabled": false,
         "title": "ENTRA",
         "width": 1200,
         "height": 820,

@@ -860,7 +860,7 @@ pre {
   color: var(--text-primary);
   background: var(--bg-surface-hover);
 }
-.chat-header-tools > .runner { padding: 0 12px; max-width: 190px; font-size: 12px; }
+.chat-header-tools > .runner { padding: 0 12px; justify-content: flex-end; text-align: right; max-width: 220px; font-size: 12px; }
 .chat-header-tools > .runner:hover:enabled { background: transparent; border-color: transparent; }
 .chat-header-tools .runner > .runtime-logo { flex: none; }
 @container (max-width: 470px) {

@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,12 +67,21 @@ try {
       payload: { name: ["Mac 开发 Bot", "Linux 测试 Bot", "备用机 Bot"][index], providerId: useCodex(index) ? "codex-app-server" : "simulated", greetingLanguage: "zh-CN" },
     });
     if (response.statusCode !== 201) throw new Error("Could not prepare the workspace Bot");
+    if (index === 1 && process.argv.includes("--history-pages")) {
+      const db = new DatabaseSync(join(root, String(index), "entra.sqlite"));
+      try {
+        const insert = db.prepare("INSERT INTO messages(id, conversation_id, seq, role, content, created_at) VALUES(?,?,?,'user',?,?)");
+        for (let i = 1; i <= 65; i++) insert.run(crypto.randomUUID(), response.json().conversation.id, i + 1,
+          "History row " + String(i).padStart(2, "0"), new Date().toISOString());
+      } finally { db.close(); }
+    }
     return { url, token: host.authToken, conversationId: response.json().conversation.id };
   }));
   await tailnet.target(endpoints[0].url.replace("127.0.0.1", macDns));
   process.on("message", (message) => {
     if (message === "signed-in") void tailnet.login();
     if (message === "stop-first") void hosts[0].close();
+    if (message === "stop-second") void hosts[1].close();
   });
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);

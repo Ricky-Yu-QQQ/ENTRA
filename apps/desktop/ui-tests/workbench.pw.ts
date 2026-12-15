@@ -2817,3 +2817,39 @@ test("saves the plush bot and only plays moves from its chosen pool", async ({ p
   await look.locator(".avatar-speed").getByRole("button", { name: "关闭" }).click();
   await expect(avatar).toHaveAttribute("data-trick", "");
 });
+
+test("keeps orchestrator variant and effort legible in the chat header", async ({ page, request }, info) => {
+  const created = await request.post("/api/agents", { data: { name: "长型号", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN" } });
+  const { conversation } = await created.json();
+  const modelName = "gemini-pro-orchestrator-neon";
+  await page.route("**/api/agents", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.agents.find((agent: { name: string }) => agent.name === "长型号"), { modelName, reasoningEffort: "high" });
+    await route.fulfill({ response, json: data });
+  });
+  await page.route("**/api/providers/codex-app-server/models", route => route.fulfill({
+    json: { models: [{ id: modelName, name: "Orchestrator (Neon)", reasoningEfforts: ["low", "high"] }] },
+  }));
+  await page.goto("/#chat/" + conversation.id);
+  const button = page.getByRole("button", { name: "切换运行时", exact: true });
+  await expect(button).toHaveAttribute("data-hint", /Orchestrator \(Neon\).*gemini-pro-orchestrator-neon.*高/u);
+  const label = button.locator("span:not(.runtime-logo)").last();
+  await expect(label).toHaveText("gemini-orch-neon 高");
+  for (const width of [1200, 980, 860]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect(label).toBeVisible();
+    expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await screenshot(page, info, "short-model-name");
+  await button.hover();
+  await expect(page.getByRole("tooltip")).toContainText(modelName);
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toBeHidden();
+  await button.focus();
+  await expect(page.getByRole("tooltip")).toContainText("Orchestrator (Neon)");
+  await page.setViewportSize({ width: 760, height: 820 });
+  await expect(label).toBeHidden();
+  await button.press("Enter");
+  await expect(page.getByRole("dialog", { name: "切换运行时" })).toBeVisible();
+});

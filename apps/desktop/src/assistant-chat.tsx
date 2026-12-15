@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
 import { AssistantChatSchema, type Agent, type ArtifactRef } from "@entra/contracts";
 import { api } from "./api";
 import { ArtifactPreview, ArtifactTile } from "./artifact-preview";
@@ -13,7 +13,6 @@ export function AssistantChatPane(p: {
   messageId: string;
   agents: Agent[];
   revision: number;
-  controls?: JSX.Element;
   close(): void;
   report(error: unknown): void;
 }) {
@@ -85,7 +84,6 @@ export function AssistantChatPane(p: {
             </>;
           }}</For>}</Show>}
         </Show>
-        {p.controls}
       </div>
       <footer class="assistant-chat-footer">
         <button ref={closeButton} type="button" onClick={p.close}>{t("关闭聊天", "Close chat")}</button>
