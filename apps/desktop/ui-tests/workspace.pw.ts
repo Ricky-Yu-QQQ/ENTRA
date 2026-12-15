@@ -320,9 +320,13 @@ test("warms remote planning before opening it and restores task input after disc
     await panel.locator(".context-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
     await expect(notice).toBeInViewport();
     await panel.getByRole("button", { name: "返回列表" }).click();
+    await expect(cached).toBeVisible();
+    await expect(notice).toContainText("正在显示缓存");
+    const retry = panel.getByRole("button", { name: "重试", exact: true });
+    await expect(retry).toBeVisible();
     await seed("恢复后新增任务");
     offline = false;
-    await panel.getByRole("button", { name: "重试", exact: true }).click();
+    await retry.click();
     await expect(panel).toContainText("恢复后新增任务");
     await expect(panel.getByRole("alert")).toHaveCount(0);
   } finally {

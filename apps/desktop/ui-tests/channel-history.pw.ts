@@ -167,6 +167,7 @@ test("uses each channel speaker's avatar color in both themes", { tag: "@fresh-d
     await page.reload();
     const bubbles = page.locator(".channel-message:not(.channel-user) .channel-bubble");
     await expect(bubbles).toHaveCount(2);
+    await expect(page.locator(".channel-message .channel-author")).toHaveText([blue.name, green.name]);
     const colors = await bubbles.evaluateAll(rows => rows.map(row => getComputedStyle(row).backgroundColor));
     expect(colors[0]).not.toBe(colors[1]);
     await page.screenshot({ path: info.outputPath(`${theme}-speakers.png`), animations: "disabled" });
