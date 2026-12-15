@@ -7,6 +7,8 @@ import type { WorkspaceDirectory } from "./workspace-address";
 
 export type ChatHistory = {
   historyVersion?: string;
+  pageStart?: number;
+  traceRefs?: Record<string, { version: string; count: number }>;
   messages: Message[];
   approvals?: ConversationApproval[];
   queuedPrompts?: QueuedChatPrompt[];
@@ -45,6 +47,7 @@ function load(key: string, workspaceId: string): CachedChat[] {
           promptFailures: Object.fromEntries(Object.entries(item?.history?.promptFailures ?? {})
             .filter(([, value]) => value === "routing" || value === "failed")),
           historyVersion: item?.history?.historyVersion, messages: history.data,
+          pageStart: item?.history?.pageStart, traceRefs: item?.history?.traceRefs,
           replyParts: Object.fromEntries(parts), replyPositions: Object.fromEntries(positions),
         },
       }];
@@ -94,8 +97,14 @@ export function createRemoteChatCache(scope: string) {
   function remember(conversation: Conversation, thread: ConversationThread | undefined, history: ChatHistory) {
     const host = parseWorkspaceItemId(conversation.id)?.hostId;
     if (!host || !peers.has(host)) return;
+    const rows = history.pageStart === undefined ? history.messages : history.messages.slice(-30);
+    const ids = new Set(rows.map(row => row.id));
+    const visible = <T>(map?: Record<string, T>) =>
+      map && Object.fromEntries(Object.entries(map).filter(([id]) => ids.has(id)));
     const saved = { conversation: { ...conversation, activeRunId: null }, thread,
-      history: { promptFailures: history.promptFailures, historyVersion: history.historyVersion, messages: history.messages, replyParts: history.replyParts, replyPositions: history.replyPositions } };
+      history: { promptFailures: history.promptFailures, historyVersion: history.historyVersion, messages: rows,
+        pageStart: history.pageStart === undefined ? undefined : history.pageStart + history.messages.length - rows.length,
+        traceRefs: visible(history.traceRefs), replyParts: visible(history.replyParts), replyPositions: visible(history.replyPositions) } };
     if (JSON.stringify(chats.get(conversation.id)) === JSON.stringify(saved)) return;
     chats.delete(conversation.id);
     chats.set(conversation.id, saved);

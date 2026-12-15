@@ -33,7 +33,7 @@ const cursor = z.object({
 
 const getRoutes = [
   /^usage$/u,
-  /^conversations(?:\/[\w.-]+\/messages(?:\/[\w.-]+\/assistant-chat)?)?$/u,
+  /^conversations(?:\/[\w.-]+\/messages(?:\/[\w.-]+\/(?:assistant-chat|trace))?)?$/u,
   /^agents(?:\/[\w.-]+\/(?:artifacts|instructions|skills|dream\/runs))?$/u,
   /^tasks(?:\/[\w.-]+(?:\/events)?)?$/u,
   /^runs\/[\w.-]+\/trace$/u,
@@ -215,7 +215,11 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
     await hosts().select(parse(WorkspaceSelectionSchema, request.body));
     return reply.code(204).send();
   });
-  routes.post("/api/workspace/hosts/:id/relay", { bodyLimit: maxChatRequestBytes }, (request) => hosts().call(parse(hostParams, request.params).id, "api", {
+  routes.get("/api/workspace/hosts/:id/chat-cache", (request, reply) => {
+    const { conversation } = parse(z.object({ conversation: WorkspaceItemIdSchema.optional() }).strict(), request.query);
+    return reply.header("Cache-Control", "no-store").send({ cached: hosts().cachedChat(parse(hostParams, request.params).id, conversation) });
+  });
+  routes.post("/api/workspace/hosts/:id/relay", { bodyLimit: maxChatRequestBytes }, (request) => hosts().relay(parse(hostParams, request.params).id, {
     ...parse(relay, request.body), admin: request.authPrincipal?.kind === "admin",
   }));
   routes.get("/api/workspace/hosts/:id/events", (request) => hosts().call(parse(hostParams, request.params).id, "events", parse(cursor, request.query)));

@@ -275,6 +275,9 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await win.screenshot("native-chat-bot-menu");
   await win.click(null, { root: menu, selector: "[role=option]" });
   assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
+  await win.text(".inline-draft .message-bot-mention", "@Mention Target");
+  assert.equal(await win.read(composer, "hidden"), true);
+  await win.screenshot("native-inline-mention");
 
   await win.evaluate(() => {
     const data = new DataTransfer();
@@ -291,7 +294,13 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
       const bytes = Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));
       data.items.add(new File([bytes], name + ".png", { type: "image/png" }));
     }
-    document.querySelector(".composer textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+    const editor = document.querySelector(".inline-draft");
+    const dropped = new DataTransfer();
+    dropped.items.add(data.files[0]);
+    editor.dispatchEvent(new DragEvent("drop", { dataTransfer: dropped, bubbles: true, cancelable: true }));
+    const pasted = new DataTransfer();
+    pasted.items.add(data.files[1]);
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: pasted, bubbles: true }));
   });
   const viewer = ".chat-image-viewer";
   const canvasFits = (name, ratio) => win.evaluate((name, ratio) => {
@@ -327,9 +336,12 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await win.click("移除附件 Portrait.png", { root: ".composer" });
   assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
   await win.click("发送", { root: ".composer" });
+  // The first reply scrolls the transcript. Let the sent tile settle before the AppKit mouse-down.
+  await waitFor("the first reply to finish", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant")].at(-1)?.textContent.includes("The simulated review is complete") &&
+    !document.querySelector(".composer button.stop")));
   await win.click("Landscape.png", { root: ".transcript" });
   await waitFor("the sent image to open", () => canvasFits("Landscape.png", 4));
-  await waitFor("the first reply to finish", () => win.evaluate(() => !document.querySelector(".composer button.stop")));
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Send while the image is open");
   await win.click("发送", { root: ".composer" });

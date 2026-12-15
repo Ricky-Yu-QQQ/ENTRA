@@ -21,7 +21,7 @@ import { botColor, resolveAvatarColor } from "./avatar";
 import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
 import { api, linuxNative, native, readClipboardImage } from "./api";
 import { ApprovalCard } from "./approval-card";
-import { BotMentionText, createBotMentions } from "./bot-mentions";
+import { BotMentionText, createBotMentions, inlineDraft } from "./bot-mentions";
 import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
@@ -62,10 +62,10 @@ function timeDivider(previous: string | undefined, next: string) {
   return !previous || new Date(previous).toDateString() !== new Date(next).toDateString() ||
     Date.parse(next) - Date.parse(previous) >= timestampGap;
 }
-function consecutiveReplies(previous: Message | undefined, next: Message | undefined) {
+function consecutiveReplies(previous: Message | undefined, next: Message | undefined, hasTrace: boolean) {
   return previous?.role === "assistant" && next?.role === "assistant" &&
     !previous.assistantInteraction && !next.assistantInteraction &&
-    !previous.traceSteps?.length && !previous.traceMetrics && !timeDivider(previous.createdAt, next.createdAt);
+    !hasTrace && !previous.traceSteps?.length && !previous.traceMetrics && !timeDivider(previous.createdAt, next.createdAt);
 }
 
 export function Chat(p: {
@@ -175,7 +175,7 @@ export function Chat(p: {
   }
   function closeImage() {
     setPreviewImage(undefined);
-    editor?.focus({ preventScroll: true });
+    surface()?.focus({ preventScroll: true });
   }
   createEffect(on(historyVisible, (visible) => {
     if (!visible) return;
@@ -187,11 +187,64 @@ export function Chat(p: {
   }, { defer: true }));
   const [trace, setTrace] = createSignal<{ runId: string; reply?: () => ReplyTrace }>();
   const [assistantChat, setAssistantChat] = createSignal<{
-    conversationId: string; messageId: string; trigger: HTMLButtonElement; delegationId?: string;
+    conversationId: string; messageId: string; trigger: HTMLButtonElement;
   }>();
   const [retrying, setRetrying] = createSignal(false);
   const [editing, setEditing] = createSignal<Message>();
-  const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name);
+  let inline!: HTMLDivElement;
+  let syncInline: () => void;
+  const surface = () => editor?.hidden ? inline : editor;
+  const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name, surface);
+  function editorKeyDown(e: KeyboardEvent) {
+    if (linuxNative && e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
+      const sequence = pasteCount;
+      const key = w.draftKey();
+      clearTimeout(pasteTimer);
+      // Some WebKitGTK versions omit the paste event for image-only clipboard data.
+      pasteTimer = window.setTimeout(() => {
+        if (pasteCount === sequence && surface() === document.activeElement) void pasteNativeImage(key);
+      }, 50);
+    }
+    if (e.isComposing || composing || e.keyCode === 229 || mentions.keydown(e) || e.key !== "Enter") return;
+    if (e.shiftKey) {
+      if (continueOrderedList(editor, w.writeDraft)) e.preventDefault();
+      else if (editor.hidden) {
+        e.preventDefault();
+        editor.setRangeText("\n", editor.selectionStart, editor.selectionEnd, "end");
+        w.writeDraft(editor.value);
+      }
+    } else {
+      e.preventDefault();
+      follow = true;
+      mentions.dismiss();
+      void w.send(p.chatStarted);
+    }
+  }
+  function updateMentions() {
+    syncInline();
+    if (!composing) mentions.update(editor);
+  }
+  const editorEvents = {
+    onInput() {
+      if (composing) return;
+      syncInline();
+      w.writeDraft(editor.value);
+      mentions.update(editor);
+    },
+    onClick: updateMentions,
+    onScroll: mentions.reposition,
+    onKeyUp(e: KeyboardEvent) {
+      if (/^(?:Arrow(?:Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/u.test(e.key)) updateMentions();
+    },
+    onBlur: mentions.dismiss,
+    onPaste: paste,
+    onCompositionStart() { composing = true; mentions.dismiss(); },
+    onCompositionEnd() { composing = false; editorEvents.onInput(); },
+    onKeyDown(e: KeyboardEvent) {
+      if (!composing && e.key === "Enter") syncInline();
+      editorKeyDown(e);
+    },
+  };
   const hasContent = () => !!w.draft().trim() || w.attachments().length > 0;
   const showStop = () => w.canStop() && (w.sendBusy() || w.stopping() || !hasContent());
   const stopLabel = () => w.stopping() ? t("正在停止", "Stopping") : t("停止生成", "Stop generating");
@@ -286,7 +339,7 @@ export function Chat(p: {
                 const snapshot = liveTraces().get(id);
                 setTrace({ runId: run().id, reply: () => {
                   const saved = messageId && messagesById().get(messageId);
-                  return saved ? { steps: saved.traceSteps ?? [], ...replyTiming().get(saved.id) }
+                  return saved ? savedTrace(saved)
                     : liveTraces().get(id) ?? snapshot ?? { steps: [] };
                 } });
               }} report={w.report} />
@@ -334,7 +387,26 @@ export function Chat(p: {
     if (message.role === "user") return t("你", "You");
     return message.role === "assistant" ? w.agent()?.name || t("助手", "Assistant") : t("系统", "System");
   }
-  function jump(messageId: string, partIndex?: number) {
+  function savedTrace(message: Message): ReplyTrace {
+    const ref = w.traceRef(message.id);
+    return {
+      steps: message.traceSteps ?? [], ...replyTiming().get(message.id),
+      resource: ref && `conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/trace?version=${ref.version}`,
+    };
+  }
+  async function earlier() {
+    const current = w.id();
+    const height = scroll.scrollHeight;
+    const offset = scroll.scrollTop;
+    if (!await w.loadOlder() || w.id() !== current || !scroll.isConnected) return false;
+    follow = false;
+    scrollToOffset(offset + scroll.scrollHeight - height);
+    return true;
+  }
+  async function jump(messageId: string, partIndex?: number) {
+    while (!messagesById().has(messageId) && w.hasOlder()) {
+      if (!await earlier()) return;
+    }
     if (jumpToMessage(scroll, messageId, partIndex)) {
       follow = false;
       lastOffset = scroll.scrollTop;
@@ -381,12 +453,17 @@ export function Chat(p: {
         }
         if (file.size > 256 * 1024)
           throw Error(t("请选择 256 KB 以内的文本文件", "Choose a text file up to 256 KB"));
-        const text = await file.text();
-        if (text.includes("\0")) throw Error(t("只支持图片和文本文件", "Choose an image or text file"));
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+        } catch {
+          throw Error(t("无法读取文件，请选择图片或 UTF-8 文本文件", "Could not read file. Choose an image or UTF-8 text file"));
+        }
+        if (!text || text.includes("\0")) throw Error(t("只支持图片和文本文件", "Choose an image or text file"));
         if (key !== w.draftKey()) return;
         w.writeDraft([w.draft(), `${file.name}\n\n${text}`].filter(Boolean).join("\n\n"));
       }
-      editor.focus();
+      surface().focus();
     } catch (error) {
       w.report(error);
     } finally {
@@ -482,7 +559,9 @@ export function Chat(p: {
       ?? (target.kind === "reply" && target.runId ? w.messages().findLast((message) =>
         message.runId === target.runId && message.role === "assistant") : undefined);
     if (!match) {
-      if (w.historyChecked()) {
+      if (w.historyChecked() && w.hasOlder()) {
+        if (!w.loadingOlder() && !w.olderFailed()) void earlier();
+      } else if (w.historyChecked()) {
         p.clearFocus();
         w.report(new Error(t("找不到关联消息", "Linked message not found")));
       }
@@ -509,6 +588,14 @@ export function Chat(p: {
   return (
     <div class="chat-panel">
     <main class="chat-main" aria-hidden={assistantChat() ? "true" : undefined}
+      onDragOver={(event) => {
+        if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer?.types.includes("Files")) return;
+        event.preventDefault();
+        if (p.active && writable() && !assistantChat() && w.agent()) void attach(Array.from(event.dataTransfer.files));
+      }}
       data-bot-tone={resolveAvatarColor(w.agent()?.avatarId, w.agent()?.id)}
       classList={{ "chat-image-mode": imageMode(), "chat-history-collapsed": !historyVisible() }}
       onKeyDown={(event) => {
@@ -568,6 +655,7 @@ export function Chat(p: {
           }
           lastOffset = scroll.scrollTop;
           follow = end - lastOffset < 70;
+          if (lastOffset < 96 && !scrollingDown && w.hasOlder() && !w.loadingOlder() && !w.olderFailed()) void earlier();
         }}
       >
         <div ref={feed} class="feed">
@@ -575,8 +663,12 @@ export function Chat(p: {
             when={w.messages().length || w.run() || w.running()}
             fallback={
               <Show when={!loadingHistory()} fallback={
-                <p class="chat-loading muted" role="status">{offlineHost() ? hostConnectionLabel(offlineHost()!)
-                  : t("正在读取会话…", "Loading conversation…")}</p>
+                <p class="chat-loading muted" role="status">
+                  <Show when={!offlineHost() && w.historyReadFailed()} fallback={offlineHost() ? hostConnectionLabel(offlineHost()!)
+                    : t("正在读取会话…", "Loading conversation…")}>
+                    {t("会话读取失败", "Could not load conversation")} <button type="button" onClick={w.retryHistory}>{t("重试", "Retry")}</button>
+                  </Show>
+                </p>
               }>
                 <div class="chat-empty">
                   <Avatar agent={w.agent()} state={w.avatarState(w.agent(), w.chat())} gaze={p.active ? "nearby" : undefined} />
@@ -586,6 +678,12 @@ export function Chat(p: {
               </Show>
             }
           >
+            <Show when={w.hasOlder()}>
+              <button type="button" class="earlier-messages" disabled={w.loadingOlder()} onClick={() => void earlier()}>
+                {w.loadingOlder() ? t("正在读取…", "Loading…") : w.olderFailed()
+                  ? t("读取失败，重试", "Could not load. Retry") : t("查看更早消息", "Load earlier messages")}
+              </button>
+            </Show>
             <For each={timeline().ids}>
               {(id, i) => {
                 const m = messagesById().get(id);
@@ -633,9 +731,6 @@ export function Chat(p: {
                     !interaction.taskNeedsUserInput &&
                     interaction.peerAgentId === w.agent()?.id ? interaction : undefined;
                 };
-                const steps = () => m.traceSteps ?? [];
-                const metrics = () => replyTiming().get(m.id)?.metrics;
-                const elapsed = () => replyTiming().get(m.id)?.durationMs;
                 const isUnread = (partIndex?: number) => unread() === messageRowId(m.id, partIndex)
                   || (partIndex === 0 && unread() === m.id);
                 const actions = (text = body, partIndex?: number) => {
@@ -647,10 +742,10 @@ export function Chat(p: {
                         unread={isUnread(partIndex)}
                         toggleUnread={() => w.messageMarks.markUnread(w.id(), isUnread(partIndex) ? undefined : rowId)}
                         trace={runId() ? () => setTrace({ runId: runId()!, reply: m.role === "assistant" && !peer()
-                          ? () => ({ steps: steps(), durationMs: elapsed(), metrics: metrics() }) : undefined }) : undefined}
+                          ? () => savedTrace(m) : undefined }) : undefined}
                         openThread={linkedThread() ? openLinkedMessage : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
-                          ? () => { w.writeReply(m.id, partIndex); editor.focus(); } : undefined}
+                          ? () => { w.writeReply(m.id, partIndex); surface().focus(); } : undefined}
                         branch={writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined}
                         edit={writable() && !w.sending() && w.editableMessageId() === m.id && m.runId
                           ? () => setEditing({ ...m }) : undefined} />
@@ -664,8 +759,8 @@ export function Chat(p: {
                     </Show>
                     <article class={`turn message-turn ${m.role}${activity === "origin" ? " workspace-origin-message" : ""}`} classList={{
                       "collaboration-message": !!peer(),
-                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || (consecutiveReplies(previous(), m)),
-                      "message-joined-next": !lastPart(partIndex) || (consecutiveReplies(m, next())),
+                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || (consecutiveReplies(previous(), m, !!w.traceRef(previous()?.id ?? ""))),
+                      "message-joined-next": !lastPart(partIndex) || (consecutiveReplies(m, next(), !!w.traceRef(m.id))),
                     }}
                       style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
@@ -674,7 +769,7 @@ export function Chat(p: {
                         <ReplyPreview author={original() ? author(original()!) : undefined}
                           content={workspaceResult() ? t("查看工作台回复", "View workspace reply")
                             : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
-                          jump={original() ? () => {
+                          jump={original() || w.hasOlder() ? () => {
                             const result = workspaceResult();
                             if (result) openLinkedInteraction(result);
                             else jump(m.replyToMessageId!, m.replyToPart?.index);
@@ -787,7 +882,13 @@ export function Chat(p: {
                             : t("已发消息给", "Message sent to")}</span>
                           {peerIdentity(interaction())}
                         </>, (trigger) => setAssistantChat({ conversationId: m.conversationId, messageId: m.id,
-                          trigger, delegationId: interaction().workspaceDelegationId }), t("查看 Bot 私聊", "View bot chat"))}
+                          trigger }), t("查看 Bot 私聊", "View bot chat"))}
+                        <Show when={interaction().kind === "sent" && delegationFor(interaction().workspaceDelegationId)}>{(task) =>
+                          <details class="delegation-details">
+                            <summary>{t("委派任务", "Delegated task")}</summary>
+                            <DelegationCard entry={task()} w={w} updated={() => void refreshDelegations()} />
+                          </details>
+                        }</Show>
                         <Show when={w.threadFor(w.id())?.kind === "side" && interaction().kind !== "sent"}>
                           {row(body, undefined, "reply")}
                         </Show>
@@ -958,19 +1059,18 @@ export function Chat(p: {
           onChange={(e) => void attach(Array.from(e.currentTarget.files ?? []))}
         />
         <mentions.Menu />
-        <div class="draft-mentions"><BotMentionText text={w.draft()} agents={w.agents()} draft /></div>
         <Show when={w.replyTo()}>{(target) => (
           <div class="composer-reply">
             <ReplyPreview author={author(target().message)}
               content={target().partIndex === undefined ? messageText(target().message) : target().partContent ?? ""}
               jump={() => jump(target().message.id, target().partIndex)}
-              cancel={() => { w.writeReply(); editor.focus(); }} />
+              cancel={() => { w.writeReply(); surface().focus(); }} />
           </div>
         )}</Show>
         <Show when={w.attachments().length}>
           <div class="composer-files">
             <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => openImage({ file })}
-              remove={() => { w.removeAttachment(file); editor.focus(); }} />}</For>
+              remove={() => { w.removeAttachment(file); surface().focus(); }} />}</For>
           </div>
         </Show>
         <textarea
@@ -987,48 +1087,15 @@ export function Chat(p: {
             ? t("在「" + w.workspaceTitle() + "」中发消息", "Message in " + w.workspaceTitle())
             : t("发消息给", "Message") + " " + (w.agent()?.name || "ENTRA")}
           value={w.draft()}
-          onInput={(e) => {
-            w.writeDraft(e.currentTarget.value);
-            if (!composing) mentions.update(e.currentTarget);
-          }}
-          onClick={(e) => { if (!composing) mentions.update(e.currentTarget); }}
-          onScroll={mentions.reposition}
-          onKeyUp={(e) => {
-            if (!composing && /^(?:Arrow(?:Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/u.test(e.key)) {
-              mentions.update(e.currentTarget);
-            }
-          }}
-          onBlur={mentions.dismiss}
-          onPaste={paste}
-          onCompositionStart={() => {
-            composing = true;
-            mentions.dismiss();
-          }}
-          onCompositionEnd={(e) => {
-            composing = false;
-            mentions.update(e.currentTarget);
-          }}
-          onKeyDown={(e) => {
-            if (linuxNative && e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
-              const sequence = pasteCount;
-              const key = w.draftKey();
-              clearTimeout(pasteTimer);
-              // Some WebKitGTK versions omit the paste event for image-only clipboard data.
-              pasteTimer = window.setTimeout(() => {
-                if (pasteCount === sequence && editor === document.activeElement) void pasteNativeImage(key);
-              }, 50);
-            }
-            if (e.isComposing || composing || e.keyCode === 229 || mentions.keydown(e) || e.key !== "Enter") return;
-            if (e.shiftKey) {
-              if (continueOrderedList(e.currentTarget, w.writeDraft)) e.preventDefault();
-            } else {
-              e.preventDefault();
-              follow = true;
-              mentions.dismiss();
-              void w.send(p.chatStarted);
-            }
-          }}
+          {...editorEvents}
         />
+        <div ref={(element) => {
+          inline = element;
+          inline.hidden = true;
+          syncInline = inlineDraft(editor, inline, w.draft, w.agents);
+        }} class="inline-draft" contenteditable="plaintext-only" role="textbox" aria-multiline="true"
+          aria-label={t("消息", "Message")} aria-autocomplete="list" aria-controls={mentions.controls()}
+          aria-activedescendant={mentions.activeOption()} {...editorEvents} />
         <div class="composer-toolbar">
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
           <Show when={showStop()} fallback={
@@ -1061,9 +1128,6 @@ export function Chat(p: {
     <Show when={assistantChat()} keyed>{(entry) => (
       <AssistantChatPane conversationId={entry.conversationId} messageId={entry.messageId} agents={w.agents()} report={w.report}
         revision={w.revision()}
-        controls={<Show when={delegationFor(entry.delegationId)}>{(task) =>
-          <DelegationCard entry={task()} w={w} updated={() => void refreshDelegations()} />
-        }</Show>}
         close={() => {
           setAssistantChat(undefined);
           queueMicrotask(() => entry.trigger.focus({ preventScroll: true }));

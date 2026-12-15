@@ -149,6 +149,17 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   };
   const chatRuntime = () => runtimeConversation()?.runtimeOverride ?? w.agent();
   const chatProvider = () => currentProviders().find(({ id }) => id === chatRuntime()?.providerId);
+  const runtimeHint = () => {
+    const runtime = chatRuntime();
+    const provider = chatProvider();
+    const model = provider && w.runtimeCatalog.entries[provider.id]?.models?.find(({ id }) => id === runtime?.modelName);
+    return [
+      runtimeConversation() && !runtimeConversation()?.runtimeOverride
+        ? t("切换运行时 · 继承 Bot 默认", "Switch runtime · Inherits Bot default") : t("切换运行时", "Switch runtime"),
+      provider && runnerName(provider), model?.name !== runtime?.modelName && model?.name, runtime?.modelName,
+      runtime?.reasoningEffort && reasoningLabel(runtime.reasoningEffort),
+    ].filter(Boolean).join(" · ");
+  };
   const chatRuntimeBusy = () => {
     const conversation = runtimeConversation();
     return conversation ? w.runtimeSaving(conversation.id) || w.isRunning(conversation) : defaultRuntimeBusy();
@@ -369,7 +380,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     openChat("", agent.id);
     if (focusComposer !== undefined) cancelAnimationFrame(focusComposer);
     focusComposer = requestAnimationFrame(() => {
-      if (chatActive() && !w.id() && w.agent()?.id === agent.id) chatHost.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+      if (chatActive() && !w.id() && w.agent()?.id === agent.id) chatHost.querySelector<HTMLElement>(".composer :is(textarea, .inline-draft):not([hidden])")?.focus();
     });
   }
   function chatStarted(id: string) {
@@ -549,11 +560,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
           aria-haspopup="dialog" aria-expanded={runnerTarget()?.source === "chat"}
           onClick={(event) => openRunner(event.currentTarget, "chat")} disabled={chatRuntimeBusy()}
-          data-hint={runtimeConversation() && !runtimeConversation()?.runtimeOverride
-            ? t("切换运行时 · 继承 Bot 默认", "Switch runtime · Inherits Bot default") : t("切换运行时", "Switch runtime")}>
+          data-hint={runtimeHint()}>
           <RuntimeIcon kind={chatProvider()?.kind} size={14} />
-          <span>{chatRuntime()?.modelName?.split("/").at(-1) ?? (chatProvider() ? runnerName(chatProvider()!) : t("运行时", "Runtime"))}
-            {chatRuntime()?.reasoningEffort ? " · " + reasoningLabel(chatRuntime()!.reasoningEffort!) : ""}</span>
+          <span>{chatRuntime()?.modelName?.split("/").at(-1)?.replace(/^gemini-pro-orchestrator-/u, "gemini-orch-") ?? (chatProvider() ? runnerName(chatProvider()!) : t("运行时", "Runtime"))}
+            {chatRuntime()?.reasoningEffort ? " " + reasoningLabel(chatRuntime()!.reasoningEffort!) : ""}</span>
         </button>
       </div>
     </div>

@@ -8,7 +8,8 @@ import {
   type WorkspaceTailnetLink,
 } from "@entra/contracts";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
-import type { DeviceRecord, EntraDatabase } from "@entra/storage";
+import { cachedTrace, rememberPeerRead } from "./peer-history.js";
+import { PeerChatCache, type DeviceRecord, type EntraDatabase } from "@entra/storage";
 import type { WebSocket as ServerSocket } from "@fastify/websocket";
 import type { Dispatcher } from "undici";
 import { z } from "zod";
@@ -61,9 +62,9 @@ const challengeFrame = z.object({
   mesh: z.literal(1).optional(), workspaceId: WorkspaceHostIdSchema.optional(), workspaceProof: identityProof.optional(),
 });
 const authenticateFrame = z.object({
-  type: z.literal("authenticate"), proof: identityProof, mesh: z.literal(1).optional(),
+  type: z.literal("authenticate"), chunks: z.literal(1).optional(), proof: identityProof, mesh: z.literal(1).optional(),
 });
-const readyFrame = z.object({ type: z.literal("ready"), mesh: z.literal(1).optional() });
+const readyFrame = z.object({ type: z.literal("ready"), chunks: z.literal(1).optional(), mesh: z.literal(1).optional() });
 const removedFrame = z.object({ type: z.literal("removed"), workspaceId: WorkspaceHostIdSchema, proof: identityProof });
 const peerNonce = (nonce: string, workspaceId: string) => "workspace-peer:" + nonce + ":" + workspaceId;
 const nodeNonce = (nonce: string, workspaceId?: string) => "workspace-node:" + nonce + (workspaceId ? ":" + workspaceId : "");
@@ -93,6 +94,8 @@ const reconnectWindowMs = 22_000;
 export class WorkspaceHosts {
   readonly id: string;
   private readonly self: HostIdentity;
+  private readonly chatCache: PeerChatCache;
+  private readonly chatReads = new Map<string, Promise<unknown>>();
   private readonly replica: WorkspaceReplica;
   private readonly inbound = new Map<string, Link>();
   private readonly outbound = new Map<string, Link>();
@@ -131,6 +134,7 @@ export class WorkspaceHosts {
       diagnostic?(entry: ConnectionDiagnostic): void;
     },
   ) {
+    this.chatCache = new PeerChatCache(database.sqlite);
     this.id = pairing.fingerprint;
     const profile = database.sqlite.prepare("SELECT display_name FROM workspace_host_profile WHERE singleton = 1").get();
     this.self = {
@@ -348,6 +352,7 @@ export class WorkspaceHosts {
           INSERT OR REPLACE INTO workspace_membership (singleton, endpoint, public_key, name, embedded_tailnet) VALUES (1, ?, ?, ?, ?)
         `).run(endpoint, invite.serverPubKey, host.name, embedded);
         this.database.sqlite.prepare("DELETE FROM workspace_invites").run();
+        this.chatCache.clear();
         this.replica.reset(host.workspaceId ?? host.id);
       });
       this.membership = { endpoint, public_key: invite.serverPubKey, name: host.name, embedded_tailnet: embedded };
@@ -504,6 +509,34 @@ export class WorkspaceHosts {
       return;
     }
     if (this.replica.put({ kind: "selection", selection })) await this.flushState();
+  }
+
+  cachedChat(id: string, conversation?: string) {
+    if (this.replica.get("host", id)?.revoked !== false || this.replica.get("host", this.id)?.revoked) return null;
+    return this.chatCache.read(this.replica.id, id, conversation ? "history" : "index", conversation ?? "") ?? null;
+  }
+
+  async relay(id: string, input: { method: string; resource: string; admin: boolean }) {
+    const { resource } = input;
+    if (input.method !== "GET" || !/^conversations(?:\?|\/[\w.-]+\/messages(?:\?|\/[\w.-]+\/trace\?))/u.test(resource)
+      || this.replica.get("host", id)?.revoked !== false) return this.call(id, "api", input);
+    const workspace = this.replica.id;
+    if (this.replica.get("host", this.id)?.revoked) throw new ServiceError(403, "Host access was revoked");
+    const saved = resource.includes("&before=") ? this.chatCache.read(workspace, id, "history", resource)
+      : cachedTrace(this.chatCache, workspace, id, resource);
+    if (saved) return saved;
+    const key = JSON.stringify([workspace, id, input.admin, resource]);
+    const pending = this.chatReads.get(key);
+    if (pending) return pending;
+    const read = this.call(id, "api", input).then(result => {
+      if (workspace === this.replica.id && this.replica.get("host", id)?.revoked === false) {
+        try { rememberPeerRead(this.chatCache, workspace, id, resource, result); }
+        catch { /* A failed cache write must not hide a successful remote read. */ }
+      }
+      return result;
+    }).finally(() => this.chatReads.delete(key));
+    this.chatReads.set(key, read);
+    return read;
   }
 
   async call(id: string, action: WorkspaceCall["action"], data: unknown): Promise<unknown> {
@@ -673,10 +706,10 @@ export class WorkspaceHosts {
       clearTimeout(timeout);
       link = { id, socket, mesh: parsed.data.mesh === 1, dispose: () => clearInterval(heartbeat) };
       this.inbound.set(id, link);
-      this.openLink(id, link);
+      this.openLink(id, link, parsed.data.chunks === 1);
       this.reconnectUntil.delete(id);
       this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "inbound" });
-      socket.send(JSON.stringify({ type: "ready", mesh: link.mesh ? 1 : undefined }));
+      socket.send(JSON.stringify({ type: "ready", chunks: parsed.data.chunks, mesh: link.mesh ? 1 : undefined }));
       this.changedAndSync();
     });
     socket.send(JSON.stringify({
@@ -744,7 +777,7 @@ export class WorkspaceHosts {
         if (link.mesh && (challenge.data.workspaceId !== this.replica.id ||
           proof?.serverPubKey !== publicKey || !provesIdentity(proof, peerNonce(challengeNonce, this.replica.id)))) return close("invalid_workspace_proof");
         socket.send(JSON.stringify({
-          type: "authenticate", mesh: link.mesh ? 1 : undefined,
+          type: "authenticate", chunks: 1, mesh: link.mesh ? 1 : undefined,
           proof: this.pairing.signChallenge(nodeNonce(challengeNonce, link.mesh ? this.replica.id : undefined)),
         }));
         return;
@@ -758,7 +791,7 @@ export class WorkspaceHosts {
       const ready = readyFrame.safeParse(frame);
       if (!ready.success || (ready.data.mesh === 1) !== link.mesh) return close("invalid_ready");
       clearTimeout(timeout);
-      this.openLink(id, link);
+      this.openLink(id, link, ready.data.chunks === 1);
       this.reconnectUntil.delete(id);
       this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "outbound" });
       heartbeat = setInterval(() => {
@@ -768,7 +801,7 @@ export class WorkspaceHosts {
     });
   }
 
-  private openLink(id: string, link: Link): void {
+  private openLink(id: string, link: Link, chunks: boolean): void {
     link.wire = new WorkspaceWire((text) => {
       if (link.socket.readyState !== 1) throw new ServiceError(503, "The host connection closed");
       link.socket.send(text);
@@ -792,7 +825,7 @@ export class WorkspaceHosts {
       const origin = call.originHostId;
       const forwarded = origin && id === this.bootstrapId && (!link.mesh || this.replica.get("host", origin)?.revoked === false);
       return this.handleLocal(call, forwarded ? origin : id);
-    });
+    }, chunks);
   }
 
   private link(id: string): ReadyLink | undefined {
@@ -827,6 +860,7 @@ export class WorkspaceHosts {
       this.database.sqlite.prepare("DELETE FROM workspace_selection WHERE singleton = 1").run();
       this.database.sqlite.prepare("DELETE FROM workspace_invites").run();
       for (const id of formerDevices) this.database.revokeDevice(id);
+      this.chatCache.clear();
       this.replica.reset(randomBytes(32).toString("hex"));
     });
     this.replica.put({ kind: "host", ...this.self, publicKey: this.pairing.serverPubKey, revoked: false }, true);
@@ -840,6 +874,7 @@ export class WorkspaceHosts {
   }
 
   private revokeHost(id: string): void {
+    this.chatCache.clear(id);
     const host = this.replica.get("host", id);
     if (host) this.replica.put({ ...host, revoked: true });
     this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ?").run(id);
@@ -862,6 +897,7 @@ export class WorkspaceHosts {
     }
     for (const change of changes) {
       if (change.kind === "host" && change.revoked) {
+        this.chatCache.clear(change.id);
         const workspaceId = this.replica.id;
         setImmediate(() => {
           if (this.replica.id === workspaceId && this.replica.get("host", change.id)?.revoked) this.disconnect(change.id);

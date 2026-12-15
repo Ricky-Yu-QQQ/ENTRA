@@ -80,31 +80,34 @@ export function runningStepLabel(steps: TraceStep[]) {
   return steps.findLast(({ status }) => status === "running")?.label.trim();
 }
 
-export type ReplyTrace = { steps: TraceStep[]; durationMs?: number; metrics?: TraceMetrics | null };
+export type ReplyTrace = { resource?: string; steps: TraceStep[]; durationMs?: number; metrics?: TraceMetrics | null };
 
 export function TraceDialog(p: { runId: string; reply?: ReplyTrace; close(): void; revision?: number }) {
   const [trace, { refetch }] = createResource(
-    () => !p.reply && ([p.runId, p.revision] as const),
-    async ([runId]) => {
+    () => p.reply ? !!p.reply.resource && { resource: p.reply.resource } :
+      { resource: `runs/${encodeURIComponent(p.runId)}/trace`, revision: p.revision },
+    async ({ resource }) => {
       try {
+        if (p.reply) return { data: await api<{ traceSteps: TraceStep[]; run?: never; traceMetrics?: never }>(resource) };
         return { data: await api<{ run: TaskRun; traceSteps: TraceStep[]; traceMetrics: TraceMetrics | null }>(
-          `runs/${encodeURIComponent(runId)}/trace`,
+          resource,
         ) };
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) };
       }
     },
   );
-  const steps = () => p.reply?.steps ?? trace()?.data?.traceSteps ?? [];
+  const inline = () => p.reply && !p.reply.resource;
+  const steps = () => inline() ? p.reply!.steps : trace()?.data?.traceSteps ?? [];
   const elapsed = () => {
     if (p.reply) return p.reply.durationMs;
     const data = trace()?.data;
-    return elapsedBetween(data?.run.startedAt, data?.run.finishedAt) ?? data?.traceMetrics?.durationMs;
+    return elapsedBetween(data?.run?.startedAt, data?.run?.finishedAt) ?? data?.traceMetrics?.durationMs;
   };
   return (
     <Modal class="trace-dialog" title={t("运行轨迹", "Run trace")} close={p.close}>
-      <Show when={p.reply || trace()} fallback={<p class="muted" role="status">{t("正在加载轨迹…", "Loading trace…")}</p>}>
-        <Show when={p.reply || trace()?.data} fallback={
+      <Show when={inline() || trace()} fallback={<p class="muted" role="status">{t("正在加载轨迹…", "Loading trace…")}</p>}>
+        <Show when={inline() || trace()?.data} fallback={
           <div class="trace-error"><p class="error" role="alert">{trace()?.error}</p>
             <button type="button" onClick={() => void refetch()}>{t("重试", "Retry")}</button></div>
         }>

@@ -7,7 +7,8 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
-import { QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
+import { historyPage, traceVersion } from "./history-page.js";
+import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
@@ -1139,7 +1140,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get("/api/tasks/:id/events", (request) => {
       const { id } = parseBody(idParams, request.params);
-      return { events: tasks.getTaskEvents(id) };
+      const { runId } = parseBody(z.object({ runId: z.string().optional() }), request.query);
+      const events = tasks.getTaskEvents(id);
+      return { events: runId ? events.filter(event => event.runId === runId) : events };
     });
 
     function skillForAgent<T extends Skill>(skill: T, agent?: Agent): T {
@@ -1416,7 +1419,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", (request, reply) =>
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
-    routes.get<{ Params: { id: string }; Querystring: { replyParts?: string; historyVersion?: string } }>(
+    routes.get<{ Params: { id: string }; Querystring: { replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", ({ params, query }) => {
         const messages = conversations.listMessages(params.id);
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
@@ -1429,33 +1432,32 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         });
         const parts = query.replyParts === "1" ? database!.listReplyParts(params.id) : {};
         const positions = query.replyParts === "1" ? database!.listReplyPositions(params.id) : {};
-        // Bind the cursor to the complete prefix, including edits, quotes and ordering metadata.
-        let from = 0, historyVersion: string | undefined;
-        if (typeof query.historyVersion === "string" && query.replyParts === "1") {
-          const length = Number(query.historyVersion.split("-")[0]);
-          const hash = createHash("sha256");
-          for (const [index, message] of messages.entries()) {
-            hash.update(JSON.stringify([message, parts[message.id], positions[message.id]]));
-            if (index + 1 === length && query.historyVersion === length + "-" + hash.copy().digest("hex")) from = length;
-          }
-          historyVersion = messages.length + "-" + hash.digest("hex");
-          for (let i = 0; i < from; i++) {
-            delete parts[messages[i].id];
-            delete positions[messages[i].id];
-          }
-        }
+        const page = query.limit === undefined ? undefined : parseBody(z.object({
+          limit: z.coerce.number().int().min(1).max(30), before: z.string().uuid().optional(),
+        }), query);
+        const history = historyPage(messages, parts, positions, query.replyParts === "1" ? query.historyVersion : undefined, page);
+        const { replyParts, replyPositions, ...result } = history;
         return {
-          messages: messages.slice(from), ...(historyVersion && { historyVersion, from }), ...(approvals.length && { approvals }),
+          ...result, ...(approvals.length && { approvals }),
           editableMessageId: conversations.latestEditableMessageId(params.id),
           ...(query.replyParts === "1" ? {
             promptFailures: database!.promptFailures(params.id),
-            replyParts: parts, replyPositions: positions,
+            replyParts, replyPositions,
             canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
           } : {}),
           ...journal.snapshot(),
         };
       },
     );
+    routes.get("/api/conversations/:id/messages/:messageId/trace", (request) => {
+      const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
+      const { version } = parseBody(z.object({ version: z.string().regex(/^[a-f0-9]{64}$/u) }), request.query);
+      const row = database!.getMessage(messageId);
+      if (!row || row.conversationId !== id) throw new ServiceError(404, "Message not found");
+      const { traceSteps } = MessageSchema.parse(row);
+      if (traceVersion(traceSteps) !== version) throw new ServiceError(409, "Message trace changed");
+      return { traceSteps };
+    });
     routes.get("/api/conversations/:id/messages/:messageId/assistant-chat", (request) => {
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
       if (database!.getMessage(messageId)?.assistantInteraction?.workspaceDelegationId) {
@@ -1500,8 +1502,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { runId } = parseBody(z.object({ runId: z.string().uuid().optional() }).strict(), body ?? {});
       return { cancelled: await conversations.cancelRun(params.id, runId) };
     });
-    routes.get<{ Params: { id: string } }>("/api/runs/:id/trace", ({ params }) =>
-      conversations.getRunTrace(params.id));
+    routes.get<{ Params: { id: string }; Querystring: { summary?: string } }>("/api/runs/:id/trace", ({ params, query }) => {
+      if (query.summary !== "1") return conversations.getRunTrace(params.id);
+      const run = database!.getTaskRun(params.id);
+      if (!run) throw new ServiceError(404, "Run not found");
+      return { run: { id: run.id, taskId: run.taskId } };
+    });
     routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {
       const { artifact, content } = artifacts.read(params.id);
       reply.header("Cache-Control", "no-store");
