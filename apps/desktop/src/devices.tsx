@@ -196,7 +196,7 @@ export function DevicesPage(p: ManagementProps) {
           </section>
         )}
       </Read>
-      <WorkspaceHostsPanel {...p} />
+      <WorkspaceHostsPanel {...p} networkRevision={networkRevision()} />
       <Read source={p.w.revision} load={async () => (await api<{ devices: Device[] }>("devices")).devices}>
         {(rows) => (
           <>

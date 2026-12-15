@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { WorkspaceTailnetLoginUrlSchema, type WorkspaceJoinAttempt } from "@entra/contracts";
+import { WorkspaceTailnetLinkSchema, WorkspaceTailnetLoginUrlSchema, type WorkspaceJoinAttempt, type WorkspaceTailnetLink } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import type { LocalFileStore } from "@entra/storage";
 import { Agent, buildConnector, type Dispatcher } from "undici";
@@ -63,6 +63,7 @@ export interface WorkspaceTailnet {
   authorize(signal: AbortSignal, publish: (progress: PhaseUpdate) => void, switchTailnet: boolean): Promise<void>;
   ready?(): Promise<boolean>;
   expose?(port: number): Promise<string | undefined>;
+  ping?(host: string): Promise<WorkspaceTailnetLink | null>;
   close(): Promise<void>;
 }
 
@@ -144,6 +145,18 @@ export class UserspaceTailnet implements WorkspaceTailnet {
     const runtime = await this.start();
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(8_000)]);
     return (await status(runtime.socket, signal)).BackendState === "Running";
+  }
+
+  async ping(host: string): Promise<WorkspaceTailnetLink | null> {
+    const runtime = this.forwarding?.runtime;
+    if (!runtime || !isTailnetHost(host)) return null;
+    try {
+      const result = await requestJson(runtime.socket, "POST", "/entra/ping?host=" + encodeURIComponent(host),
+        AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(3_000)]));
+      return WorkspaceTailnetLinkSchema.parse(result);
+    } catch {
+      return null;
+    }
   }
 
   async expose(port: number): Promise<string | undefined> {
@@ -260,20 +273,24 @@ function command(socketPath: string, path: string, signal: AbortSignal): Promise
   });
 }
 
-function status(socketPath: string, signal: AbortSignal): Promise<z.infer<typeof localStatus>> {
+async function status(socketPath: string, signal: AbortSignal): Promise<z.infer<typeof localStatus>> {
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
+  return localStatus.parse(await requestJson(socketPath, "GET", "/localapi/v0/status?peers=false", requestSignal));
+}
+
+function requestJson(socketPath: string, method: "GET" | "POST", path: string, signal: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
-    const req = request({ socketPath, path: "/localapi/v0/status?peers=false", headers: { Host: localApiHost }, signal: requestSignal }, (res) => {
+    const req = request({ socketPath, method, path, headers: { Host: localApiHost }, signal }, (res) => {
       void (async () => {
-        if (res.statusCode !== 200) throw new Error("Tailscale status unavailable");
+        if (res.statusCode !== 200) throw new Error("Tailnet operation unavailable");
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of res) {
           size += chunk.length;
-          if (size > 256 * 1024) throw new Error("Tailscale status was too large");
+          if (size > 256 * 1024) throw new Error("Tailnet response was too large");
           chunks.push(chunk);
         }
-        return localStatus.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
       })().then(resolve, (error) => { res.destroy(); reject(error); });
     });
     req.once("error", reject);

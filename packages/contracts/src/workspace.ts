@@ -13,6 +13,15 @@ export const WorkspaceHostSchema = WorkspaceHostIdentitySchema.extend({
 });
 export type WorkspaceHost = z.infer<typeof WorkspaceHostSchema>;
 
+export const WorkspaceTailnetLinkSchema = z.object({
+  path: z.enum(["direct", "derp", "peer-relay"]),
+  latencyMs: z.number().finite().nonnegative(),
+});
+export type WorkspaceTailnetLink = z.infer<typeof WorkspaceTailnetLinkSchema>;
+export const WorkspaceTailnetConnectionsSchema = z.object({
+  hosts: z.record(WorkspaceHostIdSchema, WorkspaceTailnetLinkSchema.nullable()),
+});
+
 export function unwrapWorkspaceAddress(input: string): string {
   const value = input.trim();
   const link = /^\[[^\]\r\n]+\]\((https?:\/\/[^\s()]+)\)$/u.exec(value);

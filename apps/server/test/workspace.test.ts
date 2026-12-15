@@ -17,10 +17,18 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
   const root = await mkdtemp(join(tmpdir(), "entra-guided-join-"));
   const fixture = await createTailnetFixture(join(root, "tailnet"));
   const hostname = "join-fixture.example.ts.net";
+  let pingOutput = "pong from member (100.64.0.2) via DERP(sea) in 68ms\n";
   const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
   const coordinator = createEntraServer({ ...options, dataDir: join(root, "coordinator"), tailscale: new TailscaleService({
-    exec: async (_command, args) => ({ stdout: args[0] === "status"
-      ? JSON.stringify({ BackendState: "Running", Self: { DNSName: hostname + "." } }) : "{}" }),
+    exec: async (_command, args) => {
+      if (args[0] === "ping") {
+        expect(args.at(-1)).toBe(fixtureHostname);
+        if (!pingOutput) throw new Error("ping timed out");
+        return { stdout: pingOutput };
+      }
+      return { stdout: args[0] === "status"
+        ? JSON.stringify({ BackendState: "Running", Self: { DNSName: hostname + "." } }) : "{}" };
+    },
   }) });
   const newMember = () => createEntraServer({ ...options, dataDir: join(root, "member"), workspaceTailnet: fixture.create() });
   let member = newMember();
@@ -98,9 +106,22 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     await online();
     const cachedHost = { id: (await inject(coordinator, "workspace")).json().hostId, agents: [expect.objectContaining({ id: bot.id })] };
     expect((await inject(member, "workspace")).json().hosts).toContainEqual(expect.objectContaining(cachedHost));
+    const connections = async (app: FastifyInstance) => {
+      const response = await inject(app, "workspace/tailscale");
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json();
+    };
+    expect((await member.inject("/api/workspace/tailscale")).statusCode).toBe(401);
+    expect(await connections(member)).toEqual({ hosts: { [cachedHost.id]: { path: "peer-relay", latencyMs: 17.3 } } });
+    expect(await connections(coordinator)).toEqual({ hosts: { [memberId]: { path: "derp", latencyMs: 68 } } });
+    pingOutput = "";
+    expect(await connections(coordinator)).toEqual({ hosts: { [memberId]: null } });
+    pingOutput = "pong from member (100.64.0.2) via 192.0.2.8:41641 in 8ms\n";
+    expect(await connections(coordinator)).toEqual({ hosts: { [memberId]: { path: "direct", latencyMs: 8 } } });
     await member.close();
     await vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
       .toContainEqual(expect.objectContaining({ id: memberId, online: false })));
+    expect(await connections(coordinator)).toEqual({ hosts: {} });
     await fixture.setStatus("Starting");
     member = newMember();
     await member.listen({ host: "127.0.0.1", port: Number(memberPort) });

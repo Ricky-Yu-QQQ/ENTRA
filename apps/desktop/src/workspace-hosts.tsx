@@ -1,6 +1,7 @@
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import {
   WorkspaceHostIdentitySchema, WorkspaceInviteSchema, WorkspaceJoinAttemptSchema,
+  WorkspaceTailnetConnectionsSchema, type WorkspaceTailnetLink,
   type WorkspaceHost, type WorkspaceInvite, type WorkspaceJoinAttempt,
 } from "@entra/contracts";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -392,9 +393,41 @@ export function hostStatusLabel(host: WorkspaceHost, localHostId?: string): stri
   return [platform, status].filter(Boolean).join(" · ");
 }
 
-export function WorkspaceHostsPanel(p: ManagementProps) {
+function tailnetLinkLabel(link: WorkspaceTailnetLink | null): string {
+  if (!link) return t("Tailscale 暂不可测", "Tailscale measurement unavailable");
+  const path = {
+    direct: t("直连", "Direct"),
+    derp: t("DERP 中继", "DERP relay"),
+    "peer-relay": t("节点中继", "Peer relay"),
+  }[link.path];
+  const time = link.latencyMs < 1 ? "<1" : Math.round(link.latencyMs);
+  return `Tailscale ${time} ms · ${path}`;
+}
+
+export function WorkspaceHostsPanel(p: ManagementProps & { networkRevision: number }) {
   const [dialog, setDialog] = createSignal<"invite" | "join">();
   const directory = p.w.directory;
+  const measurementSource = createMemo(() => {
+    const current = directory();
+    if (!current) return false;
+    const peers = current.hosts.filter((host) => host.id !== current.hostId && host.online).map(({ id }) => id).sort();
+    return peers.length ? [current.workspaceId, current.hostId, p.networkRevision, ...peers].join("/") : false;
+  });
+  const [measurements] = createResource(measurementSource, async (source) => {
+    try {
+      const value = WorkspaceTailnetConnectionsSchema.parse(await api("workspace/tailscale"));
+      return { source, hosts: value.hosts };
+    } catch {
+      // Older daemons still supply the regular host status.
+      return undefined;
+    }
+  });
+  function connectionLabel(host: WorkspaceHost): string | undefined {
+    const current = measurements();
+    if (!host.online || !current || current.source !== measurementSource()) return;
+    const sample = current.hosts[host.id];
+    if (sample !== undefined) return tailnetLinkLabel(sample);
+  }
   async function changed() {
     await p.w.refresh();
     p.w.changed();
@@ -441,7 +474,7 @@ export function WorkspaceHostsPanel(p: ManagementProps) {
           <li>
             <span>
               <strong>{host.name}</strong>
-              <small>{hostStatusLabel(host, info().hostId)}</small>
+              <small>{hostStatusLabel(host, info().hostId)}<Show when={connectionLabel(host)}>{(label) => <> · {label()}</>}</Show></small>
             </span>
             <Show when={canInvite() || host.id === info().hostId}>
               <div class="workspace-host-actions">

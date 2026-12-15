@@ -127,6 +127,10 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
   const { hosts, delegations, requireAdmin, requireAuthenticatedMode } = options;
   routes.get<{ Querystring: { cached?: string } }>("/api/workspace", async (request, reply) =>
     reply.header("Cache-Control", "no-store").send(await hosts().overview(request.query.cached === "1")));
+  routes.get("/api/workspace/tailscale", async (request, reply) => {
+    requireAdmin(request);
+    return reply.header("Cache-Control", "no-store").send({ hosts: await hosts().measureTailnetConnections() });
+  });
   routes.post("/api/workspace/diagnostics/profile-editor", { bodyLimit: 1024 }, (request, reply) => {
     requireAdmin(request);
     request.log.info(parse(profileDiagnostic, request.body), "Remote Bot profile editor");

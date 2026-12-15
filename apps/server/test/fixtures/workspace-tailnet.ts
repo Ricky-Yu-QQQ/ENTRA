@@ -18,6 +18,10 @@ const status = () => JSON.parse(readFileSync(join(root, "status.json"), "utf8"))
   const server = createServer((request, response) => {
     if (request.headers.host !== "local-tailscaled.sock") return response.writeHead(404).end();
     if (request.url === "/localapi/v0/status?peers=false") return response.end(JSON.stringify(status()));
+    if (request.method === "POST" && request.url.startsWith("/entra/ping?host=") &&
+        request.url === "/entra/ping?host=" + new URL(readFileSync(join(root, "target"), "utf8")).hostname) {
+      return response.end(JSON.stringify({ path: "peer-relay", latencyMs: 17.3 }));
+    }
     if (request.method === "POST" && request.url.startsWith("/entra/login?switch=")) return response.writeHead(204).end();
     if (request.method === "POST" && request.url.startsWith("/entra/listen?port=")) {
       appendFileSync(join(root, "forwarding"), request.url + "\n");
