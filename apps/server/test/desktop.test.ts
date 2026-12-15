@@ -385,6 +385,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     const maintenanceTurn = Promise.withResolvers<void>();
     const keptTurn = Promise.withResolvers<void>();
     const sharedWorkspaceTurn = Promise.withResolvers<void>();
+    const directUpdateTurn = Promise.withResolvers<void>();
     const summaryPrompt = "All related tasks in this workspace have ended";
     const summaryInputs = () => [...inputs].filter(([, { text }]) => text.includes(summaryPrompt));
     const driver = providerId === "codex-app-server" ? CodexAppServerDriver.prototype : GrokAcpDriver.prototype;
@@ -400,6 +401,12 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (input.text.includes('"body":"Check only the desktop packages"')) {
         await supplementTurn.promise;
         throw new Error("The fixture could not verify the desktop packages");
+      }
+      if (input.text.endsWith("Continue from this workspace")) {
+        await directUpdateTurn.promise;
+      }
+      if (input.text.endsWith("Fail this workspace update")) {
+        throw new Error("The fixture could not finish this update");
       }
       await Reflect.apply(prompt, this, [session, input]);
     });
@@ -564,9 +571,99 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(summary).toContain("FAILED · Check only the desktop packages");
       expect(summary).toContain("CANCELLED · Check the mobile package");
       await waitForIdle(main.id);
-      await send(work.threadId, "Continue from this workspace");
+      const detailPath = `/api/tasks/${work.taskId}`;
+      const promptPath = `/api/conversations/${work.threadId}/prompt`;
+      const original = await api("GET", detailPath);
+      const originalResult = original.results[0];
+      const directPrompt = {
+        content: "Continue from this workspace", runId: randomUUID(), allowFollowUp: true,
+        replyToMessageId: originalResult.messageId,
+        attachments: [{ name: "check.txt", mimeType: "text/plain", bytes: Buffer.from("release check").toString("base64") }],
+      };
+      const direct = await api("POST", promptPath, directPrompt, 202);
+      expect(await api("POST", promptPath, directPrompt, 202)).toEqual(direct);
+      await api("POST", promptPath, { ...directPrompt, content: "Duplicate with changed text" }, 409);
+      const userMessage = (await history(work.threadId)).find(({ role, content }) =>
+        role === "user" && content === directPrompt.content)!;
+      expect(userMessage).toMatchObject({
+        replyToMessageId: originalResult.messageId, artifacts: [{ name: "check.txt" }],
+      });
+      expect(await api("GET", detailPath)).toMatchObject({
+        updates: [...original.updates, {
+          id: direct.taskId, status: "RUNNING", description: directPrompt.content,
+          conversationId: work.threadId, messageId: userMessage.id,
+        }],
+        results: original.results,
+      });
+      const nextPrompt = {
+        content: "Continue with the second check", runId: randomUUID(), allowFollowUp: true, replyToMessageId: userMessage.id,
+      };
+      const nextCheck = await api("POST", promptPath, nextPrompt, 202);
+      expect(nextCheck).toMatchObject({ delivery: "queued" });
+      expect(await api("POST", promptPath, nextPrompt, 202)).toEqual(nextCheck);
+      const cancelledUpdate = await api("POST", promptPath, { ...nextPrompt, content: "Cancel this workspace update", runId: randomUUID() }, 202);
+      await api("POST", `/api/tasks/${cancelledUpdate.taskId}/cancel`);
+      expect(await api("GET", detailPath)).toMatchObject({
+        updates: [...original.updates, { status: "RUNNING" }, { status: "QUEUED" }, { status: "CANCELLED" }],
+        results: original.results,
+      });
+      directUpdateTurn.resolve();
+      await vi.waitFor(async () => {
+        expect(await state(direct.taskId)).toBe("COMPLETED");
+        expect(await state(nextCheck.taskId)).toBe("COMPLETED");
+      });
       await waitForIdle(work.threadId);
-      expect((await history(work.threadId)).at(-2)?.content).toBe("Continue from this workspace");
+      const failing = await api("POST", promptPath, { content: "Fail this workspace update", runId: randomUUID(), allowFollowUp: true }, 202);
+      await vi.waitFor(async () => {
+        const detail = await api("GET", detailPath);
+        expect(detail.updates).toEqual([
+          ...original.updates,
+          expect.objectContaining({ id: direct.taskId, status: "COMPLETED", messageId: userMessage.id }),
+          expect.objectContaining({ id: nextCheck.taskId, status: "COMPLETED", messageId: nextCheck.requestId }),
+          expect.objectContaining({ id: cancelledUpdate.taskId, status: "CANCELLED" }),
+          expect.objectContaining({ id: failing.taskId, status: "FAILED" }),
+        ]);
+        expect(detail.results).toEqual([
+          ...original.results,
+          expect.objectContaining({ runId: direct.runId, status: "COMPLETED", summary: expect.stringContaining("fixture reply.") }),
+          expect.objectContaining({ status: "COMPLETED" }),
+          expect.objectContaining({ runId: failing.runId, status: "FAILED" }),
+        ]);
+        const directResult = detail.results.find(({ runId }: { runId: string }) => runId === direct.runId);
+        const messages = await history(main.id);
+        const receipt = messages.find(({ assistantInteraction }) => assistantInteraction?.traceRunId === direct.runId &&
+          assistantInteraction.workspaceActivity === "completed")!;
+        expect(receipt.assistantInteraction).toMatchObject({
+          taskId: work.taskId, taskTitle: brief.title, peerMessageId: directResult.messageId,
+        });
+        expect(receipt.content).toContain(directPrompt.content);
+        expect(receipt.content).toContain(directResult.summary);
+        expect(receipt.content).not.toContain("Check the mobile package");
+        expect(messages.filter(({ role, replyToMessageId }) => role === "assistant" && replyToMessageId === receipt.id)).toHaveLength(1);
+        for (const [description, activity] of [
+          [nextPrompt.content, "completed"], ["Cancel this workspace update", "cancelled"], ["Fail this workspace update", "failed"],
+        ]) {
+          const reply = messages.find(({ content, assistantInteraction }) =>
+            assistantInteraction?.kind === "reply" && content.includes(description));
+          expect(reply?.assistantInteraction).toMatchObject({ workspaceActivity: activity, taskId: work.taskId });
+          expect(messages.filter(({ role, replyToMessageId }) => role === "assistant" && replyToMessageId === reply!.id)).toHaveLength(1);
+        }
+      }, { timeout: 5000 });
+      expect(await api("POST", promptPath, directPrompt, 202)).toEqual(direct);
+      expect((await history(work.threadId)).filter(({ role, content }) => role === "user" && content === directPrompt.content)).toHaveLength(1);
+      expect(stub.mock.calls.filter(([, input]) => input.runId === direct.runId)).toHaveLength(1);
+      expect(inputs.get(direct.runId)?.text).toContain("<user_attachments>");
+      expect(inputs.get(direct.runId)?.text).toContain("<reply_context>");
+      expect((await history(work.threadId)).find(({ id }) => id === nextCheck.requestId)).toMatchObject({
+        role: "user", replyToMessageId: userMessage.id, content: nextPrompt.content,
+      });
+      expect([...inputs.values()].find(({ text }) => text.includes("<workspace_results>") &&
+        text.includes(directPrompt.content))?.text).toContain('Task title: "Release verification"');
+      await waitForIdle(main.id);
+      const { conversation: unassigned } = await api("POST", `/api/conversations/${main.id}/side-threads`, { title: "Unassigned" }, 201);
+      await send(unassigned.id, "A workspace with no task");
+      await waitForIdle(unassigned.id);
+      expect((await history(main.id)).some(({ assistantInteraction }) => assistantInteraction?.peerConversationId === unassigned.id)).toBe(false);
       const maintenance = await send(main.id, "Manage the finished workspaces");
       const report = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "Review the notes" });
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
@@ -590,6 +687,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await api("PATCH", `/api/conversations/${complete.threadId}/archive`, { archived: false });
       await send(complete.threadId, "Continue after automatic archive");
       await waitForIdle(complete.threadId);
+      expect(await api("GET", `/api/tasks/${complete.taskId}`)).toMatchObject({
+        updates: [{ description: "Continue after automatic archive", status: "COMPLETED" }],
+      });
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
 
       const kept = await assign(maintenance, { title: "Checksum check", description: "Check the checksum" });
@@ -683,8 +783,13 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         });
         expect(await api("GET", `/api/tasks/${second.taskId}`)).toMatchObject({ updates: [], results: [{ messageId: expect.any(String) }] });
       });
+      await send(manual.id, "A workspace with two tasks");
+      await waitForIdle(manual.id);
+      expect(await api("GET", `/api/tasks/${first.taskId}`)).toMatchObject({ updates: [{ id: userUpdate.updateId }, { id: clarification.taskId }] });
+      expect(await api("GET", `/api/tasks/${second.taskId}`)).toMatchObject({ updates: [] });
+      expect((await history(main.id)).some(({ content }) => content.includes("A workspace with two tasks"))).toBe(false);
       const notices = (await history(main.id)).map(({ assistantInteraction }) => assistantInteraction);
-      expect(notices.filter((notice) => notice?.taskUpdateByUser)).toEqual([
+      expect(notices.filter((notice) => notice?.taskUpdateByUser && notice.peerConversationId === manual.id)).toEqual([
         expect.objectContaining({ workspaceActivity: "updated", taskId: first.taskId, taskTitle: "Audit installer" }),
       ]);
       expect([...inputs.values()].find(({ text }) => text.includes(userNote.message))?.text).toContain('"title":"Audit installer"');
@@ -738,6 +843,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       maintenanceTurn.resolve();
       keptTurn.resolve();
       sharedWorkspaceTurn.resolve();
+      directUpdateTurn.resolve();
       await app.close();
       stub.mockRestore();
       mounts.mockRestore();

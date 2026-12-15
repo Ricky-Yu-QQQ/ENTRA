@@ -477,6 +477,10 @@ if (agyUsage) {
             "\n[验收文件](./证据/结果.txt) · [报告](https://example.test/report)");
           break;
         }
+        if (results.includes("这是工作区的后续回复。")) {
+          complete("安装包验收已补充复核，检查通过。");
+          break;
+        }
         if (results.includes("等待安装包验收确认。")) {
           emitDelta("验收记录已核对。", "workspace-overview");
           complete("安装包验收结果已汇总。", "workspace-result");

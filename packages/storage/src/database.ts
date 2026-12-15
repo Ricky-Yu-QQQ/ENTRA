@@ -548,7 +548,7 @@ export class EntraDatabase {
       SELECT ${mail}.* FROM ${mail}
       JOIN ${tasks} ON ${tasks.id} = ${mail.taskId} AND ${tasks.agentId} = ${mail.recipientAgentId}
       JOIN ${runs} ON ${runs.id} = ${mail.senderRunId} AND ${runs.agentId} = ${tasks.agentId}
-      WHERE ${mail.route} = 'task' AND ${runs.conversationId} = ${originId} AND ${tasks.conversationId} = ${workspaceId}
+      WHERE ${mail.route} = 'task' AND ${mail.promptMessageId} IS NULL AND ${runs.conversationId} = ${originId} AND ${tasks.conversationId} = ${workspaceId}
         AND (${mail.taskId} = ${groupId} OR ${mail.targetTaskId} = ${groupId})
       ORDER BY ${mail.createdAt}, ${mail.id}
     `);
@@ -561,7 +561,7 @@ export class EntraDatabase {
       JOIN ${tasks} ON ${tasks.id} = ${mail.taskId} AND ${tasks.agentId} = ${mail.recipientAgentId}
       JOIN ${threads} ON ${threads.id} = ${tasks.conversationId}
       WHERE ${mail.senderRunId} = ${run.id} AND ${mail.recipientAgentId} = ${run.agentId}
-        AND ${mail.route} = 'task' AND ${threads.kind} = 'side'
+        AND ${mail.route} = 'task' AND ${mail.promptMessageId} IS NULL AND ${threads.kind} = 'side'
       ORDER BY ${mail.createdAt}, ${mail.id}
     `);
   }

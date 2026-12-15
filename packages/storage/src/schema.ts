@@ -214,6 +214,7 @@ export const assistantMessages = sqliteTable("assistant_messages", {
   targetTaskId: text("target_task_id").references(() => tasks.id, { onDelete: "set null" }),
   expectsReply: integer("expects_reply", { mode: "boolean" }).notNull().default(true),
   steeredRunId: text("steered_run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  promptMessageId: text("prompt_message_id"),
 }, (t) => [
   index("assistant_messages_inbox_idx").on(t.recipientAgentId, t.createdAt),
   index("assistant_messages_sender_idx").on(t.senderRunId, t.createdAt),
