@@ -1448,6 +1448,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           messages: messages.slice(from), ...(historyVersion && { historyVersion, from }), ...(approvals.length && { approvals }),
           editableMessageId: conversations.latestEditableMessageId(params.id),
           ...(query.replyParts === "1" ? {
+            promptFailures: database!.promptFailures(params.id),
             replyParts: parts, replyPositions: positions,
             canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
           } : {}),
@@ -1469,6 +1470,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const result = allowFollowUp
         ? await conversations.submitChatPrompt(id, content, replyToMessageId, replyToPartIndex, options)
         : conversations.startPromptRun(id, content, replyToMessageId, replyToPartIndex, options);
+      if (request.headers["x-entra-receipt"] === "1" && runId && allowFollowUp && "runId" in result) {
+        const message = database!.promptReceipt(id, result.runId, "requestId" in result ? result.requestId : undefined);
+        if (message) return reply.code(202).send({ ...result, message });
+      }
       return reply.code(202).send(result);
     });
     routes.post<{ Params: { id: string; messageId: string } }>(

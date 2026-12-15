@@ -68,13 +68,23 @@ export function RuntimeModelPicker(p: {
     <div class="runtime-picker" classList={{ "runtime-picker-compact": !p.close }}>
       <Show when={!p.close}>
         <button type="button" class="runtime-picker-trigger" aria-expanded={open()} aria-controls={panelId}
-          aria-label={t("运行时和模型", "Runtime and model")} disabled={p.disabled} onClick={() => setOpen(!open())}>
+          aria-label={t("运行时和模型", "Runtime and model")} disabled={p.disabled} onClick={(event) => {
+            const showLevels = !open() && levels().length > 1 && event.target.closest(".runtime-effort-row");
+            setOpen(!open());
+            if (showLevels) requestAnimationFrame(() => {
+              const slider = document.getElementById(panelId)?.querySelector<HTMLInputElement>('input[type="range"]');
+              slider?.closest(".runtime-reasoning")?.scrollIntoView({ block: "nearest" });
+              slider?.focus({ preventScroll: true });
+            });
+          }}>
             <span class="runtime-select-row"><span>{t("运行时", "Runtime")}</span>
               <span>{choiceRuntime() ? runnerName(choiceRuntime()!) : t("选择运行时", "Choose a runtime")} <ChevronDown size={13} /></span></span>
             <span class="runtime-select-row"><span>{t("默认模型", "Default model")}</span>
               <span>{choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName || t("选择模型", "Choose a model")} <ChevronDown size={13} /></span></span>
-            <span class="runtime-select-row"><span>{t("推理强度", "Reasoning effort")}</span>
-              <span>{p.value.reasoningEffort ? reasoningLabel(p.value.reasoningEffort) : t("按模型设置", "Model default")}</span></span>
+            <span class="runtime-select-row runtime-effort-row"><span>{t("推理强度", "Reasoning effort")}</span>
+              <span>{levels().length ? reasoningLabel(effort() || levels()[0]) : choiceModel() ? t("无可调档位", "No adjustable levels") : t("按模型设置", "Model default")}
+                {levels().length === 1 && t("（固定）", " (fixed)")}
+                <Show when={levels().length > 1}><ChevronDown size={13} /></Show></span></span>
         </button>
       </Show>
       <Show when={p.close || open()}>

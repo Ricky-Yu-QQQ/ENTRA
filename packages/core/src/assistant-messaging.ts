@@ -889,7 +889,7 @@ export class AssistantMessaging {
     const text = (status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status];
     const ownWorkspace = sender.agentId === request.recipientAgentId && !!target && this.database.getThread(target.id)?.kind === "side";
     const groupId = request.targetTaskId ?? task.id;
-    const group = !request.promptMessageId && ownWorkspace && this.isMainChat(sender.agentId, origin.id) && this.database.hasUserPrompt(sender)
+    const group = !request.promptMessageId && ownWorkspace && this.isMainChat(sender.agentId, origin.id) && this.database.shouldSummarizeWorkspace(sender)
       ? this.workspaceGroup(origin.id, target.id, groupId) : [];
     const pending = group.some(({ task: member }) => !isTerminalTask(member.status));
     const resultId = workspaceResultId(task.id, attemptCount);

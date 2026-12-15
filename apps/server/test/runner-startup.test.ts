@@ -248,16 +248,19 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
     expect(await check()).toMatchObject({ status: "ready", capabilities: { nativeSystemPrompt: true, supportsResume: true } });
     const models = (await request(app, "providers/antigravity-acp/models")).json().models;
     expect(models[1]).toMatchObject({ id: modelName, name: "Gemini 4 Hydrogen" });
-    const { agent } = (await request(app, "agents", "POST", {
-      name: "Probe", providerId, modelName, reasoningEffort: "high",
-    })).json();
-    const { conversation } = (await request(app, "conversations", "POST", { agentId: agent.id, title: "Probe" })).json();
-    const path = "conversations/" + conversation.id;
-    expect((await request(app, path + "/prompt", "POST", { content: "Report model" })).statusCode).toBe(202);
-    await vi.waitFor(async () => {
-      expect((await request(app, path + "/messages")).json().messages.at(-1))
-        .toMatchObject({ role: "assistant", content: modelName + ":high" });
-    });
+    expect(models[1]).toMatchObject({ defaultReasoningEffort: "high", reasoningEfforts: ["low", "medium", "high", "xhigh"] });
+    for (const reasoningEffort of ["high", "low"]) {
+      const { agent } = (await request(app, "agents", "POST", {
+        name: "Probe " + reasoningEffort, providerId, modelName, reasoningEffort,
+      })).json();
+      const { conversation } = (await request(app, "conversations", "POST", { agentId: agent.id, title: "Probe" })).json();
+      const path = "conversations/" + conversation.id;
+      expect((await request(app, path + "/prompt", "POST", { content: "Report model" })).statusCode).toBe(202);
+      await vi.waitFor(async () => {
+        expect((await request(app, path + "/messages")).json().messages.at(-1))
+          .toMatchObject({ role: "assistant", content: modelName + ":" + reasoningEffort });
+      });
+    }
     await rm(auth);
     expect(await check()).toMatchObject({ status: "auth_required" });
   } finally {

@@ -31,7 +31,7 @@ export function sessionPromptSections(agent: Agent, localTools: boolean) {
       "## Conversation history",
       "Use conversation_recovery excerpts as background for the current request.",
       ...(localTools ? [
-        "For earlier decisions, messages, or unfinished work, use history_search to locate the messages and history_read to verify the original text. When the request points to another accessible private thread, find its threadId with history_threads and use it for the search and read. Use these tools when available to this turn.",
+        "For earlier decisions, messages, or unfinished work, use history_search to locate the messages and history_read to verify the original text. When the request points to another accessible private thread, find its threadId with history_threads and use it for the search and read. Use these tools when available to this turn. For history_search, trim query to 1–300 characters and page with nextBeforeSeq as beforeSeq. For history_threads and list_tasks use nextOffset as offset. All three accept integer limit 1–12 (default 5).",
       ] : []),
     ].join("\n") },
     { text: agent.memoryScopes.length ? [

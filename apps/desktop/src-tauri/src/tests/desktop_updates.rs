@@ -177,7 +177,10 @@ async fn emits_download_then_verification_and_rejects_an_invalid_signature() {
         "Check for updates again before installing"
     );
     *updates.0.lock().await = Some(update);
-    assert!(attempt().await.is_err());
+    assert_eq!(
+        attempt().await.unwrap_err(),
+        "Update signature verification failed"
+    );
     daemon.prepare_exit().await.unwrap();
     assert_eq!(
         receiver.try_recv().unwrap(),
@@ -304,7 +307,21 @@ async fn signed_but_malformed_archive_preserves_the_app_and_recovers_the_daemon(
         "pubkey": STANDARD.encode(PUBLIC_KEY),
         "requireSignedVersion": true,
     })));
-    let server = Loopback::serve(|_| HttpReply::raw(200, "test")).await;
+    // The first redirected transfer drops before the response. Retry from the original URL.
+    let dropped = std::cell::Cell::new(false);
+    let server = Loopback::serve(move |request| {
+        if request.path == "/archive" {
+            let mut redirect = HttpReply::raw(302, "");
+            redirect.extra_headers = "Location: /signed?token=fixture\r\n";
+            return redirect;
+        }
+        assert_eq!(request.path, "/signed?token=fixture");
+        if !dropped.replace(true) {
+            return HttpReply::raw(0, "");
+        }
+        HttpReply::raw(200, "test")
+    })
+    .await;
     let update = app
         .updater_builder()
         .no_proxy()
@@ -333,7 +350,13 @@ async fn signed_but_malformed_archive_preserves_the_app_and_recovers_the_daemon(
         .collect();
     assert_eq!(
         phases,
-        ["downloading", "downloading", "verifying", "installing"]
+        [
+            "downloading",
+            "downloading",
+            "downloading",
+            "verifying",
+            "installing"
+        ]
     );
     assert_eq!(
         std::fs::read_to_string(executable).unwrap(),
@@ -341,4 +364,68 @@ async fn signed_but_malformed_archive_preserves_the_app_and_recovers_the_daemon(
     );
     assert!(fixture.workspace.join(".daemon.lock").exists());
     daemon.prepare_exit().await.unwrap();
+}
+
+#[test]
+fn only_retries_transient_download_statuses_and_redacts_details() {
+    for (code, retry) in [(403, false), (429, false), (503, true), (408, true)] {
+        let message =
+            format!("Download request failed with status: {code} https://example.invalid/?secret");
+        assert_eq!(
+            download_failure(Error::Network(message)),
+            (
+                retry,
+                format!("Download request failed with status: {code}")
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn retries_a_dropped_connection_and_busy_server_but_never_installs_corrupt_bytes() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let server = Loopback::serve(move |_| match counter.fetch_add(1, Ordering::Relaxed) {
+        0 => HttpReply::raw(0, ""),
+        1 => HttpReply::raw(503, ""),
+        _ => HttpReply::raw(200, "not signed"),
+    })
+    .await;
+    let app = fixture_app(config(
+        json!({"endpoints":["https://example.invalid/latest"],"pubkey":"fixture-signature"}),
+    ));
+    let update = app.updater_builder().no_proxy().build().unwrap().restore_update(json!({
+        "version": "99.0.1", "url": format!("http://127.0.0.1:{}/archive?token=secret", server.port), "signature": "incorrect"
+    })).unwrap().unwrap();
+    let (channel, _receiver) = progress();
+    assert_eq!(
+        download_update(&update, &channel).await.unwrap_err(),
+        "Update signature verification failed"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn slow_reads_exhaust_the_retry_budget_and_leave_manual_retry_available() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let app = fixture_app(config(
+        json!({"endpoints":["https://example.invalid/latest"],"pubkey":"fixture-signature"}),
+    ));
+    let update = app.updater_builder().no_proxy()
+        .configure_client(|client| client.read_timeout(Duration::from_millis(100)))
+        .build().unwrap().restore_update(json!({
+            "version": "99.0.1", "url": format!("http://{}/archive?token=secret", listener.local_addr().unwrap()), "signature": "incorrect"
+        })).unwrap().unwrap();
+    let (channel, mut receiver) = progress();
+    assert_eq!(
+        download_update(&update, &channel).await.unwrap_err(),
+        "Download timed out"
+    );
+    let attempts = std::iter::from_fn(|| receiver.try_recv().ok()).count();
+    assert_eq!(attempts, 3);
+    assert!(selected_update(Some(&update), "99.0.1").is_ok());
 }

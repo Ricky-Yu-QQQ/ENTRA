@@ -211,6 +211,12 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await picker.getByRole("button", { name: "Grok Deep", exact: true }).click();
 
   const effort = picker.getByRole("slider", { name: "推理强度" });
+  const effortRow = picker.locator(".runtime-effort-row");
+  await expect(effortRow.locator("svg")).toBeVisible();
+  await effortRow.click();
+  await expect(effort).toBeHidden();
+  await effortRow.click();
+  await expect(effort).toBeInViewport({ ratio: 1 });
   await effort.press("End");
   await expect(effort).toHaveAttribute("aria-valuetext", "高");
   await picker.getByRole("button", { name: "Grok Deep", exact: true }).click();
@@ -253,11 +259,12 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(transcript.getByText("grok-deep:high")).toBeVisible();
   await expect(page).toHaveURL(mainChat);
   await expect(greeting).toHaveCount(1);
-  const { bubbleWidth, rowWidth } = await transcript.locator(".message-turn.user .bubble").evaluate((bubble) => ({
+  const { bubbleWidth, rowWidth, actionWidth } = await transcript.locator(".message-turn.user .bubble").evaluate((bubble) => ({
     bubbleWidth: bubble.getBoundingClientRect().width,
     rowWidth: bubble.closest(".message-turn")!.getBoundingClientRect().width,
+    actionWidth: bubble.closest(".message-line")!.querySelector(".message-actions")!.getBoundingClientRect().width,
   }));
-  expect(bubbleWidth).toBeCloseTo(rowWidth * .8, 0);
+  expect(bubbleWidth).toBeCloseTo(Math.min(rowWidth * .9, rowWidth - actionWidth - 6), 0);
   await transcript.hover();
   const offset = await transcript.evaluate((element) => element.scrollTop);
   await page.mouse.wheel(0, 45 - offset);
@@ -485,9 +492,9 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   expect((await myBubble.boundingBox())!.x).toBeGreaterThan((await botBubble.boundingBox())!.x);
   const bubbleBackground = (bubble: Locator) => bubble.evaluate((element) => getComputedStyle(element).backgroundColor);
   const researchColor = await bubbleBackground(myBubble);
-  await expect(botBubble).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(botBubble).toHaveCSS("background-color", /^color\(srgb/u);
   await expect(botBubble).toHaveCSS("color", "rgb(229, 229, 231)");
-  await expect(botBubble).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+  await expect(botBubble).toHaveCSS("border-top-color", "rgba(255, 255, 255, 0.06)");
   await expect(page).toHaveURL(new RegExp(`#chat/${saved.id}$`));
 
   await post(`conversations/${writerFirst.id}/prompt`, { content: "测试另一个助手的未读回复" });
@@ -500,7 +507,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(editor).toHaveValue("写作搭档的草稿");
   await expect(writerBot).not.toHaveAttribute("aria-description", /有未读会话/);
   expect(await bubbleBackground(myBubble)).not.toBe(researchColor);
-  await expect(botBubble).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(botBubble).toHaveCSS("background-color", /^color\(srgb/u);
 
   await page.getByRole("button", { name: "快速查找", exact: true }).click();
   const searchDialog = page.getByRole("dialog", { name: "快速查找", exact: true });
@@ -630,10 +637,10 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
   const user = page.locator(".transcript .user .bubble").last();
   await expect(reply).toContainText("验收通过。");
   const userColor = await user.evaluate(row => getComputedStyle(row).backgroundColor);
-  for (const background of [false, true]) {
-    if (background) {
+  for (const background of [true, false]) {
+    if (!background) {
       await openSettings(page);
-      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).check();
+      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).uncheck();
       await page.keyboard.press("Escape");
       await page.reload();
     }
@@ -721,7 +728,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   expect((await chatPicker(page).boundingBox())!.x).toBe(pickerX);
   const assignment = feed.locator(".workspace-origin-message").filter({ hasText: "等待安装包验收确认。" });
   await expect(assignment.locator(".message-line")).toHaveCSS("flex-direction", "row-reverse");
-  await expect(assignment.locator(".bubble")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(assignment.locator(".bubble")).toHaveCSS("background-color", /^color\(srgb/u);
   await expectCentered(source);
   await expect(source.locator(".avatar")).toHaveCount(0);
   await expect(feed.getByRole("button", { name: /消息来自.*后台验收助手/ })).toHaveCount(0);
@@ -1432,7 +1439,9 @@ test("uses the shared dropdown in light and dark layouts and keeps the mobile pi
   await picker.getByRole("button", { name: "OpenCode" }).click();
   await expect(picker.getByRole("button", { name: "Big Pickle 免费" })).toBeVisible();
   await picker.getByRole("button", { name: "Big Pickle 免费" }).click();
-  await expect(picker.getByText("无可调档位")).toBeVisible();
+  await expect(picker.locator(".runtime-effort-row")).toContainText("无可调档位");
+  await expect(picker.locator(".runtime-reasoning")).toContainText("无可调档位");
+  await expect(picker.getByRole("slider")).toHaveCount(0);
   await expect(picker.getByRole("button", { name: "OpenCode", exact: true }).locator("img.runtime-logo-light")).toBeVisible();
   const panel = await picker.locator(".runtime-picker-panel").boundingBox();
   expect(panel).toBeTruthy();
@@ -1958,10 +1967,29 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await page.route("**/assistant-chat", (route) => route.fulfill({ status: 503 }), { times: 1 });
   await receiptSummary.press("Enter");
   await expect(privateChat.getByRole("alert")).toContainText("无法读取私聊记录。");
+  await page.route("**/assistant-chat", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const item of json.messages) item.content += "\n\n- 已复核\n- 有记录";
+    await route.fulfill({ response, json });
+  }, { times: 1 });
   await privateChat.getByRole("button", { name: "重试" }).click();
+  const bubbles = privateChat.locator(".assistant-chat-bubble");
+  await expect(bubbles.locator("ul")).toHaveCount(2);
+  for (const width of [650, 1200]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const bubble of await bubbles.all()) {
+      const difference = await bubble.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        return (node.querySelector("p")!.getBoundingClientRect().top - box.top)
+          - (box.bottom - node.querySelector("ul")!.getBoundingClientRect().bottom);
+      });
+      expect(Math.abs(difference)).toBeLessThanOrEqual(1);
+    }
+  }
   await expect(privateChat.getByText("检查安装包签名。", { exact: true })).toBeVisible();
   await expect(privateChat.getByText("签名检查通过。", { exact: true })).toBeVisible();
-  await expect(privateChat.locator(".assistant-chat-bubble").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(privateChat.locator(".assistant-chat-bubble").first()).toHaveCSS("background-color", /^color\(srgb/u);
   await expect(privateChat.getByText("已发送给验收助手。", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveCount(0);
   await closePrivateChat.click();
@@ -2399,7 +2427,7 @@ test("keeps live approvals and stop controls available in the transcript", async
     await editor.fill(`${split ? "Fixture streaming replies\n" + "Keep this earlier prompt above the latest reply.\n".repeat(35) : ""}Fixture approval: ${reason}`);
     await editor.press("Enter");
     await expect(approval).toContainText(reason);
-    await expect(page.locator(".run-process-summary").getByText("等待批准", { exact: true })).toBeVisible();
+    await expect(page.locator(".run-process-summary")).toHaveCount(0);
   }
   await prompt("检查待批准步骤", true);
   const streamed = page.locator(".transcript .bubble.streaming");
@@ -2410,7 +2438,7 @@ test("keeps live approvals and stop controls available in the transcript", async
   await expect(streamed.nth(0).locator("strong")).toHaveText("正在检查");
   await expect(streamed.nth(1).getByRole("heading", { name: "检查清单" })).toBeVisible();
   await expect(streamed.nth(1).getByRole("listitem")).toHaveText(["验证分段", "验证 Markdown"]);
-  expect((await streamed.last().boundingBox())!.y).toBeLessThan((await page.locator(".run-process").boundingBox())!.y);
+  await expect(page.locator(".run-process")).toHaveCount(0);
   await page.reload();
   await expect(approval).toContainText("检查待批准步骤");
   await expect(streamed).toHaveCount(2);
@@ -2488,11 +2516,13 @@ test("branches a conversation and manages a channel with directed messages from 
   await editor.press("Enter");
   const source = page.locator(".turn.assistant").filter({ hasText: "保留这条验收决定。" });
   await expect(source).toBeVisible();
-  const process = page.locator(".transcript article.message-turn.assistant + .run-process");
-  await expect(process.getByText("review_decision", { exact: true })).toBeHidden();
-  await process.getByText("运行过程", { exact: true }).click();
-  await expect(process.getByText("review_decision", { exact: true })).toBeVisible();
+  await expect(page.locator(".transcript .run-process")).toHaveCount(0);
+  await source.getByRole("button", { name: "消息操作" }).click();
+  await page.getByRole("menuitem", { name: "查看 Trace" }).click();
+  const traceDialog = page.getByRole("dialog", { name: "运行轨迹" });
+  await expect(traceDialog.getByText("review_decision", { exact: true })).toBeVisible();
   await screenshot(page, info, "expanded-run-activity");
+  await traceDialog.getByRole("button", { name: "关闭" }).click();
   await source.getByRole("button", { name: "消息操作" }).click();
   await page.getByRole("menuitem", { name: "从这条消息创建工作区" }).click();
   const branch = page.getByRole("dialog", { name: "从这条消息创建工作区" });
@@ -2561,7 +2591,7 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(feed.getByText("Codex fixture reply.")).toBeVisible();
   await expect(feed.getByText("分支策划", { exact: true })).toHaveCount(0);
   const botMessage = feed.locator("article").filter({ hasText: "Codex fixture reply." }).last();
-  await expect(botMessage.locator(".channel-bubble")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(botMessage.locator(".channel-bubble")).toHaveCSS("background-color", /^color\(srgb/u);
   await expect(botMessage).not.toContainText(/\d+ ms\b/u);
   await botMessage.getByRole("button", { name: "消息操作" }).click();
   const { channels } = await (await request.get("/api/channels")).json();

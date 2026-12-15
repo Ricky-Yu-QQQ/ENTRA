@@ -77,7 +77,7 @@ if (agyUsage) {
   whenAuthorized((success) => process.exit(success ? 0 : 1));
 } else {
   let selectedModel = "";
-  let selectedEffort = "";
+  let selectedEffort = agy ? "high" : "";
   let codexMcp;
   let heldForSteer;
   let pendingApproval;
@@ -91,8 +91,9 @@ if (agyUsage) {
     { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
   ] : openCode ? [{ value: "opencode/big-pickle", name: "Big Pickle" }] : grokModels;
   const effortOptions = {
-    id: "reasoning_effort", category: "thought_level", type: "select", currentValue: "medium",
-    options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
+    id: "reasoning_effort", category: "thought_level", type: "select", currentValue: agy ? "high" : "medium",
+    options: agy ? ["low", "medium", "high", "xhigh"].map(value => ({ value, name: value }))
+      : [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
   };
   const githubIssueRequests = {
     "Fixture create GitHub issue": { tool: "github.create_issue", args: { title: "Approval fixture" }, result: "测试 Issue 已创建。" },

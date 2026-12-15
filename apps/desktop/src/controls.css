@@ -385,7 +385,7 @@ dialog.agent-create-modal {
 .runtime-model-row span:not(.runtime-logo) { min-width: 0; overflow-wrap: anywhere; }
 .runtime-model-row small, .runtime-model-row > svg { color: var(--muted); }
 .runtime-model-row > svg:last-child { flex: none; margin-left: auto; }
-.runtime-reasoning { border-top: 1px solid var(--line); }
+.runtime-reasoning { border-top: 1px solid var(--line); scroll-margin-block: 12px; }
 .runtime-reasoning > button { color: var(--text); min-width: 36px; }
 .runtime-picker-actions { display: flex; margin-left: auto; gap: 5px; }
 .runtime-picker-actions button { padding: 0 7px; border: 1px solid var(--border-active); white-space: nowrap; }

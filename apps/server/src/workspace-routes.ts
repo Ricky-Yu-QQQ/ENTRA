@@ -101,9 +101,10 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
     throw new ServiceError(403, "Admin credentials required");
   }
   if (!app.authToken) throw new ServiceError(409, "Workspace relay requires authenticated daemon mode");
+  const started = performance.now();
   const response = await app.inject({
     method, url: "/api/" + resource, payload: method === "GET" ? undefined : body ?? {},
-    headers: { authorization: `Bearer ${app.authToken}` },
+    headers: { authorization: `Bearer ${app.authToken}`, "x-entra-receipt": "1" },
   });
   if (response.statusCode < 200 || response.statusCode >= 300) {
     let message = "The host could not complete this operation";
@@ -113,7 +114,9 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
     } catch { /* Non-JSON errors are represented by their HTTP status. */ }
     throw new ServiceError(response.statusCode, message);
   }
-  return response.body ? response.json() : null;
+  const result = response.body ? response.json() : null;
+  if (path.endsWith("/prompt") && result?.message) result.processingMs = Math.round(performance.now() - started);
+  return result;
 }
 
 export function registerWorkspaceRoutes(routes: FastifyInstance, options: {

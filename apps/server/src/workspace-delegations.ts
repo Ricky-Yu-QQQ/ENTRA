@@ -22,7 +22,7 @@ const attachment = ArtifactRefSchema.pick({ name: true, kind: true, mimeType: tr
 const dispatchBody = z.object({
   id, targetAgentId: WorkspaceItemIdSchema, sourceAgentId: WorkspaceItemIdSchema, sourceConversationId: WorkspaceItemIdSchema,
   sourceName: name, message, ancestors: z.array(z.string().max(193)).min(1).max(8),
-  attachments: z.array(attachment).max(4), cancel: z.boolean(),
+  attachments: z.array(attachment).max(4), cancel: z.boolean(), expectsReply: z.boolean().optional(),
 }).strict();
 const followUpBody = z.object({ id, actionId: id, message, attachments: z.array(attachment).max(4) }).strict();
 const taskRead = z.object({ id }).strict();
@@ -38,7 +38,7 @@ type Dispatch = z.infer<typeof dispatchBody>;
 type Snapshot = z.infer<typeof snapshot>;
 type FollowUp = Omit<z.infer<typeof followUpBody>, "attachments"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean };
 type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" | "sourceName" | "message" | "ancestors"> & {
-  hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
+  expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
 type Outgoing = WorkspaceDelegation & {
   sourceTaskId?: string;
@@ -334,7 +334,7 @@ export class WorkspaceDelegations {
       const task = this.tasks.createTask({ agentId: agent.id, title, description: input.message,
         conversationId: main.id, autoStart: !input.cancel }, { deferStart: true });
       const request: Incoming = {
-        id: input.id, hostId: originHostId, sourceAgentId: input.sourceAgentId, sourceName: input.sourceName,
+        id: input.id, expectsReply: input.expectsReply ?? true, hostId: originHostId, sourceAgentId: input.sourceAgentId, sourceName: input.sourceName,
         sourceConversationId: input.sourceConversationId, message: input.message, ancestors: input.ancestors,
         artifactIds: this.importArtifacts(input.attachments), projectId: agent.projectId ?? null, workspacePath: agent.workspacePath,
       };
@@ -457,11 +457,21 @@ export class WorkspaceDelegations {
     try {
       let result: unknown;
       if (!entry.targetTaskId) {
-        result = await call("dispatch", {
+        const dispatch = {
           id, targetAgentId: entry.targetAgentId, sourceAgentId: entry.agentId, sourceConversationId: entry.conversationId,
           sourceName: entry.sourceName, message: entry.message, ancestors: entry.ancestors,
           attachments: this.exportArtifacts(entry.artifactIds), cancel: entry.cancellationPending,
-        });
+        };
+        if (entry.expectsReply) result = await call("dispatch", dispatch);
+        else {
+          try {
+            result = await call("dispatch", { ...dispatch, expectsReply: false });
+          } catch (error) {
+            // Older peers reject new fields before committing the dispatch. Reuse its dedupe ID.
+            if (!(error instanceof ServiceError && error.statusCode === 400 && error.message === "Invalid workspace delegation")) throw error;
+            result = await call("dispatch", dispatch);
+          }
+        }
       } else if (entry.cancellationPending) {
         for (const item of entry.followUps) if (item.delivered && !item.finished) {
           const outcome = snapshot.parse(await call("cancel", { id: item.actionId }));

@@ -26,7 +26,7 @@ import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
-import { elapsedBetween, runningStepLabel, RunProcess, TraceDialog, type ReplyTrace } from "./run-trace";
+import { elapsedBetween, runningStepLabel, TraceDialog, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
@@ -156,6 +156,7 @@ export function Chat(p: {
     lastId = "",
     lastOffset = 0,
     scrollInputUntil = 0,
+    scrollingDown = false,
     unreadOnOpen: string | undefined,
     composing = false;
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
@@ -188,6 +189,7 @@ export function Chat(p: {
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement; delegationId?: string;
   }>();
+  const [retrying, setRetrying] = createSignal(false);
   const [editing, setEditing] = createSignal<Message>();
   const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name);
   const hasContent = () => !!w.draft().trim() || w.attachments().length > 0;
@@ -245,10 +247,24 @@ export function Chat(p: {
   function timelineTime(id: string | undefined) {
     return id === undefined ? undefined : livePart(id)?.createdAt ?? w.replyPosition(id)?.createdAt ?? messagesById().get(id)?.createdAt;
   }
+  const [today, setToday] = createSignal(new Date().toDateString());
+  let midnight: number;
+  function updateDay() {
+    clearTimeout(midnight);
+    const now = new Date();
+    setToday(now.toDateString());
+    midnight = window.setTimeout(updateDay, new Date(now).setHours(24, 0, 0, 0) - now.getTime());
+  }
+  updateDay();
+  document.addEventListener("visibilitychange", updateDay);
+  onCleanup(() => {
+    clearTimeout(midnight);
+    document.removeEventListener("visibilitychange", updateDay);
+  });
   function dateDivider(index: Accessor<number>, createdAt: string) {
     return <Show when={timeDivider(timelineTime(timeline().ids[index() - 1]), createdAt)}>
       <div class="day">
-        {new Date(createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} ·{" "}{stamp(createdAt)}
+        {new Date(createdAt).toDateString() === today() ? t("今天", "Today") : new Date(createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} ·{" "}{stamp(createdAt)}
       </div>
     </Show>;
   }
@@ -277,11 +293,6 @@ export function Chat(p: {
           }</Show>
         </div>
       </div>
-      <Show when={liveTraces().get(id)}>{part =>
-        <Show when={part().through}>
-          <RunProcess steps={part().steps} durationMs={part().durationMs} />
-        </Show>}
-      </Show>
     </>}</Show>;
   }
   const liveTraces = createMemo(() => {
@@ -301,7 +312,7 @@ export function Chat(p: {
     }
     return traces;
   });
-  const activeSegment = () => [...liveTraces().values()].at(-1);
+
   const replyTiming = createMemo(() => {
     const starts = new Map<string, string>();
     const result = new Map<string, Pick<ReplyTrace, "durationMs" | "metrics">>();
@@ -336,7 +347,8 @@ export function Chat(p: {
   function scrollToEnd() {
     scrollToOffset(scroll.scrollHeight - scroll.clientHeight);
   }
-  function allowReadingScroll() {
+  function allowReadingScroll(down = false) {
+    scrollingDown = down;
     scrollInputUntil = performance.now() + 250;
   }
   function taskLink(task: Task) {
@@ -528,8 +540,8 @@ export function Chat(p: {
       <div
         ref={scroll}
         class="transcript"
-        onWheel={allowReadingScroll}
-        onTouchMove={allowReadingScroll}
+        onWheel={event => { if (event.deltaY) allowReadingScroll(event.deltaY > 0); }}
+        onTouchMove={() => allowReadingScroll()}
         onFocusIn={(event) => {
           // A control losing focus on removal can scroll WebKit to an older anchor.
           if (event.target instanceof Element && event.target.matches(":focus-visible") && !event.target.closest(".chat-approval")) {
@@ -550,7 +562,10 @@ export function Chat(p: {
           const end = scroll.scrollHeight - scroll.clientHeight;
           // The stream-to-saved swap can reposition WebKit even after layout has settled.
           // Only reading input or an explicit jump should replace the current anchor.
-          if (performance.now() >= scrollInputUntil) return scrollToOffset(follow ? end : lastOffset);
+          // WebKit can also clamp the offset while replacing Markdown during a wheel gesture.
+          if (performance.now() >= scrollInputUntil || (scrollingDown && scroll.scrollTop < lastOffset)) {
+            return scrollToOffset(follow ? end : lastOffset);
+          }
           lastOffset = scroll.scrollTop;
           follow = end - lastOffset < 70;
         }}
@@ -655,18 +670,18 @@ export function Chat(p: {
                       style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
+                      <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput && !workspaceResult()?.taskId}>
+                        <ReplyPreview author={original() ? author(original()!) : undefined}
+                          content={workspaceResult() ? t("查看工作台回复", "View workspace reply")
+                            : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
+                          jump={original() ? () => {
+                            const result = workspaceResult();
+                            if (result) openLinkedInteraction(result);
+                            else jump(m.replyToMessageId!, m.replyToPart?.index);
+                          } : undefined} />
+                      </Show>
                       <div class="message-line">
                         <div class="message-content">
-                          <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput && !workspaceResult()?.taskId}>
-                            <ReplyPreview author={original() ? author(original()!) : undefined}
-                              content={workspaceResult() ? t("查看工作台回复", "View workspace reply")
-                                : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
-                              jump={original() ? () => {
-                                const result = workspaceResult();
-                                if (result) openLinkedInteraction(result);
-                                else jump(m.replyToMessageId!, m.replyToPart?.index);
-                              } : undefined} />
-                          </Show>
                           <Show when={text()}>
                             <div class="bubble">
                               <Show when={inlineImage(text())}>{attachment(m.artifacts[0], true)}</Show>
@@ -695,6 +710,21 @@ export function Chat(p: {
                         </div>
                         <Show when={activity !== "reply"}>{actions(text, partIndex)}</Show>
                       </div>
+                      <Show when={w.promptFailure(m.id)}>{reason =>
+                        <div class="prompt-failure" role="status">
+                          {reason() === "routing" ? t("运行失败，无法发现工作区路由。", "Workspace routing discovery failed.")
+                            : t("运行失败，未收到回复。", "Run failed before a reply arrived.")}
+                          <Show when={writable() && w.editableMessageId() === m.id && m.runId && !w.running()}>
+                            <button type="button" disabled={retrying() || w.sending()} onClick={async () => {
+                              if (retrying()) return;
+                              setRetrying(true);
+                              try { await w.reprocess(m, m.content); }
+                              catch (error) { w.report(error); }
+                              finally { setRetrying(false); }
+                            }}>{t("重试", "Retry")}</button>
+                          </Show>
+                        </div>}
+                      </Show>
                     </article>
                   </>
                 );
@@ -721,9 +751,6 @@ export function Chat(p: {
                     <>
                       <Show when={parts()} fallback={row()}>
                         {(items) => <Index each={items()}>{(text, index) => row(text, index)}</Index>}
-                      </Show>
-                      <Show when={steps().length || metrics()}>
-                        <RunProcess steps={steps()} metrics={metrics()} durationMs={elapsed()} />
                       </Show>
                     </>
                   }>{(interaction) => (
@@ -850,10 +877,6 @@ export function Chat(p: {
                 </div>
               )}
             </For>
-            <Show when={w.run()}>
-              {(r) => <RunProcess steps={activeSegment()?.steps ?? r().steps} metrics={liveTraces().size > 1 ? undefined : r().metrics}
-                startedAt={activeSegment()?.from ?? r().startedAt} active={!r().finished} waitingApproval={approvals().length > 0} />}
-            </Show>
           </Show>
         </div>
       </div>
@@ -882,6 +905,9 @@ export function Chat(p: {
             <span>{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}</span>
           </Show>
         </div>
+      </Show>
+      <Show when={!execution() && w.sending() && !w.stopping()}>
+        <div class="composer-activity" role="status">{t("发送中…", "Sending…")}</div>
       </Show>
       <Show when={w.queuedPrompts().length}>
         <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">
@@ -932,6 +958,7 @@ export function Chat(p: {
           onChange={(e) => void attach(Array.from(e.currentTarget.files ?? []))}
         />
         <mentions.Menu />
+        <div class="draft-mentions"><BotMentionText text={w.draft()} agents={w.agents()} draft /></div>
         <Show when={w.replyTo()}>{(target) => (
           <div class="composer-reply">
             <ReplyPreview author={author(target().message)}
