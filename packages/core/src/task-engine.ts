@@ -386,8 +386,9 @@ export class TaskEngine {
   }
 
   private blocked(task: Task) {
-    const root = this.database.findAssistantMessage({ taskId: task.id })?.targetTaskId ?? task.id;
-    return this.database.taskDependencies(root).some(id => this.taskSummary(id).status !== "COMPLETED");
+    const request = this.database.findAssistantMessage({ taskId: task.id });
+    if (request?.promptMessageId) return false;
+    return this.database.taskDependencies(request?.targetTaskId ?? task.id).some(id => this.taskSummary(id).status !== "COMPLETED");
   }
 
   private claim(append: AppendEvent, task: Task, resumed?: TaskRun): Task {

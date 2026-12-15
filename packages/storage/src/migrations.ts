@@ -725,6 +725,11 @@ export const migrations: readonly Migration[] = [
       DROP TABLE reply_windows;
     `,
   },
+  {
+    version: 28,
+    // For queued prompts the user message is written when the run starts.
+    sql: `ALTER TABLE assistant_messages ADD COLUMN prompt_message_id TEXT;`,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

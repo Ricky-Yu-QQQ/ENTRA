@@ -88,6 +88,7 @@ export interface ExecutionCoordinatorOptions {
   workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
   workspaceInteraction?: (run: TaskRun) => AssistantInteraction | undefined;
   onConversationReleased?: (conversationId: string) => void;
+  isTrackedTask?: (task: Task) => boolean;
   enqueueChatPrompt?: (conversation: Conversation, content: string, options: {
     id: string; checkpointJson: string; createdAt: string;
   }) => Task;
@@ -102,6 +103,7 @@ type ReplyContext = { message: Message; part?: ReplyPartQuote };
 
 interface PromptOptions {
   runId?: string;
+  trackWorkspaceUpdate?: boolean;
   attachments?: { name: string; mimeType: string; content: Buffer }[];
 }
 
@@ -551,13 +553,19 @@ export class ExecutionCoordinator {
         this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
       const savedTask = this.database.upsertTask(task);
       this.database.upsertTaskRun(run);
+      let message: MessageRecord;
       if (replacement) {
         this.editableMessage(current.id, replacement.id, replacement.runId!);
-        this.database.upsertMessage({ ...replacement, content, runId: run.id });
+        message = this.database.upsertMessage({ ...replacement, content, runId: run.id });
         this.database.sqlite.prepare("UPDATE cognition_prompt_baselines SET session_id = NULL WHERE conversation_id = ?").run(current.id);
       } else {
-        this.savePrompt(run, content, { replyTo, artifacts: execution.attachments });
+        message = this.savePrompt(run, content, { replyTo, artifacts: execution.attachments });
       }
+      const replacedRun = replacement?.runId ? this.database.getTaskRun(replacement.runId) : undefined;
+      const replacedUpdate = replacedRun && this.database.findAssistantMessage({ taskId: replacedRun.taskId });
+      const root = replacedUpdate?.promptMessageId && replacedUpdate.targetTaskId
+        ? this.database.getTask(replacedUpdate.targetTaskId) : this.workspacePromptTask(current, options);
+      if (root) this.options.assistantMessaging?.linkWorkspacePrompt(savedTask, root, message.id, run);
       this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
       append(runEvent(run, "run_started", {}, now));
       append(taskUpdatedEvent(savedTask, run.id));
@@ -584,6 +592,11 @@ export class ExecutionCoordinator {
     });
     this.chatSubmissions.set(conversationId, pending);
     return pending;
+  }
+
+  private workspacePromptTask(conversation: Conversation, options: PromptOptions): Task | undefined {
+    const { assistantMessaging, isTrackedTask } = this.options;
+    if (options.trackWorkspaceUpdate && isTrackedTask) return assistantMessaging?.workspacePromptTask(conversation, isTrackedTask);
   }
 
   private async deliverChatPrompt(conversation: Conversation, content: string, replyTo: ReplyContext | undefined,
@@ -624,9 +637,10 @@ export class ExecutionCoordinator {
       return this.startPromptRun(conversation, content, replyTo, { ...options, runId: requestId });
     }
 
+    const root = this.workspacePromptTask(conversation, options);
     const attachments = () => inputFiles.map(({ name, mimeType, content }) =>
       this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
-    const enqueue = (files: ArtifactRef[]) => {
+    const enqueue = (files: ArtifactRef[]) => this.database.transaction(() => {
       const current = this.database.getConversation(conversationId);
       if (!current) throw new ServiceError(404, "The conversation was not found");
       this.checkPrompt(current, content.trim() || (files.length ? "See the attached files." : ""));
@@ -639,9 +653,13 @@ export class ExecutionCoordinator {
       const task = this.options.enqueueChatPrompt(current, content, {
         id: requestId, checkpointJson: JSON.stringify(meta), createdAt: new Date(Math.max(Date.now(), latest + 1)).toISOString(),
       });
-      if (!this.database.getConversation(conversationId)?.activeRunId) this.options.onConversationReleased?.(conversationId);
+      const tracked = this.workspacePromptTask(current, options);
+      if (tracked) this.options.assistantMessaging?.linkWorkspacePrompt(task, tracked, task.id, active?.run);
+      if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
-    };
+    });
+    // Each update needs its own terminal result, even on a runtime that can steer the current turn.
+    if (root) return enqueue(attachments());
     if (active?.provider.steer && !active.submitted && !active.cancellation && !waiting().length) {
       await active.startup;
     }
@@ -866,7 +884,7 @@ export class ExecutionCoordinator {
 
   private savePrompt(run: TaskRun, content: string, {
     assistantRequest, channel, replyTo, artifacts,
-  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext; artifacts?: ArtifactRef[] } = {}): void {
+  }: { assistantRequest?: AssistantMessageRecord; channel?: boolean; replyTo?: ReplyContext; artifacts?: ArtifactRef[] } = {}): MessageRecord {
     const source = assistantRequest && this.database.getTaskRun(assistantRequest.senderRunId);
     const sender = source && this.database.getAgent(source.agentId);
     const interaction: AssistantInteraction | undefined = this.options.workspaceInteraction?.(run) ?? (assistantRequest && source ? {
@@ -877,7 +895,7 @@ export class ExecutionCoordinator {
     const receipt = interaction && this.database.getMessage(interactionMessageId(run.conversationId, interaction.requestId,
       "received", parseWorkspaceItemId(interaction.peerAgentId)?.hostId));
     const queued = receipt && !receipt.runId ? receipt : undefined;
-    this.database.upsertMessage({
+    return this.database.upsertMessage({
       id: queued?.id ?? randomUUID(), conversationId: run.conversationId, runId: run.id,
       role: assistantRequest || channel || interaction ? "system" : "user",
       content: interaction ? `← ${interaction.peerName}\n${content}` : content,

@@ -524,6 +524,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
           ALTER TABLE routines DROP COLUMN schedule;
           ALTER TABLE conversations DROP COLUMN runtime_override;
           DROP TABLE task_plans;
+          ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
           PRAGMA user_version = 16;
         `);
         if (host === original) {

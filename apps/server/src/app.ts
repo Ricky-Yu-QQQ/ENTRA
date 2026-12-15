@@ -458,6 +458,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         }),
         dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
         onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
+        isTrackedTask: (task) => tasks.isTrackedTask(task),
         enqueueChatPrompt: (conversation, description, options) => tasks.createTask({
           agentId: conversation.agentId, conversationId: conversation.id, title: conversation.title, description, autoStart: true, source: "chat",
         }, { ...options, deferStart: true }),
@@ -1463,7 +1464,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
       const { content, replyToMessageId, replyToPartIndex, runId, attachments, allowFollowUp } = parseBody(promptBody, request.body);
-      const options = { runId, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })) };
+      const options = { runId, trackWorkspaceUpdate: true, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })) };
       const { id } = request.params;
       const result = allowFollowUp
         ? await conversations.submitChatPrompt(id, content, replyToMessageId, replyToPartIndex, options)

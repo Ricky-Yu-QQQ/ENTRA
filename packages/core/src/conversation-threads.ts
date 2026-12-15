@@ -29,6 +29,8 @@ export function archiveCompletedThread(database: EntraDatabase, task: Task, appe
     if (task.status !== "COMPLETED") return;
     // Wait for a final success notice in the originating chat, including grouped follow-ups.
     const request = database.findAssistantMessage({ taskId: task.id });
+    // User chat in an open workspace keeps it available for the next message.
+    if (request?.promptMessageId) return;
     const reply = request?.replyMessageId ? database.getMessage(request.replyMessageId)?.assistantInteraction : undefined;
     if (reply?.workspaceActivity !== "completed" || reply.peerConversationId !== thread.id) return;
   } else if (thread.kind !== "task") return;

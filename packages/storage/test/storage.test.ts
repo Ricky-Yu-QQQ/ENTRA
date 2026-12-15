@@ -141,7 +141,7 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...base, id: "first", content: "Checking", createdAt: now });
     db.upsertMessage({ ...base, id: "last", content: "Done", createdAt: later, traceSteps: steps, replyToMessageId: "first" });
     db.upsertTaskRun({ ...run, status: "COMPLETED", finishedAt: later, traceSteps: steps });
-    db.sqlite.exec("PRAGMA user_version = 26");
+    db.sqlite.exec("ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 26");
     db.close();
     db = new EntraDatabase(filename);
     const completed = db.getTaskRun(run.id)!;
@@ -207,7 +207,7 @@ describe("EntraDatabase", () => {
 
   it("indexes pre-existing workspace input notices on upgrade without changing messages", () => {
     const { agent, conversation, task } = seedRun(db);
-    db.sqlite.exec("DROP TABLE task_plans; DROP INDEX messages_workspace_input_idx; PRAGMA user_version = 24;");
+    db.sqlite.exec("DROP TABLE task_plans; DROP INDEX messages_workspace_input_idx; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 24;");
     db.upsertMessage({
       id: "input", conversationId: conversation.id, role: "system", content: "Which package?", createdAt: now,
       assistantInteraction: { requestId: "request", kind: "reply", peerAgentId: agent.id, peerName: agent.name,
@@ -281,6 +281,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
       ALTER TABLE conversations DROP COLUMN runtime_override;
+      ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
       PRAGMA user_version = 18;
     `);
     legacy.close();
@@ -291,7 +292,7 @@ describe("EntraDatabase", () => {
       expect(upgraded.getThread("own-archive")).toMatchObject({ kind: "side", archivedAt: later, parentThreadId: conversation.id });
       expect(upgraded.getThread("delegated")).toMatchObject({ kind: "task", archivedAt: later });
       expect(upgraded.getMessage("own-archive")).toMatchObject({ conversationId: "own-archive", content: "own-archive" });
-      expect(upgraded.findAssistantMessage({ taskId: "own-open" })).toMatchObject({ senderRunId: run.id, route: "task" });
+      expect(upgraded.findAssistantMessage({ taskId: "own-open" })).toMatchObject({ senderRunId: run.id, route: "task", promptMessageId: null });
       expect(upgraded.sqlite.prepare("SELECT value FROM memory_forget_markers WHERE owner_id = ?").all(agent.id))
         .toEqual([{ value: "fixture-fingerprint" }]);
     } finally {
@@ -334,6 +335,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
       ALTER TABLE conversations DROP COLUMN runtime_override;
+      ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
       PRAGMA user_version = 21;
     `);
     legacy.close();
