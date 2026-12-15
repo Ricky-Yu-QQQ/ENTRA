@@ -207,6 +207,7 @@ export function Chat(p: {
     }
     if (e.isComposing || composing || e.keyCode === 229 || mentions.keydown(e) || e.key !== "Enter") return;
     if (e.shiftKey) {
+      syncInline();
       if (continueOrderedList(editor, w.writeDraft)) e.preventDefault();
       else if (editor.hidden) {
         e.preventDefault();

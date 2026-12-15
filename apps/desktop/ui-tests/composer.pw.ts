@@ -234,9 +234,11 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await editor.evaluate((field) => window.getSelection()?.collapse(field, 0));
   await editor.press("Home");
   await editor.press("Shift+Enter");
+  await expect(page.locator(".composer textarea")).toHaveValue("\n" + draft);
   await expect.poll(() => editor.evaluate((field) => field.scrollTop)).toBeLessThan(40);
   await editor.evaluate((field) => window.getSelection()?.collapse(field, field.childNodes.length));
   await editor.press("Shift+Enter");
+  await expect(page.locator(".composer textarea")).toHaveValue("\n" + draft + "\n");
   await expect.poll(() => editor.evaluate((field) => field.scrollHeight - field.clientHeight - field.scrollTop)).toBeLessThan(32);
   await editor.press("Enter");
   await expect(page.locator(".message-turn.user")).toContainText(`@${writer} 检查`);

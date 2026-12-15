@@ -105,6 +105,8 @@ export function inlineDraft(field: HTMLTextAreaElement, view: HTMLDivElement, dr
       restore(offset);
       const selection = window.getSelection();
       if (offset >= text.length) view.scrollTop = view.scrollHeight;
+      // A collapsed range at an isolated leading newline can have no layout box.
+      else if (offset === 0 || (offset === 1 && text.startsWith("\n"))) view.scrollTop = 0;
       else if (selection?.rangeCount) {
         const rect = selection.getRangeAt(0).getBoundingClientRect();
         const box = view.getBoundingClientRect();
