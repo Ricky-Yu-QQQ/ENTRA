@@ -243,7 +243,7 @@ test("stores separate traces on replies from one turn", async ({ page, request }
   const rows = page.locator(".transcript article.assistant").filter({ hasText: /准备检查|检查提交|查看构建|已合入/u });
   const summaries = page.locator(".transcript .run-process");
   await expect(rows).toHaveCount(4);
-  await expect(summaries).toHaveCount(3);
+  await expect(summaries).toHaveCount(0);
   await page.reload();
   const dialog = page.getByRole("dialog", { name: "运行轨迹" });
   for (const [i, row] of messages.entries()) {
@@ -251,6 +251,7 @@ test("stores separate traces on replies from one turn", async ({ page, request }
     await expect(page.getByRole("menuitem", { name: "置顶消息" })).toHaveCount(0);
     await page.getByRole("menuitem", { name: "查看 Trace" }).click();
     await expect(dialog).not.toContainText(/第 \d+ \/ \d+ 条回复/u);
+    await expect(dialog.locator(".run-step-count")).toHaveText(`共 ${row.traceSteps?.length ?? 0} 步`);
     if (!i) await expect(dialog).toContainText("本条回复没有记录步骤");
     else await expect(dialog.locator(".trace-step-label")).toHaveText([labels[i - 1]]);
     if (i === 2) await page.screenshot({ path: info.outputPath("reply-trace.png") });

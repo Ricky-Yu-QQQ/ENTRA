@@ -1753,6 +1753,21 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(firstPrompt).not.toContain("SKILL.md");
       expect(firstPrompt).not.toContain("Verify the fixture response.");
       const inventory = await (await mcp(first, "tools/list")).json();
+      expect(firstPrefix).toContain("integer limit 1–12 (default 5)");
+      for (const name of ["history_threads", "list_tasks", "history_search"]) {
+        const spec = inventory.result.tools.find((item: { name: string }) => item.name === name);
+        expect(spec.description).toContain("integer 1–12, default 5");
+        expect(spec.inputSchema.properties.limit).toMatchObject({ type: "integer", minimum: 1, maximum: 12, default: 5 });
+        if (name === "history_search") expect(spec.inputSchema.properties.query).toMatchObject({ minLength: 1, maxLength: 300 });
+        const args = name === "history_search" ? { query: "x" } : {};
+        for (const limit of [undefined, 1, 12]) expect(await tool(first, name, { ...args, limit })).not.toHaveProperty("isError");
+        const invalid = await (await mcp(first, "tools/call", { name, arguments: { ...args, limit: 13 } })).json();
+        expect(invalid.error?.code ?? invalid.result?.isError).toBeTruthy();
+      }
+      for (const query of [" ", "x", "x".repeat(300), "x".repeat(301)]) {
+        const response = await (await mcp(first, "tools/call", { name: "history_search", arguments: { query } })).json();
+        expect(Boolean(response.error || response.result?.isError)).toBe(!query.trim() || query.length > 300);
+      }
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
@@ -2161,8 +2176,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   });
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
   const continuation = "A Bot finished work requested in this conversation";
-  const turns = new Map(["Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
+  const quiet = '"body":"Silent package check"';
+  const turns = new Map([quiet, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { runId: undefined as string | undefined, done: Promise.withResolvers<void>() }]));
+  const summaries: string[] = [];
   const resumedInputs: string[] = [];
   const waitTurn = (phrase: string) => vi.waitFor(() => {
     const runId = turns.get(phrase)?.runId;
@@ -2173,6 +2190,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
     const turn = [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
     if (input.text.includes(continuation)) resumedInputs.push(input.text);
+    if (input.text.includes("All related tasks in this workspace have ended")) summaries.push(input.runId);
     if (turn) turn.runId = input.runId;
     await turn?.done.promise;
     await Reflect.apply(prompt, this, [id, input]);
@@ -2267,6 +2285,22 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(outgoingChat.messages.map(({ content }) => content)).toEqual(incomingChat.messages.map(({ content }) => content));
     expect(outgoingChat.focusMessageId).toBe(result.id);
     expect(incomingChat.focusMessageId).toBe(received.id);
+    await vi.waitFor(async () => {
+      expect(summaries).toHaveLength(1);
+      const history = await api(linux, entryPath);
+      expect(history.messages).toContainEqual(expect.objectContaining({
+        role: "assistant", runId: summaries[0], content: expect.stringContaining("fixture reply."),
+      }));
+    }, { timeout: 5_000 });
+    const silent = await tool("send_message", { targetAgentId: agents[0].id, message: "Silent package check", expectsReply: false });
+    const silentRun = await waitTurn(quiet);
+    await tool("start_task", { title: "Silent child", description: "Quiet check", newWorkspace: "Quiet worker" }, silentRun);
+    turns.get(quiet)!.done.resolve();
+    await vi.waitFor(async () => {
+      expect(await tool("task_status", { taskId: silent.taskId })).toMatchObject({ task: { status: "COMPLETED" } });
+    }, { timeout: 7_000 });
+    expect(summaries).toHaveLength(1);
+    expect((await api(mac, path)).messages.filter((m: Message) => m.assistantInteraction?.kind === "reply")).toHaveLength(1);
     expect(resumedInputs).toEqual([]);
     turns.get("Prepare cross-host regression")!.done.resolve();
     const resumed = await waitTurn(continuation);

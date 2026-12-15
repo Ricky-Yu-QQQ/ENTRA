@@ -392,6 +392,28 @@ export class EntraDatabase {
     eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
   );
 
+  promptReceipt(conversationId: string, runId: string, requestId?: string): MessageRecord | undefined {
+    const id = requestId ?? this.sqlite.prepare(
+      "SELECT id FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' ORDER BY seq LIMIT 1"
+    ).get(conversationId, runId)?.id;
+    const message = typeof id === "string" ? this.getMessage(id) : undefined;
+    if (message?.conversationId === conversationId && message.runId === runId && message.role === "user") return message;
+  }
+
+  // Return categories for empty failed replies, never the provider's raw error or credentials.
+  promptFailures(conversationId: string) {
+    const rows = this.sqlite.prepare(`
+      SELECT m.id, CASE WHEN instr(lower(t.error_message), 'workspace routing discovery failed') > 0
+        THEN 'routing' ELSE 'failed' END AS reason
+      FROM messages m JOIN task_runs r ON r.id = m.run_id AND r.conversation_id = m.conversation_id
+      JOIN tasks t ON t.id = r.task_id
+      WHERE m.conversation_id = ? AND m.role = 'user' AND r.status = 'FAILED'
+        AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.conversation_id = m.conversation_id
+          AND a.run_id = r.id AND a.role = 'assistant' AND length(trim(a.content)) > 0)
+    `).all(conversationId);
+    return Object.fromEntries(rows.map(row => [row.id, row.reason]));
+  }
+
   latestMessageSeq(conversationId: string): number {
     const row = this.sqlite.prepare("SELECT max(seq) AS seq FROM messages WHERE conversation_id = ?")
       .get(conversationId) as { seq: number | null };
@@ -525,6 +547,12 @@ export class EntraDatabase {
   hasUserPrompt(run: Pick<TaskRun, "id" | "conversationId">): boolean {
     return !!this.sqlite.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' LIMIT 1")
       .get(run.conversationId, run.id);
+  }
+
+  shouldSummarizeWorkspace(run: Pick<TaskRun, "id" | "conversationId" | "taskId">): boolean {
+    return this.hasUserPrompt(run) || !!this.sqlite.prepare(
+      "SELECT 1 FROM workspace_incoming WHERE task_id = ? AND coalesce(json_extract(request, '$.expectsReply'), 1) = 1"
+    ).get(run.taskId);
   }
 
   singleActiveWorkspaceTask(originId: string, workspaceId: string): string | undefined {

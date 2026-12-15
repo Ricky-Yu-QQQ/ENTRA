@@ -201,9 +201,15 @@ test("selects a Bot mention and keeps the caret visible when editing a long draf
   await expect(menu.getByRole("option")).toHaveCount(1);
   await editor.press("Enter");
   await expect(editor).toHaveValue(`@${tester} `);
+  const mentions = page.locator(".draft-mentions .message-bot-mention");
+  await expect(mentions).toHaveText("@" + tester);
+  await expect(mentions.locator(".avatar")).toBeVisible();
   await editor.fill(`@${prefix} W`);
   await menu.getByRole("option", { name: new RegExp(writer, "u") }).click();
   await expect(editor).toHaveValue(`@${writer} `);
+  await expect(mentions).toHaveText("@" + writer);
+  await editor.fill(`@${tester} @${writer} `);
+  await expect(mentions).toHaveText(["@" + tester, "@" + writer]);
   const draft = `@${writer} 检查\n` + "这是仍然可以继续写的草稿。\n".repeat(38);
   await editor.fill(draft);
   await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0));
@@ -273,6 +279,7 @@ test("keeps the Bot menu in view below a caret near the top of the window", asyn
   await editor.press("ArrowRight");
   await expect(menu.getByRole("option")).toHaveCount(2);
   await editor.press("Enter");
+  await expect(page.locator(".draft-mentions .message-bot-mention")).toHaveText("@同名候选");
   await expect(editor).toHaveValue(/^@同名候选 \(Bot ID [^)]+\) \n草稿/u);
 });
 
@@ -735,5 +742,100 @@ test("keeps long quoted messages and both controls inside the chat when resizing
   await expect(send).toBeInViewport({ ratio: 1 });
   await send.click();
   await expect(cancel).toHaveCount(0);
-  await expect(page.locator(".transcript article.user").last()).toContainText("确认引用");
+  const row = page.locator(".transcript article.user").last();
+  await expect(row).toContainText("确认引用");
+  for (const width of [650, 1200]) {
+    await page.setViewportSize({ width, height: 820 });
+    await row.hover();
+    const bubble = (await row.locator(".bubble").boundingBox())!;
+    const menu = (await row.getByRole("button", { name: "消息操作" }).boundingBox())!;
+    expect(Math.abs(bubble.x - menu.x - menu.width / 2 - 18)).toBeLessThan(2);
+  }
+});
+
+test("retains multiline editor height alongside images in either order", async ({ page }, info) => {
+  const editor = page.locator(".composer textarea");
+  const attach = () => editor.evaluate((input, content) => {
+    const data = new DataTransfer();
+    const bytes = Uint8Array.from(atob(content), byte => byte.charCodeAt(0));
+    data.items.add(new File([bytes], "fixture.png", { type: "image/png" }));
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, png);
+  const remove = page.locator(".draft-remove");
+  for (const lines of [2, 5, 8]) {
+    const value = Array(lines).fill("一行文字").join("\n");
+    await editor.fill(value);
+    const height = (await editor.boundingBox())!.height;
+    expect(height).toBeGreaterThan(35);
+    if (lines === 8) expect(height).toBe(120);
+    await attach();
+    await expect(remove).toBeVisible();
+    await expect(editor).toHaveCSS("height", height + "px");
+    await expect(editor).toHaveValue(value);
+    expect(await editor.evaluate((field: HTMLTextAreaElement) => field.selectionStart)).toBe(value.length);
+    await remove.click();
+    await editor.fill("");
+    await attach();
+    await expect(remove).toBeVisible();
+    await editor.fill(value);
+    await expect(editor).toHaveCSS("height", height + "px");
+    await expect(page.locator(".draft-image img")).toHaveJSProperty("naturalWidth", 1);
+    if (lines === 8) await page.screenshot({ path: info.outputPath("multiline.png") });
+    await remove.click();
+    await expect(editor).toHaveValue(value);
+  }
+});
+
+test("persists a routing failure and retries only the original prompt", async ({ page }, info) => {
+  const editor = page.locator(".composer textarea");
+  await editor.fill("Fixture failed reply: workspace routing discovery failed");
+  await editor.press("Enter");
+  const failure = page.locator(".message-turn.user .prompt-failure");
+  await expect(failure).toContainText("无法发现工作区路由");
+  await page.reload();
+  await expect(failure).toContainText("无法发现工作区路由");
+  await page.screenshot({ path: info.outputPath("routing-failure.png") });
+  const retry = page.waitForResponse(r => r.url().endsWith("/reprocess"));
+  await failure.getByRole("button", { name: "重试" }).click();
+  expect((await retry).status()).toBe(202);
+  await expect(page.locator(".message-turn.user")).toHaveCount(1);
+  await expect(failure).toHaveCount(1);
+});
+
+test("relabels today's divider at local midnight", async ({ page }) => {
+  const first = page.locator(".transcript .day").first();
+  await expect(first).toContainText("今天");
+  const date = await page.evaluate(() => new Date().setHours(23, 59, 58, 0));
+  await page.clock.install({ time: date });
+  await page.reload();
+  await expect(first).toContainText("今天");
+  await page.clock.fastForward(3000);
+  await expect(first).not.toContainText("今天");
+  await expect(first).toContainText(/月.*日 · .*:/u);
+});
+
+test("widens long messages toward the opposite edge without clipping their actions", async ({ page }, info) => {
+  const editor = page.locator(".composer textarea");
+  const text = "核对提交记录和测试结果，确认所有平台的发布时间。".repeat(9);
+  await editor.fill("Fixture reply: " + text);
+  await editor.press("Enter");
+  const long = page.locator(".transcript .message-turn").filter({ hasText: text });
+  await expect(long).toHaveCount(2);
+  for (const width of [1200, 650, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const row of await long.all()) {
+      await row.hover();
+      const line = (await row.locator(".message-line").boundingBox())!;
+      const bubble = (await row.locator(".bubble").boundingBox())!;
+      const actions = (await row.locator(".message-actions").boundingBox())!;
+      expect(bubble.width / line.width).toBeGreaterThan(.85);
+      expect(bubble.width / line.width).toBeLessThanOrEqual(.901);
+      expect(actions.x).toBeGreaterThanOrEqual(line.x - 1);
+      expect(actions.x + actions.width).toBeLessThanOrEqual(line.x + line.width + 1);
+      const mine = await row.evaluate(node => node.classList.contains("user"));
+      expect(mine ? line.x + line.width - bubble.x - bubble.width : bubble.x - line.x).toBeCloseTo(0, 0);
+      expect(mine ? bubble.x - actions.x - actions.width : actions.x - bubble.x - bubble.width).toBeCloseTo(6, 0);
+    }
+    await page.screenshot({ path: info.outputPath(`message-width-${width}.png`) });
+  }
 });

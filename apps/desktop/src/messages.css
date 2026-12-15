@@ -57,7 +57,6 @@
   width: 100%;
   align-self: center;
 }
-.message-turn,
 .channel-message,
 .assistant-chat-message {
   --chat-bubble-max: min(
@@ -66,6 +65,8 @@
   );
 }
 .message-turn {
+  /* The adjacent action group keeps its intrinsic width when the row is narrow. */
+  --chat-bubble-max: 90%;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -75,6 +76,8 @@
   scroll-margin: 12px;
 }
 .message-turn.user { align-items: flex-end; }
+.prompt-failure { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--chat-meta-size); }
+.prompt-failure button { color: var(--accent); }
 .message-turn.message-joined-previous { margin-block-start: calc(4px - var(--chat-feed-gap)); }
 .message-joined-previous .message-content > .bubble { border-start-start-radius: 6px; }
 .message-joined-next .message-content > .bubble { border-end-start-radius: 6px; }
@@ -120,6 +123,14 @@
 .message-actions time { min-inline-size: var(--message-time-width); text-align: center; }
 .message-turn.user .message-actions,
 .channel-user .message-actions { flex-direction: row-reverse; }
+@container (max-width: 620px) {
+  .message-turn .message-line > .message-actions {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .message-turn.user .message-line > .message-actions { align-items: flex-end; }
+}
 .message-actions:has(:focus-visible, [aria-expanded="true"], .copied),
 [data-message-id]:focus-visible .message-actions { opacity: 1; }
 .message-menu-trigger.icon-button {
@@ -421,6 +432,11 @@
 .composer-toolbar { display: contents; }
 .composer .plus { grid-area: 2 / 1; }
 .composer textarea { grid-area: 2 / 2; }
+.composer.composer-stacked textarea { flex: none; }
+.draft-mentions { grid-column: 1 / -1; display: flex; gap: 10px; overflow-x: auto; padding: 4px; white-space: nowrap; }
+.draft-mentions:not(:has(.message-bot-mention)) { display: none; }
+.assistant-chat-bubble .markdown > :first-child { margin-block-start: 0; }
+.assistant-chat-bubble .markdown > :last-child { margin-block-end: 0; }
 .composer-toolbar > :is(.send, .stop) { grid-area: 2 / 3; }
 
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop) { background: var(--chat-send-fill); color: var(--chat-send-ink); }
@@ -746,40 +762,14 @@
 }
 .message-reply-draft > .icon-button svg { width: 14px; height: 14px; }
 
-.run-process {
-  align-self: flex-start;
-  margin-block-start: calc(6px - var(--chat-feed-gap, 16px));
-  max-width: 100%;
-  font-size: var(--chat-meta-size, 12px);
-  color: var(--muted);
-}
-.run-process[open] { width: min(100%, 510px); }
-.run-process summary,
 .trace-step-detail summary {
   list-style: none;
   cursor: pointer;
 }
-.run-process summary::-webkit-details-marker,
 .trace-step-detail summary::-webkit-details-marker { display: none; }
-.run-process-summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  min-height: var(--message-action-height);
-}
-.run-process-summary:hover { color: var(--text); }
-.run-process-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.run-process-summary > svg,
 .trace-chevron { flex: none; }
 .trace-chevron { transition: transform var(--message-motion); }
 details[open] > summary > .trace-chevron { transform: rotate(90deg); }
-details[open].run-process > .trace-timeline,
 details[open].timeline-tasks > .timeline-link {
   animation: message-reveal var(--message-motion) both;
 }

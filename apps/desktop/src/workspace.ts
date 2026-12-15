@@ -5,6 +5,7 @@ import {
   A2uiSurfaceSchema,
   ApprovalSchema,
   ReplyPositionSchema,
+  MessageSchema,
   maxChatAttachmentBytes,
   maxChatAttachmentTotalBytes,
   maxChatAttachments,
@@ -184,8 +185,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({
-    messages, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
-  }: ChatHistory) => setHistoryState(reconcile({ messages, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
+    messages, promptFailures = {}, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, promptFailures, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   const [live, setLive] = createSignal<Record<string, LiveRun>>({});
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [inputRequests, setInputRequests] = createSignal(new Set<string>());
@@ -363,8 +364,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const finishedRun = live()[current]?.finished ? live()[current].id : undefined;
     try {
       const delta = await api<ChatHistory & { from?: number }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
-      const result = cached && delta.from && delta.from === cached.messages.length ? {
-        ...delta, messages: cached.messages.concat(delta.messages),
+      // Acknowledged prompts may extend the cached prefix. Replace that tail with the authoritative delta.
+      const result = cached && delta.from && delta.from <= cached.messages.length && version?.startsWith(delta.from + "-") ? {
+        ...delta, messages: cached.messages.slice(0, delta.from).concat(delta.messages),
         replyParts: { ...cached.replyParts, ...delta.replyParts },
         replyPositions: { ...cached.replyPositions, ...delta.replyPositions },
       } : delta;
@@ -787,7 +789,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         setLive((previous) => ({ ...previous, [conversationId]: { ...current, finished: true } }));
       } else clearLiveRun(conversationId, runId);
       if (!replay) {
-        if (type === "run_failed" && conversationId === id()) report(payload.error || "运行失败");
+        if (type === "run_failed" && conversationId === id()) {
+          report(/workspace routing discovery failed/iu.test(String(payload.error))
+            ? t("无法发现工作区路由。", "Workspace routing discovery failed.") : payload.error || "运行失败");
+        }
         queueRefresh();
       }
       return;
@@ -945,6 +950,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const idForSend = retry && retry.text === text && retry.reply === originalReply &&
       retry.files.length === files.length && retry.files.every((file, index) => file === files[index]) ? retry.id : requestId();
     retries.delete(originalKey);
+    const started = performance.now();
     const initial: PendingPrompt = { key: originalKey, target: id(), runId: idForSend, followUp: running(), dispatched: false, stopped: false };
     const clearPending = () => setPending((entry) => entry?.runId === idForSend ? undefined : entry);
     setPending(initial);
@@ -987,7 +993,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }
       if (pending()?.stopped) return;
       setPending((entry) => entry && { ...entry, dispatched: true });
-      const accepted = await api<{ runId?: string; requestId?: string }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
+      const accepted = await api<{ runId?: string; requestId?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
         content: text, ...reference, runId: initial.runId, allowFollowUp: true, ...(encoded.length ? { attachments: encoded } : {}),
       });
       const acceptedId = accepted?.requestId ?? parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
@@ -995,6 +1001,31 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         // An older daemon can accept the text while ignoring the attachment fields.
         await Promise.all([refresh(), history()]);
         throw Error(t("主机未确认附件，草稿已保留。", "The host did not confirm the attachments. Your draft was kept."));
+      }
+      if (parseWorkspaceItemId(target) && acceptedId === initial.runId && !disposed) {
+        const ack = performance.now();
+        const receipt = MessageSchema.safeParse(accepted.message);
+        const cached = histories.get(target) ?? remoteCache.read(target) ?? { messages: [] };
+        if (receipt.success && receipt.data.conversationId === target && receipt.data.role === "user" &&
+            receipt.data.runId === accepted.runId && receipt.data.seq !== undefined &&
+            receipt.data.seq > (cached.messages.at(-1)?.seq ?? 0) && !cached.messages.some(m => m.id === receipt.data.id)) {
+          // Invalidate any older read, retaining the last server cursor for reconciliation.
+          historyRequests.delete(target);
+          const next = { ...cached, editableMessageId: undefined, messages: [...cached.messages, receipt.data] };
+          histories.set(target, next);
+          const conversation = chats().find(chat => chat.id === target);
+          if (conversation) remoteCache.remember(conversation, threadFor(target), next);
+          if (id() === target) {
+            setHistory(next);
+            setHistoryLoaded(true);
+            requestAnimationFrame(() => {
+              if (id() === target && !disposed) console.debug("Remote prompt", {
+                ref: initial.runId.slice(-8), acceptedMs: Math.round(ack - started),
+                processingMs: typeof accepted.processingMs === "number" ? accepted.processingMs : undefined, renderMs: Math.round(performance.now() - ack),
+              });
+            });
+          }
+        }
       }
       const key = `${scope}.draft.${target}`;
       files.forEach((file) => removeAttachment(file, key));
@@ -1007,7 +1038,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       clearPending();
       await Promise.all([refresh(), history()]).catch(report);
     } catch (error) {
-      if (target && pending()?.dispatched && (!(error instanceof ApiError) || error.status === 503)) {
+      if (target && pending()?.dispatched && (!(error instanceof ApiError) || error.status >= 500)) {
         retries.set(`${scope}.draft.${target}`, { id: idForSend, text, reply: originalReply, files });
       }
       if (!disposed && error instanceof RemoteHostConnectionError) setFailedSendDraft(target ? `${scope}.draft.${target}` : originalKey);
@@ -1105,6 +1136,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     chat,
     agent,
     messages,
+    promptFailure: (id: string) => historyState.promptFailures?.[id],
     editableMessageId: () => historyState.editableMessageId,
     replyParts,
     replyPosition,

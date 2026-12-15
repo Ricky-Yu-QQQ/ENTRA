@@ -11,10 +11,10 @@ import { registerConnectorTools } from "./connector-tools.js";
 import type { ConnectorService } from "./connectors.js";
 import { registerPlanningTools } from "./local-planning-tools.js";
 
-const query = z.string().trim().min(1).max(300);
+const query = z.string().trim().min(1).max(300).describe("After trimming whitespace: 1–300 characters.");
 const id = z.string().trim().min(1).max(128);
 const version = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
-const limit = z.number().int().min(1).max(12).default(5);
+const limit = z.number().int().min(1).max(12).default(5).describe("Integer 1–12, default 5.");
 const position = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const messagePageSize = 4000;
 const skillPageSize = 6000;
@@ -73,7 +73,7 @@ export function createRunToolServer(
     });
 
   mcp.registerTool("history_search", {
-    description: "Search earlier messages in this thread. Use a threadId from history_threads to search another available private thread.",
+    description: "Search earlier messages in this thread. Use a threadId from history_threads to search another available private thread. Use nextBeforeSeq as beforeSeq for older results. Query: 1–300 characters after trimming whitespace. Limit: integer 1–12, default 5.",
     inputSchema: z.object({ query, beforeSeq: position.optional(), limit, threadId: id.optional() }).strict(),
     annotations: readOnly,
   }, ({ query, beforeSeq, limit, threadId }) => reply(() => {
@@ -119,7 +119,7 @@ export function createRunToolServer(
   if (context.historyThreads) {
     const historyThreads = context.historyThreads;
     mcp.registerTool("history_threads", {
-      description: "List your authorized private threads and workspaces, including archived ones. Use an open thread of kind side with message_workspace. Thread IDs also work with history_search and history_read.",
+      description: "List your authorized private threads and workspaces, including archived ones. Use an open thread of kind side with message_workspace. Thread IDs also work with history_search and history_read. Limit: integer 1–12, default 5. Pass nextOffset as offset.",
       inputSchema: z.object({ offset: position.default(0), limit }).strict(), annotations: readOnly,
     }, ({ offset, limit }) => reply(() => {
       const threads = historyThreads();
@@ -312,7 +312,7 @@ export function createRunToolServer(
     }, ({ message, needsUserInput, needsCoordination }) => reply(() => reportWorkspaceProgress(message, needsUserInput, needsCoordination)));
 
     mcp.registerTool("list_tasks", {
-      description: "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and use nextOffset for more results.",
+      description: "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",
       inputSchema: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
       annotations: readOnly,
     }, ({ limit, offset, status }) => reply(() => {

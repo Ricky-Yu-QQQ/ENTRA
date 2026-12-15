@@ -419,6 +419,10 @@ def local_stream_scroll(desktop, bot, conversation_id):
     desktop.click(desktop.control("发送"))
     desktop.control("停止生成")
     final_phrase = "Final local scroll marker"
+    # Keep downward wheel input active during Markdown growth and the final DOM swap.
+    bounds = desktop.bounds
+    command("xdotool", "mousemove", str(bounds.x + bounds.width * 2 // 3),
+            str(bounds.y + bounds.height // 2), "click", "--repeat", "50", "--delay", "45", "5")
     desktop.wait_for("the streamed local reply to be committed", lambda: saved_reply(final_phrase))
     desktop.control("发送")
     wait_for_latest_reply(desktop, editor, final_phrase, "02-latest-local-reply.png")

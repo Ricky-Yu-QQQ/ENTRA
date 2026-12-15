@@ -32,6 +32,8 @@ test("shows desktop download progress, opens the release after a 403 and allows 
               await (window as unknown as { finishDesktopDownload: () => Promise<void> }).finishDesktopDownload();
               throw "Download request failed with status: 403 Forbidden";
             }
+            if (attempts === 2) throw "error sending request for url (https://example.invalid/download?token=secret)";
+            if (attempts === 3) throw "Update signature verification failed";
             throw new Error(`Signature rejected for ${args.version}`);
           }
           if (command === "plugin:opener|open_url") {
@@ -83,6 +85,13 @@ test("shows desktop download progress, opens the release after a 403 and allows 
   await expect(opened.promise).resolves.toBe("https://github.com/Ricky-Yu-QQQ/ENTRA/releases/latest");
   await expect(install).toBeEnabled();
   await install.click();
+  await expect(alert).toContainText("下载失败");
+  await expect(alert).not.toContainText("secret");
+  await expect(progress).toBeHidden();
+  await install.click();
+  await expect(alert).toContainText("验签失败");
+  await install.click();
+  await expect(alert).toContainText("更新安装失败");
   await expect(alert).toContainText("Signature rejected for 1.0.1");
   await expect(release).toBeHidden();
 });

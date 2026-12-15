@@ -59,11 +59,21 @@ test("follows the saved reply after a late layout scroll and preserves manual re
   }).toBe(0);
   await expect(streamed).toHaveCount(1);
   const readingOffset = await offset();
+  // Reproduce a backwards WebKit layout scroll inside the active downward input window.
+  await transcript.evaluate(node => {
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true }));
+    node.scrollTop -= 400;
+    node.dispatchEvent(new Event("scroll"));
+  });
+  expect(await offset()).toBe(readingOffset);
+  await page.mouse.wheel(0, 80);
+  await expect.poll(offset).toBeGreaterThan(readingOffset);
+  const advanced = await offset();
   // Release the fixture from the daemon without moving focus to the offscreen card.
   await expect(await request.post(`/api/approvals/${approvalId}/resolve`, { data: { approved: true } })).toBeOK();
   await expect(saved.getByText(finalMarker, { exact: true })).toHaveCount(2);
   await expect(streamed).toHaveCount(0);
-  expect(await offset()).toBe(readingOffset);
+  expect(await offset()).toBe(advanced);
 });
 
 test("keeps following through fast approval and preserves wheel reading during delayed approval", async ({ page, request }, info) => {

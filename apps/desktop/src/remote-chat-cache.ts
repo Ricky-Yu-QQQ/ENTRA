@@ -11,6 +11,7 @@ export type ChatHistory = {
   approvals?: ConversationApproval[];
   queuedPrompts?: QueuedChatPrompt[];
   editableMessageId?: string;
+  promptFailures?: Record<string, "routing" | "failed">;
   replyParts?: Record<string, string[]>;
   replyPositions?: Record<string, ReplyPosition>;
   canReplyToParts?: boolean;
@@ -40,7 +41,12 @@ function load(key: string, workspaceId: string): CachedChat[] {
       return [{
         conversation: { ...conversation.data, activeRunId: null },
         thread: thread.success && thread.data.id === conversation.data.id ? thread.data : undefined,
-        history: { historyVersion: item?.history?.historyVersion, messages: history.data, replyParts: Object.fromEntries(parts), replyPositions: Object.fromEntries(positions) },
+        history: {
+          promptFailures: Object.fromEntries(Object.entries(item?.history?.promptFailures ?? {})
+            .filter(([, value]) => value === "routing" || value === "failed")),
+          historyVersion: item?.history?.historyVersion, messages: history.data,
+          replyParts: Object.fromEntries(parts), replyPositions: Object.fromEntries(positions),
+        },
       }];
     });
   } catch { return []; }
@@ -89,7 +95,7 @@ export function createRemoteChatCache(scope: string) {
     const host = parseWorkspaceItemId(conversation.id)?.hostId;
     if (!host || !peers.has(host)) return;
     const saved = { conversation: { ...conversation, activeRunId: null }, thread,
-      history: { historyVersion: history.historyVersion, messages: history.messages, replyParts: history.replyParts, replyPositions: history.replyPositions } };
+      history: { promptFailures: history.promptFailures, historyVersion: history.historyVersion, messages: history.messages, replyParts: history.replyParts, replyPositions: history.replyPositions } };
     if (JSON.stringify(chats.get(conversation.id)) === JSON.stringify(saved)) return;
     chats.delete(conversation.id);
     chats.set(conversation.id, saved);

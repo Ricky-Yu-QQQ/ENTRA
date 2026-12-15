@@ -26,7 +26,7 @@ const referenceFields = new Set([
   "targetRunId", "messageId", "editableMessageId", "focusMessageId",
 ]);
 const referenceLists = new Set(["memberIds", "targetAgentIds", "waitingConversationIds", "artifactIds", "taskIds", "routineIds"]);
-const idMaps = new Set(["previews", "replySeqs", "replyParts", "replyPositions"]);
+const idMaps = new Set(["previews", "replySeqs", "replyParts", "replyPositions", "promptFailures"]);
 const opaqueFields = new Set([
   "a2uiSurfaces", "surface", "args", "output", "parameters", "interaction", "availableDecisions", "traceSteps", "avatarDesign",
 ]);

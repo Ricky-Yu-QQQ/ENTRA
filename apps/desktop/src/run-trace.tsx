@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
+import { For, Show, createResource } from "solid-js";
 import type { TaskRun, TraceMetrics, TraceStep } from "@entra/contracts";
 import { api } from "./api";
 import { Check, ChevronRight, Circle, CircleAlert, LoaderCircle } from "./icons";
@@ -80,46 +80,6 @@ export function runningStepLabel(steps: TraceStep[]) {
   return steps.findLast(({ status }) => status === "running")?.label.trim();
 }
 
-export function RunProcess(p: {
-  steps: TraceStep[];
-  metrics?: TraceMetrics | null;
-  durationMs?: number;
-  startedAt?: string;
-  active?: boolean;
-  waitingApproval?: boolean;
-}) {
-  const [now, setNow] = createSignal(Date.now());
-  createEffect(() => {
-    if (!p.active || !p.startedAt) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    onCleanup(() => clearInterval(timer));
-  });
-  const duration = () => p.active && p.startedAt
-    ? elapsedBetween(p.startedAt, new Date(now()).toISOString()) : p.durationMs ?? p.metrics?.durationMs;
-  const title = () => p.waitingApproval ? t("等待批准", "Awaiting approval")
-    : p.active ? runningStepLabel(p.steps) || t("正在运行", "Running") : t("运行过程", "Run activity");
-  return (
-    <Show when={p.steps.length > 0 || p.metrics || p.active}>
-      <details class="run-process">
-        <summary class="run-process-summary">
-          <Show when={p.active}>
-            <LoaderCircle size={14} aria-hidden={true} class="run-spinner" />
-          </Show>
-          <span class="run-process-label">{title()}</span>
-          <Show when={p.steps.length > 0}><span class="run-step-count">
-            {t(`${p.steps.length} 步`, `${p.steps.length} ${p.steps.length === 1 ? "step" : "steps"}`)}
-          </span></Show>
-          <Show when={duration() !== undefined}><TraceElapsed ms={duration()!} /></Show>
-          <ChevronRight size={14} class="trace-chevron" aria-hidden={true} />
-        </summary>
-        <TraceSteps steps={p.steps} />
-        <Show when={p.metrics}>{(metrics) => <TraceMetricsList metrics={metrics()} />}</Show>
-      </details>
-    </Show>
-  );
-}
-
 export type ReplyTrace = { steps: TraceStep[]; durationMs?: number; metrics?: TraceMetrics | null };
 
 export function TraceDialog(p: { runId: string; reply?: ReplyTrace; close(): void; revision?: number }) {
@@ -149,6 +109,7 @@ export function TraceDialog(p: { runId: string; reply?: ReplyTrace; close(): voi
             <button type="button" onClick={() => void refetch()}>{t("重试", "Retry")}</button></div>
         }>
           <div class="trace-dialog-meta">
+            <span class="run-step-count">{t(`共 ${steps().length} 步`, `${steps().length} ${steps().length === 1 ? "step" : "steps"} total`)}</span>
             <Show when={!p.reply}><code title={p.runId}>{p.runId}</code></Show>
             <Show when={elapsed() !== undefined}><TraceElapsed ms={elapsed()!} detailed /></Show>
           </div>

@@ -5,7 +5,7 @@ import { Avatar, avatarSwatch, resolveAvatarColor } from "./avatar";
 import { t } from "./preferences";
 import { editorCaretRect } from "./ui";
 
-export function BotMentionText(p: { text: string; agents: readonly Agent[] }) {
+export function BotMentionText(p: { text: string; agents: readonly Agent[]; draft?: boolean }) {
   const parts = createMemo(() => {
     const text = p.text;
     const mentions = [...text.matchAll(/(^|[\s(（])@/gu)];
@@ -31,9 +31,9 @@ export function BotMentionText(p: { text: string; agents: readonly Agent[] }) {
     result.push({ text: text.slice(start) });
     return result;
   });
-  return <For each={parts()}>{(part) => <Show when={part.agent} fallback={part.text}>{(agent) =>
+  return <For each={parts()}>{(part) => <Show when={part.agent} fallback={p.draft ? null : part.text}>{(agent) =>
     <span class="message-bot-mention" style={{ "--mention-color": avatarSwatch(resolveAvatarColor(agent().avatarId, agent().id)) }}>
-      <Avatar agent={agent()} size="tiny" />{part.text}
+      <Avatar agent={agent()} size="tiny" />{p.draft ? "@" + agent().name : part.text}
     </span>
   }</Show>}</For>;
 }

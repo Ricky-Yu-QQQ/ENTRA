@@ -173,6 +173,39 @@ test("checks Antigravity and completes Google authorization", { tag: "@fresh-dae
   await expect(dialog.getByRole("status")).toHaveText("Antigravity 已连接。");
   await dialog.getByRole("button", { name: "完成" }).click();
   await expect(connect).toBeHidden();
+
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await page.goto("/#chat");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.locator(".workspace-popover-panel").getByRole("button", { name: "新建助手" }).click();
+  const form = page.locator(".agent-create-form");
+  await form.getByRole("textbox", { name: "助手名称" }).fill("档位验收");
+  const picker = form.locator(".runtime-picker");
+  await picker.getByRole("button", { name: "运行时和模型" }).click();
+  await picker.getByRole("button", { name: "Antigravity", exact: true }).click();
+  const hydrogen = picker.getByRole("button", { name: "Gemini 4 Hydrogen" });
+  await hydrogen.click();
+  const row = picker.locator(".runtime-effort-row");
+  await expect(row).toContainText("高");
+  await row.click();
+  await row.getByText("高", { exact: true }).click();
+  const slider = picker.getByRole("slider");
+  await expect(picker.locator(".runtime-reasoning")).toBeInViewport({ ratio: 1 });
+  await expect(slider).toBeInViewport({ ratio: 1 });
+  await expect(slider).toHaveAttribute("max", "3");
+  await slider.press("Home");
+  await expect(row).toContainText("低");
+  await picker.getByRole("button", { name: "Gemini 4 Neon" }).click();
+  await expect(row).toContainText("高");
+  await hydrogen.click();
+  await slider.press("Home");
+  await page.screenshot({ path: info.outputPath("hydrogen-effort.png") });
+  await form.getByRole("button", { name: "创建助手", exact: true }).click();
+  await expect(page.getByRole("button", { name: "切换运行时", exact: true })).toContainText("低");
+  const { agents } = await (await page.request.get("/api/agents")).json();
+  expect(agents).toContainEqual(expect.objectContaining({
+    name: "档位验收", providerId: "antigravity-acp", modelName: "gemini-4-hydrogen", reasoningEffort: "low",
+  }));
 });
 
 test("keeps Codex details at the same scroll position when a workspace event refreshes linked agents", async ({ page, request }) => {

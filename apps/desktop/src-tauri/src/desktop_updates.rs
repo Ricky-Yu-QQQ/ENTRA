@@ -174,20 +174,60 @@ async fn download_update(
     update: &Update,
     progress: &Channel<DesktopUpdateProgress>,
 ) -> Result<Vec<u8>, String> {
-    let mut received = 0u64;
-    let mut last_percent = None;
-    let _ = progress.send(DesktopUpdateProgress::Downloading { percent: None });
-    update
-        .download(
-            |chunk, total| {
-                report_download(progress, &mut received, &mut last_percent, chunk, total)
-            },
-            || {
-                let _ = progress.send(DesktopUpdateProgress::Verifying);
-            },
-        )
-        .await
-        .map_err(|error| error.to_string())
+    for attempt in 0..=2 {
+        let mut received = 0u64;
+        let mut last_percent = None;
+        let mut verifying = false;
+        let _ = progress.send(DesktopUpdateProgress::Downloading { percent: None });
+        let error = match update
+            .download(
+                |chunk, total| {
+                    report_download(progress, &mut received, &mut last_percent, chunk, total)
+                },
+                || {
+                    verifying = true;
+                    let _ = progress.send(DesktopUpdateProgress::Verifying);
+                },
+            )
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(_) if verifying => return Err("Update signature verification failed".into()),
+            Err(error) => error,
+        };
+        let (retry, detail) = download_failure(error);
+        if !retry || attempt == 2 {
+            return Err(detail);
+        }
+        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+    }
+    unreachable!()
+}
+
+// Only return the category or status. Redirect URLs can contain signed parameters.
+fn download_failure(error: Error) -> (bool, String) {
+    let status = match error {
+        Error::Reqwest(e) if e.is_timeout() => return (true, "Download timed out".into()),
+        Error::Reqwest(e) if e.is_connect() => return (true, "Download connection failed".into()),
+        Error::Reqwest(e) if e.status().is_none() => {
+            return (
+                e.is_request() || e.is_body() || e.is_decode(),
+                "Download transfer failed".into(),
+            )
+        }
+        Error::Reqwest(e) => e.status().map(|s| s.as_u16()),
+        Error::Network(message) => message
+            .strip_prefix("Download request failed with status: ")
+            .and_then(|s| s.split_whitespace().next()?.parse::<u16>().ok()),
+        _ => None,
+    };
+    match status {
+        Some(code) => (
+            matches!(code, 408 | 500 | 502..=504),
+            format!("Download request failed with status: {code}"),
+        ),
+        None => (false, "Download request failed".into()),
+    }
 }
 
 fn selected_update<'a>(update: Option<&'a Update>, version: &str) -> Result<&'a Update, String> {

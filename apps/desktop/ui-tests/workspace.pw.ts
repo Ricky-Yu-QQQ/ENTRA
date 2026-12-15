@@ -708,10 +708,12 @@ test("imports an invitation and keeps peer chats working after the first host st
       await linuxBot.click();
       let delayedReply = true;
       const relay = "**/api/workspace/hosts/*/relay";
-      await left.tab.route(relay, (route) => {
+      await left.tab.route(relay, async (route) => {
         const { resource } = route.request().postDataJSON();
         if (!delayedReply || resource !== `conversations/${linux.conversationId}/prompt`) return route.fallback();
         delayedReply = false;
+        // Drop only the acknowledgement, after the remote transaction has committed.
+        expect((await route.fetch()).ok()).toBe(true);
         return route.fulfill({ status: 503, json: { message: "The host did not respond" } });
       });
       const message = left.tab.getByRole("textbox", { name: "消息", exact: true });
@@ -724,6 +726,8 @@ test("imports an invitation and keeps peer chats working after the first host st
       await read(left.tab, "发送").click();
       await expect(left.tab.getByRole("tabpanel", { name: "Linux 测试 Bot" }).getByText("Check the Linux conversation", { exact: true })).toBeVisible();
       await expect(left.tab.getByText("未收到发送确认", { exact: false })).toHaveCount(0);
+      const saved = await right.context.request.get(linux.url + "/api/conversations/" + linux.conversationId + "/messages");
+      expect((await saved.json()).messages.filter((m: { content: string }) => m.content === "Check the Linux conversation")).toHaveLength(1);
       await read(left.tab, "Mac 开发 Bot").click();
       const refreshHistory = Promise.withResolvers<void>();
       await left.tab.route(relay, async (route) => {
@@ -998,9 +1002,24 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await owner.tab.reload();
     await owner.tab.getByRole("button", { name: "Linux 测试 Bot", exact: true }).click();
     const live = owner.tab.getByRole("textbox", { name: "消息", exact: true });
+    const release = Promise.withResolvers<void>();
+    let holdHistory = false;
+    await owner.tab.route("**/relay", async route => {
+      const { resource } = route.request().postDataJSON();
+      if (resource.endsWith("/prompt")) holdHistory = true;
+      if (holdHistory && resource.includes("/messages?")) await release.promise;
+      await route.fallback();
+    });
     await live.fill("Fixture hold for follow-up");
     await live.press("Enter");
-    await expect(live).toBeEmpty();
+    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture hold for follow-up" });
+    try {
+      await expect(live).toBeEmpty();
+      await expect(posted).toBeVisible({ timeout: 2000 });
+    } finally {
+      holdHistory = false;
+      release.resolve();
+    }
     const follow = owner.tab.getByRole("button", { name: "追加发送", exact: true });
     await expect(owner.tab.getByRole("button", { name: "停止生成" })).toBeVisible();
     const remotePrompt = owner.tab.waitForResponse((response) =>
@@ -1008,6 +1027,7 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await live.fill("Remote steer reached the current turn");
     await follow.click();
     expect(await (await remotePrompt).json()).toMatchObject({ delivery: "steered" });
+    await expect(posted).toHaveCount(1);
     await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote steer reached the current turn");
 
     await peer.tab.reload();

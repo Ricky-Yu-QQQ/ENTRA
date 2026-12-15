@@ -72,7 +72,7 @@ export function createDesktopUpdates() {
     try {
       await installDesktopUpdate(update.version, setProgress);
     } catch (cause) {
-      setError({ action: "install", detail: String(cause) });
+      setError({ action: "install", detail: String(cause).replace(/https?:\/\/\S+/gu, "[URL]") });
       setProgress(undefined);
     }
   }
@@ -181,6 +181,8 @@ export function DesktopUpdateSettings(p: { updates: DesktopUpdates }) {
                   <Match when={error().detail === daemonBusy}>{waitForLocalWork()}</Match>
                   <Match when={error().action === "check"}>{t("检查更新失败。", "Could not check for updates.")}</Match>
                   <Match when={downloadBlocked()}>{t("GitHub 拒绝下载更新包，可能触发了访问限流。", "GitHub refused the download. Its request limit may have been reached.")}</Match>
+                  <Match when={error().detail === "Update signature verification failed"}>{t("更新包验签失败，已停止安装。", "Signature verification failed. Installation stopped.")}</Match>
+                  <Match when={error().action === "install" && /^(Download |error sending request)/iu.test(error().detail)}>{t("更新包下载失败，请检查网络后重试。", "Download failed. Check your connection and retry.")}</Match>
                   <Match when={error().action === "install"}>{t("更新安装失败。", "Could not install the update.")}</Match>
                   <Match when={error().action === "open"}>{t("无法打开发布页面。", "Could not open the release page.")}</Match>
                 </Switch>
