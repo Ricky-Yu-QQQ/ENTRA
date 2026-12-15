@@ -66,10 +66,9 @@ test("shows per-host Tailscale latency and routing and refreshes the measurement
   await page.route("**/api/network/tailscale", (route) => route.fulfill({ json: {
     installed: true, running: true, serveTcpActive: true, magicDns: "desktop.example.ts.net",
   } }));
-  await page.route("**/api/workspace?cached=1", async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, json: {
-      ...await response.json(), hostId: local, workspaceId: local, shared: true,
+  await page.route("**/api/workspace?cached=1", (route) => route.fulfill({
+    json: {
+      hostId: local, workspaceId: local, mesh: true, shared: true, selection: null,
       hosts: [
         { id: local, name: "本机", platform: "macos", online: true, agents: [] },
         { id: direct, name: "开发台", platform: "macos", online: true, agents: [] },
@@ -78,32 +77,38 @@ test("shows per-host Tailscale latency and routing and refreshes the measurement
         { id: offline, name: "离线主机", platform: "linux", online: false, agents: [] },
         { id: lan, name: "局域网主机", platform: "linux", online: true, agents: [] },
       ],
-    } });
-  });
+    },
+  }));
   let refreshed = false;
   await page.route("**/api/workspace/tailscale", (route) => route.fulfill({ json: { hosts: {
     [direct]: { path: "direct", latencyMs: refreshed ? 0.4 : 24 },
     [relay]: refreshed ? { path: "peer-relay", latencyMs: 31 } : { path: "derp", latencyMs: 86 },
     [unknown]: null,
   } } }));
-  await page.goto("/#devices");
-  const row = (name: string) => page.locator(".workspace-host-list li").filter({ has: page.getByText(name, { exact: true }) });
-  await expect(row("开发台")).toContainText("24 ms · 直连");
-  await expect(row("构建机")).toContainText("86 ms · DERP 中继");
-  await expect(row("测试机")).toContainText("暂不可测");
-  await expect(row("离线主机").locator("small")).toHaveText("Linux · 离线");
-  await expect(row("局域网主机").locator("small")).toHaveText("Linux · 在线");
-  await expect(row("本机").locator("small")).toHaveText("macOS · 此电脑");
-  await page.screenshot({ path: info.outputPath("workspace-tailscale-connections.png") });
+  try {
+    await page.goto("/#devices");
+    const row = (name: string) => page.locator(".workspace-host-list li").filter({ has: page.getByText(name, { exact: true }) });
+    await expect(row("开发台")).toContainText("24 ms · 直连");
+    await expect(row("构建机")).toContainText("86 ms · DERP 中继");
+    await expect(row("测试机")).toContainText("暂不可测");
+    await expect(row("离线主机").locator("small")).toHaveText("Linux · 离线");
+    await expect(row("局域网主机").locator("small")).toHaveText("Linux · 在线");
+    await expect(row("本机").locator("small")).toHaveText("macOS · 此电脑");
+    await page.screenshot({ path: info.outputPath("workspace-tailscale-connections.png") });
 
-  const refresh = page.getByRole("button", { name: "刷新设备与网络" });
-  refreshed = true;
-  await refresh.press("Enter");
-  await expect(row("构建机")).toContainText("31 ms · 节点中继");
-  await expect(row("开发台")).toContainText("<1 ms · 直连");
-  await page.route("**/api/workspace/tailscale", (route) => route.fulfill({ status: 404, json: {} }));
-  await refresh.press("Enter");
-  await expect(row("构建机").locator("small")).toHaveText("Linux · 在线");
+    const refresh = page.getByRole("button", { name: "刷新设备与网络" });
+    refreshed = true;
+    await refresh.press("Enter");
+    await expect(row("构建机")).toContainText("31 ms · 节点中继");
+    await expect(row("开发台")).toContainText("<1 ms · 直连");
+    await page.route("**/api/workspace/tailscale", (route) => route.fulfill({ status: 404, json: {} }));
+    const unavailable = page.waitForResponse((response) => response.url().endsWith("/api/workspace/tailscale") && response.status() === 404);
+    await refresh.press("Enter");
+    await unavailable;
+    await expect(row("构建机").locator("small")).toHaveText("Linux · 在线");
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 test("syncs GitHub browser login before joining any accounts and keeps joining explicit", async ({ browser }, info) => {
