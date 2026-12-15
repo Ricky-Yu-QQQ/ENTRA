@@ -432,6 +432,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           return address && typeof address === "object" ? address.port : undefined;
         },
         endpoint: workspaceEndpoint,
+        pingTailnet: (host) => tailscale.ping(host),
         embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
         listAgents: () => agents.listAgents(),
         handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),

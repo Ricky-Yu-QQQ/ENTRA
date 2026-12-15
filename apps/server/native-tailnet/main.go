@@ -22,6 +22,7 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/net/tsaddr"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
@@ -109,6 +110,12 @@ func (b *bridge) handle(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+	case "POST /entra/ping":
+		if result, ok := b.ping(ctx, req.URL.Query().Get("host")); ok {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(result)
+			return
+		}
 	case "POST /localapi/v0/dial":
 		b.dial(ctx, w, req)
 		return
@@ -117,6 +124,55 @@ func (b *bridge) handle(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	http.Error(w, "Tailnet operation unavailable", http.StatusServiceUnavailable)
+}
+
+type tailnetLink struct {
+	Path      string  `json:"path"`
+	LatencyMs float64 `json:"latencyMs"`
+}
+
+func (b *bridge) ping(ctx context.Context, host string) (tailnetLink, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ip := b.peerIP(ctx, host)
+	if !tsaddr.IsTailscaleIP(ip) {
+		return tailnetLink{}, false
+	}
+	result, err := b.client.Ping(ctx, ip, tailcfg.PingDisco)
+	if err != nil || result.Err != "" || result.IsLocalIP {
+		return tailnetLink{}, false
+	}
+	path := ""
+	switch {
+	case result.PeerRelay != "":
+		path = "peer-relay"
+	case result.DERPRegionID != 0:
+		path = "derp"
+	case result.Endpoint != "":
+		path = "direct"
+	default:
+		return tailnetLink{}, false
+	}
+	return tailnetLink{Path: path, LatencyMs: result.LatencySeconds * 1000}, true
+}
+
+func (b *bridge) peerIP(ctx context.Context, host string) netip.Addr {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip
+	}
+	if !strings.HasSuffix(strings.ToLower(host), ".ts.net") {
+		return netip.Addr{}
+	}
+	state, err := b.client.Status(ctx)
+	if err != nil {
+		return netip.Addr{}
+	}
+	for _, peer := range state.Peer {
+		if strings.EqualFold(strings.TrimSuffix(peer.DNSName, "."), host) && len(peer.TailscaleIPs) > 0 {
+			return peer.TailscaleIPs[0]
+		}
+	}
+	return netip.Addr{}
 }
 
 func validPort(port string) bool {

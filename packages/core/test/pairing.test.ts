@@ -160,6 +160,25 @@ describe("TailscaleService", () => {
   const serveStatusArgs = ["serve", "status", "--json"];
   const missing = () => Object.assign(new Error("missing"), { code: "ENOENT" });
 
+  it("reports the path taken by a Tailscale ping and handles unavailable samples", async () => {
+    const exec = vi.fn()
+      .mockResolvedValueOnce({ stdout: "pong from dev (100.64.0.2) via [2001:db8::12]:41641 in 9ms\n" })
+      .mockResolvedValueOnce({ stdout: "pong from dev (100.64.0.2) via DERP(tok) in 110ms\n" })
+      .mockResolvedValueOnce({ stdout: "pong from dev (100.64.0.2) via peer-relay(192.0.2.3:7777:vni:1) in 14ms\n" })
+      .mockResolvedValueOnce({ stdout: "pong from dev (100.64.0.2) via DISCO in 12ms\n" })
+      .mockRejectedValueOnce(new Error("timed out"));
+    const service = new TailscaleService({ platform: "darwin", exec });
+    const host = "dev.example.ts.net";
+    expect(await service.ping(host)).toEqual({ path: "direct", latencyMs: 9 });
+    expect(await service.ping(host)).toEqual({ path: "derp", latencyMs: 110 });
+    expect(await service.ping(host)).toEqual({ path: "peer-relay", latencyMs: 14 });
+    expect(await service.ping(host)).toBeNull();
+    expect(await service.ping(host)).toBeNull();
+    expect(await service.ping("--icmp")).toBeNull();
+    expect(exec).toHaveBeenCalledTimes(5);
+    expect(exec).toHaveBeenCalledWith(macCli, ["ping", "--c=1", "--until-direct=false", "--timeout=2s", "--", host]);
+  });
+
   it("reads the tailnet address, MagicDNS and foreground raw TCP configuration", async () => {
     const exec = vi.fn()
       .mockResolvedValueOnce({ stdout: JSON.stringify({

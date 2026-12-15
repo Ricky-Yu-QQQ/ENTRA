@@ -5,6 +5,7 @@ import {
   AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
   WorkspaceSelectionSchema, type Agent, type Device, type WorkspaceHost, type WorkspaceInvite,
   type WorkspaceJoinAttempt, type WorkspaceSelection,
+  type WorkspaceTailnetLink,
 } from "@entra/contracts";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
 import type { DeviceRecord, EntraDatabase } from "@entra/storage";
@@ -99,6 +100,7 @@ export class WorkspaceHosts {
   private membership?: Membership;
   private maintenance?: ReturnType<typeof setInterval>;
   private endpointCheck?: Promise<void>;
+  private readonly tailnetPings = new Map<string, Promise<WorkspaceTailnetLink | null>>();
   private nextEndpointCheck = 0;
   private syncing = new Map<Link, Promise<void>>();
   private stopped = false;
@@ -120,6 +122,7 @@ export class WorkspaceHosts {
       tailnet?: WorkspaceTailnet;
       port(): number | undefined;
       endpoint(enable?: boolean): Promise<string | undefined>;
+      pingTailnet(host: string): Promise<WorkspaceTailnetLink | null>;
       embeddedAddress(hostname: string | null): void;
       listAgents(): Agent[];
       handle(call: WorkspaceCall, originHostId: string): unknown | Promise<unknown>;
@@ -524,6 +527,41 @@ export class WorkspaceHosts {
     if (!this.membership?.embedded_tailnet) return;
     await this.publishEndpoint();
     return this.replica.get("endpoint", this.id)?.endpoint;
+  }
+
+  async measureTailnetConnections(): Promise<Record<string, WorkspaceTailnetLink | null>> {
+    const workspace = this.replica.id;
+    const embedded = this.membership?.embedded_tailnet === 1;
+    const hosts = this.activeHosts().flatMap(({ id }) => {
+      const endpoint = this.replica.get("endpoint", id)?.endpoint;
+      if (!endpoint || !this.link(id)) return [];
+      const host = new URL(endpoint).hostname.replace(/^\[|\]$/gu, "");
+      return isTailnetHost(host) ? [{ id, host, endpoint }] : [];
+    });
+    const concurrency = 4;
+    const samples = new Map<string, WorkspaceTailnetLink | null>();
+    const isCurrent = ({ id, endpoint }: { id: string; endpoint: string }) =>
+      !!this.link(id) && this.replica.get("host", id)?.revoked === false &&
+      this.replica.get("endpoint", id)?.endpoint === endpoint;
+    for (let i = 0; i < hosts.length && !this.stopped && this.replica.id === workspace; i += concurrency) {
+      await Promise.all(hosts.slice(i, i + concurrency).filter(isCurrent).map(async ({ id, host }) => {
+        samples.set(id, await this.pingTailnet(host, embedded));
+      }));
+    }
+    if (this.stopped || this.replica.id !== workspace) return {};
+    return Object.fromEntries(hosts.filter((host) => isCurrent(host) && samples.has(host.id))
+      .map(({ id }) => [id, samples.get(id) ?? null]));
+  }
+
+  private pingTailnet(host: string, embedded: boolean): Promise<WorkspaceTailnetLink | null> {
+    const key = `${embedded}/${host}`;
+    const existing = this.tailnetPings.get(key);
+    if (existing) return existing;
+    const ping = embedded ? this.options.tailnet?.ping?.(host) : this.options.pingTailnet(host);
+    if (!ping) return Promise.resolve(null);
+    const pending = ping.finally(() => this.tailnetPings.delete(key));
+    this.tailnetPings.set(key, pending);
+    return pending;
   }
 
   async mobileDirectory(deviceId: string) {

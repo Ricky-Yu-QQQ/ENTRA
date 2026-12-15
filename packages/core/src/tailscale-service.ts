@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { isIP } from "node:net";
 import { promisify } from "node:util";
+import type { WorkspaceTailnetLink } from "@entra/contracts";
 import { ServiceError } from "./service-error.js";
 
 const exec = promisify(execFile);
@@ -64,6 +65,19 @@ function isMissingCli(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
+function readPing(stdout: string): WorkspaceTailnetLink | null {
+  // The CLI rounds to milliseconds and uses Go's duration format (including 0s).
+  const pong = /^pong from [^\r\n]+ via (\S+) in (?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?\r?$/mu.exec(stdout);
+  if (!pong) return null;
+  const [, via, minutes, seconds, milliseconds] = pong;
+  const latencyMs = Number(minutes ?? 0) * 60_000 + Number(seconds ?? 0) * 1_000 + Number(milliseconds ?? 0);
+  if (!(minutes || seconds || milliseconds) || !Number.isSafeInteger(latencyMs)) return null;
+  if (/^DERP\([^)]+\)$/u.test(via)) return { path: "derp", latencyMs };
+  if (/^peer-relay\([^)]+\)$/u.test(via)) return { path: "peer-relay", latencyMs };
+  const endpoint = /^(?:\[([^\]]+)\]|([^:]+)):\d+$/u.exec(via);
+  return endpoint && isIP(endpoint[1] ?? endpoint[2]) ? { path: "direct", latencyMs } : null;
+}
+
 function serveObject(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Invalid Tailscale Serve status");
@@ -124,6 +138,17 @@ export class TailscaleService {
       env: this.cliEnv(), timeout: cliTimeout, maxBuffer: maxOutput,
     }));
     this.injectedExec = options.exec;
+  }
+
+  async ping(host: string): Promise<WorkspaceTailnetLink | null> {
+    if (!isIP(host) && !/^(?:[a-z0-9][a-z0-9-]*\.)+ts\.net$/iu.test(host)) return null;
+    try {
+      const { stdout } = await this.withCli((file) =>
+        this.run(file, ["ping", "--c=1", "--until-direct=false", "--timeout=2s", "--", host]));
+      return readPing(stdout);
+    } catch {
+      return null;
+    }
   }
 
   async getStatus(port: number): Promise<TailscaleStatus> {
