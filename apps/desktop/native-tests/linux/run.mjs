@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
 assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
 assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
-assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll"].includes(values.case),
+assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "usage-selection"].includes(values.case),
   "Unknown Linux window case");
 
 const desktop = resolve(import.meta.dirname, "../..");
@@ -97,6 +97,18 @@ try {
   if (!values.case || values.case === "new-agent") {
     const url = await startFixture("server");
     await runScreen("new-agent", { url });
+  }
+  if (!values.case || values.case === "usage-selection") {
+    const local = { url: await startFixture("server") };
+    const { conversation } = await (await request(local, "agents", {
+      name: "Usage selection", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+    })).json();
+    await request(local, `conversations/${conversation.id}/prompt`, {
+      content: "Fixture metered reply: " + JSON.stringify({
+        reply: "Usage recorded", inputTokens: 300, cachedInputTokens: 100, outputTokens: 20,
+      }),
+    });
+    await runScreen("usage-selection", local);
   }
   if (!values.case || values.case === "local-stream-scroll") {
     const local = { url: await startFixture("server") };

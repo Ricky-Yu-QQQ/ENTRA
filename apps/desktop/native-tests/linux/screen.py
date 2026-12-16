@@ -402,6 +402,25 @@ def clipboard_chat(desktop):
     wait_for_latest_reply(desktop, editor, "The workspace inspection was declined", "04-latest-remote-reply.png")
 
 
+def usage_selection(desktop):
+    desktop.click(desktop.control("设置"))
+    settings = desktop.control("设置", Atspi.Role.DIALOG)
+    desktop.click(desktop.control("用量", root=settings, exact=False))
+    percent = desktop.wait_for("metered percentage", lambda: next((
+        node for node in descendants(settings) if node.get_name() == "33.3%" and visible(node)), None))
+    rect = Rect.from_accessible(percent)
+    x, y = rect.x + rect.width // 2, rect.y + rect.height // 2
+    for start, end in [(rect.x, rect.x + rect.width), (x, x + 50)]:
+        command("xdotool", "mousemove", str(start), str(y), "mousedown", "1",
+                "mousemove", "--sync", str(end), str(y), "mouseup", "1")
+        command("xdotool", "key", "ctrl+c")
+    command("xdotool", "mousemove", str(x), str(y), "click", "1")
+    desktop.click(desktop.control("按助手", root=settings))
+    desktop.frame().image.save(desktop.output / "usage-after-selection.png")
+    desktop.click(desktop.control("关闭", root=settings))
+    desktop.wait_for("window responds after selection", lambda: not desktop.find("设置", Atspi.Role.DIALOG))
+
+
 def local_stream_scroll(desktop, bot, conversation_id):
     desktop.click(desktop.control(bot))
     editor = desktop.control("消息", Atspi.Role.ENTRY)
@@ -473,7 +492,7 @@ def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):
 def main():
     case, binary, directory, *args = sys.argv[1:]
     test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat,
-            "local-stream-scroll": local_stream_scroll}[case]
+            "local-stream-scroll": local_stream_scroll, "usage-selection": usage_selection}[case]
     output = Path(directory)
     Gdk.init([])
     Atspi.init()

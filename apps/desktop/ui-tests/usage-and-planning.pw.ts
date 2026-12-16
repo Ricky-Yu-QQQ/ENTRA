@@ -153,6 +153,35 @@ test("marks incompatible cache counters unavailable before mixing providers", as
   await expect(usage.locator("td.usage-cache-hit")).toHaveText(["33.3%", "—", "—", "—"]);
 });
 
+test("copies a usage selection without entering native drag and keeps responding after refresh", async ({ page, request }) => {
+  const { conversation } = await seedChat(request, "拖选用量", "检查拖选");
+  await sendMeteredReply(request, conversation);
+  await page.route("**/api/usage?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const row = data.usage.find((r: DailyTokenUsage) => r.conversationId === conversation.id);
+    await route.fulfill({response, json:{...data, usage:Array.from({length:120}, (_, i) => ({...row, conversationId:String(i)}))}});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const panel = await openUsage(page);
+  const cell = panel.locator("td.usage-cache-hit").first();
+  await expect(cell).toHaveText("25%");
+  await cell.scrollIntoViewIfNeeded();
+  const box = (await cell.boundingBox())!;
+  const right = box.x + box.width - 6, y = box.y + box.height / 2;
+  await page.mouse.move(right, y);
+  await page.mouse.down();
+  await page.mouse.move(right - 40, y, {steps:8});
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toContain("25%");
+  await page.keyboard.press("Control+c");
+  expect(await cell.evaluate(node => node.dispatchEvent(new DragEvent("dragstart", {bubbles:true,cancelable:true})))).toBe(false);
+  await page.mouse.click(right - 14, y);
+  await panel.getByRole("button", {name:"刷新用量"}).click();
+  await panel.getByRole("button", {name:"按助手",exact:true}).click();
+  await expect(panel.locator("td.usage-cache-hit")).toHaveText("25%");
+});
+
 test("keeps all usage columns readable beside long workspace titles", async ({ page, request }, info) => {
   const { conversation: main } = await seedChat(request, "按主机用量复核", "用量复核对话");
   const titles = ["跨设备用量".repeat(24), "Unbroken".repeat(15)];

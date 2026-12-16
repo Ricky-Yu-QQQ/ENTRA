@@ -127,6 +127,13 @@ async function loadReport(w: Workspace) {
   return { ...local, included, unavailable };
 }
 
+// WebKitGTK can start a native drag on the second press over selected text.
+function preventSelectionDrag(event: DragEvent) {
+  if (!window.getSelection()?.isCollapsed && !(event.target instanceof Element && event.target.closest("a"))) {
+    event.preventDefault();
+  }
+}
+
 function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadReport>>; days: Period }) {
   const [group, setGroup] = createSignal<Group>("conversation"),
     [selected, setSelected] = createSignal("");
@@ -213,7 +220,7 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
           <br />{t("未计入（离线或读取失败）", "Excluded (offline or unavailable)")} · {p.report.unavailable.join(t("、", ", "))}
         </Show>
       </p>
-      <div class="usage-totals">
+      <div class="usage-totals" onDragStart={preventSelectionDrag}>
         <For each={usageColumns}>{(column) => (
           <div>
             <span>{column.summary?.() ?? column.label()}</span>
@@ -278,7 +285,7 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
             </For>
           </div>
         </div>
-        <div class="usage-table-wrap">
+        <div class="usage-table-wrap" onDragStart={preventSelectionDrag}>
           <table class="usage-table">
             <thead>
               <tr>
