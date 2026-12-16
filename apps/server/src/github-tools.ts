@@ -9,7 +9,7 @@ import { registerGitTools } from "./github-git.js";
 
 export const githubWriteNames = [
   "github_manage_issue", "github_write_pull_request", "github_create_repository", "github_create_branch",
-  "github_commit_file", "github_attach_file", "github_git", "github_git_push",
+  "github_commit_file", "github_attach_file", "github_git", "github_git_push", "github_delete_branch",
 ];
 export interface GitHubTools {
   service: ConnectorService;

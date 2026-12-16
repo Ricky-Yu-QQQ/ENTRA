@@ -90,6 +90,39 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
       if (output.length > 32000) throw new ServiceError(502, "The GitHub CLI response was too large.");
       return JSON.parse(output);
     })))));
+  if (tools.canWrite) mcp.registerTool("github_delete_branch", {
+    description: "Delete one remote branch by short name and exact current commit SHA from github_repository branches. Default and protected branches are excluded. Requires separate branch deletion permission.",
+    inputSchema: z.object({ ...repositoryArgs, branch: branch.refine(name => name !== "HEAD" && !name.startsWith("refs/")),
+      sha: commit.refine(value => !/^0+$/u.test(value)) }).strict(), annotations: { ...writing, destructiveHint: true },
+  }, (a, { signal }) => reply(async () => {
+    const call = callFor("github_delete_branch", a, signal);
+    const base = "/repos/" + a.repository;
+    const url = "https://github.com/" + a.repository + ".git";
+    const ref = "refs/heads/" + a.branch;
+    return tools.write(call, {
+      path: url, method: "DELETE", summary: "Delete remote branch · " + a.repository + " · " + a.branch,
+      exact: JSON.stringify({ branch: a.branch, sha: a.sha }),
+      verify: async () => {
+        const [repo, head] = await Promise.all([tools.read(call, base), tools.read(call, base + "/branches/" + encodeURIComponent(a.branch))]);
+        const info = z.object({ full_name: z.string(), default_branch: z.string().min(1) }).parse(repo);
+        const current = z.object({ name: z.string(), protected: z.boolean(), commit: z.object({ sha: commit }) }).parse(head);
+        if (info.full_name.toLowerCase() !== a.repository.toLowerCase() || current.name !== a.branch || current.commit.sha !== a.sha)
+          throw new ServiceError(409, "Repository or branch changed. List the branches again before deleting.");
+        if (info.default_branch === a.branch || current.protected)
+          throw new ServiceError(403, "Default and protected branches cannot be deleted.");
+      },
+      execute: authorized => isolated(async dir => {
+        const bare = join(dir, "delete.git");
+        await command(dir, signal, "git", ["init", "--bare", bare]);
+        return service.withGitHub(agentId, a.connectionId, a.repository, true, signal, authorized, async token => {
+          // Bind deletion to the approved tip even if the branch moves after the API check.
+          await command(dir, signal, "git", ["--git-dir", bare, "push", "--no-follow-tags", "--recurse-submodules=no",
+            "--force-with-lease=" + ref + ":" + a.sha, url, ":" + ref], token);
+          return { repository: a.repository, branch: a.branch, sha: a.sha, deleted: true };
+        });
+      }),
+    });
+  }));
   if (!workspace) return;
   mcp.registerTool("github_git", {
     description: "Clone a branch into this workspace or fast-forward the same checkout. ENTRA asks before local file changes. Use local git to edit and commit, then github_git_push.",
@@ -125,7 +158,7 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
   }));
   if (!tools.canWrite) return;
   mcp.registerTool("github_git_push", {
-    description: "Push an exact local commit from the ENTRA checkout to a named branch after approval. No force push, tags or deletes.",
+    description: "Push an exact local commit from the ENTRA checkout to a named branch. No force push, tags or deletes.",
     inputSchema: z.object({ ...repositoryArgs, branch, sha: commit }).strict(), annotations: writing,
   }, (a, { signal }) => reply(async () => {
     service.authorize(agentId, a.connectionId, "github", true, a.repository);
