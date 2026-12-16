@@ -1285,6 +1285,11 @@ it.each([
 
     const changed = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
     try {
+      // A private reply can wake another thread after the room itself becomes idle.
+      await vi.waitFor(() => {
+        expect(changed.sqlite.prepare("SELECT 1 FROM agent_sessions WHERE agent_id = ? AND status = 'active'")
+          .get(sender.id)).toBeUndefined();
+      }, { timeout: 6000 });
       changed.upsertAgent({ ...changed.getAgent(sender.id)!, memoryScopes: [] });
     } finally {
       changed.close();
