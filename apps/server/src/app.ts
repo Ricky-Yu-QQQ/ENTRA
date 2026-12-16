@@ -497,6 +497,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       channels = new ChannelService(database, journal, () => tasks, artifacts);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
+        antigravityAuto: () => integrations.antigravityAuto(),
         runtimeConnectorsAsk: (providerId) => integrations.runtimeAsks(providerId),
         runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
@@ -940,6 +941,21 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { connectionId, agentId } = parseBody(ConnectorGrantSchema.pick({ connectionId: true, agentId: true }), request.params);
       connectors!.removeGrant(connectionId, agentId);
       return connectors!.settings();
+    });
+    const agyApproval = "/api/providers/antigravity-acp/auto-approval";
+    routes.get(agyApproval, (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      return { enabled: connectors!.antigravityAuto() };
+    });
+    routes.patch(agyApproval, (request) => {
+      requireAdmin(request);
+      const { enabled } = parseBody(z.object({ enabled: z.boolean() }).strict(), request.body);
+      if (execution?.hasActiveProviderRuns("antigravity-acp")) {
+        throw new ServiceError(409, "Finish active Antigravity turns before changing automatic approval.");
+      }
+      connectors!.setAntigravityAuto(enabled);
+      return { enabled };
     });
     routes.patch("/api/connectors/runtimes/:id", (request) => {
       requireAdmin(request);

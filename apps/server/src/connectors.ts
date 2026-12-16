@@ -23,6 +23,7 @@ const auditSchema = z.object({
 const stateSchema = z.object({
   replica: replicaSchema,
   accounts: z.array(accountSchema), grants: z.array(ConnectorGrantSchema), nativeDisabled: z.array(ConnectorRuntimeSchema),
+  antigravityAuto: z.boolean().optional(),
   nativeAsk: z.array(ConnectorRuntimeSchema).default([]),
   applications: z.record(ConnectorKindSchema, OAuthApplicationSchema).default({}),
   deliveries: z.array(GitHubDeliverySchema).default([]),
@@ -147,6 +148,12 @@ export class ConnectorService {
   runtimeDisabled(id: string): boolean {
     const runtime = ConnectorRuntimeSchema.safeParse(id);
     return runtime.success && this.state.nativeDisabled.includes(runtime.data);
+  }
+
+  antigravityAuto() { return this.state.antigravityAuto === true; }
+
+  setAntigravityAuto(enabled: boolean) {
+    this.save({ ...this.state, antigravityAuto: enabled });
   }
 
   runtimeAsks(id: string): boolean {

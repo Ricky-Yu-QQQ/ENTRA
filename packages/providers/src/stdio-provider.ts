@@ -73,7 +73,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const mcpServers = config && "mcpServers" in config ? config.mcpServers : savedConfig.mcpServers;
     const disableRuntimeConnectors = config?.disableRuntimeConnectors ?? savedConfig.disableRuntimeConnectors;
     const askRuntimeConnectors = config?.askRuntimeConnectors ?? savedConfig.askRuntimeConnectors;
-    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors, askRuntimeConnectors }, { externalId, existing })
+    const antigravityAuto = config?.antigravityAuto ?? savedConfig.antigravityAuto;
+    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, antigravityAuto }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;

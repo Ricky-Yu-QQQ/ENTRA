@@ -157,6 +157,11 @@ test("reports the daemon's runtime diagnostics after each check", async ({ page,
 test("checks Antigravity and completes Google authorization", { tag: "@fresh-daemon" }, async ({ page }, info) => {
   await page.goto("/#providers/antigravity-acp");
   const details = page.getByRole("dialog", { name: "Antigravity", exact: true });
+  const enable = details.getByRole("button", { name: "开启自动审批" });
+  await enable.click();
+  await details.getByRole("button", { name: "确认允许自动执行" }).click();
+  await details.getByRole("button", { name: "关闭自动审批" }).click();
+  await expect(enable).toBeVisible();
   const connect = details.getByRole("button", { name: "连接 Antigravity" });
   await expect(connect).toBeVisible();
   await expect(details.getByRole("button", { name: "配置 CLI" })).toBeVisible();

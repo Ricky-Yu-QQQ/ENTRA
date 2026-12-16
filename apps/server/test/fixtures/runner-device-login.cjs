@@ -7,7 +7,7 @@ const { createInterface } = require("node:readline");
 const agy = basename(process.argv[1]) === "agy";
 const agyLogin = agy && process.argv.slice(2).join(" ") === "acp --login";
 const agyUsage = agy && process.argv.slice(2).join(" ") === "usage --json";
-if (agy && !agyLogin && !agyUsage && process.argv.slice(2).join(" ") !== "acp --include-default-customizations=false") process.exit(2);
+if (agy && !agyLogin && !agyUsage && !/^acp --include-default-customizations=false( --dangerously-skip-permissions)?$/.test(process.argv.slice(2).join(" "))) process.exit(2);
 const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
@@ -243,6 +243,10 @@ if (agyUsage) {
           update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
           reply({ stopReason: "end_turn" });
         };
+        if (agy && lines.includes("Fixture approval mode")) {
+          finishInteraction(process.argv.includes("--dangerously-skip-permissions") ? "automatic" : "manual");
+          break;
+        }
         if (requestInteraction(lines, { sessionId: params.sessionId }, finishInteraction, false)) break;
         if (lines.includes("Fixture permanent permission")) {
           pendingApproval = { id: randomUUID(), resolve: (result) => finishInteraction(
