@@ -431,6 +431,9 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const { agent, conversation } = await bot(host, "Native Workspace Bot");
   await prompt(host, conversation, "Prepare the workspace click test", "COMPLETED");
   await win.click(agent.name, { root: ".chat-list" });
+  await waitFor("selected conversation to render before opening its menu", () => win.evaluate((id) =>
+    location.hash === `#chat/${id}` && document.querySelector(".composer textarea") !== null, conversation.id));
+  await win.text(".message-turn.user", "Prepare the workspace click test");
   await win.click("会话列表");
   await win.click("新建工作区", { root: ".workspace-popover-panel" });
   await win.click(null, { root: "dialog", selector: "input" });

@@ -30,10 +30,10 @@ jobs:
       max-parallel: 1
       matrix:
         runner: >-
-          ${{ fromJSON(inputs.platform == 'macos' && '["macos-26"]'
+          ${{ fromJSON(inputs.platform == 'macos' && '["macos-15"]'
           || inputs.platform == 'linux' && '["ubuntu-24.04"]'
           || inputs.platform == 'windows' && '["windows-2025"]'
-          || '["macos-26","ubuntu-24.04","windows-2025"]') }}
+          || '["macos-15","ubuntu-24.04","windows-2025"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
