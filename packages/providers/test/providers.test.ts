@@ -342,6 +342,15 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       assert.equal(params.sessionId, sessionId);
       const input = params.prompt[0].text;
       if (input === "invalid") { error(id, "Grok rejected prompt"); return; }
+      if (input === "opaque-quota") {
+        writeFileSync(join(process.env.GROK_HOME, "logs", "unified.jsonl"), JSON.stringify({
+          sid: sessionId, msg: "turn.terminal_failure", ts: new Date().toISOString(),
+          ctx: { status_code: 402, message: "spending-limit: private diagnostic" },
+        }));
+        error(id, "Internal error");
+        return;
+      }
+      if (input === "quota") { send({ id, error: { code: -32603, message: "Internal error", data: { message: "spending-limit" } } }); return; }
       if (input.startsWith("entra__")) {
         promptId = id;
         command("session/request_permission", 700, { sessionId, toolCall: { title: input, toolCallId: "review",
@@ -1022,6 +1031,27 @@ describe("Grok ACP", () => {
     const stream = await track(driver, session.id);
     await driver.prompt(session.id, { text: "still connected" });
     await stream.next("run_finished");
+  });
+
+  it("matches only the failing Grok session and turn when ACP omits the API error", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    const home = session.isolatedHomeDir;
+    await mkdir(join(home, "logs"), { recursive: true });
+    const start = Date.now();
+    const event = { sid: session.externalSessionId, msg: "turn.terminal_failure", ts: new Date(start).toISOString(),
+      ctx: { status_code: 402, message: "spending-limit: private diagnostic", key_prefix: "private" } };
+    await writeFile(join(home, "logs", "unified.jsonl"), "broken\n" + JSON.stringify(event) + "\n");
+    expect(await grokQuotaFailure("other", start, start, home)).toBe(false);
+    expect(await grokQuotaFailure(event.sid, start, start + 6000, home)).toBe(false);
+    expect(await grokQuotaFailure(event.sid, start + 1, start + 10, home)).toBe(false);
+    expect(await grokQuotaFailure(event.sid, start, start + 10, home)).toBe(true);
+    await driver.prompt(session.id, { text: "opaque-quota" });
+    const failure = await stream.next("run_failed");
+    expect(failure.error).toContain("402 Payment Required");
+    expect(failure.error).not.toContain("private");
   });
 
   it("defers only registered Grok MCP operations to ENTRA, including after resume", async () => {

@@ -24,7 +24,6 @@
 .chat-main { --chat-send-fill: color-mix(in srgb, var(--bot-color, var(--accent-primary)) 58%, #111112); }
 .chat-main[data-bot-tone="ocean"] { --chat-send-fill: var(--user-bubble-blue); }
 .chat-main[data-bot-tone="iris"] { --chat-send-fill: var(--user-bubble-purple); }
-:root[data-theme="light"] :is(.chat-main, .channel-room) { --chat-user-fill: var(--user-bubble-neutral); }
 :root[data-theme="light"] .channel-room {
   --chat-send-fill: var(--inverse);
   --chat-send-ink: var(--on-inverse);
@@ -77,7 +76,20 @@
   scroll-margin: 12px;
 }
 .message-turn.user { align-items: flex-end; }
-.prompt-failure { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--chat-meta-size); }
+.prompt-failure {
+  display: flex;
+  align-items: flex-start;
+  max-width: var(--chat-bubble-max);
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: var(--chat-meta-size);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.prompt-failure > svg { flex: none; margin-top: 3px; color: var(--danger); }
+.prompt-failure strong { color: var(--text); }
+.prompt-failure summary { cursor: pointer; color: var(--accent-text); }
+.prompt-failure button { flex: none; }
 .prompt-failure button { color: var(--accent); }
 .message-turn.message-joined-previous { margin-block-start: calc(4px - var(--chat-feed-gap)); }
 .message-joined-previous .message-content > .bubble { border-start-start-radius: 6px; }

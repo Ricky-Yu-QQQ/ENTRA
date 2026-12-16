@@ -414,6 +414,7 @@ if (agyUsage) {
         const failurePrefix = "Fixture failed reply: ";
         const failed = lines.findLast((line) => line.startsWith(failurePrefix));
         if (failed) {
+          if (lines.includes("Fixture partial response")) emitDelta("已获取仓库信息。", "partial");
           notify("turn/completed", { threadId: params.threadId, turn: {
             ...turn, status: "failed", error: { message: failed.slice(failurePrefix.length) },
           } });

@@ -400,16 +400,22 @@ export class EntraDatabase {
     if (message?.conversationId === conversationId && message.runId === runId && message.role === "user") return message;
   }
 
-  // Return categories for empty failed replies, never the provider's raw error or credentials.
+  // Anchor a safe failure category to the last reply or unanswered prompt. Never expose raw provider errors.
   promptFailures(conversationId: string) {
     const rows = this.sqlite.prepare(`
-      SELECT m.id, CASE WHEN instr(lower(t.error_message), 'workspace routing discovery failed') > 0
-        THEN 'routing' ELSE 'failed' END AS reason
-      FROM messages m JOIN task_runs r ON r.id = m.run_id AND r.conversation_id = m.conversation_id
-      JOIN tasks t ON t.id = r.task_id
-      WHERE m.conversation_id = ? AND m.role = 'user' AND r.status = 'FAILED'
-        AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.conversation_id = m.conversation_id
-          AND a.run_id = r.id AND a.role = 'assistant' AND length(trim(a.content)) > 0)
+      SELECT m.id, CASE
+        WHEN instr(lower(t.error_message), 'workspace routing discovery failed') > 0 THEN 'routing'
+        WHEN t.error_message = 'Grok spending-limit (402)' OR t.error_message LIKE 'Grok API 402 Payment Required · spending-limit:%' THEN 'grok_quota'
+        WHEN lower(t.error_message) = 'internal error' THEN 'internal'
+        ELSE 'failed' END AS reason
+      FROM task_runs r JOIN tasks t ON t.id = r.task_id
+      JOIN messages m ON m.id = (
+        SELECT a.id FROM messages a
+        WHERE a.conversation_id = r.conversation_id AND a.run_id = r.id
+          AND (a.role = 'user' OR (a.role = 'assistant' AND length(trim(a.content)) > 0))
+        ORDER BY a.seq DESC LIMIT 1
+      )
+      WHERE r.conversation_id = ? AND r.status = 'FAILED'
     `).all(conversationId);
     return Object.fromEntries(rows.map(row => [row.id, row.reason]));
   }

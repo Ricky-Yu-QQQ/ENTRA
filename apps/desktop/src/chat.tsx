@@ -4,6 +4,7 @@ import {
   ArrowUp,
   BookOpen,
   CalendarClock,
+  CircleAlert,
   ChevronRight,
   ChevronDown,
   ListChecks,
@@ -806,10 +807,20 @@ export function Chat(p: {
                         </div>
                         <Show when={activity !== "reply"}>{actions(text, partIndex)}</Show>
                       </div>
-                      <Show when={w.promptFailure(m.id)}>{reason =>
+                      <Show when={lastPart(partIndex) && w.promptFailure(m.id)}>{reason =>
                         <div class="prompt-failure" role="status">
-                          {reason() === "routing" ? t("运行失败，无法发现工作区路由。", "Workspace routing discovery failed.")
-                            : t("运行失败，未收到回复。", "Run failed before a reply arrived.")}
+                          <CircleAlert size={14} aria-hidden="true" />
+                          <div>{reason() === "routing" ? t("运行失败，无法发现工作区路由。", "Workspace routing discovery failed.")
+                            : reason() === "grok_quota" ? <>
+                              <strong>Grok API · 402 Payment Required · spending-limit</strong>
+                              <div>{t("额度已用尽或需要 Grok 订阅。请检查用量和订阅后重试。", "You have run out of credits or need a Grok subscription.")}</div>
+                              <details><summary>{t("查看 API 报错", "API error")}</summary>
+                                <code>API error (status 402 Payment Required) · spending-limit: You have run out of credits or need a Grok subscription.</code>
+                              </details>
+                            </>
+                            : reason() === "internal" ? t("运行时返回内部错误，任务未完成。", "The runtime returned an internal error. The task did not finish.")
+                            : m.role === "assistant" ? t("回复中断，任务未完成。", "Reply interrupted. The task did not finish.")
+                            : t("运行失败，未收到回复。", "Run failed before a reply arrived.")}</div>
                           <Show when={writable() && w.editableMessageId() === m.id && m.runId && !w.running()}>
                             <button type="button" disabled={retrying() || w.sending()} onClick={async () => {
                               if (retrying()) return;

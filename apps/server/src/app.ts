@@ -20,7 +20,7 @@ import {
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
   RunArtifacts, saveAgentInstructions, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
-import { DockerSandboxExecutor } from "@entra/providers";
+import { DockerSandboxExecutor, grokQuotaFailure } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import cors from "@fastify/cors";
 import serveStatic from "@fastify/static";
@@ -1576,8 +1576,28 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, (request, reply) =>
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
+    // Recover older Grok failures without changing saved conversations or replaying a prompt.
+    const previousGrokFailures = new Map<string, boolean>();
+    async function promptFailures(id: string, messages: { id: string; runId?: string | null }[]) {
+      const failures = database!.promptFailures(id);
+      if (!Object.values(failures).includes("internal") || database!.getProvider("grok-acp")?.isolationMode !== "host") return failures;
+      for (const message of messages) {
+        if (!message.runId || failures[message.id] !== "internal") continue;
+        const run = database!.getTaskRun(message.runId);
+        if (run?.providerId !== "grok-acp" || !run.sessionId || !run.finishedAt) continue;
+        if (!previousGrokFailures.has(run.id)) {
+          const session = database!.getAgentSession(run.sessionId);
+          if (!session || session.providerId !== run.providerId) continue;
+          const quota = await grokQuotaFailure(session.externalSessionId, Date.parse(run.startedAt), Date.parse(run.finishedAt));
+          if (previousGrokFailures.size >= 256) previousGrokFailures.delete(previousGrokFailures.keys().next().value!);
+          previousGrokFailures.set(run.id, quota);
+        }
+        if (previousGrokFailures.get(run.id)) failures[message.id] = "grok_quota";
+      }
+      return failures;
+    }
     routes.get<{ Params: { id: string }; Querystring: { replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
-      "/api/conversations/:id/messages", ({ params, query }) => {
+      "/api/conversations/:id/messages", async ({ params, query }) => {
         const messages = conversations.listMessages(params.id);
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
         const approvals = Array.from(ids).flatMap((id) => {
@@ -1594,15 +1614,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         }), query);
         const history = historyPage(messages, parts, positions, query.replyParts === "1" ? query.historyVersion : undefined, page);
         const { replyParts, replyPositions, ...result } = history;
-        return {
+        // Capture the journal cursor before awaiting local diagnostics so no concurrent message is skipped.
+        const response = {
           ...result, ...(approvals.length && { approvals }),
           editableMessageId: conversations.latestEditableMessageId(params.id),
-          ...(query.replyParts === "1" ? {
-            promptFailures: database!.promptFailures(params.id),
-            replyParts, replyPositions,
-            canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
-          } : {}),
           ...journal.snapshot(),
+        };
+        if (query.replyParts !== "1") return response;
+        return {
+          ...response, replyParts, replyPositions,
+          canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
+          promptFailures: await promptFailures(params.id, messages),
         };
       },
     );

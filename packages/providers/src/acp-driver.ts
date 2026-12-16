@@ -1,4 +1,5 @@
 import { RuntimeModelSchema, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
+import { grokQuotaFailure, grokSpendingLimit } from "./grok-failure.js";
 import { A2uiTransport } from "./a2ui-transport.js";
 import { elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
@@ -234,6 +235,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     if (session.state.promptInstructions) prompt.unshift({ type: "text", text: session.state.promptInstructions });
     const run = new AcpRun(input.runId);
     this.begin(session, run);
+    const started = Date.now();
     void session.rpc.request("session/prompt", { sessionId: session.handle.externalSessionId, prompt }, 0)
       .then(async (response) => {
         const result = record(response);
@@ -251,10 +253,17 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
             error: stopReason ? `${this.agentName} returned an unknown stop reason: ${stopReason}` : `${this.agentName} returned no stop reason` });
         }
       })
-      .catch((error: unknown) => {
-        this.finish(session, run, run.cancelling
-          ? { type: "run_cancelled" }
-          : { type: "run_failed", error: errorMessage(error) });
+      .catch(async (error: unknown) => {
+        let message = errorMessage(error);
+        if (!run.cancelling && this.grokCompatibility && error instanceof RpcError) {
+          const detail = [message, JSON.stringify(error.data)].join(" ");
+          const home = this.options.isolationMode === "host" ? this.options.legacyHostAuth?.directory : session.handle.isolatedHomeDir;
+          if (/spending-limit|402 Payment Required/iu.test(detail) ||
+              (message === "Internal error" && await grokQuotaFailure(session.handle.externalSessionId, started, Date.now(), home))) {
+            message = grokSpendingLimit;
+          }
+        }
+        this.finish(session, run, run.cancelling ? { type: "run_cancelled" } : { type: "run_failed", error: message });
       });
   }
 
@@ -367,15 +376,6 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const options = asArray(params.options).map(record);
     const option = (kind: string) => asString(options.find((entry) => entry.kind === kind)?.optionId);
     const allow = option("allow_once");
-    const interaction: ApprovalInteraction | undefined = allow ? undefined : {
-      type: "blocked", reason: "The runner did not offer a one-time approval option.",
-    };
-    const toolName = asString(tool.title) ?? asString(tool.kind) ?? `${this.agentName} tool`;
-    this.requestApproval(session, run, {
-      toolName, toolCallId: asString(tool.toolCallId), summary: `Approve ${toolName}?`,
-      commandOrArgs: typeof tool.rawInput === "string" ? tool.rawInput : JSON.stringify(tool.rawInput ?? tool.locations ?? {}),
-      riskLevel: tool.kind === "execute" || tool.kind === "delete" ? "high" : "medium", interaction,
-    }, (decision) => {
     // Grok wraps MCP calls in a UseTool permission request. Only the mounted
     // ENTRA server can delegate approval to its own per-call permission checks.
     const input = record(tool.rawInput);
@@ -387,6 +387,15 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       session.rpc.reply(id, { outcome: { outcome: "selected", optionId: allow } });
       return;
     }
+    const interaction: ApprovalInteraction | undefined = allow ? undefined : {
+      type: "blocked", reason: "The runner did not offer a one-time approval option.",
+    };
+    const toolName = asString(tool.title) ?? asString(tool.kind) ?? `${this.agentName} tool`;
+    this.requestApproval(session, run, {
+      toolName, toolCallId: asString(tool.toolCallId), summary: `Approve ${toolName}?`,
+      commandOrArgs: typeof tool.rawInput === "string" ? tool.rawInput : JSON.stringify(tool.rawInput ?? tool.locations ?? {}),
+      riskLevel: tool.kind === "execute" || tool.kind === "delete" ? "high" : "medium", interaction,
+    }, (decision) => {
       const optionId = decision === "approved" ? allow
         : decision === "rejected" ? option("reject_once") : undefined;
       if (optionId) return session.rpc.replyDelivered(id, { outcome: { outcome: "selected", optionId } });
