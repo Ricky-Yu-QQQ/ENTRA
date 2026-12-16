@@ -43,6 +43,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "inputTokens", type: "int" },
       { name: "outputTokens", type: "int" },
       { name: "cachedInputTokens", type: "int" },
+      { name: "cacheHitUnavailable", type: "bool", nullable: true },
     ],
   },
   {
@@ -138,6 +139,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "outputTokensPerSec", type: "double" },
       { name: "inputTokens", type: "int" },
       { name: "cachedInputTokens", type: "int" },
+      { name: "cacheHitUnavailable", type: "bool", nullable: true },
       { name: "outputTokens", type: "int" },
       { name: "cacheHitRate", type: "double" },
       { name: "durationMs", type: "double" },

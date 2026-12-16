@@ -112,7 +112,8 @@ export class WorkspaceHosts {
   private refreshingOverview?: Promise<Directory>;
   private readingDirectory?: Promise<Directory>;
   private checkingTailnet?: Promise<void>;
-  private tailnetWaiting = false;
+  private tailnetWaiting?: string;
+  private embeddedEndpoint?: string;
   private readonly reconnectUntil = new Map<string, number>();
   private joining = false;
   private attempt?: JoinAttempt;
@@ -565,10 +566,15 @@ export class WorkspaceHosts {
     throw new ServiceError(503, "The target host is offline");
   }
 
+  get embeddedWaitingFor() {
+    return this.membership?.embedded_tailnet ? this.options.tailnet?.waitingFor : undefined;
+  }
+
   async embeddedPairingEndpoint(): Promise<string | undefined> {
     if (!this.membership?.embedded_tailnet) return;
     await this.publishEndpoint();
-    return this.replica.get("endpoint", this.id)?.endpoint;
+    // The replicated address can outlive its listener across an offline restart.
+    return this.embeddedEndpoint;
   }
 
   async measureTailnetConnections(): Promise<Record<string, WorkspaceTailnetLink | null>> {
@@ -980,8 +986,9 @@ export class WorkspaceHosts {
     const workspace = this.replica.id;
     this.checkingTailnet = tailnet.ready().then((ready) => {
       if (this.stopped || this.replica.id !== workspace) return;
-      if (ready || !this.tailnetWaiting) this.diagnostic("tailnet", ready ? "ready" : "waiting", started);
-      this.tailnetWaiting = !ready;
+      const waiting = ready ? undefined : tailnet.waitingFor ?? "startup";
+      if (ready || this.tailnetWaiting !== waiting) this.diagnostic("tailnet", ready ? "ready" : "waiting_" + waiting, started);
+      this.tailnetWaiting = waiting;
       if (ready) this.connectPeers(true);
     }, () => {
       if (!this.stopped) this.diagnostic("tailnet", "readiness_failed", started);
@@ -1027,6 +1034,8 @@ export class WorkspaceHosts {
     let endpoint: string | undefined;
     if (this.membership?.embedded_tailnet) {
       endpoint = await this.options.tailnet?.expose?.(port);
+      if (workspace !== this.replica.id || this.stopped) return;
+      this.embeddedEndpoint = endpoint;
       if (endpoint) this.options.embeddedAddress(new URL(endpoint).hostname);
       else this.nextEndpointCheck = Math.min(this.nextEndpointCheck, Date.now() + 2_000);
     } else {

@@ -1,4 +1,5 @@
 import { For, Index, Show, createMemo, createSignal } from "solid-js";
+import { cacheHitLabel } from "./cache-hit";
 import { RunnerQuotas } from "./runner-quotas";
 import { Select } from "./select";
 import { Activity, ChevronRight, RefreshCw } from "./icons";
@@ -11,7 +12,7 @@ import type { Workspace } from "./workspace";
 
 type Period = 7 | 30 | 90;
 type Group = "host" | "conversation" | "agent" | "provider";
-type Totals = Pick<DailyTokenUsage, "inputTokens" | "cachedInputTokens" | "outputTokens" | "replies">;
+type Totals = Pick<DailyTokenUsage, "inputTokens" | "cachedInputTokens" | "cacheHitUnavailable" | "outputTokens" | "replies">;
 type Report = { from: string; until: string; usage: DailyTokenUsage[] };
 const dayMs = 86400000;
 const annualDays = 365;
@@ -30,15 +31,13 @@ const shortDate = (value: string) =>
   });
 const empty = (): Totals => ({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, replies: 0 });
 function add(total: Totals, v: Totals) {
+  if (v.cacheHitUnavailable || v.cachedInputTokens == null || v.cachedInputTokens > v.inputTokens) total.cacheHitUnavailable = true;
   total.inputTokens += v.inputTokens;
-  total.cachedInputTokens += v.cachedInputTokens;
+  total.cachedInputTokens += v.cachedInputTokens ?? 0;
   total.outputTokens += v.outputTokens;
   total.replies += v.replies;
 }
 const total = (v: Totals) => v.inputTokens + v.outputTokens;
-const cacheHit = (v: Totals) => v.inputTokens
-  ? (v.cachedInputTokens * 100 / v.inputTokens).toLocaleString(language(), { maximumFractionDigits: 1 }) + "%"
-  : "—";
 function tokenColumn(label: () => string, amount: (v: Totals) => number, summary?: () => string) {
   return {
     label, summary, format: (v: Totals) => count(amount(v)),
@@ -51,7 +50,7 @@ const usageColumns = [
   tokenColumn(() => t("缓存输入", "Cached input"), v => v.cachedInputTokens),
   tokenColumn(() => t("输出", "Output"), v => v.outputTokens),
   tokenColumn(() => t("合计", "Total"), total, () => t("总 Token", "Total tokens")),
-  { label: () => t("缓存命中", "Cache hit"), format: cacheHit, className: "usage-cache-hit", hint: undefined, summary: undefined },
+  { label: () => t("缓存命中", "Cache hit"), format: cacheHitLabel, className: "usage-cache-hit", hint: undefined, summary: undefined },
 ];
 
 async function localReport(): Promise<Report> {
@@ -126,6 +125,13 @@ async function loadReport(w: Workspace) {
     } else unavailable.push(host.name);
   }
   return { ...local, included, unavailable };
+}
+
+// WebKitGTK can start a native drag on the second press over selected text.
+function preventSelectionDrag(event: DragEvent) {
+  if (!window.getSelection()?.isCollapsed && !(event.target instanceof Element && event.target.closest("a"))) {
+    event.preventDefault();
+  }
 }
 
 function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadReport>>; days: Period }) {
@@ -214,7 +220,7 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
           <br />{t("未计入（离线或读取失败）", "Excluded (offline or unavailable)")} · {p.report.unavailable.join(t("、", ", "))}
         </Show>
       </p>
-      <div class="usage-totals">
+      <div class="usage-totals" onDragStart={preventSelectionDrag}>
         <For each={usageColumns}>{(column) => (
           <div>
             <span>{column.summary?.() ?? column.label()}</span>
@@ -279,7 +285,7 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
             </For>
           </div>
         </div>
-        <div class="usage-table-wrap">
+        <div class="usage-table-wrap" onDragStart={preventSelectionDrag}>
           <table class="usage-table">
             <thead>
               <tr>

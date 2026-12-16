@@ -13,6 +13,7 @@ const { createServer } = require("node:http");
 const { connect } = require("node:net");
 const { join } = require("node:path");
 const { appendFileSync, existsSync, readFileSync, unlinkSync } = require("node:fs");
+appendFileSync(join(root, "starts"), "1");
 const status = () => JSON.parse(readFileSync(join(root, "status.json"), "utf8"));
   const path = process.argv.find((arg) => arg.startsWith("--socket=")).slice(9);
   const server = createServer((request, response) => {
@@ -58,12 +59,15 @@ const status = () => JSON.parse(readFileSync(join(root, "status.json"), "utf8"))
   await writeFile(binary, fixture, { mode: 0o700 });
   async function setStatus(BackendState: string, AuthURL?: string) {
     const next = join(root, "status-next.json");
-    await writeFile(next, JSON.stringify({ BackendState, AuthURL, Self: { DNSName: fixtureHostname + "." } }));
+    await writeFile(next, JSON.stringify(BackendState === "NoState"
+      ? { BackendState, CurrentTailnet: null, Self: { TailscaleIPs: null } }
+      : { BackendState, AuthURL, Self: { DNSName: fixtureHostname + "." } }));
     await rename(next, join(root, "status.json"));
   }
   await setStatus("NeedsLogin", fixtureLoginUrl);
   return {
     setStatus,
+    starts: async () => (await readFile(join(root, "starts"), "utf8")).length,
     login: () => setStatus("Running"),
     failNextDial: () => writeFile(join(root, "fail-next-dial"), ""),
     forwarding: async () => (await readFile(join(root, "forwarding"), "utf8")).trim().split("\n"),

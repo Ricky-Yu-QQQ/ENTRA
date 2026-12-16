@@ -71,6 +71,7 @@ class DailyTokenUsage {
   final int inputTokens;
   final int outputTokens;
   final int cachedInputTokens;
+  final bool? cacheHitUnavailable;
 
   const DailyTokenUsage({
     required this.day,
@@ -81,6 +82,7 @@ class DailyTokenUsage {
     required this.inputTokens,
     required this.outputTokens,
     required this.cachedInputTokens,
+    this.cacheHitUnavailable,
   });
 
   factory DailyTokenUsage.fromJson(Map<String, dynamic> json) {
@@ -93,6 +95,7 @@ class DailyTokenUsage {
       inputTokens: (json['inputTokens'] as int?) ?? 0,
       outputTokens: (json['outputTokens'] as int?) ?? 0,
       cachedInputTokens: (json['cachedInputTokens'] as int?) ?? 0,
+      cacheHitUnavailable: json['cacheHitUnavailable'] as bool?,
     );
   }
 
@@ -106,6 +109,7 @@ class DailyTokenUsage {
       'inputTokens': inputTokens,
       'outputTokens': outputTokens,
       'cachedInputTokens': cachedInputTokens,
+      'cacheHitUnavailable': cacheHitUnavailable,
     };
   }
 }
@@ -435,6 +439,7 @@ class TraceMetrics {
   final double outputTokensPerSec;
   final int inputTokens;
   final int cachedInputTokens;
+  final bool? cacheHitUnavailable;
   final int outputTokens;
   final double cacheHitRate;
   final double durationMs;
@@ -444,6 +449,7 @@ class TraceMetrics {
     required this.outputTokensPerSec,
     required this.inputTokens,
     required this.cachedInputTokens,
+    this.cacheHitUnavailable,
     required this.outputTokens,
     required this.cacheHitRate,
     required this.durationMs,
@@ -455,6 +461,7 @@ class TraceMetrics {
       outputTokensPerSec: (json['outputTokensPerSec'] as num?)?.toDouble() ?? 0.0,
       inputTokens: (json['inputTokens'] as int?) ?? 0,
       cachedInputTokens: (json['cachedInputTokens'] as int?) ?? 0,
+      cacheHitUnavailable: json['cacheHitUnavailable'] as bool?,
       outputTokens: (json['outputTokens'] as int?) ?? 0,
       cacheHitRate: (json['cacheHitRate'] as num?)?.toDouble() ?? 0.0,
       durationMs: (json['durationMs'] as num?)?.toDouble() ?? 0.0,
@@ -467,6 +474,7 @@ class TraceMetrics {
       'outputTokensPerSec': outputTokensPerSec,
       'inputTokens': inputTokens,
       'cachedInputTokens': cachedInputTokens,
+      'cacheHitUnavailable': cacheHitUnavailable,
       'outputTokens': outputTokens,
       'cacheHitRate': cacheHitRate,
       'durationMs': durationMs,

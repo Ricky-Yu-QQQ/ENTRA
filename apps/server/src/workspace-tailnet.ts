@@ -20,9 +20,9 @@ import { isTailnetHost } from "./workspace-wire.js";
 type Architecture = "x64" | "arm64";
 const localApiHost = "local-tailscaled.sock";
 const localStatus = z.object({
-  BackendState: z.string(), AuthURL: z.string().optional(),
-  Self: z.object({ DNSName: z.string().optional(), TailscaleIPs: z.array(z.string()).optional() }).optional(),
-  CurrentTailnet: z.object({ MagicDNSEnabled: z.boolean().optional() }).optional(),
+  BackendState: z.string(), AuthURL: z.string().nullish(),
+  Self: z.object({ DNSName: z.string().nullish(), TailscaleIPs: z.array(z.string()).nullish() }).nullish(),
+  CurrentTailnet: z.object({ MagicDNSEnabled: z.boolean().nullish() }).nullish(),
 });
 const execute = promisify(execFile);
 
@@ -61,6 +61,7 @@ export class WorkspaceTailnetError extends ServiceError {
 export interface WorkspaceTailnet {
   readonly dispatcher: Dispatcher;
   authorize(signal: AbortSignal, publish: (progress: PhaseUpdate) => void, switchTailnet: boolean): Promise<void>;
+  readonly waitingFor?: "control" | "login" | "approval" | "startup";
   ready?(): Promise<boolean>;
   expose?(port: number): Promise<string | undefined>;
   ping?(host: string): Promise<WorkspaceTailnetLink | null>;
@@ -141,10 +142,21 @@ export class UserspaceTailnet implements WorkspaceTailnet {
     await Promise.all([runtime?.stop(), this.dispatcher.destroy()]);
   }
 
+  waitingFor?: WorkspaceTailnet["waitingFor"];
+
+  private async backend(socket: string, signal: AbortSignal) {
+    const current = await status(socket, signal);
+    this.waitingFor = current.BackendState === "Running" ? undefined
+      : current.BackendState === "NeedsLogin" ? "login"
+      : current.BackendState === "NeedsMachineAuth" ? "approval"
+      : current.BackendState === "NoState" ? "control" : "startup";
+    return current;
+  }
+
   async ready(): Promise<boolean> {
     const runtime = await this.start();
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(8_000)]);
-    return (await status(runtime.socket, signal)).BackendState === "Running";
+    return (await this.backend(runtime.socket, signal)).BackendState === "Running";
   }
 
   async ping(host: string): Promise<WorkspaceTailnetLink | null> {
@@ -162,7 +174,7 @@ export class UserspaceTailnet implements WorkspaceTailnet {
   async expose(port: number): Promise<string | undefined> {
     const runtime = await this.start();
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]);
-    const current = await status(runtime.socket, signal);
+    const current = await this.backend(runtime.socket, signal);
     if (current.BackendState !== "Running") return;
     const dns = current.Self?.DNSName?.replace(/\.$/u, "");
     const ips = current.Self?.TailscaleIPs ?? [];

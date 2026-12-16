@@ -27,6 +27,7 @@ import {
 
 type NetworkStatus = {
   embedded?: boolean;
+  waitingFor?: "control" | "login" | "approval" | "startup";
   installed: boolean;
   running: boolean;
   localDebug?: boolean;
@@ -170,6 +171,10 @@ export function DevicesPage(p: ManagementProps) {
             <span class={"semantic " + (n().serveTcpActive ? "good" : "")}>
               {n().serveTcpActive
                 ? t("已启用", "Enabled")
+                : n().waitingFor === "control" ? t("等待控制服务", "Waiting for control service")
+                : n().waitingFor === "login" ? t("等待登录", "Waiting for login")
+                : n().waitingFor === "approval" ? t("等待设备批准", "Waiting for device approval")
+                : n().waitingFor === "startup" ? t("正在连接", "Connecting")
                 : !n().installed
                   ? t("未安装", "Not installed")
                   : !n().running

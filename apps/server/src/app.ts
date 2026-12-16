@@ -1049,6 +1049,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/network/tailscale", async () => {
       const status = await refreshTailscale();
       const embedded = await workspaceHosts.embeddedPairingEndpoint();
+      if (!embedded && workspaceHosts.embeddedWaitingFor) {
+        return { ...status, embedded: true, installed: true, running: false, serveTcpActive: false,
+          tailnetIp: null, magicDns: null, waitingFor: workspaceHosts.embeddedWaitingFor };
+      }
       if (embedded) {
         const host = new URL(embedded).hostname;
         return {

@@ -770,20 +770,26 @@ export class EntraDatabase {
   }
 
   listDailyTokenUsage(from: string, until: string): DailyTokenUsage[] {
-    // A finished run can also carry a copy of its message metrics. Count the recorded reply once.
-    return this.sqlite.prepare(`
+    // Check individual replies before grouping: a large valid input could mask an incompatible counter.
+    const rows = this.sqlite.prepare(`
       SELECT date(m.created_at) AS day, m.conversation_id AS conversationId,
         c.agent_id AS agentId, r.provider_id AS providerId, count(*) AS replies,
         sum(coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0)) AS inputTokens,
         sum(coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0)) AS outputTokens,
-        sum(coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0)) AS cachedInputTokens
+        sum(coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0)) AS cachedInputTokens,
+        max(CASE WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
+          OR json_extract(m.trace_metrics, '$.cachedInputTokens') IS NULL
+          OR json_extract(m.trace_metrics, '$.inputTokens') IS NULL
+          OR json_extract(m.trace_metrics, '$.cachedInputTokens') > json_extract(m.trace_metrics, '$.inputTokens')
+          THEN 1 ELSE 0 END) AS unavailable
       FROM messages AS m JOIN conversations AS c ON c.id = m.conversation_id
       LEFT JOIN task_runs AS r ON r.id = m.run_id
       WHERE m.created_at >= ? AND m.created_at < ? AND m.role = 'assistant'
         AND m.trace_metrics IS NOT NULL AND json_type(m.trace_metrics) = 'object'
       GROUP BY day, m.conversation_id, c.agent_id, r.provider_id
       ORDER BY day, m.conversation_id, r.provider_id
-    `).all(from, until) as DailyTokenUsage[];
+    `).all(from, until) as (DailyTokenUsage & { unavailable: number })[];
+    return rows.map(({ unavailable, ...row }) => unavailable ? { ...row, cacheHitUnavailable: true } : row);
   }
 
   upsertTask = (value: typeof schema.tasks.$inferInsert): Task => this.tasks.upsert(value);
