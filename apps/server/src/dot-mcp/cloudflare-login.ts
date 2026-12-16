@@ -26,7 +26,6 @@ function loginDirectories() {
     if (APPDATA) dirs.push(join(APPDATA, "npm"));
   } else {
     dirs.push(join(home, ".local", "bin"), join(home, ".local", "node", "bin"), join(home, ".npm-global", "bin"));
-    if (process.platform === "darwin") dirs.push("/opt/homebrew/bin");
     const versions = join(NVM_DIR || join(home, ".nvm"), "versions", "node");
     try {
       const installed = readdirSync(versions).filter((name) => /^v\d+\.\d+\.\d+$/.test(name));
@@ -35,6 +34,8 @@ function loginDirectories() {
     } catch {
       /* nvm is optional. */
     }
+    // Keep user-installed Node versions ahead of machine-wide fallbacks.
+    if (process.platform === "darwin") dirs.push("/opt/homebrew/bin");
     dirs.push("/usr/local/bin", "/usr/bin");
   }
   return [...new Set(dirs.filter((dir) => isAbsolute(dir) && !dir.includes(delimiter)))];
