@@ -221,3 +221,57 @@ test("shows Gmail fields and only saves an explicit persistent decision", async 
   await card.getByRole("button",{name:"允许并保存规则"}).click();
   expect((await decision).postDataJSON()).toEqual({approved:true,rememberConnector:true});
 });
+
+test("previews GitHub write targets and separates connector decisions from runtime commands", async ({ page, request }, info) => {
+  const { conversation } = await (await request.post("/api/agents", { data: {
+    name: "仓库权限检查", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } })).json();
+  const repository = "demo/release";
+  const github = (operation: string, toolName: string, summary: string, exact: string) => ({
+    summary, toolName, commandOrArgs: JSON.stringify({ connector: "github", account: "fixture", repository, operation, exact }),
+  });
+  const cases = [
+    github("issues", "github_write_issue", "Create GitHub issue", "第一条问题"),
+    github("issues", "github_write_issue", "Close GitHub issue #42", "已修复"),
+    github("pulls", "github_write_issue", "Close GitHub PR #18", "不再使用"),
+    github("issues", "github_write_issue", "Comment on #4", "已更新"),
+    github("pulls", "github_pull_request", "GitHub · create", 'POST /repos/demo/release/pulls\n{"title":"审核候选版本","draft":true}'),
+    github("merge", "github_merge", "GitHub · merge", 'PUT /repos/demo/release/pulls/6/merge\n{"merge_method":"merge"}'),
+    github("deleteBranch", "github_delete_branch", "Delete branch", '{"branch":"feature/test","sha":"abc123"}'),
+    github("code", "github_attach_file", "Upload attachment", '{"path":"demo.txt"}'),
+    { toolName: "commandExecution", summary: "Run Git", commandOrArgs: '{"command":"git diff --stat"}' },
+    { toolName: "fileChange", summary: "Edit", commandOrArgs: '{"path":"README.md"}' },
+    { toolName: "permissions", summary: "Access", commandOrArgs: '{}' },
+  ].map(item => ({ ...item, id: crypto.randomUUID(), status: "pending" }));
+  await page.route("**/api/conversations/*/messages?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.approvals = cases;
+    data.messages.push(...cases.map(item => ({
+      id: crypto.randomUUID(), role: "assistant", conversationId: conversation.id,
+      content: item.summary, createdAt: new Date().toISOString(),
+      assistantInteraction: { kind: "received", peerName: "仓库权限检查", approvalId: item.id },
+    })));
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const cards = page.locator(".chat-approval");
+  await expect(cards.locator("header strong")).toHaveText([
+    "创建 Issue", "关闭 Issue", "关闭 PR", "发表评论", "创建 PR", "合并 PR", "删除远端分支", "Upload attachment",
+    "需要批准", "需要批准", "需要批准",
+  ]);
+  await expect(cards.nth(1).locator("dd").last()).toHaveText("#42");
+  await expect(cards.nth(4)).toContainText("审核候选版本");
+  await expect(cards.nth(5)).toContainText("/pulls/6/merge");
+  const deletion = cards.nth(6);
+  await expect(deletion.getByRole("checkbox")).not.toBeChecked();
+  await expect(deletion.locator("label")).toContainText("demo/release · 删除远端分支");
+  await expect(deletion.locator("dd").first()).toHaveText("feature/test");
+  await deletion.locator("summary").click();
+  await expect(deletion.locator("code")).toContainText("github_delete_branch");
+  await page.screenshot({ path: info.outputPath("branch-approval.png") });
+  await expect(cards.nth(8)).toContainText("查看代码差异");
+  await expect(cards.nth(8).getByRole("checkbox")).toHaveCount(0);
+  await expect(cards.nth(9)).toContainText("修改文件");
+  await expect(cards.nth(10)).toContainText("申请额外权限");
+});
