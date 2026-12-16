@@ -380,3 +380,27 @@ test("joins a discovered account and grants a remote Bot without entering creden
   await expect(panel.getByRole("button", { name: "撤销访问" })).toBeVisible();
   await page.screenshot({ path: info.outputPath("joined.png"), animations: "disabled" });
 });
+
+test("respects disabled runtime connectors on older hosts without offering an unsupported approval mode", async ({ page }) => {
+  let disabled = true;
+  await page.route("**/api/connectors", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    delete json.nativeAsk;
+    json.nativeDisabled = disabled ? ["codex-app-server"] : [];
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/connectors/runtimes/codex-app-server", async route => {
+    expect(route.request().postDataJSON()).toEqual({ disabled: !disabled });
+    disabled = !disabled;
+    await route.fulfill({ json: {} });
+  });
+  await page.goto("/#connectors");
+  const legacy = page.getByRole("switch", { name: "Codex 自带连接器" });
+  await expect(legacy).not.toBeChecked();
+  await expect(page.getByRole("radio", { name: "Codex · 免审批" })).toHaveCount(0);
+  await legacy.click();
+  await expect(legacy).toBeChecked();
+  await legacy.click();
+  await expect(legacy).not.toBeChecked();
+});
