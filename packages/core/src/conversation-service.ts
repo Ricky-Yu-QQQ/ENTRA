@@ -87,6 +87,7 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
+  runtimeConnectorsAsk?: (providerId: string) => boolean;
   runtimeConnectorsDisabled?: (providerId: string) => boolean;
   workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
   workspaceInteraction?: (run: TaskRun) => AssistantInteraction | undefined;
@@ -1138,6 +1139,7 @@ export class ExecutionCoordinator {
       const config: SessionConfig = {
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
+        askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
         disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
       };
       const mountMcp = () => {

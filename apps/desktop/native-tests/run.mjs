@@ -138,12 +138,12 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   await win.text(".connector-sign-in", "此工作区尚未启用 Gmail 登录");
   await win.screenshot("connector-setup-native");
   await win.click("关闭", { root: ".connector-sign-in" });
-  const codex = '[role="switch"][aria-label="Codex 自带连接器"]';
+  const codex = '[type="radio"][aria-label="Codex · 禁止"]';
   await win.click(null, { selector: codex });
   await waitFor("runtime connector disabled", async () => (await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
-  await win.text(codex, "已关闭");
+  await waitFor("disabled policy selected", () => win.evaluate(() => document.querySelector('[aria-label="Codex · 禁止"]')?.checked));
   await win.screenshot("connector-settings-native");
-  await win.click(null, { selector: codex });
+  await win.click(null, { selector: '[type="radio"][aria-label="Codex · 免审批"]' });
   await waitFor("runtime connector enabled", async () => !(await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
   await win.click(null, { selector: ".workspace-account .action-outcomes" });
   await waitFor("connector page closed", async () => !await win.read(".connector-catalog", "visible"));

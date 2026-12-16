@@ -497,6 +497,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       channels = new ChannelService(database, journal, () => tasks, artifacts);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
+        runtimeConnectorsAsk: (providerId) => integrations.runtimeAsks(providerId),
         runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
         workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
@@ -943,10 +944,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.patch("/api/connectors/runtimes/:id", (request) => {
       requireAdmin(request);
       const { id } = parseBody(z.object({ id: ConnectorRuntimeSchema }), request.params);
-      const { disabled } = parseBody(z.object({ disabled: z.boolean() }).strict(), request.body);
-      if (connectors!.runtimeDisabled(id) !== disabled) {
+      const { disabled, ask } = parseBody(z.object({ disabled: z.boolean(), ask: z.boolean().optional() }).strict(), request.body);
+      if (connectors!.runtimeDisabled(id) !== disabled || (ask !== undefined && connectors!.runtimeAsks(id) !== ask)) {
         if (execution?.hasActiveProviderRuns(id)) throw new ServiceError(409, "Finish this runtime's active turns before changing its connector setting.");
-        connectors!.setRuntime(id, disabled);
+        connectors!.setRuntime(id, disabled, ask);
       }
       return connectors!.settings();
     });

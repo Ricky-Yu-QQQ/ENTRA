@@ -102,6 +102,7 @@ export interface ConnectorSettings {
   accounts: ConnectorAccount[];
   grants: ConnectorGrant[];
   nativeDisabled: ConnectorRuntime[];
+  nativeAsk?: ConnectorRuntime[];
   signInAvailable: Record<ConnectorKind, boolean>;
 }
 

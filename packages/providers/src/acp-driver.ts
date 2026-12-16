@@ -380,6 +380,18 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     // ENTRA server can delegate approval to its own per-call permission checks.
     const input = record(tool.rawInput);
     const name = asString(input.tool_name);
+    // Ordinary MCP server names cannot contain a colon. Do not infer managed
+    // status from a user-configured server called github or gmail.
+    if (this.grokCompatibility && input.variant === "UseTool" && name?.startsWith("managed_gateway:") && tool.title === name) {
+      if (session.config.disableRuntimeConnectors) {
+        session.rpc.reply(id, cancelled);
+        return;
+      }
+      if (allow && !session.config.askRuntimeConnectors) {
+        session.rpc.reply(id, { outcome: { outcome: "selected", optionId: allow } });
+        return;
+      }
+    }
     if (this.grokCompatibility && allow && input.variant === "UseTool" && name?.startsWith("entra__") &&
         tool.title === name && session.handle.mcpServerNames?.includes("entra") &&
         session.config.mcpServers?.some(server => server.name === "entra" &&

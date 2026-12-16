@@ -250,7 +250,7 @@ export function ConnectorsPage(p: ManagementProps) {
         </For>
         <section class="connector-runtime" aria-label={t("运行时自带连接器", "Runtime connectors")}>
           <h2>{t("运行时自带连接器", "Runtime connectors")}</h2>
-          <p>{t("对从 ENTRA 打开或恢复的会话生效。", "Applies to sessions opened or resumed in ENTRA.")}</p>
+          <Show when={settings().nativeAsk} fallback={
           <For each={runtimes}>{({ id, name }) => {
             const disabled = () => settings().nativeDisabled.includes(id);
             return <div class="connector-runtime-row">
@@ -265,7 +265,19 @@ export function ConnectorsPage(p: ManagementProps) {
                 <span class="connector-toggle" aria-hidden="true" />
               </button>
             </div>;
-          }}</For>
+          }}</For>}>
+            <p>{t("默认免审批，所有使用该运行时的 Bot 都能通过其自带账号直接写入。此设置独立于上方账号授权，在下次打开或恢复会话时生效。",
+              "By default all Bots using this runtime can write through its own accounts without approval. This is separate from ENTRA grants and applies on session start or resume.")}</p>
+            <PermissionTable name={t("运行时自带连接器", "Runtime connectors")} heading={t("运行时","Runtime")}
+              operations={runtimes.map(runtime => runtime.id)} label={id => runtimes.find(runtime => runtime.id === id)!.name}
+              value={id => settings().nativeDisabled.includes(id) ? "deny" : settings().nativeAsk?.includes(id) ? "ask" : "auto"}
+              restriction={() => ""} disabled={p.busy}
+              change={(id, policy) => p.act(async () => {
+                try {
+                  await api(resource + "/runtimes/" + id, "PATCH", { disabled: policy === "deny", ask: policy === "ask" });
+                } finally { changed(); }
+              })} />
+          </Show>
         </section>
       </Show>
     </>;

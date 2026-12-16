@@ -7,6 +7,8 @@ export type WritePolicy = typeof policies[number];
 export function PermissionTable<T extends string>(p: {
   name: string;
   operations: readonly T[];
+  disabled?: boolean;
+  heading?: string;
   label(op: T): string;
   value(op: T): WritePolicy;
   restriction(op: T): string;
@@ -15,7 +17,7 @@ export function PermissionTable<T extends string>(p: {
   const columns = () => ({ deny: t("禁止", "Deny"), ask: t("需审批", "Ask"), auto: t("免审批", "Auto") });
   return <table class="connector-permissions" aria-label={p.name}>
     <thead><tr>
-      <th scope="col">{t("操作","Operation")}</th>
+      <th scope="col">{p.heading ?? t("操作","Operation")}</th>
       <For each={policies}>{policy => <th scope="col">{columns()[policy]}</th>}</For>
     </tr></thead>
     <tbody><For each={p.operations}>{op => {
@@ -29,7 +31,7 @@ export function PermissionTable<T extends string>(p: {
           <label>
             <input type="radio" name={p.name + ":" + op} value={policy}
               aria-label={p.label(op) + " · " + columns()[policy]} checked={mode() === policy}
-              disabled={!!restricted() && (policy === "auto" || (policy === "ask" && mode() === "deny"))}
+              disabled={p.disabled || (!!restricted() && (policy === "auto" || (policy === "ask" && mode() === "deny")))}
               onChange={() => p.change(op, policy)} />
           </label>
         </td>}</For>

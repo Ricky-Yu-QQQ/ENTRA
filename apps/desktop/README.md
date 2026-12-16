@@ -95,7 +95,7 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 
 每项服务首次启用浏览器登录前，在工作区任意一台电脑通过首次连接提示或「连接设置 → 配置 OAuth」保存应用参数。界面保存的配置会加密同步到工作区的其他电脑。守护进程环境变量只提供主机默认值，不会单独发布到工作区。GitHub 还可以从「连接设置 → 使用令牌」连接。页面保存的参数优先，修改它们后用新客户端重新登录。凭据和 Bot 授权保存在守护进程数据目录下的 connectors 加密文件中。操作记录可通过 /api/connectors/activity 查看。
 
-Codex 和 Grok Build 会话通过 ENTRA 的本地 MCP 使用这些连接。关闭「运行时自带连接器」会分别关闭 ENTRA 会话里的 Codex Apps 或 Grok Build 托管 MCP。空闲时可以切换，下一次打开或恢复会话时应用。此设置的范围是上述运行时的原生集成，项目和宿主机另行安装的自定义 MCP 由各自的配置管理。[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Grok Build 配置](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)
+Codex 和 Grok Build 会话通过 ENTRA 的本地 MCP 使用这些连接。「运行时自带连接器」对本机所有使用该运行时的 Bot 生效，默认免审批，包括 GitHub 创建、合并 PR 等写入。自带账号与 ENTRA 的账号授权分开管理。选择「需审批」可恢复运行时的工具询问，选择「禁止」会分别关闭 ENTRA 会话里的 Codex Apps 或 Grok Build 托管 MCP。空闲时可以切换，下一次打开或恢复会话时应用。此设置的范围是上述运行时的原生集成，项目和宿主机另行安装的自定义 MCP 由各自的配置管理。[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference) · [Grok Build 配置](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/26-config-reference.md)
 
 ### 工作区共享连接器
 

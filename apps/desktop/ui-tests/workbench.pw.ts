@@ -2276,7 +2276,7 @@ test("shows the memory title and content before approving a forget request", asy
   }
 });
 
-test("runs host GitHub Issue creation, comments and closure and asks for an additional edit", async ({ page, request }, info) => {
+test("automates native GitHub writes and restores review on resume", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   const added = await request.post("/api/agents", { data: { name: "GitHub 审批验收", providerId: "codex-app-server" } });
   await expect(added).toBeOK();
   const { agent } = await added.json();
@@ -2289,6 +2289,7 @@ test("runs host GitHub Issue creation, comments and closure and asks for an addi
   const approval = page.locator(".chat-approval");
   const transcript = page.locator(".transcript");
   const githubWrites = [
+    ["Fixture merge GitHub PR", "测试 PR 已合并。"],
     ["Fixture create GitHub issue", "测试 Issue 已创建。"],
     ["Fixture comment on GitHub issue", "测试 Issue 已评论。"],
     ["Fixture close GitHub issue\nFixture thread scope", "测试 Issue 已关闭。"],
@@ -2299,6 +2300,8 @@ test("runs host GitHub Issue creation, comments and closure and asks for an addi
     await expect(transcript.getByText(result, { exact: true })).toBeVisible();
     await expect(approval).toHaveCount(0);
   }
+  await expect.poll(async () => (await request.patch("/api/connectors/runtimes/codex-app-server",
+    {data:{disabled:false,ask:true}})).status()).toBe(200);
   for (const [decision, result] of [["拒绝", "测试 Issue 操作已拒绝。"], ["批准", "测试 Issue 已编辑。"]]) {
     await editor.fill("Fixture edit GitHub issue");
     await editor.press("Enter");

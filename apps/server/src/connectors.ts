@@ -23,6 +23,7 @@ const auditSchema = z.object({
 const stateSchema = z.object({
   replica: replicaSchema,
   accounts: z.array(accountSchema), grants: z.array(ConnectorGrantSchema), nativeDisabled: z.array(ConnectorRuntimeSchema),
+  nativeAsk: z.array(ConnectorRuntimeSchema).default([]),
   applications: z.record(ConnectorKindSchema, OAuthApplicationSchema).default({}),
   deliveries: z.array(GitHubDeliverySchema).default([]),
   rules: z.array(GitHubRuleSchema.extend({ id: z.string().uuid() })).default([]),
@@ -137,7 +138,7 @@ export class ConnectorService {
         deliveries: this.state.deliveries, bot: this.oauth.github.bot, webhook: !!(this.oauth.github.secret || this.oauth.github.relay || this.state.replica?.webhooks.length),
         installUrl: this.oauth.github.installUrl, rules: this.state.rules,
       },
-      grants, nativeDisabled, signInAvailable: {
+      grants, nativeDisabled, nativeAsk: this.state.nativeAsk, signInAvailable: {
         github: this.oauth.available("github"), gmail: this.oauth.available("gmail"), outlook: this.oauth.available("outlook"),
       },
     };
@@ -148,9 +149,16 @@ export class ConnectorService {
     return runtime.success && this.state.nativeDisabled.includes(runtime.data);
   }
 
-  setRuntime(id: z.infer<typeof ConnectorRuntimeSchema>, disabled: boolean): void {
+  runtimeAsks(id: string): boolean {
+    const runtime = ConnectorRuntimeSchema.safeParse(id);
+    return !runtime.success || this.state.nativeAsk.includes(runtime.data);
+  }
+
+  setRuntime(id: z.infer<typeof ConnectorRuntimeSchema>, disabled: boolean, ask = this.runtimeAsks(id)): void {
+    const nativeAsk = this.state.nativeAsk.filter(runtime => runtime !== id);
     const nativeDisabled = this.state.nativeDisabled.filter((runtime) => runtime !== id);
-    this.save({ ...this.state, nativeDisabled: disabled ? [...nativeDisabled, id] : nativeDisabled });
+    this.save({ ...this.state, nativeAsk: ask ? [...nativeAsk, id] : nativeAsk,
+      nativeDisabled: disabled ? [...nativeDisabled, id] : nativeDisabled });
   }
 
   setApplication(kind: ConnectorKind, application: OAuthApplication): void {
@@ -571,7 +579,7 @@ export class ConnectorService {
       data = this.files.read("connectors", stateName);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { accounts: [], grants: [], rules: [], deliveries: [], nativeDisabled: [], applications: {}, audit: [] };
+        return { accounts: [], grants: [], rules: [], deliveries: [], nativeDisabled: [], nativeAsk: [], applications: {}, audit: [] };
       }
       throw error;
     }

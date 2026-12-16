@@ -80,12 +80,14 @@ test("connects GitHub with a repository grant and switches off runtime connector
   await expect(github.getByText("分析检查结果")).toBeVisible();
   await page.screenshot({ path: info.outputPath("connector-github.png"), animations: "disabled" });
   await github.getByRole("link", { name: "所有连接器", exact: true }).click();
-  const codex = page.getByRole("switch", { name: "Codex 自带连接器", exact: true });
-  const grok = page.getByRole("switch", { name: "Grok Build 自带连接器", exact: true });
-  await codex.click();
-  await expect(codex).toHaveAttribute("aria-checked", "false");
-  await grok.click();
-  await expect(grok).toHaveAttribute("aria-checked", "false");
+  const native = page.getByRole("table", {name:"运行时自带连接器"});
+  await expect(native.getByRole("radio", {name:"Codex · 免审批"})).toBeChecked();
+  await native.getByRole("radio", {name:"Codex · 需审批"}).check();
+  await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeAsk).toEqual(["codex-app-server"]);
+  await expect(native.getByRole("radio", {name:"Grok Build · 免审批"})).toBeChecked();
+  await native.getByRole("radio", {name:"Codex · 禁止"}).check();
+  await native.getByRole("radio", {name:"Grok Build · 禁止"}).check();
+  await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeDisabled).toHaveLength(2);
   await page.screenshot({ path: info.outputPath("connector-catalog.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole("heading", { name: "连接器", exact: true })).toBeInViewport();
@@ -109,10 +111,9 @@ test("connects GitHub with a repository grant and switches off runtime connector
   await page.getByRole("dialog", { name: "断开 entra-browser-fixture", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
   await expect(github.getByText("尚未连接账号", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "返回连接器目录", exact: true }).click();
-  await codex.click();
-  await grok.click();
-  await expect(codex).toHaveAttribute("aria-checked", "true");
-  await expect(grok).toHaveAttribute("aria-checked", "true");
+  await native.getByRole("radio", {name:"Codex · 免审批"}).check();
+  await native.getByRole("radio", {name:"Grok Build · 免审批"}).check();
+  await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeDisabled).toEqual([]);
 });
 
 test("opens the connector catalog from mobile navigation and authorizes GitHub", { tag: "@fresh-daemon" }, async ({ page, context }, info) => {

@@ -351,7 +351,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
         return;
       }
       if (input === "quota") { send({ id, error: { code: -32603, message: "Internal error", data: { message: "spending-limit" } } }); return; }
-      if (input.startsWith("entra__")) {
+      if (input.startsWith("entra__") || input.startsWith("managed_gateway:")) {
         promptId = id;
         command("session/request_permission", 700, { sessionId, toolCall: { title: input, toolCallId: "review",
           rawInput: { variant: "UseTool", tool_name: input, tool_input: {} } },
@@ -1072,6 +1072,21 @@ describe("Grok ACP", () => {
     expect(await stream.next("run_failed")).toMatchObject({ error: grokSpendingLimit });
     await driver.prompt(session.id, { text: "entra__unlisted" });
     expect(await stream.next("approval_requested")).toMatchObject({ toolName: "entra__unlisted" });
+  });
+
+  it("uses a one-time decision for managed gateway calls and restores review on resume", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    const text = "managed_gateway:github__create_pull_request";
+    await driver.prompt(session.id, { text, runId: "automatic" });
+    await stream.next("run_finished", "automatic");
+    expect(stream.events.some(e => e.type === "approval_requested")).toBe(false);
+    await driver.resume(session.id, { workspacePath: workspace, askRuntimeConnectors: true });
+    const resumed = await track(driver, session.id);
+    await driver.prompt(session.id, { text, runId: "review" });
+    expect(await resumed.next("approval_requested", "review")).toMatchObject({ toolName: text });
   });
 
   it("sets Grok's native rules once, even when standard system prompts are advertised", async () => {

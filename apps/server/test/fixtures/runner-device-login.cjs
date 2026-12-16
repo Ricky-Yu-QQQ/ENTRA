@@ -96,6 +96,7 @@ if (agyUsage) {
       : [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
   };
   const githubIssueRequests = {
+    "Fixture merge GitHub PR": { tool: "github.merge_pull_request", args: { pr_number: 8 }, result: "测试 PR 已合并。" },
     "Fixture create GitHub issue": { tool: "github.create_issue", args: { title: "Approval fixture" }, result: "测试 Issue 已创建。" },
     "Fixture comment on GitHub issue": { tool: "github_add_comment_to_issue", args: { issue_number: 7, body: "Test comment" }, result: "测试 Issue 已评论。" },
     "Fixture close GitHub issue": { tool: "update_issue", args: { issue_number: 7, state: "closed" }, result: "测试 Issue 已关闭。" },
