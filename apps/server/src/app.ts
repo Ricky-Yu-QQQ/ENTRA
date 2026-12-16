@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
@@ -16,7 +16,7 @@ import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments
 import { dispatchGitHubEvent, registerGitHubWebhook } from "./github-events.js";
 import { ConnectorRepositorySchema, GitHubRuleSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema } from "@entra/contracts";
 import {
-  type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
+  dotProviderId, type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
   RunArtifacts, saveAgentInstructions, ServiceError, TailscaleService, TaskEngine,
 } from "@entra/core";
@@ -43,8 +43,16 @@ import { WorkspaceHosts } from "./workspace-hosts.js";
 import { registerWorkspaceRoutes, runWorkspaceRequest } from "./workspace-routes.js";
 import { createWorkspaceTailnet, type WorkspaceTailnet } from "./workspace-tailnet.js";
 import { isTailscaleHostname, redeemWorkspacePath, workspacePayloadLimit, workspaceSocketPath } from "./workspace-wire.js";
+import { createDotBridge, type DotConfig } from "./dot-mcp/service.js";
+import { deployment, deployWorker, linkWorker, loadWorker, saveWorker, type PersonalWorker } from "./dot-mcp/personal-worker.js";
+import { deviceLogin, loginRequest } from "./dot-mcp/cloudflare-login.js";
+import { shareDot, revision } from "./dot-mcp/workspace.js";
+import { DotBridge } from "./dot-mcp/bridge.js";
 
 export interface EntraServerOptions {
+  dotMcp?: DotConfig;
+  /** In-process transport used by integration tests. */
+  externalChat?: DotBridge;
   dataDir?: string;
   webDir?: string;
   simulatedProviders?: boolean;
@@ -144,9 +152,12 @@ const channelBody = z.object({
 }).strict();
 const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
 const channelMessageBody = z.object({
-  content: z.string().trim().min(1).max(16000), targetAgentIds: channelMemberIds.optional(),
+  attachments: z.array(attachmentBody).max(maxChatAttachments).default([]),
+  content: z.string().trim().max(16000), targetAgentIds: channelMemberIds.optional(),
   replyToMessageId: z.string().min(1).max(128).optional(), requestId: z.string().uuid().optional(), broadcast: z.boolean().optional(),
-}).strict();
+}).strict().refine(({ content, attachments }) => content.length || attachments.length, "Empty channel message")
+  .refine(({ attachments }) => attachments.reduce((n, file) => n + file.bytes.length, 0) <= maxChatAttachmentTotalBytes,
+    "Combined attachment size exceeded");
 const resolveApprovalBody = z.object({
   approved: z.boolean(),
   parameters: z.record(z.unknown()).optional(),
@@ -274,6 +285,45 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   });
   const files = new LocalFileStore(resolve(options.dataDir ?? process.env.ENTRA_DATA_DIR ?? ".entra-data"));
   const artifacts = new RunArtifacts(files);
+  let dot = options.externalChat;
+  let dotId: string | undefined;
+  let worker: PersonalWorker | undefined;
+  let link: ReturnType<typeof linkWorker> | undefined;
+  let deploying = false;
+  let login: ReturnType<typeof deviceLogin> | undefined;
+  const bindPersonalDot = (value: PersonalWorker) => {
+    const node = workspaceHosts.id.slice(0, 16);
+    const bridge = value.mesh
+      ? new DotBridge(value.mesh.authKey, undefined, { issuer: value.issuer, route: node + "." })
+      : createDotBridge(files.dataDir, { issuer: value.issuer, port: 3293 });
+    dotId = bridge.bind(database!, agents, conversations, journal, channels, assistantMessaging, artifacts, value.mesh?.agentId);
+    dot = bridge;
+    bridge.tasks=tasks;
+    if (value.mesh) {
+      bridge.canDeliver = () => link?.online() === true;
+      bridge.replicate(workspaceHosts, () => dot === bridge && !!worker?.enabled &&
+        worker.mesh?.workspace === workspaceHosts.connectorDirectory().workspace);
+    }
+    if (value.enabled) link = linkWorker(bridge, value, node);
+    else dot.oauth?.disconnect();
+  };
+  const updateDot = (value?: PersonalWorker) => {
+    const replace = !value || value.issuer !== worker?.issuer || value.mesh?.authKey !== worker?.mesh?.authKey;
+    if (value) saveWorker(files.dataDir, value);
+    else rmSync(join(files.dataDir, "dot-mcp", "worker.json"), { force: true });
+    if (!replace && !value?.enabled) dot?.oauth?.disconnect();
+    link?.stop();
+    if (replace) dot?.oauth?.disconnect();
+    link = undefined;
+    if (replace) {
+      void dot?.close();
+      dot = undefined;
+      dotId = undefined;
+      if (value) bindPersonalDot(value);
+    } else if (value.enabled && dot) link = linkWorker(dot, value, workspaceHosts.id.slice(0, 16));
+    worker = value;
+    publishResource("workspace_updated", {});
+  };
   const tailscale = options.tailscale ?? new TailscaleService();
   const edgeRelay = new EdgeRelayAdapter(options.edgeRelay);
   const localDebug = options.localDebug === true;
@@ -308,6 +358,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let execution: ExecutionCoordinator | undefined;
   let journal: A2uiActionJournal;
   let agents: AgentService;
+  const listBots = () => agents.listAgents().filter(a => a.providerId !== dotProviderId || a.id === dotId);
   let conversations: ConversationService;
   let assistantMessaging: AssistantMessaging;
   let channels: ChannelService;
@@ -359,6 +410,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
   // For each agent, recall after the previous run's changes and audit have committed.
   const queueDream = (input: DreamRunInput) => {
+    if (agents.getAgent(input.agentId).providerId === dotProviderId) throw new ServiceError(409, "Dot manages its own memory");
     const key = JSON.stringify([input.userId, input.agentId, agents.getAgent(input.agentId).projectId,
       input.conversationId, input.trigger, input.since, input.scope]);
     const existing = dreamRequests.get(key);
@@ -381,8 +433,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
   // Admin and paired devices are credentials for the same local workspace user.
   const memoryContexts = (agentId?: string) => agentId === undefined
-    ? [{ userId: localUserId }, ...agents.listAgents().map(({ id }) => ({ userId: localUserId, agentId: id }))]
-    : [{ userId: localUserId, agentId }];
+    ? [{ userId: localUserId }, ...agents.listAgents().filter(a => a.providerId !== dotProviderId).map(({ id }) => ({ userId: localUserId, agentId: id }))]
+    : database?.getAgent(agentId)?.providerId === dotProviderId ? [] : [{ userId: localUserId, agentId }];
   const memoryContextFor = ({ scope, ownerId }: MemoryLocation, agentId?: string) =>
     memoryContexts(agentId).find((context) => memories.authorizedOwners(context)
       .some((owner) => owner.scope === scope && owner.ownerId === ownerId));
@@ -435,13 +487,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         endpoint: workspaceEndpoint,
         pingTailnet: (host) => tailscale.ping(host),
         embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
-        listAgents: () => agents.listAgents(),
+        listAgents: listBots,
         handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
         diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
       });
-      channels = new ChannelService(database, journal, () => tasks);
+      channels = new ChannelService(database, journal, () => tasks, artifacts);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
         runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
@@ -468,7 +520,20 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       tasks = new TaskEngine(database, journal, conversations, outcomes, assistantMessaging, channels);
       workspaceDelegations = new WorkspaceDelegations(database, journal, conversations, tasks, assistantMessaging, artifacts, workspaceHosts);
       await mcp.listen();
-      tasks.reconcileStartup();
+      if (options.dotMcp) {
+        if (localDebug || dot) throw Error("Dot MCP requires an authenticated daemon and a dedicated listener");
+        dot = createDotBridge(files.dataDir, options.dotMcp);
+      }
+      if (!dot && !localDebug) {
+        worker = loadWorker(files.dataDir);
+        if (worker?.mesh && worker.mesh.workspace !== workspaceHosts.connectorDirectory().workspace) updateDot();
+        workspaceHosts.dotPeer = shareDot(workspaceHosts, () => worker, updateDot, () => dot);
+      }
+      if (worker) bindPersonalDot(worker);
+      else dotId = dot?.bind(database, agents, conversations, journal, channels, assistantMessaging, artifacts);
+      if(dot) dot.tasks=tasks;
+      workspaceDelegations.dot=()=>dot;
+      tasks.reconcileStartup(task => task.agentId === dotId && !!task.leaseOwner && !!dot?.canResume(task.leaseOwner, task.id));
       routines = new RoutineScheduler(database, ({ agentId, outcomeId, title, prompt }) =>
         tasks.createTask({ agentId, outcomeId, title, description: prompt, autoStart: true, source: "automation" },
           { deferStart: true, outcomeActor: "scheduler" }), {
@@ -498,13 +563,18 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         workspaceHosts.start();
         workspaceDelegations.start();
       }
+      if (options.dotMcp && dot) {
+        const address = await dot.mcp.listen({ host: "127.0.0.1", port: options.dotMcp.port });
+        app.log.info({ address }, "Dot MCP listening");
+      }
+      if (!worker?.mesh) dot?.resumeDeliveries();
       tasks.drainQueued();
       tasks.startLeaseRecovery();
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
       if (Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647) {
         dreamTimer = setInterval(() => {
-          for (const { id: agentId } of agents.listAgents()) {
-            if (dreamJobs.has(agentId)) continue;
+          for (const { id: agentId, providerId } of agents.listAgents()) {
+            if (providerId === dotProviderId || dreamJobs.has(agentId)) continue;
             void runDream({ userId: localUserId, agentId, trigger: "schedule" }).catch(logDreamError);
           }
         }, dreamIntervalMs).unref();
@@ -526,6 +596,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       tasks?.stop();
       skills?.stop();
       try {
+        link?.stop();
+        await dot?.close();
         await localMcp?.close().catch(() => undefined);
         database?.close();
         database = undefined;
@@ -543,6 +615,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
+    await login?.close();
+    link?.stop();
+    await dot?.close();
     await agents?.stopStartupChecks();
     connectors?.close();
     await edgeRelay.stop();
@@ -659,6 +734,85 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       reply.header("Cache-Control", "no-store");
       return previewLink(url);
     });
+    const personalStatus = () => ({
+      mode: worker ? "worker" : dot ? "external" : localDebug ? "debug" : "available",
+      shared: !!worker?.mesh, issuer: worker?.issuer ?? options.dotMcp?.issuer, enabled: worker?.enabled,
+      online: link?.online() ?? false, connected: dot?.oauth?.connected() ?? false,
+      ...(dot?.subscriptions() ?? { subscribed: false }),
+    });
+    routes.post("/api/dot/cloudflare", (request, reply) => {
+      requireAdmin(request);
+      if (localDebug || dot || deploying) throw new ServiceError(409, "Dot is unavailable");
+      if (login && !login.status().failed) throw new ServiceError(409, "Cloudflare 登录正在进行中");
+      login = deviceLogin(workspaceHosts.connectorDirectory().workspace);
+      return reply.header("Cache-Control", "no-store").send(login.status());
+    });
+    routes.get("/api/dot/cloudflare/:id", (request, reply) => {
+      requireAdmin(request);
+      if (!login || login.id !== parseBody(loginId, request.params).id ||
+          login.workspace !== workspaceHosts.connectorDirectory().workspace) throw new ServiceError(404, "Login expired");
+      return reply.header("Cache-Control", "no-store").send(login.status());
+    });
+    routes.delete("/api/dot/cloudflare/:id", async (request, reply) => {
+      requireAdmin(request);
+      if (login && login.id === parseBody(loginId, request.params).id) {
+        const closing = login;
+        login = undefined;
+        await closing.close();
+      }
+      return reply.code(204).send();
+    });
+    routes.get("/api/dot/worker", (request, reply) => {
+      requireAdmin(request);
+      return reply.header("Cache-Control", "no-store").send(personalStatus());
+    });
+    routes.post("/api/dot/worker", { bodyLimit: 8192 }, async (request, reply) => {
+      requireAdmin(request);
+      if (localDebug || dot || deploying) throw new ServiceError(409, "Dot is already configured or unavailable");
+      const scope = revision(workspaceHosts);
+      const body = parseBody(z.union([deployment, loginRequest]), request.body);
+      const input = "login" in body ? login?.consume(body, scope.workspace) : body;
+      if (!input) throw new ServiceError(409, "Cloudflare login expired");
+      deploying = true;
+      try {
+        const value = await deployWorker(input).catch(error => {
+          if (error instanceof ServiceError) throw error;
+          throw new ServiceError(502, "无法确认部署结果，请检查 Cloudflare Workers 控制台");
+        });
+        if (dot || scope.workspace !== workspaceHosts.connectorDirectory().workspace)
+          throw new ServiceError(409, "工作区已变化，请在 Cloudflare 检查新建入口 " + value.issuer);
+        updateDot({ ...value, mesh: scope });
+        return reply.header("Cache-Control", "no-store").send(personalStatus());
+      } finally { deploying = false; }
+    });
+    routes.patch("/api/dot/worker", (request, reply) => {
+      requireAdmin(request);
+      if (!worker || !dot) throw new ServiceError(409, "No personal Worker configured");
+      const { enabled } = parseBody(z.object({ enabled: z.boolean() }).strict(), request.body);
+      if (enabled !== worker.enabled) {
+        updateDot({ ...worker, enabled, mesh: worker.mesh && revision(workspaceHosts, worker) });
+      }
+      return reply.header("Cache-Control", "no-store").send(personalStatus());
+    });
+    if (!localDebug || options.externalChat) {
+      routes.get("/api/dot/activities", (request, reply) => {
+        requireAdmin(request);
+        if (!dot) throw new ServiceError(404, "Dot MCP is disabled");
+        return reply.header("Cache-Control", "no-store").send(dot.activities());
+      });
+      routes.post("/api/dot/pairing", (request, reply) => {
+        requireAdmin(request);
+        if (!dot?.oauth) throw new ServiceError(409, "Dot OAuth is disabled");
+        if (worker && !link?.online()) throw new ServiceError(409, "Worker is offline");
+        return reply.header("Cache-Control", "no-store").send(dot.oauth.pairing());
+      });
+      routes.post("/api/dot/disconnect", (request, reply) => {
+        requireAdmin(request);
+        if (!dot?.oauth) throw new ServiceError(409, "Dot OAuth is disabled");
+        dot.oauth.disconnect();
+        return reply.code(204).send();
+      });
+    }
     routes.get("/api/connectors", (request) => {
       requireAdmin(request);
       return connectors!.settings();
@@ -976,7 +1130,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10),
         usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString()) };
     });
-    routes.get("/api/agents", () => ({ agents: agents.listAgents() }));
+    routes.get("/api/agents", () => ({ agents: listBots() }));
     // Older desktop bookmarks contained only a record ID. Resolve the owning agent without returning other records.
     routes.get("/api/agent-links/:section/:id", (request) => {
       const { id, section } = parseBody(idParams.extend({ section: z.enum(["memory", "dream", "skills"]) }), request.params);
@@ -1057,6 +1211,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       requireAdmin(request);
       const { id } = parseBody(idParams, request.params);
       reply.header("Cache-Control", "no-store");
+      if (agents.getAgent(id).providerId === dotProviderId) throw new ServiceError(409, "Dot manages its own instructions");
       return loadAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)));
     });
 
@@ -1064,6 +1219,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       requireAdmin(request);
       const { id } = parseBody(idParams, request.params);
       const { content, expectedVersion } = parseBody(updateAgentInstructionsBody, request.body);
+      if (agents.getAgent(id).providerId === dotProviderId) throw new ServiceError(409, "Dot manages its own instructions");
       return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
     });
 
@@ -1417,7 +1573,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.patch<{ Params: { id: string } }>("/api/channels/:id", (request) =>
       ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
-    routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", (request, reply) =>
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, (request, reply) =>
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
     routes.get<{ Params: { id: string }; Querystring: { replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", ({ params, query }) => {
@@ -1469,6 +1625,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { content, replyToMessageId, replyToPartIndex, runId, attachments, allowFollowUp } = parseBody(promptBody, request.body);
       const options = { runId, trackWorkspaceUpdate: true, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })) };
       const { id } = request.params;
+      if (dot && dotId && database!.getConversation(id)?.agentId === dotId) {
+        const { replyTo } = conversations.promptContext(id, replyToMessageId, replyToPartIndex);
+        if (replyTo && !["user", "assistant"].includes(replyTo.message.role))
+          throw new ServiceError(400, "Only direct messages can be quoted");
+        const requestId = runId ?? randomUUID();
+        await dot.send(id, content, requestId, options.attachments, replyTo);
+        return reply.code(202).send({ requestId, message: database!.getMessage(requestId) });
+      }
       const result = allowFollowUp
         ? await conversations.submitChatPrompt(id, content, replyToMessageId, replyToPartIndex, options)
         : conversations.startPromptRun(id, content, replyToMessageId, replyToPartIndex, options);

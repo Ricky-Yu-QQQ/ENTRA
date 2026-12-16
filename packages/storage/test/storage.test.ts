@@ -141,7 +141,7 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...base, id: "first", content: "Checking", createdAt: now });
     db.upsertMessage({ ...base, id: "last", content: "Done", createdAt: later, traceSteps: steps, replyToMessageId: "first" });
     db.upsertTaskRun({ ...run, status: "COMPLETED", finishedAt: later, traceSteps: steps });
-    db.sqlite.exec("ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 26");
+    db.sqlite.exec("ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 26");
     db.close();
     db = new EntraDatabase(filename);
     const completed = db.getTaskRun(run.id)!;
@@ -155,6 +155,7 @@ describe("EntraDatabase", () => {
   it("migrates all tables and enables WAL, foreign keys, and the busy timeout", () => {
     const tables = db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
     expect(tables.map(({ name }) => name)).toEqual(expect.arrayContaining([
+      "bot_watches","bot_reply_attempts","bot_receipts",
       "devices", "providers", "agents", "conversations", "messages", "tasks", "task_runs", "agent_sessions",
       "task_events", "memories", "memory_sources", "memories_fts", "outcomes", "routines", "skills",
       "skill_versions", "skill_usage_events", "approvals", "pairing_sessions", "external_actions", "agent_provider_selections", "workspace_agent_creations",
@@ -207,7 +208,7 @@ describe("EntraDatabase", () => {
 
   it("indexes pre-existing workspace input notices on upgrade without changing messages", () => {
     const { agent, conversation, task } = seedRun(db);
-    db.sqlite.exec("DROP TABLE task_plans; DROP INDEX messages_workspace_input_idx; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 24;");
+    db.sqlite.exec("DROP TABLE task_plans; DROP INDEX messages_workspace_input_idx; ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 24;");
     db.upsertMessage({
       id: "input", conversationId: conversation.id, role: "system", content: "Which package?", createdAt: now,
       assistantInteraction: { requestId: "request", kind: "reply", peerAgentId: agent.id, peerName: agent.name,
@@ -281,7 +282,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
       ALTER TABLE conversations DROP COLUMN runtime_override;
-      ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
+      ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
       PRAGMA user_version = 18;
     `);
     legacy.close();
@@ -335,7 +336,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
       ALTER TABLE conversations DROP COLUMN runtime_override;
-      ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
+      ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
       PRAGMA user_version = 21;
     `);
     legacy.close();

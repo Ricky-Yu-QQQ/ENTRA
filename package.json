@@ -13,6 +13,7 @@
     "gen:contracts": "node packages/contracts/scripts/gen-dart.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
+    "dot": "tsx apps/server/src/dot-mcp/manage.ts",
     "dev:server": "tsx apps/server/src/index.ts",
     "dev:local": "tsx apps/server/src/index.ts --local",
     "dev:desktop": "npm run dev -w @entra/desktop",

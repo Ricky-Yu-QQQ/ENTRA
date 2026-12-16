@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
+import { dotConfig } from "./dot-mcp/service.js";
 import { createEntraServer } from "./app.js";
 import { readEdgeRelayTaskMap } from "./edge-relay-adapter.js";
 import { isLoopbackAddress } from "./local-auth.js";
@@ -17,7 +18,7 @@ async function main(): Promise<void> {
   const edgeRelayTaskMap = edgeRelay.relayUrl && edgeRelay.secret ? readEdgeRelayTaskMap() : undefined;
   const desktop = new URL("../../desktop/dist/", import.meta.url);
   const webDir = process.env.ENTRA_WEB_DIR ?? (existsSync(new URL("index.html", desktop)) ? fileURLToPath(desktop) : undefined);
-  const app = createEntraServer({ logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
+  const app = createEntraServer({ dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
   let control: Socket | undefined;
   app.addHook("onClose", async () => { control?.destroy(); });
   let stopping = false;

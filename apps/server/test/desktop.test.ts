@@ -1,3 +1,4 @@
+import { nativeRunnerFixture } from "./native-runner-fixture.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { expect, it, vi } from "vitest";
 import { StdioRpc } from "../../../packages/providers/src/stdio-rpc.js";
 import { createEntraServer } from "../src/app.js";
+import { WorkspaceWire } from "../src/workspace-wire.js";
 import { LocalRunMcp } from "../src/local-mcp.js";
 
 it("continues a desktop conversation on another runner and keeps the user's selection after restart", async () => {
@@ -190,41 +192,6 @@ it("edits the bot profile and its workspace instructions while preserving conver
   }
 });
 
-async function nativeRunnerFixture(root: string, { supportsForks = false, isolated = true } = {}) {
-  const dataDir = join(root, "data");
-  const bin = join(root, "bin");
-  const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
-  const install = (command: string) =>
-    writeFile(join(bin, command), `#!${process.execPath}\nconst fixtureSupportsForks = ${supportsForks};\n${fixture}`, { mode: 0o700 });
-  const drivers = [
-    { id: "codex-app-server", command: "codex", args: ["app-server"] },
-    { id: "grok-acp", command: "grok", args: ["agent", "stdio"] },
-  ] as const;
-  await mkdir(bin);
-  if (isolated) {
-    const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
-    try {
-      for (const driver of drivers) {
-        db.upsertProvider({
-          ...driver, command: join(bin, driver.command), kind: driver.id, name: driver.command, args: [...driver.args],
-          isolatedHomeDir: join(dataDir, "homes", driver.id, ".profile"), isolationMode: "l1-home", status: "unavailable",
-          updatedAt: new Date().toISOString(), capabilities: {
-            nativeSystemPrompt: false, projectInstructions: false, supportsResume: false, supportsSteer: false,
-            supportsMcp: false, supportsMediaInput: false, reportsCacheMetrics: false,
-          },
-        });
-      }
-    } finally {
-      db.close();
-    }
-  }
-  vi.stubEnv("PATH", bin);
-  const options = {
-    dataDir, simulatedProviders: false, worktrees: false, dreamOnRunFinished: false,
-    dreamIntervalMs: 0, routinePollIntervalMs: 0, acpProviders: [],
-  };
-  return { dataDir, drivers, install, options };
-}
 
 it("reserves gray avatars for offline state on both creation routes without rejecting stored profiles", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-bot-colors-"));
@@ -975,7 +942,7 @@ it.each([
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
   const inputs = new Map<string, string>();
   const hold = new Map(["Hold recipient", "Ask for signature verification", "Signature work", "Queue restart request",
-    "Route explicit collaboration", "Scoped delegation work", "Verification workspace output", "Hold a private check in the room",
+    "Route explicit collaboration", '"body":"What model is in use?"', "Scoped delegation work", "Verification workspace output", "Hold a private check in the room",
     "Check another thread's task", "Check task scope after access changes"].map((text) =>
     [text, Promise.withResolvers<void>()]));
   const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype].map((driver) => {
@@ -1080,7 +1047,9 @@ it.each([
     const note = await tool(sourceRunId, "send_message", {
       ...brief, priority: false, expectsReply: false, message: "Background progress",
     });
-    expect(note).toEqual({ accepted: true, requestId: expect.any(String), priority: false });
+    expect(note).toMatchObject({ accepted: true, requestId: expect.any(String), priority: false,status:"delivered" });
+    expect(await tool(sourceRunId,"get_presence",{botId:recipient.id})).toMatchObject({online:true});
+    expect(await tool(sourceRunId,"watch_presence",{botId:recipient.id})).toMatchObject({watching:false});
 
     hold.get("Ask for signature verification")!.resolve();
     await waitForIdle(origin.id);
@@ -1103,7 +1072,7 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
-      "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
+      "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
       "list_tasks", "task_status",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
@@ -1192,10 +1161,25 @@ it.each([
     });
     const toRecipient = { targetAgentId: recipient.id, message: "What model is in use?" };
     const normal = await tool(routingRun, "send_message", toRecipient);
-    expect(normal).toMatchObject({ recipientConversationId: normalChat.id });
+    expect(normal).toMatchObject({ recipientConversationId: normalChat.id,status:"delivered" });
+    expect(await tool(routingRun,"send_message",toRecipient)).toMatchObject({status:"duplicate",requestId:normal.requestId});
     await vi.waitFor(async () => expect(await messages(normalChat.id))
       .toContainEqual(expect.objectContaining({ content: expect.stringContaining(toRecipient.message), role: "system" })));
+    expect(await tool(routingRun,"send_message",{...toRecipient,requestId:normal.requestId})).toMatchObject({status:"duplicate"});
+    expect(await tool(routingRun,"send_message",{...toRecipient,requestId:normal.requestId,message:"different"})).toMatchObject({status:"rejected"});
+    const questionKey='"body":"What model is in use?"';
+    const receiving=await vi.waitFor(()=>{
+      const turn=[...inputs].find(([,text])=>text.includes(questionKey));
+      expect(turn).toBeDefined();
+      return turn![0];
+    });
+    const respond=(text:string)=>tool(receiving,"reply_message",{requestId:normal.requestId,text});
+    expect(await respond("Model answer")).toMatchObject({status:"delivered"});
+    expect(await respond("Model answer")).toMatchObject({status:"duplicate"});
+    expect(await respond("Other answer")).toMatchObject({status:"rejected"});
+    hold.get(questionKey)!.resolve();
     await waitForIdle(normalChat.id);
+    expect((await messages(origin.id)).filter((m:Message)=>m.assistantInteraction?.kind==="reply" && m.assistantInteraction.requestId===normal.requestId)).toHaveLength(1);
     expect(await task(normal.taskId)).toBeUndefined();
 
     const selfTask = await assign(routingRun, {
@@ -1771,7 +1755,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
+        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });
@@ -2177,7 +2161,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
   const continuation = "A Bot finished work requested in this conversation";
   const quiet = '"body":"Silent package check"';
-  const turns = new Map([quiet, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
+  const privateCheck='"body":"Reply directly across hosts"';
+  const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { runId: undefined as string | undefined, done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
   const resumedInputs: string[] = [];
@@ -2293,6 +2278,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       }));
     }, { timeout: 5_000 });
     const silent = await tool("send_message", { targetAgentId: agents[0].id, message: "Silent package check", expectsReply: false });
+    expect(silent).toMatchObject({status:"delivered",delivered:true});
     const silentRun = await waitTurn(quiet);
     await tool("start_task", { title: "Silent child", description: "Quiet check", newWorkspace: "Quiet worker" }, silentRun);
     turns.get(quiet)!.done.resolve();
@@ -2302,10 +2288,63 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(summaries).toHaveLength(1);
     expect((await api(mac, path)).messages.filter((m: Message) => m.assistantInteraction?.kind === "reply")).toHaveLength(1);
     expect(resumedInputs).toEqual([]);
+    const botId=agents[0].id;
+    const remoteDb=new EntraDatabase(join(linuxData,"entra.sqlite"));
+    const destinationBot=remoteDb.getAgent(destination.agent.id)!;
+    try {
+      remoteDb.upsertAgent({...destinationBot,status:"paused"});
+      expect(await tool("get_presence",{botId})).toMatchObject({status:"offline"});
+      expect(await tool("send_message",{targetAgentId:botId,message:"Not queued"})).toMatchObject({status:"offline",delivered:false});
+      expect(await tool("watch_presence",{botId})).toMatchObject({watching:true});
+      expect(await tool("unwatch_presence",{botId})).toMatchObject({watching:false});
+      expect(await tool("watch_presence",{botId})).toMatchObject({watching:true});
+    } finally {
+      remoteDb.upsertAgent(destinationBot);
+      remoteDb.close();
+    }
+    await vi.waitFor(async()=>expect(await tool("get_presence",{botId})).toMatchObject({watching:false,online:true}),{timeout:5000});
+    const current=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try {
+      expect(current.listTasks().filter(t=>t.description.includes("entra.bot_online"))).toHaveLength(1);
+    } finally { current.close(); }
     turns.get("Prepare cross-host regression")!.done.resolve();
     const resumed = await waitTurn(continuation);
     expect(resumedInputs).toEqual([expect.stringContaining(result.id)]);
     expect((await api(mac, `runs/${resumed}/trace`)).run.conversationId).toBe(source.conversation.id);
+    const direct=await tool("send_message",{targetAgentId:botId,message:"Reply directly across hosts"},resumed);
+    expect(direct.status).toBe("delivered");
+    expect(await tool("send_message",{targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId},resumed)).toMatchObject({status:"duplicate"});
+    const receiver=await waitTurn(privateCheck);
+    const answer=(text:string)=>tool("reply_message",{requestId:direct.requestId,text},receiver);
+    expect(await answer("confirmed")).toMatchObject({status:"delivered"});
+    expect(await answer("confirmed")).toMatchObject({status:"duplicate"});
+    expect(await answer("other")).toMatchObject({status:"rejected"});
+    turns.get(privateCheck)!.done.resolve();
+    await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
+    expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
+    // Hold one dispatch without breaking heartbeats. The sending run can query its
+    // receipt before the other host has seen a message.
+    const receive = WorkspaceWire.prototype.receive;
+    let release: (() => void) | undefined;
+    const gate = vi.spyOn(WorkspaceWire.prototype, "receive").mockImplementation(function (this: WorkspaceWire, raw) {
+      if ((raw as {call?: {action?: string}})?.call?.action === "dispatch") {
+        release = () => receive.call(this, raw);
+        return;
+      }
+      receive.call(this, raw);
+    });
+    try {
+      const requestId = randomUUID();
+      const pending = await tool("send_message", { targetAgentId: botId, message: "Delayed note", requestId, expectsReply: false }, resumed);
+      expect(pending).toMatchObject({ status: "pending", requestId, delivered: false, retryable: false });
+      const lookup = () => tool("get_delivery", { deliveryId: pending.deliveryId }, resumed);
+      expect(await lookup()).toMatchObject({status:"pending",requestId});
+      expect(release).toBeDefined();
+      release!();
+      await vi.waitFor(async () => expect(await lookup()).toMatchObject({ status:"delivered", requestId }), {timeout:5000});
+    } finally {
+      gate.mockRestore();
+    }
     turns.get(continuation)!.done.resolve();
   } finally {
     for (const turn of turns.values()) turn.done.resolve();

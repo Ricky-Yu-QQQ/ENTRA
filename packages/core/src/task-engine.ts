@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
 import { TaskSchema, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
+import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
 import type { ConversationService } from "./conversation-service.js";
@@ -61,12 +62,13 @@ export class TaskEngine {
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
-    { deferStart = false, outcomeActor = "user", id = randomUUID(), checkpointJson, createdAt }: {
-      deferStart?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
+    { deferStart = false, externalMessage = false, outcomeActor = "user", id = randomUUID(), checkpointJson, createdAt }: {
+      deferStart?: boolean; externalMessage?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
     } = {},
   ): Task {
     return this.journal.commit((append) => {
-      this.requireAgent(input.agentId);
+      const agent = this.requireAgent(input.agentId);
+      if (agent.providerId === dotProviderId && !(externalMessage && deferStart)) throw new ServiceError(409, "Contact Dot using send_message");
       if (input.conversationId != null) {
         this.requireConversation(input.conversationId, input.agentId);
         if (autoStart) this.checkThreadAllowsTask(this.database.getThread(input.conversationId));
@@ -289,11 +291,12 @@ export class TaskEngine {
   }
 
   /** Recover interrupted work before draining the queue. */
-  reconcileStartup(): Task[] {
+  reconcileStartup(keepExternal?: (task: Task) => boolean): Task[] {
     return this.journal.commit((append) => {
       const now = new Date().toISOString();
       return this.database.listTasks().flatMap((task) => {
         const { status, leaseOwner, leaseExpiresAt } = task;
+        if (status === "WAITING_EXTERNAL" && (!leaseExpiresAt || leaseExpiresAt > now) && keepExternal?.(task)) return [];
         const hadLease = !!(leaseOwner || leaseExpiresAt);
         if (!startable.has(status) && status !== "RUNNING" && !waiting.has(status)) return [];
         if (!hadLease && (status === "CREATED" || status === "QUEUED")) return [];
@@ -349,7 +352,8 @@ export class TaskEngine {
       for (const candidate of expired) {
         const task = this.database.getTask(candidate.id);
         if (!task || task.leaseOwner !== candidate.lease_owner || task.leaseExpiresAt !== candidate.lease_expires_at) continue;
-        const reason = "The task execution lease expired";
+        const reason = task.status === "WAITING_EXTERNAL" && this.database.getAssistantMessage(String(task.leaseOwner))
+          ? "Bot delivery timeout" : "The task execution lease expired";
         const run = this.interruptAttempt(append, task, "FAILED", reason, now);
         recovered.push(this.saveRecovery(append, task, run, reason, now));
         released.add(task.conversationId ?? undefined);

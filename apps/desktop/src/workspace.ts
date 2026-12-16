@@ -1,3 +1,4 @@
+import { createDotActivity } from "./dot-activity";
 import { createRemoteRecords } from "./remote-records";
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { createRuntimeCatalog } from "./runtime-catalog";
@@ -46,7 +47,7 @@ export type LiveRun = {
 
 type PendingPrompt = { key: string; target: string; runId: string; followUp: boolean; dispatched: boolean; stopped: boolean };
 
-function encodeAttachment(file: File) {
+export function encodeAttachment(file: File) {
   return new Promise<{ name: string; mimeType: string; bytes: string }>((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
@@ -198,6 +199,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const approvalFor = (id: string) => storedApprovals().get(id) ?? approvals()[id];
   const [error, setError] = createSignal("");
   const [online, setOnline] = createSignal(false);
+  const dotActivity = createDotActivity(() => online()
+    ? agents().find(a => a.providerId === "external-dot-mcp" && !parseWorkspaceItemId(a.id))?.id : undefined);
   const [loaded, setLoaded] = createSignal(false);
   const [revision, setRevision] = createSignal(0);
   const [pending, setPending] = createSignal<PendingPrompt>();
@@ -294,10 +297,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const files = draftFiles()[key] ?? [];
     if (!file.size || file.size > maxChatAttachmentBytes) {
       const limit = maxChatAttachmentBytes / (1024 * 1024);
-      throw Error(t(`请选择 ${limit} MB 以内的非空图片`, `Choose a nonempty image up to ${limit} MB`));
+      throw Error(t(`请选择 ${limit} MB 以内的非空文件`, `Choose a nonempty file up to ${limit} MB`));
     }
     if (files.length >= maxChatAttachments) {
-      throw Error(t(`每条消息最多添加 ${maxChatAttachments} 张图片`, `A message can have up to ${maxChatAttachments} images`));
+      throw Error(t(`每条消息最多添加 ${maxChatAttachments} 个附件`, `A message can have up to ${maxChatAttachments} files`));
     }
     if (files.reduce((total, item) => total + item.size, file.size) > maxChatAttachmentTotalBytes) {
       const limit = maxChatAttachmentTotalBytes / (1024 * 1024);
@@ -1235,6 +1238,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     draftKey,
     writeDraft,
     attachments,
+    filesForDraft: (key: string) => draftFiles()[key] ?? [],
+    dotActivity,
     addAttachment,
     removeAttachment,
     replyTo,

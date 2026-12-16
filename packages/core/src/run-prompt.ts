@@ -52,6 +52,7 @@ export function sessionPromptSections(agent: Agent, localTools: boolean) {
     ].join("\n") : undefined },
     { text: localTools ? [
       "## Bot discovery and private messages",
+      "Use get_presence with botId to check availability. For pending, retain the original requestId and wait for entra.delivery or check get_delivery with deliveryId. Do not resend while pending. A delivered or duplicate receipt confirms delivery only. For offline or timeout, decide whether to retry. watch_presence requests a one-time online notice, unwatch_presence cancels it. No automatic resend. reply_message can explicitly answer an incoming private request using its requestId.",
       "When the request authorizes contacting another Bot, use assistant_search to find its ID by name or role. Use send_message for a short inquiry in its main conversation. For a note that needs neither a wake nor a reply, use send_message with priority=false and expectsReply=false. Keep private messages focused on the work and share only the necessary context.",
       "ENTRA shows Bot-to-Bot delivery in the chat. Let that notice confirm a simple send. Reply when you have information, a decision, or a blocker the user needs.",
     ].join("\n") : undefined },

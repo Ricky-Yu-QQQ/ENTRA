@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { encodePromptData } from "@entra/cognition";
-import type { Channel, ChannelMessage, Conversation, Task, TaskRun } from "@entra/contracts";
+import type { RunArtifacts } from "./run-workspace.js";
+import { maxChatAttachmentBytes, type ArtifactRef, type Channel, type ChannelMessage, type Conversation, type Task, type TaskRun } from "@entra/contracts";
 import type { ChannelDelivery, EntraDatabase } from "@entra/storage";
 import type { ConversationService } from "./conversation-service.js";
 import { EventJournal, type AppendEvent } from "./event-journal.js";
@@ -21,6 +22,7 @@ interface ChannelOptions {
 }
 
 export interface ChannelInput {
+  attachments?: { name: string; mimeType: string; bytes: Buffer }[];
   content: string;
   targetAgentIds?: string[];
   replyToMessageId?: string;
@@ -41,7 +43,27 @@ export class ChannelService {
     private readonly database: EntraDatabase,
     private readonly journal: EventJournal,
     private readonly scheduler: () => RoomTasks,
+    private readonly artifacts: RunArtifacts,
   ) {}
+
+  private external?: { id: string; enqueue: (message: ChannelMessage, leadId: string) => void };
+
+  registerExternal(id: string, enqueue: (message: ChannelMessage, leadId: string) => void) {
+    this.external = { id, enqueue };
+  }
+
+  // Caller supplies an authenticated external identity. Never let the remote tool choose the channel or recipient.
+  publishExternal(append: AppendEvent, agentId: string, promptId: string, content: string, handoffTo?: string, artifacts: ArtifactRef[] = []) {
+    const prompt = this.database.getChannelMessage(promptId);
+    if (!prompt || this.external?.id !== agentId) throw new ServiceError(403, "Unknown external turn");
+    const channel = this.activeChannel(prompt.channelId);
+    this.requireTargets(channel, [agentId]);
+    if (handoffTo && (channel.leadAgentId !== handoffTo || handoffTo === agentId || prompt.authorAgentId)) {
+      throw new ServiceError(409, "Channel lead changed or invalid handoff");
+    }
+    const message = this.publish(append, channel, agentId, content, promptId, { artifacts });
+    if (handoffTo) this.dispatch(channel, message, promptId, [handoffTo], 1);
+  }
 
   list(): Channel[] {
     return this.database.listChannels();
@@ -106,9 +128,13 @@ export class ChannelService {
       const channel = this.activeChannel(id);
       const reply = input.replyToMessageId ? this.database.getChannelMessage(input.replyToMessageId) : undefined;
       if (input.replyToMessageId && reply?.channelId !== id) throw new ServiceError(404, "The reply target was not found in this channel.");
+      const files = input.attachments ?? [];
       const previous = input.requestId && this.database.getChannelMessage(input.requestId);
       if (previous) {
         if (previous.channelId !== id || previous.authorAgentId || previous.content !== input.content ||
+            previous.artifacts.length !== files.length || previous.artifacts.some((file, i) =>
+              file.name !== files[i].name || file.mimeType !== files[i].mimeType.toLowerCase() ||
+              !this.artifacts.read(file.id).content.equals(files[i].bytes)) ||
             previous.replyToMessageId !== (input.replyToMessageId ?? null)) {
           throw new ServiceError(409, "The channel request ID was already used.");
         }
@@ -116,7 +142,10 @@ export class ChannelService {
         return { message: previous, taskIds: assigned.map(({ id }) => id) };
       }
       const receivers = this.route(channel, input, reply);
-      const message = this.publish(append, channel, null, input.content, input.replyToMessageId ?? null, { id: input.requestId });
+      const message = this.publish(append, channel, null, input.content, input.replyToMessageId ?? null, {
+        id: input.requestId, artifacts: files.map(file =>
+          this.artifacts.importArtifact(file.name, "file", file.bytes, file.mimeType, maxChatAttachmentBytes)),
+      });
       const taskIds = this.dispatch(channel, message, message.id, receivers, 0);
       return { message, taskIds };
     });
@@ -312,6 +341,10 @@ export class ChannelService {
     const taskIds: string[] = [];
     for (const member of this.database.channelMemberThreads(channel.id)) {
       if (!ids.includes(member.agentId)) continue;
+      if (this.external?.id === member.agentId) {
+        if (depth >= 0) this.external.enqueue(message, channel.leadAgentId);
+        continue;
+      }
       const task = scheduler.createTask({
         agentId: member.agentId, conversationId: member.threadId, title: channel.title,
         description: content, autoStart: true,
@@ -342,10 +375,10 @@ export class ChannelService {
 
   private publish(
     append: AppendEvent, channel: Channel, authorAgentId: string | null, content: string, replyToMessageId: string | null,
-    { id = randomUUID(), runId }: { id?: string; runId?: string } = {},
+    { id = randomUUID(), runId, artifacts = [] }: { id?: string; runId?: string; artifacts?: ArtifactRef[] } = {},
   ) {
     const now = new Date().toISOString();
-    const message = this.database.appendChannelMessage({ id, channelId: channel.id, authorAgentId, runId, content, replyToMessageId, createdAt: now });
+    const message = this.database.appendChannelMessage({ id, artifacts, channelId: channel.id, authorAgentId, runId, content, replyToMessageId, createdAt: now });
     this.database.saveChannel({ ...channel, updatedAt: now });
     this.changed(append, channel.id, message);
     return message;

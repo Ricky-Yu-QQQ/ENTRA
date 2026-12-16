@@ -24,6 +24,7 @@ import { LinuxTitlebar } from "./linux-titlebar";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
+import { DotActivity } from "./dot-activity";
 import { ChatIndicator, type ChatActivity } from "./chat-status";
 import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
@@ -169,6 +170,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     if (connected(chat.agentId)) {
       if (w.waiting(chat.id)) return "waiting";
       if (w.isRunning(chat)) return "running";
+      const dot = w.dotActivity();
+      if (dot?.conversationId === chat.id && dot.entries.some(row => row.status === "IN_PROGRESS" &&
+          (row.scope === "direct" || row.scope === "assistant"))) return "running";
     }
     return w.unread(chat.id) ? "unread" : undefined;
   }
@@ -557,6 +561,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         </Show>
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>
+        <Show when={agent().providerId !== "external-dot-mcp"} fallback={<DotActivity state={w.dotActivity()} />}>
         <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
           aria-haspopup="dialog" aria-expanded={runnerTarget()?.source === "chat"}
           onClick={(event) => openRunner(event.currentTarget, "chat")} disabled={chatRuntimeBusy()}
@@ -565,6 +570,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <span>{chatRuntime()?.modelName?.split("/").at(-1)?.replace(/^gemini-pro-orchestrator-/u, "gemini-orch-") ?? (chatProvider() ? runnerName(chatProvider()!) : t("运行时", "Runtime"))}
             {chatRuntime()?.reasoningEffort ? " " + reasoningLabel(chatRuntime()!.reasoningEffort!) : ""}</span>
         </button>
+        </Show>
       </div>
     </div>
   );
@@ -669,7 +675,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   {(agentId) => {
                     const agent = () => sidebarAgents().get(agentId);
                     const chosen = () => chatActive() && w.agent()?.id === agentId;
-                    const host = () => w.hostFor(agentId);
+                    const cloud = () => agent()?.providerId === "external-dot-mcp";
+                    const host = () => cloud() ? undefined : w.hostFor(agentId);
                     const hostLabel = () => {
                       const device = host();
                       return device ? `${device.name} · ${hostStatusLabel(device, w.directory()?.hostId)}` : "";
@@ -701,6 +708,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                         <span class="sidebar-agent-content">
                           <span class="sidebar-agent-summary">
                             <span class="sidebar-agent-name">{agent()?.name}</span>
+                            <Show when={cloud()}><span class="sidebar-agent-host">{t("云端", "Cloud")}</span></Show>
                             <Show when={host()}>{(device) => (
                               <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} data-hint={hostLabel()}>
                                 {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}

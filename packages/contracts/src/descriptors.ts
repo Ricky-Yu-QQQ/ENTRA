@@ -241,6 +241,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
     name: "ChannelMessageModel",
     fields: [
+      { name: "artifacts", type: "List<ArtifactRef>" },
       { name: "id", type: "String" },
       { name: "channelId", type: "String" },
       { name: "seq", type: "int" },

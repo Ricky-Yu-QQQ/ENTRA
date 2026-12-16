@@ -620,9 +620,10 @@ if (agyUsage) {
         }
         const peer = lines.map((line) => /^请让「(.+?)」(.+)$/u.exec(line)).find(Boolean);
         if (peer && codexMcp) {
+          const file = lines.map(line => /^Fixture peer artifact: ([0-9a-f-]{36})$/u.exec(line)).find(Boolean);
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => call("send_message", {
-              targetAgentId: agents[0].id, message: peer[2], priority: true,
+              targetAgentId: agents[0].id, message: peer[2], priority: true, ...(file && { artifactIds: [file[1]] }),
             })).then(() => complete(""))
             .catch(() => complete("助手私聊发送失败。"));
           break;

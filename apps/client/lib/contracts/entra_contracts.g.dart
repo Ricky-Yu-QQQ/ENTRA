@@ -823,6 +823,7 @@ class ChannelModel {
 }
 
 class ChannelMessageModel {
+  final List<ArtifactRef> artifacts;
   final String id;
   final String channelId;
   final int seq;
@@ -833,6 +834,7 @@ class ChannelMessageModel {
   final String createdAt;
 
   const ChannelMessageModel({
+    required this.artifacts,
     required this.id,
     required this.channelId,
     required this.seq,
@@ -845,6 +847,7 @@ class ChannelMessageModel {
 
   factory ChannelMessageModel.fromJson(Map<String, dynamic> json) {
     return ChannelMessageModel(
+      artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
       id: (json['id'] as String?) ?? '',
       channelId: (json['channelId'] as String?) ?? '',
       seq: (json['seq'] as int?) ?? 0,
@@ -858,6 +861,7 @@ class ChannelMessageModel {
 
   Map<String, dynamic> toJson() {
     return {
+      'artifacts': artifacts.map((e) => e.toJson()).toList(),
       'id': id,
       'channelId': channelId,
       'seq': seq,

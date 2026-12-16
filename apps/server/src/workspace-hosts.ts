@@ -163,6 +163,7 @@ export class WorkspaceHosts {
 
   // Connector traffic stays on authenticated, direct peer links. Never send
   // credentials in the general directory, invitations or forwarded API calls.
+  dotPeer?: { exchange(peer: string, data: unknown): unknown; tick(): void };
   connectorPeer?: {
     exchange(peer: string, request: unknown): unknown;
     tick(): void;
@@ -458,14 +459,22 @@ export class WorkspaceHosts {
     await this.flushState();
   }
 
+  private visibleDirectory(directory: Directory) {
+    const cloud = directory.hosts.find(host => host.id === this.id)?.agents.find(agent => agent.providerId === "external-dot-mcp");
+    if (!cloud) return directory;
+    return { ...directory, hosts: directory.hosts.map(host => host.id === this.id ? host : {
+      ...host, agents: host.agents.filter(agent => agent.id !== cloud.id),
+    }) };
+  }
+
   async overview(cached = false) {
     if (cached) {
       const snapshot = this.cachedDirectory();
       void this.refreshOverview().catch(() => undefined);
-      return { ...snapshot, hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
+      return { ...this.visibleDirectory(snapshot), hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
     }
     const directory = await this.refreshOverview();
-    return { ...directory, hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
+    return { ...this.visibleDirectory(directory), hostId: this.id, workspaceId: this.replica.id, mesh: true as const, shared: this.shared };
   }
 
   private refreshOverview(): Promise<Directory> {
@@ -815,7 +824,9 @@ export class WorkspaceHosts {
       if (call.hostId !== this.id) throw new ServiceError(403, "This request is outside the peer connection");
       if (link.mesh && call.action === "connector_sync" && this.connectorPeer && !call.originHostId &&
           this.replica.get("host", this.id)?.revoked === false && !this.stopped) {
-        return connectorReply(this.pairing, id, call.data, data => this.connectorPeer!.exchange(id, data));
+        return connectorReply(this.pairing, id, call.data, data =>
+          this.dotPeer && typeof data === "object" && data && "kind" in data && (data.kind === "dot-config" || data.kind === "dot-next" || data.kind === "dot-pull")
+            ? this.dotPeer.exchange(id, data) : this.connectorPeer!.exchange(id, data));
       }
       if (link.mesh && call.action === "mesh_sync") {
         this.applyState(call.data);
@@ -989,6 +1000,7 @@ export class WorkspaceHosts {
 
   private maintain(): void {
     this.connectorPeer?.tick();
+    this.dotPeer?.tick();
     this.connectPeers();
     void this.syncPeers();
     const now = Date.now();
@@ -1136,6 +1148,7 @@ export class WorkspaceHosts {
   }
 
   private changed(): void {
+    if (!this.stopped) this.dotPeer?.tick();
     if (!this.stopped) queueMicrotask(() => { if (!this.stopped) this.connectorPeer?.tick(); });
     if (!this.stopped) this.options.changed();
   }
