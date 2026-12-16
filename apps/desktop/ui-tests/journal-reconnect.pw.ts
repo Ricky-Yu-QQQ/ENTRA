@@ -102,14 +102,14 @@ test("recovers an ahead journal cursor and returns to the same conversation afte
   const failure = "测试运行器没有完成核对。";
   await draft.fill(`Fixture failed reply: ${failure}`);
   await send.click();
-  const alert = page.getByRole("alert");
-  await expect(alert).toContainText(failure);
+  const alert = page.locator(".message-turn.user").filter({ hasText: failure }).locator(".prompt-failure");
+  await expect(alert).toContainText("运行失败，未收到回复");
+  await expect(page.getByRole("alert")).toHaveCount(0);
   const portrait = page.locator(".bot-details-toggle .avatar");
   await expect(portrait).toHaveAttribute("data-state", "error");
   await expect(send).toBeVisible();
   await page.screenshot({ path: info.outputPath("runner-failed-after-journal-recovery.png"), animations: "disabled" });
-  await alert.getByRole("button", { name: "关闭提示", exact: true }).click();
-  await expect(alert).toBeHidden();
+  await expect(alert).toBeInViewport();
   await draft.fill("Fixture reply: 本次核对已完成。");
   await send.click();
   await expect(page.locator("article[data-message-id]").getByText("本次核对已完成。", { exact: true })).toBeVisible();

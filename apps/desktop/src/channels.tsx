@@ -65,6 +65,7 @@ export function ChannelsPage(p: {
   const [older, setOlder] = createSignal<ChannelMessage[]>([]);
   const [olderRuns, setOlderRuns] = createSignal<Record<string, ChannelRun>>({});
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
+  const [olderError, setOlderError] = createSignal("");
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const [trace, setTrace] = createSignal<string>();
   const unread = () => p.w.messageMarks.unread(id());
@@ -87,6 +88,7 @@ export function ChannelsPage(p: {
     setDraftPreview(undefined);
     setDetailsOpen(false);
     setReply(undefined);
+    setOlderError("");
     setOlder([]);
     setOlderRuns({});
     setOlderCursor(undefined);
@@ -102,6 +104,7 @@ export function ChannelsPage(p: {
   async function loadOlder() {
     const channelId = id(), before = cursor();
     if (!before || loadingOlder()) return false;
+    setOlderError("");
     setLoadingOlder(true);
     try {
       const page = await api<ChannelSnapshot>(`channels/${enc(channelId)}?before=${before}`);
@@ -111,7 +114,7 @@ export function ChannelsPage(p: {
       setOlderCursor(page.nextBefore);
       return page.messages.length > 0;
     } catch (error) {
-      p.w.report(error);
+      if (channelId === id()) setOlderError(error instanceof Error ? error.message : String(error));
       return false;
     } finally {
       setLoadingOlder(false);
@@ -195,6 +198,7 @@ export function ChannelsPage(p: {
                 }}>
                 <div class="channel-feed-content">
                 <Show when={cursor()}>
+                  <Show when={olderError()}><div role="alert" class="error">{olderError()}</div></Show>
                   <button type="button" class="compact" disabled={loadingOlder()} onClick={() => void loadOlder()}>{t("更早的消息", "Earlier messages")}</button>
                 </Show>
                 <For each={messages()}>
