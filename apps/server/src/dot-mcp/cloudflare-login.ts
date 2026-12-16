@@ -64,7 +64,7 @@ function resolveLoginCommand(dirs: string[]) {
     if (available(exe)) return { command: exe, prefix: [] };
     if (available(join(dir, "npx.cmd"))) {
       // Only fixed arguments go to the shell. Never interpolate paths or user input.
-      return { command: process.env.ComSpec || "cmd.exe", prefix: ["/d", "/c", "npx.cmd"] };
+      return { command: process.env.ComSpec || "cmd.exe", prefix: ["/d", "/c", "npx.cmd"], shimDir: dir };
     }
   }
 }
@@ -77,7 +77,8 @@ export function deviceLogin(workspace: string, dirs = loginDirectories()) {
   const launcher = resolveLoginCommand(dirs);
   const { SystemRoot, ComSpec, PATHEXT, HTTPS_PROXY, HTTP_PROXY, NO_PROXY, NODE_EXTRA_CA_CERTS } = process.env;
   const env = {
-    PATH: [dirname(process.execPath), ...dirs].join(delimiter),
+    // A development Node installation may contain its own npx.cmd.
+    PATH: [...new Set([...(launcher?.shimDir ? [launcher.shimDir] : []), dirname(process.execPath), ...dirs])].join(delimiter),
     SystemRoot,
     ComSpec,
     PATHEXT,
