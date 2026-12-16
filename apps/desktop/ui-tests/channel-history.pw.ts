@@ -225,7 +225,7 @@ test("shows Dot activity for this channel independently of subscription state", 
   await page.route("**/api/dot/activities", route => route.fulfill({ json: {
     agentId: agent.id, connected: true, subscribed: !done, entries: [
       { id: "one", scope: "group", target: channel.id, updated: new Date().toISOString(),
-        status: done ? "COMPLETED" : "IN_PROGRESS", replica: true, reply: done ? "文件内容已确认" : undefined, summary: "请核对附件", progress: "已核对附件",
+        status: done ? "COMPLETED" : "IN_PROGRESS", replica: true, backedUp: true, returned: !done, reply: done ? "文件内容已确认" : undefined, summary: "请核对附件", progress: "已核对附件",
         fileTools: done ? ["entra_read_attachment", "entra_reply_files"] : ["entra_read_attachment"] },
       { id: "two", scope: "direct", target: "other", status: "DELIVERED", summary: "其他会话" },
     ],
@@ -235,11 +235,14 @@ test("shows Dot activity for this channel independently of subscription state", 
   await page.getByRole("button", { name: /Dot 活动.*处理中/ }).click();
   const dialog = page.locator(".dot-activity-dialog");
   await expect(dialog).toContainText("已读取附件");
+  await expect(dialog).toContainText("其他主机已备份");
   await expect(dialog).not.toContainText("其他会话");
   done = true;
   await expect(dialog).toContainText("待订阅", { timeout: 10000 });
   await expect(dialog).toContainText("已回复");
   await expect(dialog).toContainText("已回传文件");
+  await expect(dialog).toContainText("待原主机同步");
+  await expect(dialog).not.toContainText("其他主机已备份");
   await expect(dialog).toContainText("来自其他主机");
   await expect(dialog).toContainText("文件内容已确认");
   await page.screenshot({ path: info.outputPath("dot-activity.png"), animations: "disabled" });

@@ -520,7 +520,7 @@ test("validates image limits, preserves an unconfirmed attachment and sends it o
     await (await choosing).setFiles({ name, buffer, mimeType: "image/png" });
   }
   await pick("empty.png", Buffer.alloc(0));
-  await expect(error).toContainText("请选择 4 MB 以内的非空图片");
+  await expect(error).toContainText("请选择 4 MB 以内的非空文件");
   await pick("large.png", Buffer.alloc(4 * 1024 * 1024));
   await expect(chip("large.png")).toBeVisible();
   await pick("second.png", Buffer.alloc(2 * 1024 * 1024 + 1));
@@ -533,7 +533,7 @@ test("validates image limits, preserves an unconfirmed attachment and sends it o
     await expect(chip(`${index}.png`)).toBeVisible();
   }
   await pick("extra.png", image);
-  await expect(error).toContainText("每条消息最多添加 8 张图片");
+  await expect(error).toContainText("每条消息最多添加 8 个附件");
   for (let index = 1; index < 8; index++) await chip(`${index}.png`).click();
   await page.route("**/api/conversations/*/prompt", (route) => route.fulfill({
     status: 202, json: { runId: "fixture-older-daemon" },

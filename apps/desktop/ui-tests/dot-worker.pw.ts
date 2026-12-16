@@ -99,3 +99,85 @@ test("offers all three Dot listeners until online and delivery events are connec
   await expect(page.getByText("已订阅",{exact:true})).toBeVisible({timeout:8000});
   await expect(page.getByText("部分订阅")).toHaveCount(0);
 });
+
+test("copies the external endpoint and clears the pairing code after authorization", async ({ page }) => {
+  let connected = false;
+  const issuer = "https://dot.example.invalid";
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText: async (value: string) => { document.body.dataset.copied = value; },
+    } });
+  });
+  await page.route("**/api/dot/worker", route => route.fulfill({ json: {
+    mode: "external", issuer, connected, subscribed: false,
+  } }));
+  await page.route("**/api/dot/pairing", route => route.fulfill({ json: {
+    code: "fixture-only", expiresAt: new Date(Date.now() + 600000).toISOString(),
+  } }));
+  await page.goto("/#devices");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("配置 Dot").click();
+  await expect(page.getByText("自定义入口", { exact: true })).toBeVisible();
+  await expect(button("停用连接")).toHaveCount(0);
+  await button("复制地址").click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", issuer + "/mcp");
+  await button("生成一次性配对码").click();
+  await button("复制配对码").click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", "fixture-only");
+  await expect(page.locator(".dot-setup")).not.toContainText("fixture-only");
+  connected = true;
+  await expect(button("复制订阅指令")).toBeVisible({ timeout: 9000 });
+  await expect(button("生成一次性配对码")).toHaveCount(0);
+  await expect(button("已复制")).toHaveCount(0);
+});
+
+test("cleans up expired Cloudflare login and supports manual fallback and cancellation", async ({ page }) => {
+  let deleted = 0;
+  let attempts = 0;
+  await page.route("**/api/dot/worker", route => route.fulfill({ json: { mode: "available" } }));
+  await page.route("**/api/dot/cloudflare**", async route => {
+    const method = route.request().method();
+    if (method === "DELETE") {
+      deleted++;
+      return route.fulfill({ status: 204 });
+    }
+    if (method === "POST") attempts++;
+    await route.fulfill({ json: {
+      id: "login-" + attempts, accounts: [], failed: method === "GET" && attempts === 1,
+    } });
+  });
+  await page.goto("/#devices");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("配置 Dot").click();
+  await button("连接 Cloudflare").click();
+  await expect(page.getByText(/授权失败或已过期/)).toBeVisible({ timeout: 8000 });
+  await expect.poll(() => deleted).toBe(1);
+  await button("手动配置").click();
+  await button("返回登录").click();
+  await button("连接 Cloudflare").click();
+  await button("取消登录").click();
+  await expect.poll(() => deleted).toBe(2);
+  await expect(button("连接 Cloudflare")).toBeVisible();
+  await expect(page.getByText(/授权失败或已过期/)).toHaveCount(0);
+});
+
+test("waits for the Worker to reconnect and discards expired pairing codes", async ({ page }) => {
+  let online = false;
+  await page.route("**/api/dot/worker", route => route.fulfill({ json: {
+    mode: "worker", enabled: true, online, connected: false, subscribed: false,
+    issuer: "https://entra-dot-0123456789abcdef.example.workers.dev",
+  } }));
+  await page.route("**/api/dot/pairing", route => route.fulfill({ json: {
+    code: "expired-fixture", expiresAt: new Date(0).toISOString(),
+  } }));
+  await page.goto("/#devices");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("配置 Dot").click();
+  await expect(page.locator(".dot-steps")).toContainText("正在回连");
+  await expect(button("生成一次性配对码")).toHaveCount(0);
+  online = true;
+  await button("生成一次性配对码").click({ timeout: 9000 });
+  await expect(button("复制配对码")).toBeVisible();
+  await expect(button("复制配对码")).toHaveCount(0, { timeout: 9000 });
+  await expect(button("生成一次性配对码")).toBeEnabled();
+});
