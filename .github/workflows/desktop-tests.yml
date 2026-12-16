@@ -103,6 +103,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npm test -- --maxWorkers=1 apps/server/test/dot-login.test.ts
       - run: rustup toolchain install nightly-2026-12-08 --profile minimal --component llvm-tools-preview
       - run: npm run test:desktop-native:coverage
       - name: Upload macOS chat screenshots
@@ -125,7 +126,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm test -- --maxWorkers=1 apps/server/test/windows-runners.test.ts
+      - run: npm test -- --maxWorkers=1 apps/server/test/windows-runners.test.ts apps/server/test/dot-login.test.ts
       - run: node tauri.mjs build -- --locked
         working-directory: apps/desktop
       - run: ./apps/desktop/scripts/windows-smoke.ps1

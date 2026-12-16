@@ -15,6 +15,8 @@
 
 登录方式需要守护进程可以运行 Node.js 和 npx。ENTRA 通过 npx 临时调用官方 Wrangler 4.173.1 的设备授权流程，使用隔离配置目录，请求 `account:read`、`user:read` 和 `workers_scripts:write`。设备授权页会显示 Wrangler。临时目录在登录完成或取消后清理，部署凭据仅供发起主机短期使用，不同步到其他主机。可在 Cloudflare 账户中撤销授权。
 
+如果「连接 Cloudflare」很快恢复为可点击状态，请查看弹窗顶部的提示。macOS、Linux 图形会话可能缺少终端里的 PATH。登录会查找用户本地安装、Homebrew、系统目录和 nvm 的 Node 版本目录。Windows 会查找 Node.js 安装目录、NVM_SYMLINK、Volta 和用户 npm 目录。只修改登录子进程的环境。找不到 npx 时，请安装带 npm 的 Node.js，再完全退出并重新打开 ENTRA。授权后未能读取账户时，请检查 Cloudflare 账户和授权范围。
+
 也可选「手动配置」，输入账户 ID 和[限此账户的 API 令牌](https://dash.cloudflare.com/profile/api-tokens)，权限选 Workers Scripts · Edit。此权限也能管理该账户的其他脚本，建议部署后撤销令牌。手动方式无需 npx。两种方式均创建随机命名的 Worker 和一个 SQLite Durable Object。若部署超时，先检查控制台是否已创建脚本，以免重试后留下多余资源。
 
 **共享范围与离线行为**
