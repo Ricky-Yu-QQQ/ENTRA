@@ -181,3 +181,22 @@ test("waits for the Worker to reconnect and discards expired pairing codes", asy
   await expect(button("复制配对码")).toHaveCount(0, { timeout: 9000 });
   await expect(button("生成一次性配对码")).toBeEnabled();
 });
+
+test("keeps missing npx guidance visible after the login button returns", async ({ page }) => {
+  await page.route("**/api/dot/worker", route => route.fulfill({ json: { mode: "available" } }));
+  await page.route("**/api/dot/cloudflare**", route => {
+    const method = route.request().method();
+    if (method === "DELETE") return route.fulfill({ status: 204 });
+    return route.fulfill({ json: { id: "fixture", accounts: [], failed: method === "GET", reason: "missing_npx" } });
+  });
+  await page.goto("/#devices");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("配置 Dot").click();
+  await button("连接 Cloudflare").click();
+  const alert = page.locator(".dot-setup [role=alert]");
+  await expect(alert).toContainText("未找到 npx");
+  await expect(button("连接 Cloudflare")).toBeEnabled();
+  await expect(button("手动配置")).toBeVisible();
+  await page.waitForResponse(response => response.url().endsWith("/api/dot/worker"));
+  await expect(alert).toBeInViewport();
+});

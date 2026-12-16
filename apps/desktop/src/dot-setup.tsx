@@ -6,7 +6,7 @@ import { copyText, Modal } from "./ui";
 
 type Status = { mode: "available" | "worker" | "external" | "debug"; issuer?: string; online: boolean;
   shared?: boolean; enabled?: boolean; connected: boolean; subscribed: boolean; onlineSubscribed?: boolean; deliverySubscribed?: boolean };
-type Login = { id: string; challenge?: { url: string; code: string }; accounts: { id: string; name: string }[]; failed: boolean };
+type Login = { id: string; challenge?: { url: string; code: string }; accounts: { id: string; name: string }[]; failed: boolean; reason?: string };
 type Pair = { code: string; expiresAt: string };
 const instruction = () => t(
   "请仅通过刚连接的 ENTRA 插件分别订阅或保留已有的 entra.message、entra.bot_online 和 entra.delivery，处理发给你的 ENTRA 私聊、群聊点名及 Bot 协作。使用原消息的 messageId 调用 entra_reply，回传附件用 entra_reply_files。pending 时等待投递事件，必要时用 deliveryId 调用 entra_get_delivery。offline 时用 botId 调用 entra_watch_presence，收到上线事件后按需用原 ID 重试。不要改动其他订阅。",
@@ -50,7 +50,18 @@ export function DotSetup(p: { close(): void; changed(): void }) {
     try {
       const next = await api<Login>("dot/cloudflare/" + current.id);
       if (login()?.id !== current.id) return;
-      if (next.failed) throw Error(t("授权失败或已过期，请检查 npx 和网络，或手动配置。", "Authorization failed or expired. Check npx and your network, or use manual setup."));
+      if (next.failed) {
+        if (next.reason === "missing_npx") throw Error(t(
+          "未找到 npx。请安装带 npm 的 Node.js 后重新打开 ENTRA，或选择手动配置。",
+          "npx was not found. Install Node.js with npm and reopen ENTRA, or choose manual setup."));
+        if (next.reason === "launch_failed") throw Error(t(
+          "未能启动 Cloudflare 登录。请检查 Node.js、npx 和网络，或选择手动配置。",
+          "Cloudflare sign-in could not start. Check Node.js, npx and your connection, or choose manual setup."));
+        if (next.reason === "account_failed") throw Error(t(
+          "已授权，但未能读取可用的 Cloudflare 账户或凭据。请检查账户权限后重试。",
+          "Authorized, but no usable Cloudflare account or credentials could be read. Check permissions and retry."));
+        throw Error(t("授权失败或已过期，请重新连接或手动配置。", "Authorization failed or expired. Reconnect or use manual setup."));
+      }
       if (!selected() && next.accounts.length) setSelected(next.accounts[0].id);
       if (JSON.stringify(next) !== JSON.stringify(current)) setLogin(next);
     } catch (e) { if (login()?.id === current.id) { cancelLogin(); fail(e); } }
@@ -103,6 +114,7 @@ export function DotSetup(p: { close(): void; changed(): void }) {
   const partial = (s: Status) => s.subscribed && (s.deliverySubscribed === false || s.onlineSubscribed === false);
   const done = () => t("已复制", "Copied");
   return <Modal title={t("连接 OpenAI Dot", "Connect OpenAI Dot")} class="dot-setup" close={p.close}>
+    <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
     <Show when={state()} fallback={<Show when={!error()}>{t("读取配置中…", "Loading…")}</Show>}>{status => <>
       <Show when={status().mode === "debug"}><p>{t("请使用启用认证的守护进程。", "Use an authenticated daemon.")}</p></Show>
       <Show when={status().mode === "available"}>
@@ -177,6 +189,5 @@ export function DotSetup(p: { close(): void; changed(): void }) {
         </Show>
       </>}</Show>
     </>}</Show>
-    <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
   </Modal>;
 }
