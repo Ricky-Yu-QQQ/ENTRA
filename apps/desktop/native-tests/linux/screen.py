@@ -407,7 +407,8 @@ def usage_selection(desktop):
     settings = desktop.control("设置", Atspi.Role.DIALOG)
     desktop.click(desktop.control("用量", root=settings, exact=False))
     percent = desktop.wait_for("metered percentage", lambda: next((
-        node for node in descendants(settings) if node.get_name() == "33.3%" and visible(node)), None))
+        node for node in descendants(settings) if visible(node) and
+        "33.3%" in (node.get_name(), read_text(node).strip())), None))
     rect = Rect.from_accessible(percent)
     x, y = rect.x + rect.width // 2, rect.y + rect.height // 2
     for start, end in [(rect.x, rect.x + rect.width), (x, x + 50)]:
