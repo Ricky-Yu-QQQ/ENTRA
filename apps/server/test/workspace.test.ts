@@ -122,14 +122,27 @@ it("waits for Tailnet login and approval, then pairs and reconnects using the or
     await vi.waitFor(async () => expect((await inject(coordinator, "workspace")).json().hosts)
       .toContainEqual(expect.objectContaining({ id: memberId, online: false })));
     expect(await connections(coordinator)).toEqual({ hosts: {} });
-    await fixture.setStatus("Starting");
+    await fixture.setStatus("NoState");
     member = newMember();
     await member.listen({ host: "127.0.0.1", port: Number(memberPort) });
     expect((await inject(member, "workspace?cached=1")).json().hosts).toContainEqual(expect.objectContaining({
       ...cachedHost, online: false, reconnecting: true,
     }));
+    const network = async () => {
+      const response = await inject(member, "network/tailscale");
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    expect(await network()).toMatchObject({ embedded: true, waitingFor: "control", running: false, serveTcpActive: false });
+    const starts = await fixture.starts();
+    await fixture.setStatus("NeedsLogin");
+    expect(await network()).toMatchObject({ waitingFor: "login" });
+    await fixture.setStatus("Starting");
+    expect(await network()).toMatchObject({ waitingFor: "startup" });
     await fixture.login();
     await online();
+    expect(await network()).toMatchObject({ embedded: true, running: true, serveTcpActive: true });
+    expect(await fixture.starts()).toBe(starts);
     await vi.waitFor(async () => expect((await inject(member, "workspace?cached=1")).json().hosts)
       .toContainEqual(expect.objectContaining({ ...cachedHost, online: true, reconnecting: false })), { timeout: 6_000 });
     expect((await inject(member, "workspace/membership", "DELETE")).statusCode).toBe(204);
