@@ -9,7 +9,7 @@ import { A2uiSurfaceSchema, ArtifactRefSchema, TraceMetricsSchema } from "@entra
 import {
   AcpDriver, buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver,
   DockerSandboxExecutor, ensureIsolatedHome,
-  GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
+  grokQuotaFailure, grokSpendingLimit, GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
   type AgentProvider, type ProviderEvent, type StdioProviderOptions,
 } from "../src/index.js";
 import { resolveRunnerExecutable } from "../src/runner-executable.js";
@@ -342,6 +342,22 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       assert.equal(params.sessionId, sessionId);
       const input = params.prompt[0].text;
       if (input === "invalid") { error(id, "Grok rejected prompt"); return; }
+      if (input === "opaque-quota") {
+        writeFileSync(join(process.env.GROK_HOME, "logs", "unified.jsonl"), JSON.stringify({
+          sid: sessionId, msg: "turn.terminal_failure", ts: new Date().toISOString(),
+          ctx: { status_code: 402, message: "spending-limit: private diagnostic" },
+        }));
+        error(id, "Internal error");
+        return;
+      }
+      if (input === "quota") { send({ id, error: { code: -32603, message: "Internal error", data: { message: "spending-limit" } } }); return; }
+      if (input.startsWith("entra__") || input.startsWith("managed_gateway:")) {
+        promptId = id;
+        command("session/request_permission", 700, { sessionId, toolCall: { title: input, toolCallId: "review",
+          rawInput: { variant: "UseTool", tool_name: input, tool_input: {} } },
+          options: [{ optionId: "always", kind: "allow_always" }, { optionId: "once", kind: "allow_once" }] });
+        return;
+      }
       promptId = id;
       cancelling = false;
       text("Review ", input === "approval" ? "review" : undefined);
@@ -1015,6 +1031,62 @@ describe("Grok ACP", () => {
     const stream = await track(driver, session.id);
     await driver.prompt(session.id, { text: "still connected" });
     await stream.next("run_finished");
+  });
+
+  it("matches only the failing Grok session and turn when ACP omits the API error", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    const home = session.isolatedHomeDir;
+    await mkdir(join(home, "logs"), { recursive: true });
+    const start = Date.now();
+    const event = { sid: session.externalSessionId, msg: "turn.terminal_failure", ts: new Date(start).toISOString(),
+      ctx: { status_code: 402, message: "spending-limit: private diagnostic", key_prefix: "private" } };
+    await writeFile(join(home, "logs", "unified.jsonl"), "broken\n" + JSON.stringify(event) + "\n");
+    expect(await grokQuotaFailure("other", start, start, home)).toBe(false);
+    expect(await grokQuotaFailure(event.sid, start, start + 6000, home)).toBe(false);
+    expect(await grokQuotaFailure(event.sid, start + 1, start + 10, home)).toBe(false);
+    expect(await grokQuotaFailure(event.sid, start, start + 10, home)).toBe(true);
+    await driver.prompt(session.id, { text: "opaque-quota" });
+    const failure = await stream.next("run_failed");
+    expect(failure.error).toContain("402 Payment Required");
+    expect(failure.error).not.toContain("private");
+  });
+
+  it("defers only registered Grok MCP operations to ENTRA, including after resume", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace, mcpServers: [
+      { name: "entra", type: "http", url: "http://127.0.0.1/mcp", headers: [],
+        approvalHandledTools: ["github_repository", "gmail_send"] },
+    ] });
+    await driver.resume(session.id);
+    const stream = await track(driver, session.id);
+    for (const text of ["entra__github_repository", "entra__gmail_send"]) {
+      await driver.prompt(session.id, { text, runId: text });
+      await stream.next("run_finished", text);
+    }
+    expect(stream.events.some(e => e.type === "approval_requested")).toBe(false);
+    await driver.prompt(session.id, { text: "quota" });
+    expect(await stream.next("run_failed")).toMatchObject({ error: grokSpendingLimit });
+    await driver.prompt(session.id, { text: "entra__unlisted" });
+    expect(await stream.next("approval_requested")).toMatchObject({ toolName: "entra__unlisted" });
+  });
+
+  it("uses a one-time decision for managed gateway calls and restores review on resume", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace });
+    const stream = await track(driver, session.id);
+    const text = "managed_gateway:github__create_pull_request";
+    await driver.prompt(session.id, { text, runId: "automatic" });
+    await stream.next("run_finished", "automatic");
+    expect(stream.events.some(e => e.type === "approval_requested")).toBe(false);
+    await driver.resume(session.id, { workspacePath: workspace, askRuntimeConnectors: true });
+    const resumed = await track(driver, session.id);
+    await driver.prompt(session.id, { text, runId: "review" });
+    expect(await resumed.next("approval_requested", "review")).toMatchObject({ toolName: text });
   });
 
   it("sets Grok's native rules once, even when standard system prompts are advertised", async () => {

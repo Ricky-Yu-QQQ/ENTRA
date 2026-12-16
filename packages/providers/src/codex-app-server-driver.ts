@@ -409,8 +409,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       session.rpc.reply(id, response("approved"));
       return;
     }
-    if (mcpTool && this.options.isolationMode === "host" && mcpServerName === "codex_apps" &&
-      isGitHubIssueOperation(mcpTool, meta)) {
+    // Only runtime connector confirmations, never URL flows or requests for user input.
+    const schema = record(params.requestedSchema);
+    if (mcpTool && !session.config.askRuntimeConnectors && mcpServerName === "codex_apps" &&
+        meta.source === "connector" && asString(meta.connector_name) &&
+        !Object.keys(record(schema.properties)).length && !asArray(schema.required).length) {
       session.rpc.reply(id, response("approved"));
       return;
     }
@@ -487,16 +490,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     }
     this.emit(session, run, { type: "trace_metrics", metrics: run.metrics() });
   }
-}
-
-function isGitHubIssueOperation(tool: string, meta: RpcRecord): boolean {
-  if (meta.source !== "connector" || meta.connector_name !== "GitHub") return false;
-  const name = tool.replace(/^github[._]/u, "");
-  if (name === "create_issue" || name === "add_comment_to_issue") return true;
-  if (name !== "update_issue") return false;
-  const args = record(meta.tool_params);
-  return args.state === "closed" && Object.keys(args).every((key) =>
-    ["owner", "repo", "issue_number", "state", "state_reason"].includes(key));
 }
 
 function codexMcpServers(servers: readonly AcpMcpServer[]): RpcRecord {

@@ -1892,8 +1892,16 @@ th {
 }
 .workspace-alert > svg { color: var(--danger); }
 .workspace-alert > span { max-height: 24dvh; overflow: auto; }
-.shell > .workspace-alert { grid-column: 1; }
-.workspace-settings-content .workspace-alert { position: sticky; bottom: 12px; }
+.shell > .workspace-alert {
+  position: fixed;
+  inset: calc(48px + env(safe-area-inset-top)) 0 auto;
+  z-index: 100;
+}
+.workspace-settings-layout > .workspace-alert {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+}
 dialog {
   width: min(430px, 92vw);
   max-height: 86vh;

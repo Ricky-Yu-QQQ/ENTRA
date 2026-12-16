@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { request } from "node:https";
+import { Agent, request } from "node:https";
 import { publicAddress } from "../link-preview.js";
 
 export type Subscription = { id: string; url: string; secret: string; expires: number; previous?: string; rotateUntil?: number };
@@ -26,13 +26,17 @@ export async function publicDestination(url: URL, signal: AbortSignal) {
   return addresses[0];
 }
 
+// Reuse verified HTTPS connections across consecutive Dot events. Each request
+// still checks the destination and pins the address when opening a new socket.
+const deliveryAgent = new Agent({ keepAlive: true, timeout: 30_000, maxFreeSockets: 2 });
+
 export async function deliver(sub: Subscription, id: string, body: string) {
   const url = new URL(sub.url);
   const signal = AbortSignal.timeout(6000);
   const { address, family } = await publicDestination(url, signal);
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const req = request(url, {
-      agent: false, method: "POST", signal, family, headers: sign(sub, id, body),
+      agent: deliveryAgent, method: "POST", signal, family, headers: sign(sub, id, body),
       lookup: (_host, _options, done) => done(null, address, family),
     }, res => {
       let result = "";

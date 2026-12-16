@@ -243,6 +243,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     setRunnerTarget(undefined);
     const original = location.hash;
     let r = parse();
+    if (w.loaded() && isPanel(r.page) !== panelOpen()) w.setError("");
     const detailLink = r.detail;
     let openLinkedDetail = false;
     if (detailLink || r.agentId) {
@@ -397,7 +398,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   function openRunner(trigger: HTMLButtonElement, source: "chat" | "details") {
     const agent = w.agent();
     const conversation = source === "chat" ? runtimeConversation() : undefined;
-    if (!agent || (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
+    if (!agent || agent.providerId === "external-dot-mcp" || (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
     setRunnerTarget({ agentId: agent.id, conversationId: conversation?.id, trigger, source });
   }
   function connectRunner(runner: ProviderProfile) {
@@ -935,14 +936,14 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   <span>{p.endpoint}</span>
                 </div>
               </Show>
-              <Show when={w.error()}>
-                <div class="toast workspace-alert" role="alert">
-                  <CircleAlert size={17} aria-hidden="true" />
-                  <span>{w.error()}</span>
-                  <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
-                </div>
-              </Show>
             </div>
+            <Show when={w.error()}>
+              <div class="toast workspace-alert" role="alert">
+                <CircleAlert size={17} aria-hidden="true" />
+                <span>{w.error()}</span>
+                <IconButton icon={X} label={t("关闭提示", "Dismiss")} onClick={() => w.setError("")} />
+              </div>
+            </Show>
             <IconButton class="workspace-settings-close" icon={X} label={t("关闭", "Close")} onClick={closePanel} />
           </div>
         </Modal>

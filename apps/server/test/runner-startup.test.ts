@@ -260,6 +260,18 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
         expect((await request(app, path + "/messages")).json().messages.at(-1))
           .toMatchObject({ role: "assistant", content: modelName + ":" + reasoningEffort });
       });
+      if (reasoningEffort === "high") {
+        const policy = "providers/antigravity-acp/auto-approval";
+        expect((await request(app, policy)).json()).toEqual({ enabled: false });
+        for (const enabled of [true, false]) {
+          expect((await request(app, policy, "PATCH", { enabled })).json()).toEqual({ enabled });
+          expect((await request(app, path + "/prompt", "POST", { content: "Fixture approval mode" })).statusCode).toBe(202);
+          await vi.waitFor(async () => {
+            expect((await request(app, path + "/messages")).json().messages.at(-1))
+              .toMatchObject({ role: "assistant", content: enabled ? "automatic" : "manual" });
+          });
+        }
+      }
     }
     await rm(auth);
     expect(await check()).toMatchObject({ status: "auth_required" });

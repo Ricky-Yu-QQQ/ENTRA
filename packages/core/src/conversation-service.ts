@@ -33,6 +33,7 @@ export interface PromptRun {
 }
 
 export interface ApprovalResolution {
+  rememberConnector?: boolean;
   approved: boolean;
   parameters?: Record<string, unknown>;
   note?: string;
@@ -48,6 +49,7 @@ interface MemoryForgetRequest {
 type LocalApproval = Pick<Approval, "toolName" | "summary" | "commandOrArgs" | "riskLevel">;
 
 interface PendingLocalApproval {
+  remember?: () => void;
   memory?: MemoryForgetRequest;
   resolve(approved: boolean): void;
 }
@@ -58,7 +60,7 @@ export interface RunMcpContext {
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
   requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
-  requestConnectorApproval(request: LocalApproval, signal: AbortSignal): Promise<boolean>;
+  requestConnectorApproval(request: LocalApproval, signal: AbortSignal, remember?: () => void): Promise<boolean>;
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
@@ -85,6 +87,8 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
+  antigravityAuto?: () => boolean;
+  runtimeConnectorsAsk?: (providerId: string) => boolean;
   runtimeConnectorsDisabled?: (providerId: string) => boolean;
   workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
   workspaceInteraction?: (run: TaskRun) => AssistantInteraction | undefined;
@@ -948,14 +952,14 @@ export class ExecutionCoordinator {
   }
 
   private async requestLocalApproval(execution: Execution, request: LocalApproval, signal: AbortSignal,
-    memory?: MemoryForgetRequest): Promise<boolean> {
+    memory?: MemoryForgetRequest, remember?: () => void): Promise<boolean> {
     if (signal.aborted) return false;
     const approvalId = randomUUID();
     const key = `${execution.run.id}:${approvalId}`;
     let resolve!: (approved: boolean) => void;
     const decision = new Promise<boolean>((complete) => { resolve = complete; });
     const requests = execution.localApprovals ??= new Map();
-    requests.set(key, { memory, resolve });
+    requests.set(key, { memory, resolve, remember });
     try {
       const approval = this.requestApproval(execution, { ...request, approvalId }, new Date().toISOString());
       if (!approval) return false;
@@ -982,7 +986,7 @@ export class ExecutionCoordinator {
     }
   }
 
-  async resolveApproval(id: string, { approved, parameters, note }: ApprovalResolution): Promise<Approval> {
+  async resolveApproval(id: string, { approved, parameters, note, rememberConnector }: ApprovalResolution): Promise<Approval> {
     const previous = this.database.getApproval(id);
     if (!previous) throw new ServiceError(404, `Approval ${id} was not found`);
     if (previous.status !== "pending") return previous;
@@ -999,6 +1003,10 @@ export class ExecutionCoordinator {
 
     const decision = approved ? "approved" : "rejected";
     const local = execution.localApprovals?.get(previous.idempotencyKey);
+    if (rememberConnector) {
+      if (!approved || !local?.remember) throw new ServiceError(409, "This approval cannot create a connector rule.");
+      local.remember();
+    }
     if (local) {
       const approval = this.settleApproval(execution, previous, decision, note, {}, approved ? local.memory?.forget : undefined);
       local.resolve(approved);
@@ -1132,6 +1140,8 @@ export class ExecutionCoordinator {
       const config: SessionConfig = {
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
+        antigravityAuto: provider.id === "antigravity-acp" && !!this.options.antigravityAuto?.(),
+        askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
         disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
       };
       const mountMcp = () => {
@@ -1156,7 +1166,7 @@ export class ExecutionCoordinator {
           requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {
             toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
           }, signal, request),
-          requestConnectorApproval: (request, signal) => this.requestLocalApproval(execution, request, signal),
+          requestConnectorApproval: (request, signal, remember) => this.requestLocalApproval(execution, request, signal, undefined, remember),
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
           },
@@ -1384,6 +1394,7 @@ export class ExecutionCoordinator {
         traceMetrics = {
           ...event.metrics, cachedInputTokens: event.metrics.cachedInputTokens ?? 0,
           cacheHitRate: event.metrics.cacheHitRate ?? 0,
+          ...(event.metrics.cacheHitRate === undefined && { cacheHitUnavailable: true }),
         };
         break;
       case "plan_updated":

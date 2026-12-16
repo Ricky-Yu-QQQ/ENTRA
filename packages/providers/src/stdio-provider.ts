@@ -72,7 +72,9 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     // Keep the native session settings and apply the current connector policy and MCP credentials.
     const mcpServers = config && "mcpServers" in config ? config.mcpServers : savedConfig.mcpServers;
     const disableRuntimeConnectors = config?.disableRuntimeConnectors ?? savedConfig.disableRuntimeConnectors;
-    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors }, { externalId, existing })
+    const askRuntimeConnectors = config?.askRuntimeConnectors ?? savedConfig.askRuntimeConnectors;
+    const antigravityAuto = config?.antigravityAuto ?? savedConfig.antigravityAuto;
+    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, antigravityAuto }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;

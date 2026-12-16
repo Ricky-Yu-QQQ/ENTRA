@@ -870,13 +870,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         // Keep the stream in place until the saved transcript replaces it in one render.
         setLive((previous) => ({ ...previous, [conversationId]: { ...current, finished: true } }));
       } else clearLiveRun(conversationId, runId);
-      if (!replay) {
-        if (type === "run_failed" && conversationId === id()) {
-          report(/workspace routing discovery failed/iu.test(String(payload.error))
-            ? t("无法发现工作区路由。", "Workspace routing discovery failed.") : payload.error || "运行失败");
-        }
-        queueRefresh();
-      }
+      // History anchors the failure to the last saved reply or the original prompt.
+      if (!replay) queueRefresh();
       return;
     }
     if (type === "run_started" && !replay) queueRefresh();
@@ -1039,6 +1034,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     setFailedSendDraft(undefined);
     setError("");
     let target = id();
+    let clearedEarly = false;
+    function clearSubmitted() {
+      const key = `${scope}.draft.${target}`;
+      files.forEach((file) => removeAttachment(file, key));
+      if (id() === target && draft() === originalDraft) writeDraft("");
+      else if (read(key) === originalDraft) save(key, null);
+      if (originalReply) {
+        if (id() === target && savedReply() === originalReply) writeReply();
+        else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
+      }
+    }
     try {
       // Daemons that predate the capability field may reject or silently ignore newer prompt fields.
       if (files.length > 4) {
@@ -1075,6 +1081,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }
       if (pending()?.stopped) return;
       setPending((entry) => entry && { ...entry, dispatched: true });
+      // Dot persists the message before its webhook acknowledges delivery.
+      // Clear only once so a second identical draft survives the late response.
+      if (author.providerId === "external-dot-mcp" && draftKey() === originalKey && draft() === originalDraft) {
+        batch(clearSubmitted);
+        clearedEarly = true;
+      }
       const accepted = await api<{ runId?: string; requestId?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
         content: text, ...reference, runId: initial.runId, allowFollowUp: true, ...(encoded.length ? { attachments: encoded } : {}),
       });
@@ -1109,17 +1121,20 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           }
         }
       }
-      const key = `${scope}.draft.${target}`;
-      files.forEach((file) => removeAttachment(file, key));
-      if (id() === target && draft() === originalDraft) writeDraft("");
-      else if (read(key) === originalDraft) save(key, null);
-      if (originalReply) {
-        if (id() === target && savedReply() === originalReply) writeReply();
-        else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
-      }
+      if (!clearedEarly) clearSubmitted();
       clearPending();
       await Promise.all([refresh(), history()]).catch(report);
     } catch (error) {
+      if (clearedEarly) {
+        const key = `${scope}.draft.${target}`;
+        const current = draftKey() === key;
+        if (!(current ? draft() : read(key)) && !draftFiles()[key]?.length && !read(key + ".reply")) {
+          save(key, originalDraft || null);
+          save(key + ".reply", originalReply ?? null);
+          if (files.length) setDraftFiles(previous => ({ ...previous, [key]: files }));
+          if (current) batch(() => { setDraft(originalDraft); setSavedReply(originalReply); });
+        }
+      }
       if (target && pending()?.dispatched && (!(error instanceof ApiError) || error.status >= 500)) {
         retries.set(`${scope}.draft.${target}`, { id: idForSend, text, reply: originalReply, files });
       }

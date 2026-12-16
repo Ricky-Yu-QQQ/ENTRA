@@ -259,7 +259,7 @@ it("tracks external progress and restricts file exchange to the current request"
     expect(events).toHaveLength(1);
     const [file] = JSON.parse(events[0]).data.attachments;
     expect(file).toEqual({ artifactId: expect.any(String), name: "test.bin", mimeType: "application/octet-stream", sizeBytes: 24577 });
-    expect(await activity()).toMatchObject({ id: messageId, status: "DELIVERED" });
+    expect(await activity()).toMatchObject({ id: messageId, status: "DELIVERED", deliveryMs: expect.any(Number) });
     expect((await tool("entra_progress", { text: "reading" })).result).toBeTruthy();
     expect(await activity()).toMatchObject({ progress: "reading", status: "IN_PROGRESS" });
     const get = (offset: number, artifactId = file.artifactId) => tool("entra_read_attachment", { offset, artifactId });
@@ -275,6 +275,7 @@ it("tracks external progress and restricts file exchange to the current request"
     expect((await reply()).result).toBeTruthy();
     expect((await reply()).result).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
+    expect(await activity()).toMatchObject({ deliveryMs: expect.any(Number), replyMs: expect.any(Number) });
     expect((await get(0)).error).toBeTruthy();
     expect(await activity()).toMatchObject({ status: "COMPLETED" });
     const messages = (await api(path + "/messages")).json().messages;

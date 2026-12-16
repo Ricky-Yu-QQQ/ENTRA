@@ -1,4 +1,5 @@
 import { RuntimeModelSchema, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
+import { grokQuotaFailure, grokSpendingLimit } from "./grok-failure.js";
 import { A2uiTransport } from "./a2ui-transport.js";
 import { elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
@@ -234,6 +235,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     if (session.state.promptInstructions) prompt.unshift({ type: "text", text: session.state.promptInstructions });
     const run = new AcpRun(input.runId);
     this.begin(session, run);
+    const started = Date.now();
     void session.rpc.request("session/prompt", { sessionId: session.handle.externalSessionId, prompt }, 0)
       .then(async (response) => {
         const result = record(response);
@@ -251,10 +253,17 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
             error: stopReason ? `${this.agentName} returned an unknown stop reason: ${stopReason}` : `${this.agentName} returned no stop reason` });
         }
       })
-      .catch((error: unknown) => {
-        this.finish(session, run, run.cancelling
-          ? { type: "run_cancelled" }
-          : { type: "run_failed", error: errorMessage(error) });
+      .catch(async (error: unknown) => {
+        let message = errorMessage(error);
+        if (!run.cancelling && this.grokCompatibility && error instanceof RpcError) {
+          const detail = [message, JSON.stringify(error.data)].join(" ");
+          const home = this.options.isolationMode === "host" ? this.options.legacyHostAuth?.directory : session.handle.isolatedHomeDir;
+          if (/spending-limit|402 Payment Required/iu.test(detail) ||
+              (message === "Internal error" && await grokQuotaFailure(session.handle.externalSessionId, started, Date.now(), home))) {
+            message = grokSpendingLimit;
+          }
+        }
+        this.finish(session, run, run.cancelling ? { type: "run_cancelled" } : { type: "run_failed", error: message });
       });
   }
 
@@ -367,6 +376,29 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const options = asArray(params.options).map(record);
     const option = (kind: string) => asString(options.find((entry) => entry.kind === kind)?.optionId);
     const allow = option("allow_once");
+    // Grok wraps MCP calls in a UseTool permission request. Only the mounted
+    // ENTRA server can delegate approval to its own per-call permission checks.
+    const input = record(tool.rawInput);
+    const name = asString(input.tool_name);
+    // Ordinary MCP server names cannot contain a colon. Do not infer managed
+    // status from a user-configured server called github or gmail.
+    if (this.grokCompatibility && input.variant === "UseTool" && name?.startsWith("managed_gateway:") && tool.title === name) {
+      if (session.config.disableRuntimeConnectors) {
+        session.rpc.reply(id, cancelled);
+        return;
+      }
+      if (allow && !session.config.askRuntimeConnectors) {
+        session.rpc.reply(id, { outcome: { outcome: "selected", optionId: allow } });
+        return;
+      }
+    }
+    if (this.grokCompatibility && allow && input.variant === "UseTool" && name?.startsWith("entra__") &&
+        tool.title === name && session.handle.mcpServerNames?.includes("entra") &&
+        session.config.mcpServers?.some(server => server.name === "entra" &&
+          server.approvalHandledTools?.includes(name.slice("entra__".length)))) {
+      session.rpc.reply(id, { outcome: { outcome: "selected", optionId: allow } });
+      return;
+    }
     const interaction: ApprovalInteraction | undefined = allow ? undefined : {
       type: "blocked", reason: "The runner did not offer a one-time approval option.",
     };

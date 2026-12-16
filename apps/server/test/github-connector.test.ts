@@ -149,3 +149,39 @@ it("dispatches signed GitHub events once across restarts, filters untrusted payl
     expect((await api("GET", "connectors")).github.rules).toHaveLength(0);
   } finally { await app.close(); await rm(dataDir, { recursive: true, force: true }); }
 }, 20_000);
+
+it("distinguishes installation coverage from user push rights and repository features", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-repositories-"));
+  try {
+    let mode = "selected";
+    const service = new ConnectorService(new LocalFileStore(root), new ConnectorOAuth({ fetch: async input => {
+      const url = new URL(String(input));
+      switch (url.pathname) {
+        case "/user": return Response.json({ id: 5, login: "Team" });
+        case "/user/repos": return Response.json(["Included", "Excluded"].map(name => ({
+          full_name: "Team/" + name, private: false, permissions: { push: true }, has_issues: name === "Excluded",
+        })));
+        case "/user/installations":
+          if (mode === "offline") return new Response(null, { status: 403 });
+          return Response.json({ total_count: 1, installations: [{ id: 42, account: { login: "Team" },
+            repository_selection: mode, permissions: { contents: "read", issues: "write", pull_requests: "write" } }] });
+        case "/user/installations/42/repositories":
+          return Response.json({ total_count: 101, repositories: [
+            { full_name: url.searchParams.get("page") === "2" ? "Team/Included" : "Team/Other" },
+          ] });
+        default: throw new Error("Unexpected fixture endpoint");
+      }
+    } }));
+    const signal = AbortSignal.timeout(5000);
+    const account = await service.connect("github", { access: "fixture" }, true, signal, {});
+    const list = async () => (await service.repositories(account.id, 1, signal)).repositories;
+    expect(await list()).toMatchObject([
+      { full_name: "team/included", has_issues: false, appAccess: { status: "granted", writes: ["issues", "pulls"] } },
+      { full_name: "team/excluded", has_issues: true, appAccess: { status: "missing", installationId: 42, writes: [] } },
+    ]);
+    mode = "all";
+    expect((await list())[1].appAccess?.status).toBe("granted");
+    mode = "offline";
+    expect((await list())[0].appAccess).toEqual({ status: "unknown", writes: [] });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

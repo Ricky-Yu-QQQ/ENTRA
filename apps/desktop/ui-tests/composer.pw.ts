@@ -816,6 +816,42 @@ test("retains multiline editor height alongside images in either order", async (
   }
 });
 
+test("keeps the Grok quota diagnostic with the failed turn on desktop and mobile", async ({ page }, info) => {
+  const editor = page.locator(".composer textarea");
+  await editor.fill("Fixture failed reply: Grok API 402 Payment Required · spending-limit: private fixture data");
+  await editor.press("Enter");
+  const notice = page.locator(".message-turn.user .prompt-failure");
+  await expect(notice).toContainText("402 Payment Required");
+  await expect(notice).toContainText("spending-limit");
+  await expect(notice).not.toContainText("private fixture data");
+  await page.reload();
+  await notice.locator("summary").click();
+  await expect(notice.locator("code")).toContainText("You have run out of credits");
+  await expect(page.locator(".workspace-alert")).toHaveCount(0);
+  await page.screenshot({path:info.outputPath("quota.png")});
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(notice).toBeInViewport();
+  expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({path:info.outputPath("quota-narrow.png")});
+});
+
+test("anchors a partial failure without pushing up the composer", async ({ page }, info) => {
+  const editor = page.locator(".composer textarea");
+  await expect(editor).toBeVisible();
+  const bottom = () => editor.evaluate(node => node.getBoundingClientRect().bottom);
+  const before = await bottom();
+  await editor.fill("Fixture partial response\nFixture failed reply: Internal error");
+  await editor.press("Enter");
+  const failed = page.locator(".message-turn.assistant").filter({hasText:"已获取仓库信息。"}).locator(".prompt-failure");
+  await expect(failed).toContainText("运行时返回内部错误");
+  await expect(page.locator(".workspace-alert")).toHaveCount(0);
+  await expect.poll(bottom).toBe(before);
+  await page.reload();
+  await expect(failed).toBeVisible();
+  await expect(page.locator(".prompt-failure")).toHaveCount(1);
+  await page.screenshot({path:info.outputPath("partial-failure.png")});
+});
+
 test("persists a routing failure and retries only the original prompt", async ({ page }, info) => {
   const editor = page.locator(".composer textarea");
   await editor.fill("Fixture failed reply: workspace routing discovery failed");
@@ -890,8 +926,11 @@ test("drops files into the chat and composer without navigating or sending", asy
   await expect(editor).toHaveValue("草稿\n\n内容.txt\n\n测试内容");
   await expect(page.locator(".composer-files .artifact")).toHaveCount(2);
   await page.screenshot({ path: info.outputPath("dropped-files.png") });
+  const composerBottom = () => editor.evaluate(el => el.getBoundingClientRect().bottom);
+  const beforeError = await composerBottom();
   await drop(".transcript", ["large.txt"]);
   await expect(page.locator(".workspace-alert")).toContainText("256 KB");
+  await expect.poll(composerBottom).toBe(beforeError);
   await drop(".transcript", ["unsupported.bin"]);
   await expect(page.locator(".workspace-alert")).toContainText("只支持图片和文本文件");
   await expect(page.locator(".transcript .message-turn.user")).toHaveCount(0);
@@ -899,4 +938,31 @@ test("drops files into the chat and composer without navigating or sending", asy
   await editor.press("Enter");
   await expect(page.locator(".message-turn.user")).toContainText("测试内容");
   await expect(page.locator(".message-turn.user img")).toBeVisible();
+});
+
+test("isolates settings errors without moving the panel or underlying chat", async ({ page }, info) => {
+  await page.route("**/api/conversations/*/prompt", route => route.fulfill({status:413}));
+  const editor = page.locator(".composer textarea");
+  await editor.fill("保留草稿");
+  await editor.press("Enter");
+  await expect(page.locator(".workspace-alert")).toBeVisible();
+  await page.locator(".workspace-account").getByRole("button", { name: "设置", exact: true }).click();
+  const panel = page.locator(".workspace-settings-layout");
+  await expect(panel).toBeVisible();
+  await expect(panel.locator(".workspace-alert")).toHaveCount(0);
+  await panel.getByRole("button", {name:"运行时",exact:true}).click();
+  await page.route("**/api/providers/*/check", route => route.fulfill({status:503, json:{message:"检查失败"}}));
+  const content = panel.locator(".workspace-settings-content");
+  const check = panel.getByRole("button",{name:/^检查 /}).first();
+  await expect(check).toBeVisible();
+  const panelSize = () => content.evaluate(el => [el.clientWidth, el.clientHeight, el.scrollHeight]);
+  const size = await panelSize();
+  await check.click();
+  await expect(panel.locator(".workspace-alert")).toBeVisible();
+  await expect.poll(panelSize).toEqual(size);
+  await page.screenshot({path:info.outputPath("settings-alert.png")});
+  await panel.getByRole("button", {name:"关闭",exact:true}).click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator(".workspace-alert")).toHaveCount(0);
+  await expect(editor).toHaveValue("保留草稿");
 });

@@ -1285,6 +1285,11 @@ it.each([
 
     const changed = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
     try {
+      // A private reply can wake another thread after the room itself becomes idle.
+      await vi.waitFor(() => {
+        expect(changed.sqlite.prepare("SELECT 1 FROM agent_sessions WHERE agent_id = ? AND status = 'active'")
+          .get(sender.id)).toBeUndefined();
+      }, { timeout: 6000 });
       changed.upsertAgent({ ...changed.getAgent(sender.id)!, memoryScopes: [] });
     } finally {
       changed.close();
@@ -1441,6 +1446,10 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
           content: Buffer.from("hello").toString("base64"), encoding: "base64" });
       case "api.github.com/repos/team/approved/commits/main/check-runs":
         return Response.json({ total_count: 1, check_runs: [{ id: 42, name: "Build", status: "completed", conclusion: "success" }] });
+      case "api.github.com/repos/team/approved/issues/8": return Response.json({ number: 8, pull_request: {}, state: "closed" });
+      case "api.github.com/repos/team/approved/issues/7": return Response.json({ number: 7, state: "closed" });
+      case "api.github.com/repos/team/approved/issues/2": return Response.json({ number: 2, state: "closed" });
+      case "api.github.com/repos/team/approved/pulls/8": return Response.json({ number: 8, state: "closed" });
       case "api.github.com/repos/team/approved/pulls": return Response.json({ number: 8, title: "Fixture PR" });
       case "api.github.com/repos/team/approved/pulls/8/merge": return Response.json({ sha: "a".repeat(40), merged: true });
       case "api.github.com/user": return Response.json({ id: 214, login: "entra-test" });
@@ -1619,6 +1628,53 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect(requests.filter(r => r.path.endsWith("/merge"))).toMatchObject([
       { method: "PUT", body: JSON.stringify({ sha: corrected.sha, merge_method: "squash" }) },
     ]);
+    const automatic = { agentId: agent.id, access: "write", autoApproveWrites: true };
+    await api("PATCH", "connectors/grants", { ...automatic, connectionId: gmail.id, access: "read" }, 400);
+    await api("PATCH", "connectors/grants", { ...automatic, connectionId: gmail.id });
+    await api("PATCH", "connectors/grants", { ...automatic, connectionId: github.id,
+      repositories: ["team/approved", "team/reference"], writeRepositories: ["team/approved"] });
+    expect(await call("github_delete_branch", { ...target, branch: "feature/temp", sha: "a".repeat(40) })).toMatchObject({ isError: true });
+    const direct = { ...email, subject: "Automatic delivery" };
+    expect(await Promise.all([call("gmail_send", direct), call("gmail_send", direct)])).toEqual([{ sent: true }, { sent: true }]);
+    expect(requests.filter(r => r.path.endsWith("messages/send"))).toHaveLength(2);
+    const autoIssue = { ...target, action: "create", title: "Automatic issue" };
+    expect(await call("github_write_issue", { ...autoIssue, repository: "team/reference" })).toMatchObject({ isError: true });
+    expect(await call("github_write_issue", autoIssue)).toMatchObject({ number: 2 });
+    await grant(github.id, "write", [target.repository]);
+    const again = call("github_write_issue", { ...autoIssue, title: "Ask again" });
+    const restored = await nextApproval(8);
+    await api("POST", "approvals/" + restored.id + "/resolve", { approved: false });
+    expect(await again).toMatchObject({ isError: true });
+    const createAgain = call("github_write_issue", { ...autoIssue, title: "Require separate approvals" });
+    const created = await nextApproval(9);
+    await api("POST", "approvals/" + created.id + "/resolve", { approved: true });
+    expect(await createAgain).toMatchObject({ entraApproval: { operation: "issues", decision: "approved" } });
+    const close = call("github_write_issue", { ...target, action: "close", number: 7 });
+    const closed = await nextApproval(10);
+    expect(closed.id).not.toBe(created.id);
+    expect(requests.some(r => r.method === "PATCH" && r.path.endsWith("/issues/7"))).toBe(false);
+    await api("POST", "approvals/" + closed.id + "/resolve", { approved: true });
+    expect(await close).toMatchObject({ entraApproval: { operation: "issues", decision: "approved" } });
+    const granular = { agentId: agent.id, connectionId: github.id, access: "write", repositories: [target.repository],
+      githubAccess: [{ repository: target.repository, issues: "auto", pulls: "ask", code: "deny", merge: "deny" }] };
+    await api("PATCH", "connectors/grants", { ...granular, autoApproveWrites: true }, 400);
+    await api("PATCH", "connectors/grants", { ...granular, githubAccess: [{ ...granular.githubAccess[0], pulls: "deny" }] });
+    expect(await call("github_write_issue", { ...target, action: "close", number: 8 })).toMatchObject({ isError: true });
+    expect(requests.some(r => r.method === "PATCH" && r.path.endsWith("/issues/8"))).toBe(false);
+    await api("PATCH", "connectors/grants", granular);
+    expect(await call("github_write_issue", { ...autoIssue, title: "Scoped" })).toMatchObject({ number: 2 });
+    expect(await call(prTool, { ...mergeArgs, sha: "d".repeat(40) })).toMatchObject({ isError: true });
+    expect(await call(prTool, { ...openPr, head: "main" })).toMatchObject({ isError: true });
+    expect(await call("github_write_issue", { ...target, action: "close", number: 2 }))
+      .toMatchObject({ entraApproval: { operation: "issues", decision: "automatic" } });
+    const scoped = call("github_manage_issue", { ...target, action: "close", number: 8 });
+    const scope = await nextApproval(11);
+    expect(JSON.parse(scope.commandOrArgs)).toMatchObject({ repository: target.repository, operation: "pulls" });
+    await api("POST", "approvals/" + scope.id + "/resolve", { approved: true, rememberConnector: true });
+    expect(await scoped).toMatchObject({ number: 8, entraApproval: { operation: "pulls", decision: "approved" } });
+    expect(await call(prTool, { ...target, action: "close", number: 8 }))
+      .toMatchObject({ number: 8, entraApproval: { operation: "pulls", decision: "automatic" } });
+    expect(await call(prTool, { ...openPr, title: "Next PR" })).toMatchObject({ number: 8 });
     const audit = JSON.stringify(await api("GET", "connectors/activity"));
     expect(audit).toContain("gmail_send");
     expect(audit).not.toContain("Approval fixture.");
@@ -1628,8 +1684,12 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     await app.close();
     app = createEntraServer(options);
     await app.ready();
+    expect((await api("GET", "connectors")).grants).toContainEqual(expect.objectContaining({
+      githubAccess: [{ ...granular.githubAccess[0], pulls: "auto", deleteBranch: "deny" }],
+    }));
     expect((await api("GET", "connectors")).nativeDisabled).toEqual(["codex-app-server"]);
     expect((await api("GET", "connectors")).accounts).toContainEqual(expect.objectContaining({ id: gmail.id, nickname: "Studio" }));
+    expect((await api("GET", "connectors")).grants).toContainEqual(expect.objectContaining({ connectionId: gmail.id, autoApproveWrites: true }));
     await api("DELETE", "connectors/accounts/" + gmail.id, undefined, 204);
     expect((await api("GET", "connectors")).grants.some(({ connectionId }: { connectionId: string }) => connectionId === gmail.id)).toBe(false);
   } finally {

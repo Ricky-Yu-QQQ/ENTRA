@@ -147,3 +147,131 @@ test("keeps following through fast approval and preserves wheel reading during d
     release.resolve();
   }
 });
+
+test("clears the Dot draft before acknowledgement, preserves new input and locks its runtime", async ({ page, request }, info) => {
+  const { agent, conversation } = await (await request.post("/api/agents", { data: {
+    name: "云端测试", providerId: "codex-app-server", avatarId: "ocean", greetingLanguage: "zh-CN",
+  } })).json();
+  await page.addInitScript(() => localStorage.setItem("entra.theme", "light"));
+  await page.route("**/api/agents", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.agents.find((item: { id: string }) => item.id === agent.id).providerId = "external-dot-mcp";
+    await route.fulfill({ response, json: data });
+  });
+  const prompt = "**/api/conversations/*/prompt";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(prompt, async route => {
+    await gate;
+    await route.continue();
+  }, {times:1});
+  await page.goto("/#chat/" + conversation.id);
+  const editor = page.getByRole("textbox", {name:"消息",exact:true});
+  const submitted = page.waitForRequest(prompt);
+  const accepted = page.waitForResponse(prompt);
+  await editor.fill("Fixture reply: 云端消息");
+  await editor.press("Enter");
+  await submitted;
+  try {
+    await expect(editor).toHaveValue("");
+    await editor.fill("下一条消息");
+  } finally { release(); }
+  await accepted;
+  await expect(page.locator(".message-turn.user .bubble").first()).toHaveCSS("background-color","rgb(17, 109, 210)");
+  await expect(editor).toHaveValue("下一条消息");
+  await page.getByRole("button", {name:/^查看助手资料：/u}).click();
+  const panel = page.getByRole("complementary", {name:"助手资料"});
+  await expect(panel).toContainText("OpenAI Dot · 云端");
+  await expect(panel.getByRole("button", {name:"切换运行时与模型"})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath("dot-light.png")});
+  await page.route(prompt, route => route.fulfill({status:503,json:{message:"Offline"}}), {times:1});
+  const failed = page.waitForResponse(prompt);
+  await editor.press("Enter");
+  await failed;
+  await expect(editor).toHaveValue("下一条消息");
+});
+
+test("shows Gmail fields and only saves an explicit persistent decision", async ({ page, request }, info) => {
+  const { conversation } = await (await request.post("/api/agents", {data:{
+    name:"邮件测试", providerId:"codex-app-server", greetingLanguage:"zh-CN",
+  }})).json();
+  const approval = { id:crypto.randomUUID(), status:"pending", summary:"Send Gmail message", toolName:"gmail_send",
+    commandOrArgs:JSON.stringify({connector:"gmail",account:"test@example.test",operation:"send",
+      exact:"recipient@example.test\n项目进度\n\n第一阶段完成，周五演示。"}) };
+  const messageId = crypto.randomUUID();
+  await page.route("**/api/conversations/*/messages?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.approvals = [approval];
+    data.messages.push({id:messageId,role:"assistant",conversationId:conversation.id,content:"邮件",createdAt:new Date().toISOString(),
+      assistantInteraction:{kind:"received",peerName:"邮件测试",approvalId:approval.id}});
+    await route.fulfill({response,json:data});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const card = page.locator(".chat-approval");
+  await expect(card.getByText("recipient@example.test",{exact:true})).toBeVisible();
+  await expect(card.getByText("项目进度",{exact:true})).toBeVisible();
+  await expect(card.getByRole("button",{name:"仅允许这次"})).toBeVisible();
+  await card.getByRole("checkbox").check();
+  await page.screenshot({path:info.outputPath("gmail-approval.png")});
+  const resolve = "**/api/approvals/*/resolve";
+  await page.route(resolve, route => route.fulfill({json:{approval:{...approval,status:"approved"}}}));
+  const decision = page.waitForRequest(resolve);
+  await card.getByRole("button",{name:"允许并保存规则"}).click();
+  expect((await decision).postDataJSON()).toEqual({approved:true,rememberConnector:true});
+});
+
+test("previews GitHub write targets and separates connector decisions from runtime commands", async ({ page, request }, info) => {
+  const { conversation } = await (await request.post("/api/agents", { data: {
+    name: "仓库权限检查", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } })).json();
+  const repository = "demo/release";
+  const github = (operation: string, toolName: string, summary: string, exact: string) => ({
+    summary, toolName, commandOrArgs: JSON.stringify({ connector: "github", account: "fixture", repository, operation, exact }),
+  });
+  const cases = [
+    github("issues", "github_write_issue", "Create GitHub issue", "第一条问题"),
+    github("issues", "github_write_issue", "Close GitHub issue #42", "已修复"),
+    github("pulls", "github_write_issue", "Close GitHub PR #18", "不再使用"),
+    github("issues", "github_write_issue", "Comment on #4", "已更新"),
+    github("pulls", "github_pull_request", "GitHub · create", 'POST /repos/demo/release/pulls\n{"title":"审核候选版本","draft":true}'),
+    github("merge", "github_merge", "GitHub · merge", 'PUT /repos/demo/release/pulls/6/merge\n{"merge_method":"merge"}'),
+    github("deleteBranch", "github_delete_branch", "Delete branch", '{"branch":"feature/test","sha":"abc123"}'),
+    github("code", "github_attach_file", "Upload attachment", '{"path":"demo.txt"}'),
+    { toolName: "commandExecution", summary: "Run Git", commandOrArgs: '{"command":"git diff --stat"}' },
+    { toolName: "fileChange", summary: "Edit", commandOrArgs: '{"path":"README.md"}' },
+    { toolName: "permissions", summary: "Access", commandOrArgs: '{}' },
+  ].map(item => ({ ...item, id: crypto.randomUUID(), status: "pending" }));
+  await page.route("**/api/conversations/*/messages?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.approvals = cases;
+    data.messages.push(...cases.map(item => ({
+      id: crypto.randomUUID(), role: "assistant", conversationId: conversation.id,
+      content: item.summary, createdAt: new Date().toISOString(),
+      assistantInteraction: { kind: "received", peerName: "仓库权限检查", approvalId: item.id },
+    })));
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const cards = page.locator(".chat-approval");
+  await expect(cards.locator("header strong")).toHaveText([
+    "创建 Issue", "关闭 Issue", "关闭 PR", "发表评论", "创建 PR", "合并 PR", "删除远端分支", "Upload attachment",
+    "需要批准", "需要批准", "需要批准",
+  ]);
+  await expect(cards.nth(1).locator("dd").last()).toHaveText("#42");
+  await expect(cards.nth(4)).toContainText("审核候选版本");
+  await expect(cards.nth(5)).toContainText("/pulls/6/merge");
+  const deletion = cards.nth(6);
+  await expect(deletion.getByRole("checkbox")).not.toBeChecked();
+  await expect(deletion.locator("label")).toContainText("demo/release · 删除远端分支");
+  await expect(deletion.locator("dd").first()).toHaveText("feature/test");
+  await deletion.locator("summary").click();
+  await expect(deletion.locator("code")).toContainText("github_delete_branch");
+  await page.screenshot({ path: info.outputPath("branch-approval.png") });
+  await expect(cards.nth(8)).toContainText("查看代码差异");
+  await expect(cards.nth(8).getByRole("checkbox")).toHaveCount(0);
+  await expect(cards.nth(9)).toContainText("修改文件");
+  await expect(cards.nth(10)).toContainText("申请额外权限");
+});

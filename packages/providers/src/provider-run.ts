@@ -49,8 +49,8 @@ export class ProviderRun {
       ttftMs: this.firstTokenAt === undefined ? 0 : this.firstTokenAt - this.startedAt,
       outputTokensPerSec: generationMs > 0 ? outputTokens * 1_000 / generationMs : 0,
       ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
-      ...(cachedInputTokens === undefined || inputTokens === undefined ? {} : {
-        cacheHitRate: inputTokens > 0 ? Math.min(1, cachedInputTokens / inputTokens) : 0,
+      ...(cachedInputTokens === undefined || !inputTokens || cachedInputTokens > inputTokens ? {} : {
+        cacheHitRate: cachedInputTokens / inputTokens,
       }),
       durationMs: now - this.startedAt,
     };

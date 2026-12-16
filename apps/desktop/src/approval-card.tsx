@@ -1,4 +1,5 @@
-import { For, Match, Show, Switch, createResource, createSignal, createUniqueId } from "solid-js";
+import { ApprovalPreview, connectorPreview } from "./approval-preview";
+import { createMemo, For, Match, Show, Switch, createResource, createSignal, createUniqueId } from "solid-js";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { approvalAnswers, approvalLoginUrl, forgetMemoryApprovalTool, type Approval, type ApprovalField } from "@entra/contracts";
 import { api, apiAt, native } from "./api";
@@ -15,18 +16,20 @@ export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disab
   const blocked = () => { const value = interaction(); return value?.type === "blocked" ? value.reason : undefined; };
   const request = <T,>(path: string, method?: string, body?: unknown) =>
     p.hostId ? apiAt<T>(p.hostId, path, method, body) : api<T>(path, method, body);
-  const [preview, { refetch }] = createResource(() => forgetMemory() && !p.disabled && resource(), async (path) => {
+  const [memoryPreview, { refetch }] = createResource(() => forgetMemory() && !p.disabled && resource(), async (path) => {
     const memory = await request<{ title?: unknown; content?: unknown }>(`${path}/memory`).catch(() => null);
     return typeof memory?.title === "string" && typeof memory.content === "string"
       ? { title: memory.title, content: memory.content } : null;
   });
+  const preview = createMemo(() => !interaction() ? connectorPreview(p.approval) : undefined);
+  const [remember, setRemember] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [done, setDone] = createSignal(false);
   const [error, setError] = createSignal("");
   const [openedLogin, setOpenedLogin] = createSignal(false);
   const [answers, setAnswers] = createSignal<Record<string, unknown>>({});
   const unavailable = () => p.disabled || busy();
-  const approveDisabled = () => unavailable() || !!blocked() || (forgetMemory() && !preview()) || (!!login() && !openedLogin());
+  const approveDisabled = () => unavailable() || !!blocked() || (forgetMemory() && !memoryPreview()) || (!!login() && !openedLogin());
 
   async function decide(approved: boolean) {
     if (unavailable() || (approved && approveDisabled())) return;
@@ -35,7 +38,7 @@ export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disab
     try {
       const fields = form()?.fields;
       const parameters = approved && fields ? approvalAnswers(fields, answers()) : undefined;
-      const { approval } = await request<{ approval: Approval }>(`${resource()}/resolve`, "POST", { approved, parameters });
+      const { approval } = await request<{ approval: Approval }>(`${resource()}/resolve`, "POST", { approved, parameters, rememberConnector: approved && preview()?.scope && remember() || undefined });
       if (approval.status !== "pending") {
         setDone(true);
         p.resolved(approval);
@@ -61,16 +64,17 @@ export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disab
     <form class="structured-message chat-approval" onSubmit={(event) => { event.preventDefault(); void decide(true); }}>
       <header class="structured-choice-header">
         <strong>{forgetMemory() ? t("遗忘记忆", "Forget memory") : form() ? t("回答助手", "Answer assistant")
-          : login() ? t("登录请求", "Sign-in request") : t("需要批准", "Approval required")}</strong>
-        <Show when={!forgetMemory()}><span class="muted">{p.approval.toolName}</span></Show>
+          : login() ? t("登录请求", "Sign-in request") : preview()?.title ?? t("需要批准", "Approval required")}</strong>
+        <Show when={preview()}><span class="muted">{t("等待批准","Pending")}</span></Show>
       </header>
       <Show when={forgetMemory()} fallback={<>
-        <p>{p.approval.summary}</p>
-        <Show when={p.approval.commandOrArgs}><code>{p.approval.commandOrArgs}</code></Show>
+        <Show when={!interaction()} fallback={<p>{p.approval.summary}</p>}>
+          <ApprovalPreview request={p.approval} preview={preview()} />
+        </Show>
       </>}>
-        <Show when={preview()} keyed fallback={<div role="status">
-          <p class="muted">{preview.loading ? t("正在加载记忆…", "Loading memory…") : t("无法读取待遗忘的记忆。", "The memory is unavailable.")}</p>
-          <Show when={!preview.loading && !p.disabled}><button type="button" onClick={() => void refetch()}>{t("重试", "Retry")}</button></Show>
+        <Show when={memoryPreview()} keyed fallback={<div role="status">
+          <p class="muted">{memoryPreview.loading ? t("正在加载记忆…", "Loading memory…") : t("无法读取待遗忘的记忆。", "The memory is unavailable.")}</p>
+          <Show when={!memoryPreview.loading && !p.disabled}><button type="button" onClick={() => void refetch()}>{t("重试", "Retry")}</button></Show>
         </div>}>
           {(memory) => <><strong>{memory.title}</strong><p class="memory-approval-content">{memory.content}</p></>}
         </Show>
@@ -86,13 +90,20 @@ export function ApprovalCard(p: { approval: CardApproval; hostId?: string; disab
         </Show>
       </div>}</Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+      <Show when={preview()?.scope && !p.disabled}>
+        <label class="approval-choice"><input type="checkbox" checked={remember()} disabled={busy()}
+          onChange={event => setRemember(event.currentTarget.checked)} />
+          {t("此 Bot 以后免审批","Allow this Bot without approval")} · {preview()?.fields.account}
+          {preview()?.fields.repository ? " / " + preview()?.fields.repository : ""} · {preview()?.scope}
+        </label>
+      </Show>
       <div class="structured-actions">
         <button type="button" disabled={unavailable()} onClick={() => void decide(false)}>
           {form() || login() ? t("取消请求", "Cancel request") : t("拒绝", "Reject")}
         </button>
         <Show when={!blocked()}>
           <button type="submit" class="primary" disabled={approveDisabled()}>
-            {form() ? t("提交回答", "Submit answers") : login() ? t("继续", "Continue") : t("批准", "Approve")}
+            {form() ? t("提交回答", "Submit answers") : login() ? t("继续", "Continue") : preview() ? remember() ? t("允许并保存规则","Allow and save rule") : t("仅允许这次","Allow once") : t("批准", "Approve")}
           </button>
         </Show>
       </div>

@@ -41,6 +41,44 @@ const capabilities: Record<keyof ProviderCapabilities, readonly [string, string]
   supportsMediaInput: ["媒体输入", "Media input"],
   reportsCacheMetrics: ["缓存计量", "Cache metrics"],
 };
+function AntigravityApproval() {
+  const endpoint = "providers/antigravity-acp/auto-approval";
+  const [policy, { mutate }] = createResource(() => api<{ enabled: boolean }>(endpoint).catch(() => undefined));
+  const [confirm, setConfirm] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  async function save(enabled: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      mutate(await api<{ enabled: boolean }>(endpoint, "PATCH", { enabled }));
+      setConfirm(false);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Show when={policy()}>{(current) => <>
+    <h3>{t("工具自动审批", "Automatic tool approval")}</h3>
+    <p class="muted runner-dialog-note">{t(
+      "仅在可信环境开启。从下次新建或恢复会话起，此主机上所有使用 Antigravity 的助手都可能直接执行命令和修改文件。ENTRA 连接器仍按各自的授权执行。",
+      "Enable only in a trusted environment. From the next new or resumed session, all Antigravity bots on this host may run commands and edit files directly. ENTRA connector permissions still apply.",
+    )}</p>
+    <div class="actions">
+      <Show when={confirm()} fallback={
+        <button disabled={busy()} onClick={() => current().enabled ? void save(false) : setConfirm(true)}>
+          {current().enabled ? t("关闭自动审批", "Disable automatic approval") : t("开启自动审批", "Enable automatic approval")}
+        </button>
+      }>
+        <button disabled={busy()} onClick={() => void save(true)}>{t("确认允许自动执行", "Confirm automatic execution")}</button>
+        <button disabled={busy()} onClick={() => setConfirm(false)}>{t("取消", "Cancel")}</button>
+      </Show>
+    </div>
+    <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
+  </>}</Show>;
+}
+
 export function ProvidersPage(p: ManagementProps & { connectRunner(runner: ProviderProfile): void; backToCreate?: () => void }) {
   const [checked, setChecked] = createSignal("");
   const [imported, setImported] = createSignal("");
@@ -222,6 +260,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
             />
             <div class="actions"><RunnerAction runner={r()} detail /></div>
             <RunnerInstallStatus id={r().id} />
+            <Show when={r().id === "antigravity-acp"}><AntigravityApproval /></Show>
             <Show when={supportsCheck(r()) && !r().startupPending && r().status === "unavailable"}>
               <p class="error runner-dialog-note" role={checked() === r().id ? "status" : undefined}>{runnerDiagnostic(r())}</p>
             </Show>

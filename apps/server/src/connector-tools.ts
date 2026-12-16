@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ConnectorRepositorySchema, type ConnectorKind } from "@entra/contracts";
+import { ConnectorRepositorySchema, repositoryAccess, type GitHubOperation, type ConnectorKind } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -8,7 +8,12 @@ import { githubWriteNames, registerGitHubTools } from "./github-tools.js";
 import type { ConnectorService } from "./connectors.js";
 import type { LocalRunMcpContext } from "./local-mcp.js";
 
-export const connectorWriteTools = ["github_write_issue", ...githubWriteNames, "gmail_send", "outlook_send"];
+// Reads check the Bot grant at invocation. Writes additionally check the operation policy in write().
+export const connectorHandledTools = [
+  "connector_accounts", "github_read_issues", "github_read_pull_requests", "github_repository", "github_gh",
+  "gmail_search", "gmail_read", "outlook_search", "outlook_read",
+  "github_write_issue", ...githubWriteNames, "gmail_send", "outlook_send",
+];
 const connectionId = z.string().uuid();
 const readLimit = z.number().int().min(1).max(10).default(5);
 const issueNumber = z.number().int().min(1).safe();
@@ -18,7 +23,18 @@ const readOnly = { readOnlyHint: true, openWorldHint: true };
 export type Reply = (work: () => unknown | Promise<unknown>) => Promise<CallToolResult>;
 export type Call = { id: string; kind: ConnectorKind; tool: string; signal: AbortSignal; repository?: string };
 export type Delivery = { localOnly?: boolean; valid?: () => boolean; summary: string; exact: string; path: string; body?: unknown; method?: string;
-  result?: (value: unknown) => unknown; execute?: (authorized: () => boolean) => Promise<unknown> };
+  verify?: () => Promise<void>; result?: (value: unknown) => unknown; execute?: (authorized: () => boolean) => Promise<unknown> };
+
+// Derive the operation from the validated server-side dispatch, never from model-supplied permissions.
+function githubOperation(call: Call, delivery: Delivery): GitHubOperation | undefined {
+  switch (call.tool) {
+    case "github_write_issue": case "github_manage_issue": return "issues";
+    case "github_write_pull_request": return delivery.path.endsWith("/merge") ? "merge" : "pulls";
+    case "github_delete_branch": return "deleteBranch";
+    case "github_commit_file": case "github_attach_file": case "github_create_branch": case "github_git_push": return "code";
+    default: return undefined;
+  }
+}
 
 function encode(value: string) { return encodeURIComponent(value); }
 
@@ -43,11 +59,26 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     audit(call, "completed");
     return result;
   }
-  function write(call: Call, delivery: Delivery) {
+  async function write(call: Call, delivery: Delivery) {
     service.authorize(agentId, call.id, call.kind, !delivery.localOnly, call.repository);
     const entry = permitted.find(({ account }) => account.id === call.id);
     if (!entry) throw new ServiceError(403, "This connector account is not available.");
-    const { account, grant } = entry;
+    const { account } = entry;
+    let { grant } = entry;
+    let operation = githubOperation(call, delivery);
+    // GitHub shares issue numbers and endpoints with PRs. Resolve the actual
+    // target before consulting policy, including when a model uses an issue tool.
+    const issuePath = operation === "issues" && delivery.path.match(/^(\/repos\/[^/]+\/[^/]+\/issues\/(\d+))(?:\/|$)/u);
+    if (issuePath) {
+      const target = z.object({ number: z.literal(Number(issuePath[2])), pull_request: z.object({}).optional() })
+        .parse(await read(call, issuePath[1]!));
+      if (target.pull_request) operation = "pulls";
+    }
+    const policy = operation ? repositoryAccess(call.repository!, grant)[operation] ?? "deny"
+      : call.tool === "gmail_send" && grant.autoApproveWrites ? "auto" : "ask";
+    if (policy === "deny" || (call.tool === "github_create_repository" && grant.githubAccess)) {
+      throw new ServiceError(403, "This operation is not allowed in this repository.");
+    }
     const authorized = () => context.authorize(true) && (delivery.valid?.() ?? true) && service.forBot(agentId).some(item => item.grant === grant);
     if (!authorized()) throw new ServiceError(409, "The grant changed. Try again.");
     const identity = call.kind === "github" ? " · " + (grant.githubIdentity === "bot" ? "GitHub App [bot]" : "GitHub user") : "";
@@ -56,16 +87,35 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     const existing = attempts.get(key);
     if (existing) return existing;
     const action = track(call, async () => {
-      const approved = await context.requestConnectorApproval({
-        toolName: call.tool, summary: delivery.summary,
-        commandOrArgs: account.label + identity + "\n" + delivery.exact, riskLevel: "high",
-      }, call.signal);
+      if (delivery.verify) {
+        await delivery.verify();
+        if (!authorized()) throw new ServiceError(409, "Connector access changed.");
+      }
+      const remember = operation || call.tool === "gmail_send" ? () => {
+        if (call.signal.aborted || !authorized()) throw new ServiceError(409, "Connector access changed.");
+        const githubAccess = operation ? grant.repositories.map(repo => {
+          const rule = repositoryAccess(repo, grant);
+          return repo === call.repository ? { ...rule, [operation]: "auto" as const } : rule;
+        }) : undefined;
+        service.setGrant({ ...grant, githubAccess, autoApproveWrites: operation ? undefined : true });
+        grant = service.forBot(agentId).find(item => item.account.id === call.id)!.grant;
+      } : undefined;
+      const approved = policy === "auto" || await context.requestConnectorApproval({
+        toolName: call.tool, summary: operation === "pulls" && issuePath
+          ? delivery.summary.replace("GitHub issue ", "GitHub PR ").replace("github manage issue", "github manage PR") : delivery.summary,
+        commandOrArgs: JSON.stringify({ connector: call.kind, account: account.label + identity,
+          repository: call.repository, operation: operation ?? (call.tool === "gmail_send" ? "send" : undefined),
+          exact: delivery.exact }), riskLevel: "high",
+      }, call.signal, remember);
       if (!approved || !authorized()) throw new ServiceError(403, "The connector operation was declined or cancelled.");
-      if (delivery.execute) return delivery.execute(authorized);
-      const value = await service.request(agentId, call.id, call.kind, true, call.repository,
+      if (delivery.verify && policy !== "auto") await delivery.verify();
+      const value = delivery.execute ? await delivery.execute(authorized) : await service.request(agentId, call.id, call.kind, true, call.repository,
         delivery.path, delivery.body, call.signal, authorized, delivery.method);
-      if (delivery.result) return delivery.result(value);
-      return call.kind === "github" ? githubItem.parse(value) : { sent: true };
+      if (call.kind !== "github") return { sent: true };
+      const result = delivery.execute ? value : delivery.result ? delivery.result(value) : githubItem.parse(value);
+      return operation && result && typeof result === "object" && !Array.isArray(result)
+        ? { ...result, entraApproval: { operation, decision: policy === "auto" ? "automatic" : "approved" } }
+        : result;
     });
     attempts.set(key, action);
     if (delivery.localOnly) {
@@ -80,7 +130,9 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     inputSchema: z.object({}).strict(), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => reply(() => service.forBot(agentId).map(({ account, grant }) => ({
     connectionId: account.id, service: account.kind, account: account.label,
-    access: grant.access, ...(account.kind === "github" && { identity: grant.githubIdentity ?? "user" }), ...(grant.repositories.length && { repositories: grant.repositories }),
+    access: grant.access, ...(grant.access === "write" && { autoApproveWrites: grant.autoApproveWrites === true }),
+    ...(account.kind === "github" && { identity: grant.githubIdentity ?? "user" }), ...(grant.repositories.length && { repositories: grant.repositories }),
+    ...(grant.githubAccess && { githubAccess: grant.githubAccess }),
     ...(grant.writeRepositories && { writeRepositories: grant.writeRepositories }),
   }))));
 
@@ -110,7 +162,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       const repo = { connectionId, repository: ConnectorRepositorySchema };
       const tool = "github_write_issue";
       mcp.registerTool(tool, {
-        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository. ENTRA asks for approval before sending the change.",
+        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository.",
         inputSchema: z.object({ ...repo, action: z.enum(["create", "comment", "close"]),
           number: issueNumber.optional(), title: line.optional(), body: description.optional() }).strict(),
         annotations: { openWorldHint: true, destructiveHint: true },
@@ -168,7 +220,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     });
     if (!has(kind, true)) continue;
     mcp.registerTool(sendTool, {
-      description: "Send a plain-text " + label + " email from the assigned account. ENTRA requests approval showing the recipients, subject and body.",
+      description: "Send a plain-text " + label + " email from the assigned account.",
       inputSchema: z.object({ connectionId, to: z.array(z.string().trim().email().max(320)).min(1).max(10), subject: line, body: description }).strict(),
       annotations: { openWorldHint: true, destructiveHint: true },
     }, ({ connectionId: id, to, subject, body }, { signal }) => reply(() => {

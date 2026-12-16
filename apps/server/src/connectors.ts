@@ -1,11 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import {
-  GitHubDeliverySchema, type GitHubDelivery, GitHubRuleSchema, GitHubRepositorySchema, type GitHubRule, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorRuntimeSchema,
+  writableRepository, GitHubDeliverySchema, type GitHubDelivery, GitHubRuleSchema, GitHubRepositorySchema, type GitHubRule, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorRuntimeSchema,
   type ConnectorAccount, type ConnectorGrant, type ConnectorKind, type ConnectorLogin, type ConnectorSettings,
 } from "@entra/contracts";
 import { RunArtifacts, ServiceError } from "@entra/core";
 import type { LocalFileStore } from "@entra/storage";
 import { GitHubStreams } from "./github-stream.js";
+import { repositoryAppAccess } from "./github-access.js";
 import { installationToken } from "./github-app.js";
 import { z } from "zod";
 import { ConnectorOAuth, ConnectorOAuthError, OAuthApplicationSchema, validateApplication,
@@ -22,6 +23,8 @@ const auditSchema = z.object({
 const stateSchema = z.object({
   replica: replicaSchema,
   accounts: z.array(accountSchema), grants: z.array(ConnectorGrantSchema), nativeDisabled: z.array(ConnectorRuntimeSchema),
+  antigravityAuto: z.boolean().optional(),
+  nativeAsk: z.array(ConnectorRuntimeSchema).default([]),
   applications: z.record(ConnectorKindSchema, OAuthApplicationSchema).default({}),
   deliveries: z.array(GitHubDeliverySchema).default([]),
   rules: z.array(GitHubRuleSchema.extend({ id: z.string().uuid() })).default([]),
@@ -136,7 +139,7 @@ export class ConnectorService {
         deliveries: this.state.deliveries, bot: this.oauth.github.bot, webhook: !!(this.oauth.github.secret || this.oauth.github.relay || this.state.replica?.webhooks.length),
         installUrl: this.oauth.github.installUrl, rules: this.state.rules,
       },
-      grants, nativeDisabled, signInAvailable: {
+      grants, nativeDisabled, nativeAsk: this.state.nativeAsk, signInAvailable: {
         github: this.oauth.available("github"), gmail: this.oauth.available("gmail"), outlook: this.oauth.available("outlook"),
       },
     };
@@ -147,9 +150,22 @@ export class ConnectorService {
     return runtime.success && this.state.nativeDisabled.includes(runtime.data);
   }
 
-  setRuntime(id: z.infer<typeof ConnectorRuntimeSchema>, disabled: boolean): void {
+  antigravityAuto() { return this.state.antigravityAuto === true; }
+
+  setAntigravityAuto(enabled: boolean) {
+    this.save({ ...this.state, antigravityAuto: enabled });
+  }
+
+  runtimeAsks(id: string): boolean {
+    const runtime = ConnectorRuntimeSchema.safeParse(id);
+    return !runtime.success || this.state.nativeAsk.includes(runtime.data);
+  }
+
+  setRuntime(id: z.infer<typeof ConnectorRuntimeSchema>, disabled: boolean, ask = this.runtimeAsks(id)): void {
+    const nativeAsk = this.state.nativeAsk.filter(runtime => runtime !== id);
     const nativeDisabled = this.state.nativeDisabled.filter((runtime) => runtime !== id);
-    this.save({ ...this.state, nativeDisabled: disabled ? [...nativeDisabled, id] : nativeDisabled });
+    this.save({ ...this.state, nativeAsk: ask ? [...nativeAsk, id] : nativeAsk,
+      nativeDisabled: disabled ? [...nativeDisabled, id] : nativeDisabled });
   }
 
   setApplication(kind: ConnectorKind, application: OAuthApplication): void {
@@ -180,6 +196,9 @@ export class ConnectorService {
 
   setGrant(grant: ConnectorGrant): void {
     const account = this.account(grant.connectionId);
+    if (grant.autoApproveWrites && (grant.access !== "write" || account.kind === "outlook")) {
+      throw new ServiceError(400, "Automatic writes require a writable GitHub or Gmail grant.");
+    }
     if ((grant.githubIdentity || grant.githubMobile) && account.kind !== "github") throw new ServiceError(400, "Not a GitHub account.");
     if (grant.githubIdentity === "bot" && this.oauth.github.relay && !this.managed(account)) {
       throw new ServiceError(409, "Sign in with your configured GitHub App first.");
@@ -195,6 +214,14 @@ export class ConnectorService {
       ? [...new Set(grant.writeRepositories ?? repositories)] : undefined;
     if (writeRepositories && (!writeRepositories.length || writeRepositories.some((repository) => !repositories.includes(repository)))) {
       throw new ServiceError(400, "Writable GitHub repositories must be selected from the readable repositories.");
+    }
+    if (grant.githubAccess) {
+      const policies = new Map(grant.githubAccess.map(rule => [rule.repository, rule]));
+      if (account.kind !== "github" || grant.autoApproveWrites || policies.size !== grant.githubAccess.length ||
+          policies.size !== repositories.length || repositories.some(repo => {
+            const rule = policies.get(repo);
+            return !rule || writableRepository(rule) !== !!writeRepositories?.includes(repo);
+          })) throw new ServiceError(400, "GitHub permissions must match the selected repositories.");
     }
     const grants = this.withoutGrant(grant.connectionId, grant.agentId);
     this.save({ ...this.state, grants: [...grants, { ...grant, repositories, writeRepositories }] });
@@ -223,7 +250,9 @@ export class ConnectorService {
     if (!repositories.length) return this.removeGrant(connectionId, agentId);
     const writable = (grant.writeRepositories ?? repositories).filter(repo => repo !== repository);
     const write = grant.access === "write" && writable.length && this.account(connectionId).canWrite;
-    this.setGrant({ ...grant, repositories, access: write ? "write" : "read", writeRepositories: write ? writable : undefined });
+    this.setGrant({ ...grant, repositories, access: write ? "write" : "read",
+      githubAccess: write ? grant.githubAccess?.filter(rule => rule.repository !== repository) : undefined,
+      autoApproveWrites: write ? grant.autoApproveWrites : undefined, writeRepositories: write ? writable : undefined });
   }
 
   readAttachment(id: string) {
@@ -252,13 +281,16 @@ export class ConnectorService {
       : "/user/repos?sort=full_name&per_page=100&page=" + page;
     const data = await this.api("github", path, account.token.access, signal);
     if (account !== this.account(id)) throw new ServiceError(409, "Account changed.");
-    const list = z.array(GitHubRepositorySchema).max(100);
-    if (query) {
-      const { items, total_count } = z.object({ items: list, total_count: z.number() }).parse(data);
-      return { repositories: items.filter(repo => !repo.private), more: page * 100 < Math.min(total_count, 1000) };
-    }
-    const repositories = list.parse(data);
-    return { repositories, more: repositories.length === 100 };
+    const list = z.array(GitHubRepositorySchema.omit({ appAccess: true })).max(100);
+    const search = query ? z.object({ items: list, total_count: z.number() }).parse(data) : undefined;
+    const items = search ? search.items.filter(repo => !repo.private) : list.parse(data);
+    // Personal access tokens have their own scope, independent of any installed app.
+    const repositories = account.oauth && !account.token.access.startsWith("gho_") && items.length
+      ? await repositoryAppAccess(items, path => this.api("github", path, account.token.access, signal))
+      : items;
+    signal.throwIfAborted();
+    if (account !== this.account(id)) throw new ServiceError(409, "Account changed.");
+    return { repositories, more: search ? page * 100 < Math.min(search.total_count, 1000) : items.length === 100 };
   }
 
   async begin(kind: ConnectorKind, write: boolean, options: LoginOptions = {}): Promise<ConnectorLogin> {
@@ -351,7 +383,7 @@ export class ConnectorService {
     const accounts = [...this.state.accounts.filter(({ id }) => id !== saved.id), saved];
     // Reconnecting invalidates outstanding approvals even for the same user.
     const grants = this.state.grants.map(grant => grant.connectionId !== saved.id ? grant :
-      canWrite ? { ...grant } : { ...grant, access: "read" as const, writeRepositories: undefined });
+      canWrite ? { ...grant } : { ...grant, access: "read" as const, githubAccess: undefined, autoApproveWrites: undefined, writeRepositories: undefined });
     this.save({ ...this.state, accounts, grants });
     return ConnectorAccountSchema.parse(saved);
   }
@@ -554,7 +586,7 @@ export class ConnectorService {
       data = this.files.read("connectors", stateName);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { accounts: [], grants: [], rules: [], deliveries: [], nativeDisabled: [], applications: {}, audit: [] };
+        return { accounts: [], grants: [], rules: [], deliveries: [], nativeDisabled: [], nativeAsk: [], applications: {}, audit: [] };
       }
       throw error;
     }

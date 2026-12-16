@@ -1,5 +1,6 @@
 import { For, Show, createResource } from "solid-js";
 import type { TaskRun, TraceMetrics, TraceStep } from "@entra/contracts";
+import { cacheHitLabel } from "./cache-hit";
 import { api } from "./api";
 import { Check, ChevronRight, Circle, CircleAlert, LoaderCircle } from "./icons";
 import { t } from "./preferences";
@@ -66,7 +67,7 @@ function TraceMetricsList(p: { metrics: TraceMetrics }) {
   return <dl class="trace-metrics">
     <div><dt>{t("首字延迟", "First token")}</dt><dd>{elapsedLabel(p.metrics.ttftMs)}</dd></div>
     <div><dt>{t("输出速度", "Output rate")}</dt><dd>{p.metrics.outputTokensPerSec.toFixed(1)} tok/s</dd></div>
-    <div><dt>{t("缓存命中", "Cache hit")}</dt><dd>{Math.round(p.metrics.cacheHitRate * 100)}%</dd></div>
+    <div><dt>{t("缓存命中", "Cache hit")}</dt><dd>{cacheHitLabel(p.metrics)}</dd></div>
   </dl>;
 }
 

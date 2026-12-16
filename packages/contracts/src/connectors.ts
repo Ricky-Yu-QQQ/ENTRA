@@ -17,14 +17,38 @@ export const ConnectorAccountSchema = z.object({
 });
 export type ConnectorAccount = z.infer<typeof ConnectorAccountSchema>;
 
+export const GitHubOperationSchema = z.enum(["issues", "pulls", "code", "merge", "deleteBranch"]);
+export type GitHubOperation = z.infer<typeof GitHubOperationSchema>;
+const writePolicy = z.enum(["deny", "ask", "auto"]);
+export const GitHubAccessSchema = z.object({
+  repository: ConnectorRepositorySchema,
+  issues: writePolicy, pulls: writePolicy, code: writePolicy, merge: writePolicy, deleteBranch: writePolicy.default("deny"),
+}).strict();
+export type GitHubAccess = z.infer<typeof GitHubAccessSchema>;
+
 export const ConnectorGrantSchema = z.object({
   connectionId: z.string().uuid(), agentId: z.string().min(1).max(200),
   access: z.enum(["read", "write"]), repositories: z.array(ConnectorRepositorySchema).max(100).default([]),
+  githubAccess: z.array(GitHubAccessSchema).max(100).optional(),
+  autoApproveWrites: z.boolean().optional(),
   githubMobile: z.enum(["off", "manage"]).optional(),
   githubIdentity: z.enum(["user", "bot"]).optional(),
   writeRepositories: z.array(ConnectorRepositorySchema).max(100).optional(),
 }).strict();
 export type ConnectorGrant = z.infer<typeof ConnectorGrantSchema>;
+
+export function repositoryAccess(repository: string, grant?: ConnectorGrant): GitHubAccess {
+  const writable = grant?.access === "write" && (grant.writeRepositories ?? grant.repositories).includes(repository);
+  const saved = grant?.githubAccess?.find(rule => rule.repository === repository);
+  if (writable && saved) return saved;
+  // Legacy grants allowed all writes with approval. Missing entries in a new policy fail closed.
+  const mode = !writable || grant?.githubAccess ? "deny" : grant.autoApproveWrites ? "auto" : "ask";
+  return { repository, issues: mode, pulls: mode, code: mode, merge: mode, deleteBranch: "deny" };
+}
+
+export function writableRepository(rule: GitHubAccess) {
+  return GitHubOperationSchema.options.some(op => rule[op] === "ask" || rule[op] === "auto");
+}
 
 export interface ConnectorLogin {
   id: string;
@@ -54,7 +78,13 @@ export const GitHubRuleSchema = z.object({
 export type GitHubRule = z.infer<typeof GitHubRuleSchema> & { id: string };
 export const GitHubRepositorySchema = z.object({
   full_name: ConnectorRepositorySchema, private: z.boolean(), default_branch: z.string().optional(),
-  permissions: z.object({ push: z.boolean().optional() }).optional(),
+  has_issues: z.boolean().optional(), archived: z.boolean().optional(), disabled: z.boolean().optional(),
+  permissions: z.object({ push: z.boolean().optional(), admin: z.boolean().optional() }).optional(),
+  appAccess: z.object({
+    status: z.enum(["granted", "missing", "unknown", "suspended"]),
+    installationId: z.number().int().positive().optional(),
+    writes: z.array(GitHubOperationSchema),
+  }).optional(),
 });
 export type GitHubRepository = z.infer<typeof GitHubRepositorySchema>;
 
@@ -72,6 +102,7 @@ export interface ConnectorSettings {
   accounts: ConnectorAccount[];
   grants: ConnectorGrant[];
   nativeDisabled: ConnectorRuntime[];
+  nativeAsk?: ConnectorRuntime[];
   signInAvailable: Record<ConnectorKind, boolean>;
 }
 

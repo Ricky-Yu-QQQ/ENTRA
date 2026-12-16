@@ -80,9 +80,14 @@ try {
     }
     if ($attempt -eq 1) {
       Wait-EntraCondition {
-        try { Move-Item $root "$root moved"; return $true } catch { return $false }
+        try { [IO.Directory]::Move($root, "$root moved"); return $true }
+        catch [IO.IOException] { return $false }
+        catch [UnauthorizedAccessException] { return $false }
       } "WebView2 did not release the portable directory"
       $root = "$root moved"
+      if ((Get-FileHash -LiteralPath "$root/data/workspace/server-identity.json").Hash -ne $identity) {
+        throw "Portable directory move did not preserve workspace identity before restart"
+      }
     }
   }
 } finally {

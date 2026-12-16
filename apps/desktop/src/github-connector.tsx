@@ -1,7 +1,7 @@
-import { GitHubEventSchema, type GitHubEvent, type GitHubRepository, type ConnectorGrant, type ConnectorSettings } from "@entra/contracts";
+import { GitHubEventSchema, type GitHubEvent, type ConnectorGrant, type ConnectorSettings } from "@entra/contracts";
 import { createSignal, For, Show } from "solid-js";
 import { api } from "./api";
-import { Check, ChevronRight, Search } from "./icons";
+import { ChevronRight } from "./icons";
 import { t } from "./preferences";
 import { path } from "./workbench";
 import { Modal } from "./ui";
@@ -16,74 +16,6 @@ const labels: Record<GitHubEvent, [string, string]> = {
 };
 const label = (event: GitHubEvent) => t(...labels[event]);
 const toggle = <T,>(items: T[], item: T) => items.includes(item) ? items.filter(v => v !== item) : [...items, item];
-
-export function RepositoryPicker(p: { id: string; grant(repositories: string[]): void }) {
-  const [items, setItems] = createSignal<GitHubRepository[]>([]);
-  const [selected, setSelected] = createSignal<string[]>([]);
-  const [query, setQuery] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal(false);
-  const [more, setMore] = createSignal(false);
-  const [page, setPage] = createSignal(0);
-  const [remote, setRemote] = createSignal("");
-  function search(value: string) {
-    setRemote(value);
-    setPage(0);
-    setItems([]);
-    setMore(false);
-    void load();
-  }
-  async function load() {
-    if (busy()) return;
-    setBusy(true);
-    setError(false);
-    try {
-      const next = page() + 1;
-      const result = await api<{ repositories: GitHubRepository[]; more: boolean }>(
-        "connectors/github/" + p.id + "/repositories?page=" + next + (remote() ? "&q=" + encodeURIComponent(remote()) : ""));
-      setItems(previous => [...previous, ...result.repositories]);
-      setPage(next);
-      setMore(result.more);
-    } catch { setError(true); }
-    finally { setBusy(false); }
-  }
-  return <details class="gh-repos" onToggle={e => { if (e.currentTarget.open && !page()) void load(); }}>
-    <summary><ChevronRight size={15} />{t("浏览仓库", "Browse repositories")}</summary>
-    <div class="connector-search">
-      <Search size={15} />
-      <input type="search" aria-label={t("搜索已加载仓库", "Search loaded repositories")}
-        placeholder={t("搜索已加载仓库", "Search loaded repositories")} value={query()} onInput={e => setQuery(e.currentTarget.value)} />
-    </div>
-    <div class="connector-actions">
-      <Show when={query().trim() && query().trim() !== remote()}>
-        <button type="button" disabled={busy()} onClick={() => search(query().trim())}>{t("搜索 GitHub 公开仓库", "Search public GitHub repositories")}</button>
-      </Show>
-      <Show when={remote()}>
-        <button type="button" disabled={busy()} onClick={() => { setQuery(""); search(""); }}>{t("返回我的仓库", "My repositories")}</button>
-      </Show>
-    </div>
-    <div class="gh-repo-list">
-      <For each={items().filter(repo => remote() === query().trim() && !!remote() || repo.full_name.includes(query().trim().toLowerCase()))}
-        fallback={!busy() && !error() && <p>{t("没有匹配的仓库", "No matching repositories")}</p>}>
-        {repo => <button type="button" aria-pressed={selected().includes(repo.full_name)}
-          onClick={() => setSelected(list => toggle(list, repo.full_name))}>
-          <span>{repo.full_name}</span><small>{repo.private ? t("私有", "Private") : t("公开", "Public")}</small>
-          <Check size={15} aria-hidden="true" />
-        </button>}
-      </For>
-    </div>
-    <div class="connector-actions">
-      <Show when={busy() || error() || more()}>
-        <button disabled={busy()} type="button" onClick={() => void load()}>
-          {busy() ? t("加载中…", "Loading…") : error() ? t("读取失败，重试", "Retry loading") : t("加载更多", "Load more")}
-        </button>
-      </Show>
-      <button type="button" disabled={!selected().length} onClick={() => p.grant(selected())}>
-        {t("授权所选仓库", "Grant selected repositories")} ({selected().length})
-      </button>
-    </div>
-  </details>;
-}
 
 export function GitHubAutomation(p: {
   github: NonNullable<ConnectorSettings["github"]>; grant: ConnectorGrant; name: string;

@@ -7,7 +7,7 @@ const { createInterface } = require("node:readline");
 const agy = basename(process.argv[1]) === "agy";
 const agyLogin = agy && process.argv.slice(2).join(" ") === "acp --login";
 const agyUsage = agy && process.argv.slice(2).join(" ") === "usage --json";
-if (agy && !agyLogin && !agyUsage && process.argv.slice(2).join(" ") !== "acp --include-default-customizations=false") process.exit(2);
+if (agy && !agyLogin && !agyUsage && !/^acp --include-default-customizations=false( --dangerously-skip-permissions)?$/.test(process.argv.slice(2).join(" "))) process.exit(2);
 const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
@@ -96,6 +96,7 @@ if (agyUsage) {
       : [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
   };
   const githubIssueRequests = {
+    "Fixture merge GitHub PR": { tool: "github.merge_pull_request", args: { pr_number: 8 }, result: "测试 PR 已合并。" },
     "Fixture create GitHub issue": { tool: "github.create_issue", args: { title: "Approval fixture" }, result: "测试 Issue 已创建。" },
     "Fixture comment on GitHub issue": { tool: "github_add_comment_to_issue", args: { issue_number: 7, body: "Test comment" }, result: "测试 Issue 已评论。" },
     "Fixture close GitHub issue": { tool: "update_issue", args: { issue_number: 7, state: "closed" }, result: "测试 Issue 已关闭。" },
@@ -242,6 +243,10 @@ if (agyUsage) {
           update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
           reply({ stopReason: "end_turn" });
         };
+        if (agy && lines.includes("Fixture approval mode")) {
+          finishInteraction(process.argv.includes("--dangerously-skip-permissions") ? "automatic" : "manual");
+          break;
+        }
         if (requestInteraction(lines, { sessionId: params.sessionId }, finishInteraction, false)) break;
         if (lines.includes("Fixture permanent permission")) {
           pendingApproval = { id: randomUUID(), resolve: (result) => finishInteraction(
@@ -414,6 +419,7 @@ if (agyUsage) {
         const failurePrefix = "Fixture failed reply: ";
         const failed = lines.findLast((line) => line.startsWith(failurePrefix));
         if (failed) {
+          if (lines.includes("Fixture partial response")) emitDelta("已获取仓库信息。", "partial");
           notify("turn/completed", { threadId: params.threadId, turn: {
             ...turn, status: "failed", error: { message: failed.slice(failurePrefix.length) },
           } });

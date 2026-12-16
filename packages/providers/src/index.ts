@@ -9,5 +9,6 @@ export * from "./worktree.js";
 export * from "./codex-app-server-driver.js";
 export * from "./acp-driver.js";
 export * from "./grok-acp-driver.js";
+export { grokQuotaFailure, grokSpendingLimit } from "./grok-failure.js";
 export * from "./antigravity-acp-driver.js";
 export * from "./simulated-driver.js";

@@ -128,7 +128,7 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
   await win.click("连接器", { root: ".workspace-account" });
-  await win.text(".connector-catalog", "Outlook");
+  await win.text(".connector-catalog", "Gmail");
   assert.equal(await win.evaluate(() => !!document.querySelector(".page-scroller .connector-catalog")), true);
   await win.click(null, { selector: '.connector-catalog a[href$="github"]' });
   await win.text(".connector-detail", "个人令牌直连 GitHub");
@@ -138,12 +138,12 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   await win.text(".connector-sign-in", "此工作区尚未启用 Gmail 登录");
   await win.screenshot("connector-setup-native");
   await win.click("关闭", { root: ".connector-sign-in" });
-  const codex = '[role="switch"][aria-label="Codex 自带连接器"]';
+  const codex = '[type="radio"][aria-label="Codex · 禁止"]';
   await win.click(null, { selector: codex });
   await waitFor("runtime connector disabled", async () => (await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
-  await win.text(codex, "已关闭");
+  await waitFor("disabled policy selected", () => win.evaluate(() => document.querySelector('[aria-label="Codex · 禁止"]')?.checked));
   await win.screenshot("connector-settings-native");
-  await win.click(null, { selector: codex });
+  await win.click(null, { selector: '[type="radio"][aria-label="Codex · 免审批"]' });
   await waitFor("runtime connector enabled", async () => !(await host.api("connectors")).nativeDisabled.includes("codex-app-server"));
   await win.click(null, { selector: ".workspace-account .action-outcomes" });
   await waitFor("connector page closed", async () => !await win.read(".connector-catalog", "visible"));
@@ -431,6 +431,9 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   const { agent, conversation } = await bot(host, "Native Workspace Bot");
   await prompt(host, conversation, "Prepare the workspace click test", "COMPLETED");
   await win.click(agent.name, { root: ".chat-list" });
+  await waitFor("selected conversation to render before opening its menu", () => win.evaluate((id) =>
+    location.hash === `#chat/${id}` && document.querySelector(".composer textarea") !== null, conversation.id));
+  await win.text(".message-turn.user", "Prepare the workspace click test");
   await win.click("会话列表");
   await win.click("新建工作区", { root: ".workspace-popover-panel" });
   await win.click(null, { root: "dialog", selector: "input" });

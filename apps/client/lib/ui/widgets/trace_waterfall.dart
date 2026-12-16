@@ -199,7 +199,11 @@ class TraceMetricsBadges extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = EntraTheme.of(context);
-    final percentage = (metrics.cacheHitRate * 100).clamp(0, 100);
+    final percentage = metrics.cacheHitUnavailable == true ||
+            metrics.inputTokens == 0 ||
+            metrics.cachedInputTokens > metrics.inputTokens
+        ? null
+        : metrics.cachedInputTokens * 100 / metrics.inputTokens;
     return Wrap(
       spacing: 8,
       runSpacing: 6,
@@ -221,7 +225,11 @@ class TraceMetricsBadges extends StatelessWidget {
             metrics.inputTokens,
           ]),
           child: Text(
-            context.l10n(UiText.cacheHit, [percentage.toStringAsFixed(0)]),
+            percentage == null
+                ? '—'
+                : context.l10n(UiText.cacheHit, [
+                    percentage.toStringAsFixed(1).replaceFirst(RegExp(r'\.0$'), ''),
+                  ]),
             style: theme.meta.copyWith(color: theme.success),
           ),
         ),

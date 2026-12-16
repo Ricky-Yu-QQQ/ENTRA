@@ -206,6 +206,9 @@ export class DotBridge {
       CREATE TABLE IF NOT EXISTS dot_notification (id TEXT PRIMARY KEY, body TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS dot_delivery (id TEXT PRIMARY KEY, sub TEXT, delivered INTEGER DEFAULT 0, answer TEXT);
     `);
+    if (!db.sqlite.prepare("PRAGMA table_info(dot_delivery)").all().some(column => column.name === "accepted_at")) {
+      db.sqlite.exec("ALTER TABLE dot_delivery ADD COLUMN accepted_at TEXT");
+    }
     this.presence = new DotPresence(
       db,
       this.owner,
@@ -405,7 +408,7 @@ export class DotBridge {
       if (event.kind === "progress" && !row.answer && !row.revoked)
         this.db.sqlite.prepare("UPDATE dot_activity SET progress=?, updated=? WHERE id=? AND updated<=?").run(event.text, at, id, at);
       if (event.kind === "read") this.recordFileEvent(id, "entra_read_attachment");
-      if (event.kind === "delivered") this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1 WHERE id=?").run(id);
+      if (event.kind === "delivered") this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1, accepted_at=COALESCE(accepted_at,?) WHERE id=?").run(event.at, id);
       save();
     });
   }
@@ -571,13 +574,13 @@ export class DotBridge {
     const entries = this.db.sqlite
       .prepare(
         `
-      SELECT a.*, d.sub, d.delivered, d.answer FROM dot_activity a JOIN dot_delivery d ON a.id=d.id
+      SELECT a.*, d.sub, d.delivered, d.answer, d.accepted_at FROM dot_activity a JOIN dot_delivery d ON a.id=d.id
       WHERE a.scope!='assistant' OR EXISTS(SELECT 1 FROM assistant_messages m WHERE m.id=a.id)
       ORDER BY a.updated DESC, a.rowid DESC LIMIT 100
     `,
       )
       .all()
-      .map(({ sub: owner, answer, delivered, failed, revoked, ...a }) => {
+      .map(({ sub: owner, answer, delivered, failed, revoked, accepted_at, ...a }) => {
         const task = a.scope === "assistant" ? this.db.getTask(String(a.target)) : undefined;
         const shadow = this.isReplica(String(a.id));
         const request = shadow ? this.replica?.get(String(a.id), "request") : undefined;
@@ -608,8 +611,13 @@ export class DotBridge {
               ? this.db.getMessage(id)?.content
               : this.db.getChannelMessage(id)?.content
         )?.slice(0, 100);
+        const acceptedAt = accepted_at ?? (delivered && this.replica?.get(id, "delivered")?.event.at);
+        const ack = typeof acceptedAt === "string" ? Date.parse(acceptedAt) : NaN;
+        const start = Date.parse(String(a.started));
+        const end = Date.parse(String(a.updated));
         return {
           ...a,
+          ...(ack >= start && { deliveryMs: ack - start, ...(answer && end >= ack && { replyMs: end - ack }) }),
           summary: request?.event.kind === "request" ? request.event.text.slice(0, 100) : summary,
           backedUp: a.scope !== "assistant" && !shadow && !answer && this.replica ? this.replica.copied(id, "request") : undefined,
           returned:
@@ -1222,14 +1230,15 @@ export class DotBridge {
       if (deadline && Date.now() >= Date.parse(deadline)) throw new ServiceError(504, "Bot delivery timeout");
       if (this.current()?.id !== sub.id) break;
       if (status >= 200 && status < 300) {
+        const accepted = new Date().toISOString();
         this.db.transaction(() => {
           if (scope === "assistant") {
             this.pending(id);
             this.messaging.confirmExternal(id);
-          } else this.replica?.save({ kind: "delivered", id, sub: sub.id, at: new Date().toISOString() });
-          this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1 WHERE id=?").run(id);
+          } else this.replica?.save({ kind: "delivered", id, sub: sub.id, at: accepted });
+          this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1, accepted_at=COALESCE(accepted_at,?) WHERE id=?").run(accepted, id);
         });
-        this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=0 WHERE id=?").run(new Date().toISOString(), id);
+        this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=0 WHERE id=? AND NOT EXISTS (SELECT 1 FROM dot_delivery WHERE id=? AND answer IS NOT NULL)").run(accepted, id, id);
         return;
       }
       if (status === 410 && this.current()?.id === sub.id) this.save();

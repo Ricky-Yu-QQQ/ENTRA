@@ -28,6 +28,8 @@ type Entry = {
   scope: keyof typeof scopes;
   status: keyof typeof labels;
   updated: string;
+  deliveryMs?: number;
+  replyMs?: number;
   backedUp?: boolean;
   returned?: boolean;
   replica?: boolean;
@@ -115,6 +117,11 @@ export function DotActivity(p: { state?: State; channel?: string }) {
                     <time>{stamp(row.updated)}</time>
                     <span classList={{ "dot-pending": active(row) }}>{label(labels[row.status])}</span>
                   </div>
+                  <Show when={row.deliveryMs !== undefined}>
+                    <small>{t("接口确认", "Webhook accepted")} {((row.deliveryMs ?? 0) / 1000).toFixed(2)} s
+                      <Show when={row.replyMs !== undefined}> · {t("等待回复", "Reply wait")} {((row.replyMs ?? 0) / 1000).toFixed(2)} s</Show>
+                    </small>
+                  </Show>
                   <Show when={active(row) && row.backedUp !== undefined}>
                     <small>
                       {row.backedUp ? t("其他主机已备份", "Backed up on another host") : t("尚未确认备份", "Backup unconfirmed")}
