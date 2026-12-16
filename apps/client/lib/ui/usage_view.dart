@@ -23,9 +23,14 @@ class ObservedUsage {
   double durationMs = 0;
 
   int get tokens => input + output;
-  double get cacheShare => input == 0 ? 0 : (cached / input).clamp(0, 1);
+  bool cacheKnown = true;
+  double? get cacheShare => !cacheKnown || input == 0 ? null : cached / input;
 
   void add(TraceMetrics metrics) {
+    if (metrics.cacheHitUnavailable == true ||
+        metrics.cachedInputTokens > metrics.inputTokens) {
+      cacheKnown = false;
+    }
     input += math.max(0, metrics.inputTokens);
     cached += math.max(0, metrics.cachedInputTokens);
     output += math.max(0, metrics.outputTokens);
@@ -207,12 +212,13 @@ class _UsageViewState extends State<UsageView> {
                               ),
                           ],
                         ),
-                        LinearProgressIndicator(
-                          value: totals.cacheShare,
-                          minHeight: 6,
-                          borderRadius: BorderRadius.circular(3),
-                          semanticsLabel: context.l10n(UiText.usageCached),
-                        ),
+                        if (totals.cacheShare != null)
+                          LinearProgressIndicator(
+                            value: totals.cacheShare,
+                            minHeight: 6,
+                            borderRadius: BorderRadius.circular(3),
+                            semanticsLabel: context.l10n(UiText.usageCached),
+                          ),
                         Text(
                           context.l10n(UiText.usageActivity, [
                             taskCount,

@@ -130,6 +130,29 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   await expect(page.getByRole("tabpanel", { name: agent.name })).toContainText("用量核对完成");
 });
 
+test("marks incompatible cache counters unavailable before mixing providers", async ({ page, request }) => {
+  const { conversation, agent } = await seedChat(request, "混合计量", "缓存口径");
+  await page.route("**/api/usage?*", route => {
+    const row = { day:"2026-12-01", conversationId:conversation.id, agentId:agent.id, replies:1, outputTokens:1 };
+    return route.fulfill({json:{from:"2026-01-01", until:"2026-12-02", usage:[
+      { ...row, providerId:"antigravity-acp", inputTokens:41439, cachedInputTokens:156924 },
+      { ...row, providerId:"codex-app-server", inputTokens:300000, cachedInputTokens:100000 },
+      { ...row, providerId:"grok-acp", inputTokens:30, cachedInputTokens:0, cacheHitUnavailable:true },
+      { ...row, providerId:null, inputTokens:0, cachedInputTokens:0 },
+    ]}});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const usage = await openUsage(page);
+  await usage.getByRole("button", {name:"按助手", exact:true}).click();
+  for (const days of [7,30,90]) {
+    await choose(usage, "统计周期", "近 " + days + " 天");
+    await expect(usage.locator(".usage-totals .usage-cache-hit")).toHaveText("—");
+    await expect(usage.locator("td.usage-cache-hit")).toHaveText("—");
+  }
+  await usage.getByRole("button", {name:"按运行时", exact:true}).click();
+  await expect(usage.locator("td.usage-cache-hit")).toHaveText(["33.3%", "—", "—", "—"]);
+});
+
 test("keeps all usage columns readable beside long workspace titles", async ({ page, request }, info) => {
   const { conversation: main } = await seedChat(request, "按主机用量复核", "用量复核对话");
   const titles = ["跨设备用量".repeat(24), "Unbroken".repeat(15)];

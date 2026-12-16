@@ -170,6 +170,7 @@ export const TraceMetricsSchema = z.object({
   inputTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
+  cacheHitUnavailable: z.boolean().nullish(),
   cacheHitRate: z.number().min(0).max(1),
   durationMs: z.number().nonnegative(),
 });
@@ -184,6 +185,7 @@ export const DailyTokenUsageSchema = z.object({
   inputTokens: TraceMetricsSchema.shape.inputTokens,
   outputTokens: TraceMetricsSchema.shape.outputTokens,
   cachedInputTokens: TraceMetricsSchema.shape.cachedInputTokens,
+  cacheHitUnavailable: TraceMetricsSchema.shape.cacheHitUnavailable,
 });
 export type DailyTokenUsage = z.infer<typeof DailyTokenUsageSchema>;
 

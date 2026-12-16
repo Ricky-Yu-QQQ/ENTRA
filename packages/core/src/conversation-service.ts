@@ -1384,6 +1384,7 @@ export class ExecutionCoordinator {
         traceMetrics = {
           ...event.metrics, cachedInputTokens: event.metrics.cachedInputTokens ?? 0,
           cacheHitRate: event.metrics.cacheHitRate ?? 0,
+          ...(event.metrics.cacheHitRate === undefined && { cacheHitUnavailable: true }),
         };
         break;
       case "plan_updated":
