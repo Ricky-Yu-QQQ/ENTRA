@@ -208,6 +208,7 @@ function AgentSummary(p: {
           <div>
             <dt>{t("运行时与模型", "Runtime and model")}</dt>
             <dd>
+              <Show when={p.agent.providerId !== "external-dot-mcp"} fallback={<span>OpenAI Dot · {t("云端", "Cloud")}</span>}>
               <button type="button" class="context-runtime-button" disabled={p.runtimeBusy}
                 aria-label={t("切换运行时与模型", "Switch runtime and model")} aria-haspopup="dialog" aria-expanded={p.runnerOpen}
                 onClick={(event) => p.switchRunner(event.currentTarget)}>
@@ -217,6 +218,7 @@ function AgentSummary(p: {
                 </span>
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
+              </Show>
             </dd>
           </div>
           <Show when={p.agent.role && p.agent.role !== "Assistant"}>

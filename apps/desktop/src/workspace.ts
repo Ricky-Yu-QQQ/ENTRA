@@ -1034,6 +1034,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     retries.delete(originalKey);
     const started = performance.now();
     const initial: PendingPrompt = { key: originalKey, target: id(), runId: idForSend, followUp: running(), dispatched: false, stopped: false };
+    let clearedEarly = false;
+    function clearSubmitted() {
+      const key = `${scope}.draft.${target}`;
+      files.forEach((file) => removeAttachment(file, key));
+      if (id() === target && draft() === originalDraft) writeDraft("");
+      else if (read(key) === originalDraft) save(key, null);
+      if (originalReply) {
+        if (id() === target && savedReply() === originalReply) writeReply();
+        else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
+      }
+    }
     const clearPending = () => setPending((entry) => entry?.runId === idForSend ? undefined : entry);
     setPending(initial);
     setFailedSendDraft(undefined);
@@ -1070,6 +1081,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (!id() && draftKey() === originalKey) {
           select(target);
           onChatStarted?.(target);
+      // Dot persists the message before its webhook acknowledges delivery.
+      // Clear only once so a second identical draft survives the late response.
+      if (author.providerId === "external-dot-mcp" && draftKey() === originalKey && draft() === originalDraft) {
+        batch(clearSubmitted);
+        clearedEarly = true;
+      }
         }
         save(originalKey, null);
       }
@@ -1108,15 +1125,18 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
             });
           }
         }
+      if (clearedEarly) {
+        const key = `${scope}.draft.${target}`;
+        const current = draftKey() === key;
+        if (!(current ? draft() : read(key)) && !draftFiles()[key]?.length && !read(key + ".reply")) {
+          save(key, originalDraft || null);
+          save(key + ".reply", originalReply ?? null);
+          if (files.length) setDraftFiles(previous => ({ ...previous, [key]: files }));
+          if (current) batch(() => { setDraft(originalDraft); setSavedReply(originalReply); });
+        }
       }
-      const key = `${scope}.draft.${target}`;
-      files.forEach((file) => removeAttachment(file, key));
-      if (id() === target && draft() === originalDraft) writeDraft("");
-      else if (read(key) === originalDraft) save(key, null);
-      if (originalReply) {
-        if (id() === target && savedReply() === originalReply) writeReply();
-        else if (read(`${key}.reply`) === originalReply) save(`${key}.reply`, null);
       }
+      if (!clearedEarly) clearSubmitted();
       clearPending();
       await Promise.all([refresh(), history()]).catch(report);
     } catch (error) {

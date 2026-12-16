@@ -148,6 +148,50 @@ test("keeps following through fast approval and preserves wheel reading during d
   }
 });
 
+test("clears the Dot draft before acknowledgement, preserves new input and locks its runtime", async ({ page, request }, info) => {
+  const { agent, conversation } = await (await request.post("/api/agents", { data: {
+    name: "云端测试", providerId: "codex-app-server", avatarId: "ocean", greetingLanguage: "zh-CN",
+  } })).json();
+  await page.addInitScript(() => localStorage.setItem("entra.theme", "light"));
+  await page.route("**/api/agents", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.agents.find((item: { id: string }) => item.id === agent.id).providerId = "external-dot-mcp";
+    await route.fulfill({ response, json: data });
+  });
+  const prompt = "**/api/conversations/*/prompt";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(prompt, async route => {
+    await gate;
+    await route.continue();
+  }, {times:1});
+  await page.goto("/#chat/" + conversation.id);
+  const editor = page.getByRole("textbox", {name:"消息",exact:true});
+  const submitted = page.waitForRequest(prompt);
+  const accepted = page.waitForResponse(prompt);
+  await editor.fill("Fixture reply: 云端消息");
+  await editor.press("Enter");
+  await submitted;
+  try {
+    await expect(editor).toHaveValue("");
+    await editor.fill("下一条消息");
+  } finally { release(); }
+  await accepted;
+  await expect(page.locator(".message-turn.user .bubble").first()).toHaveCSS("background-color","rgb(17, 109, 210)");
+  await expect(editor).toHaveValue("下一条消息");
+  await page.getByRole("button", {name:/^查看助手资料：/u}).click();
+  const panel = page.getByRole("complementary", {name:"助手资料"});
+  await expect(panel).toContainText("OpenAI Dot · 云端");
+  await expect(panel.getByRole("button", {name:"切换运行时与模型"})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath("dot-light.png")});
+  await page.route(prompt, route => route.fulfill({status:503,json:{message:"Offline"}}), {times:1});
+  const failed = page.waitForResponse(prompt);
+  await editor.press("Enter");
+  await failed;
+  await expect(editor).toHaveValue("下一条消息");
+});
+
 test("shows Gmail fields and only saves an explicit persistent decision", async ({ page, request }, info) => {
   const { conversation } = await (await request.post("/api/agents", {data:{
     name:"邮件测试", providerId:"codex-app-server", greetingLanguage:"zh-CN",

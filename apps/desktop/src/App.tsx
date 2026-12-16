@@ -397,7 +397,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   function openRunner(trigger: HTMLButtonElement, source: "chat" | "details") {
     const agent = w.agent();
     const conversation = source === "chat" ? runtimeConversation() : undefined;
-    if (!agent || (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
+    if (!agent || agent.providerId === "external-dot-mcp" || (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
     setRunnerTarget({ agentId: agent.id, conversationId: conversation?.id, trigger, source });
   }
   function connectRunner(runner: ProviderProfile) {
