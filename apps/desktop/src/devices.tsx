@@ -12,6 +12,7 @@ import type { Device, PairingPayload } from "@entra/contracts";
 import { api } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
+import { DotSetup } from "./dot-setup";
 import { WorkspaceHostsPanel } from "./workspace-hosts";
 import {
   Collection,
@@ -132,6 +133,7 @@ function PairDialog(p: { close(): void }) {
   );
 }
 export function DevicesPage(p: ManagementProps) {
+  const [dotSetup, setDotSetup] = createSignal(false);
   const [pairing, setPairing] = createSignal(false),
     [networkRevision, setNetworkRevision] = createSignal(0);
   function refresh() {
@@ -196,6 +198,12 @@ export function DevicesPage(p: ManagementProps) {
           </section>
         )}
       </Read>
+      <section class="dot-panel">
+        <span class="record-icon"><Link2 size={20} /></span>
+        <div><strong>OpenAI Dot</strong><p>{t("云端 Bot · 个人 Worker 连接同步到工作区主机", "Cloud Bot · Personal Worker shared across workspace hosts")}</p></div>
+        <button onClick={() => setDotSetup(true)}>{t("配置 Dot", "Set up Dot")}</button>
+      </section>
+      <Show when={dotSetup()}><DotSetup close={() => setDotSetup(false)} changed={() => p.w.changed()} /></Show>
       <WorkspaceHostsPanel {...p} networkRevision={networkRevision()} />
       <Read source={p.w.revision} load={async () => (await api<{ devices: Device[] }>("devices")).devices}>
         {(rows) => (

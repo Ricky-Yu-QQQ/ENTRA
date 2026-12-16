@@ -14,7 +14,16 @@ import { RunArtifacts } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
 import type { TaskEngine } from "./task-engine.js";
 
+export const botDeliveryTimeoutMs = 5 * 60_000;
+export type DeliveryStatus = "pending" | "delivered" | "duplicate" | "offline" | "timeout" | "cancelled" | "rejected";
+
+export function delivery(status: DeliveryStatus) {
+  const delivered = status === "delivered" || status === "duplicate";
+  return { status, delivered, retryable: status === "offline" || status === "timeout", canWatchPresence: status === "offline" };
+}
+
 export interface SendAssistantMessage {
+  requestId?: string;
   targetAgentId: string;
   message: string;
   priority: boolean;
@@ -26,6 +35,7 @@ export interface SendAssistantMessage {
 }
 
 interface AssistantMessageReceipt {
+  duplicate?: boolean;
   accepted: true;
   requestId: string;
   priority: boolean;
@@ -70,7 +80,7 @@ const terminalReplies = {
 const inboxLimit = 4;
 const userTaskUpdateKey = "user-task-update:";
 export type AssistantInboxItem = {
-  requestId: string; from: string; body: string; kind: "request" | "note" | "reply";
+  requestId: string; botId?:string; from: string; body: string; kind: "request" | "note" | "reply";
   artifactIds: string[]; messageId?: string;
 };
 type InboxItem = AssistantInboxItem;
@@ -96,6 +106,140 @@ function workspaceResultId(taskId: string, attempt?: number | null): string {
 export class AssistantMessaging {
   private readonly artifacts: RunArtifacts;
   private readonly routing = new Set<string>();
+
+  private external?: { agentId: string; enqueue: (request: AssistantMessageRecord) => void };
+
+  registerExternal(agentId: string, enqueue: (request: AssistantMessageRecord) => void) {
+    this.external = { agentId, enqueue };
+  }
+
+  confirmExternal(requestId: string) {
+    const request = this.database.getAssistantMessage(requestId);
+    const task = request?.taskId && this.database.getTask(request.taskId);
+    if (!task || task.status !== "WAITING_EXTERNAL" || task.leaseOwner !== requestId || !task.leaseExpiresAt) return;
+    // Acknowledgement ends the delivery lease. The correlation ID remains until reply or cancellation.
+    this.journal.commit(append =>
+      append(
+        taskUpdatedEvent(
+          this.database.upsertTask({
+            ...task,
+            leaseExpiresAt: null,
+            updatedAt: new Date().toISOString(),
+          }),
+        ),
+      ),
+    );
+  }
+
+  explicitReply(taskId: string) {
+    return this.database.sqlite.prepare("SELECT fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
+  }
+
+  claimReply(taskId: string, requestId: string, text: string) {
+    const fingerprint = createHash("sha256").update(text).digest("hex");
+    this.database.sqlite.prepare("INSERT OR IGNORE INTO bot_reply_attempts VALUES (?,?,?)").run(taskId, requestId, fingerprint);
+    return this.explicitReply(taskId)?.fingerprint === fingerprint;
+  }
+
+  replyMessage(run: TaskRun, requestId: string, text: string) {
+    return this.journal.commit(append => {
+      this.requireOrigin(run);
+      const request = this.database.getAssistantMessage(requestId);
+      const task = request?.taskId && this.database.getTask(request.taskId);
+      const sender = request && this.database.getTaskRun(request.senderRunId);
+      const origin = sender && this.database.getConversation(sender.conversationId);
+      if (
+        !request ||
+        !task ||
+        !request.expectsReply ||
+        !origin ||
+        !sender ||
+        request.recipientAgentId !== run.agentId ||
+        task.conversationId !== run.conversationId ||
+        (task.id !== run.taskId && !this.explicitReply(task.id)) ||
+        origin.agentId !== sender.agentId ||
+        request.route !== "message" ||
+        this.database.getThread(origin.id)?.archivedAt
+      )
+        return delivery("rejected");
+      if (task.status === "CANCELLED") return delivery("cancelled");
+      if (request.replyMessageId)
+        return delivery(
+          this.database.getMessage(request.replyMessageId)?.content.split("\n").slice(1).join("\n") === text
+            ? "duplicate"
+            : "rejected",
+        );
+      const agent = this.database.getAgent(run.agentId);
+      if (
+        !agent ||
+        agent.workspacePath !== request.recipientWorkspacePath ||
+        (agent.projectId ?? null) !== request.recipientProjectId
+      )
+        return delivery("rejected");
+      if (!this.claimReply(task.id, requestId, text)) return delivery("rejected");
+      const destination = this.database.getAgent(sender.agentId);
+      if (!destination || destination.status === "paused" || this.database.getProvider(destination.providerId)?.status !== "ready")
+        return { ...delivery("offline"), botId: sender.agentId };
+      const reply = this.publishMessage(
+        append,
+        origin,
+        {
+          requestId,
+          kind: "reply",
+          peerAgentId: agent.id,
+          peerName: agent.name,
+          peerConversationId: run.conversationId,
+          traceRunId: run.id,
+        },
+        text,
+        new Date().toISOString(),
+      );
+      this.database.updateAssistantMessage(requestId, {
+        replyMessageId: reply.id,
+        replyAttempt: task.attemptCount,
+        replyDeliveredRunId: null,
+      });
+      this.respondToReply?.(reply);
+      return delivery("delivered");
+    });
+  }
+
+  finishExternal(append: AppendEvent, requestId: string, result: { text: string; artifacts: ArtifactRef[] } | { error: string }) {
+    const request = this.database.getAssistantMessage(requestId);
+    const task = request?.taskId && this.database.getTask(request.taskId);
+    if (
+      !request ||
+      !task ||
+      request.route !== "message" ||
+      request.recipientAgentId !== this.external?.agentId ||
+      task.agentId !== request.recipientAgentId ||
+      task.status !== "WAITING_EXTERNAL" ||
+      task.leaseOwner !== request.id ||
+      ("text" in result && task.leaseExpiresAt && Date.parse(task.leaseExpiresAt) <= Date.now())
+    ) {
+      throw new ServiceError(409, "This external request is no longer active.");
+    }
+    const recipient = this.database.getAgent(request.recipientAgentId);
+    if (
+      "text" in result &&
+      (!recipient ||
+        recipient.status === "paused" ||
+        recipient.workspacePath !== request.recipientWorkspacePath ||
+        (recipient.projectId ?? null) !== request.recipientProjectId)
+    ) {
+      throw new ServiceError(409, "The recipient assistant's access changed.");
+    }
+    const saved = this.database.upsertTask({
+      ...task,
+      status: "text" in result ? "COMPLETED" : "FAILED",
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      errorMessage: "error" in result ? result.error : null,
+      updatedAt: new Date().toISOString(),
+    });
+    append(taskUpdatedEvent(saved));
+    this.deliverReply(request, saved, append, "text" in result ? result : undefined);
+  }
 
   constructor(
     private readonly database: EntraDatabase,
@@ -501,7 +645,7 @@ export class AssistantMessaging {
 
   private send(
     run: TaskRun, historyAfterSeq: number, { targetAgentId, message, priority, artifactIds = [], route,
-      taskId, expectsReply, sourceTaskId }: SendAssistantMessage,
+      taskId, expectsReply, sourceTaskId, requestId }: SendAssistantMessage,
     conversations: Pick<ConversationService, "createConversation">, tasks: Pick<TaskEngine, "createTask" | "drainQueued">,
     steer?: SteerTask,
   ): AssistantMessageReceipt {
@@ -510,18 +654,31 @@ export class AssistantMessaging {
       if (targetAgentId === sender.id) throw new ServiceError(400, "Choose another assistant.");
       if (route !== "follow_up") this.checkDelegationChain(run, targetAgentId);
       const selected = [...new Set(artifactIds)].sort();
+      const known=requestId ? this.database.getAssistantMessage(requestId) : undefined;
+      if (known) {
+        const source=this.database.getTaskRun(known.senderRunId);
+        if (source?.conversationId!==origin.id || source.agentId!==sender.id || known.recipientAgentId!==targetAgentId ||
+            known.body!==message || known.route!==route || !!known.taskId!==priority ||
+            known.expectsReply!==(expectsReply??priority) || JSON.stringify(known.artifactIds)!==JSON.stringify(selected) ||
+            (known.targetTaskId??undefined)!==taskId) throw new ServiceError(409,"Conflicting Bot request ID");
+        return {...this.receipt(known),duplicate:true};
+      }
       const dedupeKey = createHash("sha256").update(JSON.stringify(
-        [run.id, targetAgentId, message, priority, selected, route, taskId, expectsReply, ...(sourceTaskId ? [sourceTaskId] : [])],
+        [requestId ? [origin.id,requestId] : run.id, targetAgentId, message, priority, selected, route, taskId, expectsReply, ...(sourceTaskId ? [sourceTaskId] : [])],
       )).digest("hex");
       const previous = this.database.findAssistantMessage({ dedupeKey });
-      if (previous) return this.receipt(previous);
+      if (previous) return route === "task" ? this.receipt(previous) : { ...this.receipt(previous), duplicate: true };
 
       const recipient = this.database.getAgent(targetAgentId);
       if (!recipient || recipient.status === "paused") throw new ServiceError(404, "The recipient assistant is unavailable.");
       if (route !== "message" && !priority) {
         throw new ServiceError(400, "Tasks and task follow-ups require an active delivery.");
       }
-      if (priority && this.database.getProvider(recipient.providerId)?.status !== "ready") {
+      const external = this.external?.agentId === recipient.id ? this.external : undefined;
+      if (external && (route !== "message" || !priority || expectsReply === false)) {
+        throw new ServiceError(400, "External Bots support priority messages requesting a reply only.");
+      }
+      if (!external && priority && this.database.getProvider(recipient.providerId)?.status !== "ready") {
         throw new ServiceError(409, "The recipient's runtime is unavailable.");
       }
       if (selected.length && this.database.conversationArtifactIds(origin.id, historyAfterSeq, selected).size !== selected.length) {
@@ -533,10 +690,10 @@ export class AssistantMessaging {
       const target = this.targetThread(run, recipient, route, taskId, priority, conversations, append);
       const task = target && tasks.createTask({
         agentId: recipient.id, conversationId: target.id, title, description: message, autoStart: true,
-      }, { deferStart: true });
+      }, { deferStart: true, externalMessage: !!external });
       if (task && sourceTaskId) this.database.planTask(task.id, run.id, [], sourceTaskId);
       const record = this.database.createAssistantMessage({
-        id: randomUUID(), dedupeKey, senderRunId: run.id, recipientAgentId: recipient.id,
+        id: requestId??randomUUID(), dedupeKey, senderRunId: run.id, recipientAgentId: recipient.id,
         recipientProjectId: recipient.projectId ?? null, recipientWorkspacePath: recipient.workspacePath,
         body: message, artifactIds: selected, taskId: task?.id, createdAt: now, route,
         targetTaskId: taskId, expectsReply: expectsReply ?? priority,
@@ -551,7 +708,13 @@ export class AssistantMessaging {
           requestId: record.id, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
           peerMessageId: interactionMessageId(origin.id, record.id, "sent"),
         }, message, task.createdAt, { artifacts });
-        this.kickDelivery(tasks, target, task, record, steer);
+        if (external) {
+          // A remote reply completes the turn. Never let the local scheduler start the placeholder provider.
+          const waiting = this.database.upsertTask({ ...task, status: "WAITING_EXTERNAL", attemptCount: 1, maxAttempts: 1,
+            leaseOwner: record.id, leaseExpiresAt: new Date(Date.now() + botDeliveryTimeoutMs).toISOString() });
+          append(taskUpdatedEvent(waiting));
+          external.enqueue(record);
+        } else this.kickDelivery(tasks, target, task, record, steer);
       }
       return this.receipt(record);
     });
@@ -873,10 +1036,11 @@ export class AssistantMessaging {
   }
 
   private deliverReply(
-    request: AssistantMessageRecord, task: Task, append: AppendEvent,
+    request: AssistantMessageRecord, task: Task, append: AppendEvent, externalResult?: { text: string; artifacts: ArtifactRef[] },
   ): void {
+    if (request.route === "message" && (request.replyMessageId || this.explicitReply(task.id))) return;
     if (!request.expectsReply || taskWaitingForWorkspaceInput(this.database, task)) return;
-    const { status, attemptCount, run, conversationId, content, messageId, artifacts, errorMessage } = this.taskOutcome(task);
+    const { status, attemptCount, run, conversationId, content, messageId, artifacts, errorMessage } = { ...this.taskOutcome(task), ...externalResult };
     if (!isTerminalTask(status)) return;
     const previous = request.replyMessageId ? this.database.getMessage(request.replyMessageId)?.assistantInteraction : undefined;
     if (request.replyAttempt === attemptCount && (!previous || previous.traceRunId === run?.id)) return;
@@ -886,7 +1050,7 @@ export class AssistantMessaging {
       : sender && this.database.getConversation(sender.conversationId);
     if (!sender || !origin || origin.agentId !== sender.agentId) return;
     const recipient = this.database.getAgent(request.recipientAgentId);
-    const text = (status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status];
+    const text = externalResult?.text ?? ((status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status]);
     const ownWorkspace = sender.agentId === request.recipientAgentId && !!target && this.database.getThread(target.id)?.kind === "side";
     const groupId = request.targetTaskId ?? task.id;
     const group = !request.promptMessageId && ownWorkspace && this.isMainChat(sender.agentId, origin.id) && this.database.shouldSummarizeWorkspace(sender)
@@ -950,8 +1114,11 @@ export class AssistantMessaging {
     const body = kind === "reply" && record.replyMessageId
       ? (this.database.getMessage(record.replyMessageId)?.content ?? "").slice(0, 2400) : record.body;
     const from = kind === "request" && record.dedupeKey.startsWith(userTaskUpdateKey) ? "User" : sender?.name ?? "Assistant";
-    return { requestId: record.id, from, body, kind,
-      artifactIds: kind === "reply" ? [] : record.artifactIds,
+    return { requestId: record.id, from, body, kind, botId:agentId,
+      artifactIds: kind === "reply"
+        ? (this.external?.agentId === record.recipientAgentId && record.replyMessageId
+          ? this.database.getMessage(record.replyMessageId)?.artifacts.map(file => file.id) ?? [] : [])
+        : record.artifactIds,
       messageId: kind === "reply" ? record.replyMessageId ?? undefined : undefined };
   }
 

@@ -252,6 +252,7 @@ export const channelMessages = sqliteTable("channel_messages", {
   replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => channelMessages.id, { onDelete: "set null" }),
   createdAt: text("created_at").notNull(),
   runId: text("run_id").references(() => taskRuns.id, { onDelete: "set null" }),
+  artifacts: text("artifacts", { mode: "json" }).$type<Message["artifacts"]>().notNull().default(sql`'[]'`),
 }, (t) => [uniqueIndex("channel_messages_seq_idx").on(t.channelId, t.seq)]);
 
 export const channelDeliveries = sqliteTable("channel_deliveries", {

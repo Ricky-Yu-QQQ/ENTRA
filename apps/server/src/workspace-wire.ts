@@ -3,7 +3,7 @@ import { gzip, gunzip } from "node:zlib";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { isIP } from "node:net";
 import { WorkspaceHostIdSchema, unwrapWorkspaceAddress } from "@entra/contracts";
-import { ServiceError } from "@entra/core";
+import { ServiceError, botDeliveryTimeoutMs } from "@entra/core";
 import { z } from "zod";
 
 export const redeemWorkspacePath = "/api/workspace/redeem";
@@ -58,7 +58,7 @@ const requestId = z.string().uuid();
 export const workspaceCall = z.object({
   hostId: WorkspaceHostIdSchema,
   originHostId: WorkspaceHostIdSchema.optional(),
-  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "dispatch", "status", "follow_up", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
+  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "dispatch", "bot_presence", "bot_reply", "status", "follow_up", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
   data: z.unknown(),
 }).strict();
 export type WorkspaceCall = z.infer<typeof workspaceCall>;
@@ -114,6 +114,10 @@ export class WorkspaceWire {
     // A quota read can start a CLI and wait for the provider's network response.
     const quota = call.action === "api" && typeof call.data === "object" && call.data !== null &&
       "resource" in call.data && typeof call.data.resource === "string" && /^providers\/[\w-]+\/quota$/u.test(call.data.resource);
+    const botDelivery = call.action==="bot_reply" || (call.action==="dispatch" || call.action==="follow_up") &&
+      !!call.data && typeof call.data==="object" && "deliveryDeadline" in call.data;
+    const deadline=botDelivery && call.data && typeof call.data==="object" && "deliveryDeadline" in call.data && typeof call.data.deliveryDeadline==="number"
+      ? Math.max(1,Math.min(botDeliveryTimeoutMs,call.data.deliveryDeadline-Date.now())) : botDeliveryTimeoutMs;
     return new Promise((resolve, reject) => {
       const streamed = this.chunks && streamable(call);
       const timer = setTimeout(() => {
@@ -121,8 +125,8 @@ export class WorkspaceWire {
         if (streamed) {
           try { this.write({ type: "cancel", id }); } catch { this.close(); }
         }
-        reject(new ServiceError(503, "The host did not respond"));
-      }, quota ? 45_000 : 8_000).unref();
+        reject(new ServiceError(botDelivery ? 504 : 503, "The host did not respond"));
+      }, botDelivery ? deadline : quota ? 45_000 : 8_000).unref();
       this.pending.set(id, { resolve, reject, timer, chunks: streamed ? [] : undefined });
       try {
         this.write({ type: "request", id, call });

@@ -50,8 +50,12 @@ export function connectorReply(identity: PairingService, peer: string, raw: unkn
   const local = ephemeral();
   const material = local.derive(key, context);
   const cipher = createCipheriv("aes-256-gcm", material.subarray(0, 32), material.subarray(32));
-  const encrypted = cipher.update(JSON.stringify(exchange(data)));
-  const end = cipher.final();
-  return { key: local.key, proof: identityProof.parse(identity.signChallenge("connector-reply-v1:" + context + ":" + local.key)),
-    box: Buffer.concat([cipher.getAuthTag(), encrypted, end]).toString("base64url") };
+  const seal = (value: unknown) => {
+    const encrypted = cipher.update(JSON.stringify(value));
+    const end = cipher.final();
+    return { key: local.key, proof: identityProof.parse(identity.signChallenge("connector-reply-v1:" + context + ":" + local.key)),
+      box: Buffer.concat([cipher.getAuthTag(), encrypted, end]).toString("base64url") };
+  };
+  const result = exchange(data);
+  return result instanceof Promise ? result.then(seal) : seal(result);
 }

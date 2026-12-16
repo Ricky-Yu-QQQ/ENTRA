@@ -1,0 +1,299 @@
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EntraDatabase } from "@entra/storage";
+import { expect, it, vi } from "vitest";
+import { createEntraServer } from "../src/app.js";
+import { download } from "../src/dot-mcp/files.js";
+import { DotBridge } from "../src/dot-mcp/bridge.js";
+import { deliver, sign, type Subscription } from "../src/dot-mcp/webhook.js";
+
+const key = randomBytes(32).toString("hex");
+const secret = "whsec_" + randomBytes(32).toString("base64");
+const params = { name: "entra.message", arguments: {}, delivery: { mode: "webhook", url: "https://test.invalid/callback", secret } };
+
+it("binds a single ENTRA chat, retries delivery, restores it and stops on unsubscribe", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "entra-dot-"));
+  const events: string[] = [];
+  let verify = false;
+  const post = async (_sub: Subscription, id: string, body: string) => {
+    const event = JSON.parse(body);
+    if (event.type === "verification") return { status: 200, body: JSON.stringify({ challenge: verify ? event.challenge : "-" }) };
+    expect(id).toBe(event.data.messageId);
+    events.push(body);
+    return { status: events.length === 1 ? 503 : 204, body: "" };
+  };
+  const deadline = Date.now() + 600000;
+  let bridge = new DotBridge(key, post, undefined, deadline);
+  const start = () => createEntraServer({ dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
+    externalChat: bridge, dreamIntervalMs: 0, routinePollIntervalMs: 0 });
+  let app = start();
+  const rpc = async (method: string, params: object = {}) => (await bridge.mcp.inject({ method: "POST", url: "/mcp",
+    headers: { authorization: "Bearer " + key }, payload: { jsonrpc: "2.0", id: 1, method, params } })).json();
+  const api = (url: string, payload?: object) => app.inject({ method: payload ? "POST" : "GET", url,
+    headers: { authorization: "Bearer " + app.authToken }, payload });
+  try {
+    await app.ready();
+    const thread = (await api("/api/conversations")).json().conversations.find((c: { title: string }) => c.title === "OpenAI Dot");
+    const path = "/api/conversations/" + thread.id;
+    expect((await api(path + "/prompt", { content: "before" })).statusCode).toBe(409);
+    expect((await rpc("initialize", { protocolVersion: "2025-03-26" })).result.capabilities.events).toEqual({});
+    expect((await rpc("events/list")).result.events[0].name).toBe(params.name);
+    expect((await rpc("events/subscribe", params)).error.code).toBe(-32015);
+    verify = true;
+    const sub = (await rpc("events/subscribe", params)).result;
+    expect(Date.parse(sub.refreshBefore)).toBe(deadline);
+    expect((await rpc("events/subscribe", params)).result.id).toBe(sub.id);
+    const online={...params,name:"entra.bot_online",delivery:{...params.delivery,url:"https://test.invalid/online"}};
+    expect((await rpc("events/subscribe",online)).result.id).not.toBe(sub.id);
+    expect((await rpc("events/unsubscribe",online)).result).toEqual({});
+    expect((await rpc("events/subscribe",params)).result.id).toBe(sub.id);
+    for (const content of ["first", "second"]) {
+      const runId = randomUUID();
+      const send = () => api(path + "/prompt", { content, runId, allowFollowUp: true });
+      expect((await send()).statusCode).toBe(202);
+      expect((await send()).statusCode).toBe(202);
+      const answer = (messageId: string) => rpc("tools/call", { name: "entra_reply", arguments: { messageId, text: "got " + content } });
+      expect((await answer(randomUUID())).error).toBeTruthy();
+      expect((await answer(runId)).result).toBeTruthy();
+      expect((await answer(runId)).result).toBeTruthy();
+      if (content === "first") {
+        await app.close();
+        await bridge.mcp.close();
+        bridge = new DotBridge(key, post);
+        app = start();
+        await app.ready();
+      }
+    }
+    expect(events).toHaveLength(3);
+    expect(events[0]).toBe(events[1]);
+    expect((await api(path + "/messages")).json().messages.map((m: { content: string }) => m.content))
+      .toEqual(["first", "got first", "second", "got second"]);
+    const prior = (await api(path + "/messages")).json().messages[3];
+    expect(prior.replyToMessageId).toBe(JSON.parse(events[2]).data.messageId);
+    const runId = randomUUID();
+    await api(path + "/prompt", { runId, content: "quoted", replyToMessageId: prior.id });
+    expect(JSON.parse(events[3]).data).toMatchObject({ replyToMessageId: prior.id, quote: "got second" });
+    await app.close();
+    // Simulate an interrupted write after the webhook was accepted but before its receipt was saved.
+    const store = new EntraDatabase(join(dataDir, "entra.sqlite"));
+    try { store.sqlite.prepare("UPDATE dot_delivery SET delivered=0 WHERE id=?").run(runId); }
+    finally { store.close(); }
+    bridge = new DotBridge(key, post);
+    app = start();
+    await app.ready();
+    await vi.waitFor(() => expect(events).toHaveLength(5));
+    expect(events[4]).toBe(events[3]);
+    expect((await rpc("events/unsubscribe", params)).result).toEqual({});
+    expect((await api(path + "/prompt", { content: "after" })).statusCode).toBe(409);
+  } finally {
+    await bridge.mcp.close();
+    await app.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+it("requires ChatGPT redirect, one-time owner approval and PKCE before MCP access", async () => {
+  const issuer = "https://test.invalid";
+  const pin = randomUUID();
+  const { mcp } = new DotBridge(key, undefined, { issuer, pin });
+  const redirect_uri = "https://chatgpt.com/connector/oauth/demo";
+  const register = (uri: string) => mcp.inject({ method: "POST", url: "/register", payload: { redirect_uris: [uri] } });
+  const call = (token: string) => mcp.inject({ method: "POST", url: "/mcp", headers: { authorization: "Bearer " + token },
+    payload: { jsonrpc: "2.0", method: "tools/list", id: 1 } });
+  try {
+    expect((await call(key)).statusCode).toBe(401);
+    expect((await register(issuer)).statusCode).toBe(400);
+    const { client_id } = (await register(redirect_uri)).json();
+    const code_verifier = randomBytes(32).toString("base64url");
+    const query = new URLSearchParams({ response_type: "code", state: "test", redirect_uri, client_id,
+      code_challenge_method: "S256", code_challenge: createHash("sha256").update(code_verifier).digest("base64url") });
+    const form = (url: string, values: Record<string, string>) => mcp.inject({ method: "POST", url,
+      headers: { origin: issuer, "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams(values).toString() });
+    const page = await mcp.inject({ method: "GET", url: "/authorize?" + query });
+    // A no-referrer policy strips Origin on the browser's same-origin approval POST.
+    expect(page.headers["referrer-policy"]).toBe("same-origin");
+    const authorize = () => form("/authorize?" + query, { pin });
+    const code = new URL((await authorize()).headers.location!).searchParams.get("code")!;
+    expect((await authorize()).statusCode).toBe(403);
+    const exchange = () => form("/token", { grant_type: "authorization_code", code, redirect_uri, client_id, code_verifier });
+    expect((await call((await exchange()).json().access_token)).json().result.tools[0].name).toBe("entra_reply");
+    expect((await exchange()).statusCode).toBe(400);
+  } finally { await mcp.close(); }
+});
+
+it("signs exact bytes and refuses local callback targets", async () => {
+  const sub = { id: "sub", url: "https://127.0.0.1/", secret, expires: Date.now() + 1000 };
+  const headers = sign(sub, "id", "{}");
+  const expected = createHmac("sha256", Buffer.from(secret.slice(6), "base64"))
+    .update("id." + headers["webhook-timestamp"] + ".{}").digest("base64");
+  expect(headers["webhook-signature"]).toBe("v1," + expected);
+  await expect(deliver(sub, "id", "{}")).rejects.toThrow("Invalid destination");
+  await expect(download(sub.url, 100, AbortSignal.timeout(500))).rejects.toThrow("Invalid destination");
+});
+
+it("keeps notifications private, and routes group replies and a single handoff", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "entra-dot-room-"));
+  const events: { messageId: string; text: string; scope: string }[] = [];
+  const binary = Buffer.from([0, 255, 16, 128]);
+  const read = vi.fn(async () => binary);
+  const bridge = new DotBridge(key, async (_sub, _id, body) => {
+    const event = JSON.parse(body);
+    if (event.data) events.push(event.data);
+    return { status: 200, body: JSON.stringify({ challenge: event.challenge }) };
+  }, undefined, Infinity, read);
+  const app = createEntraServer({ dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
+    externalChat: bridge, dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
+  const rpc = async (method: string, params: object) => (await bridge.mcp.inject({ method: "POST", url: "/mcp",
+    headers: { authorization: "Bearer " + key }, payload: { jsonrpc: "2.0", id: 1, method, params } })).json();
+  const api = async (url: string, payload?: object, method: "POST" | "PATCH" | "GET" = payload ? "POST" : "GET") => {
+    const response = await app.inject({ method, url, headers: { authorization: "Bearer " + app.authToken }, payload });
+    expect(response.statusCode, response.body).toBeLessThan(300);
+    return response.json();
+  };
+  try {
+    await app.ready();
+    const [thread] = (await api("/api/conversations")).conversations.filter((c: { title: string }) => c.title === "OpenAI Dot");
+    const path = "/api/conversations/" + thread.id;
+    const notify = (text: string, notificationId = "notice-1") => rpc("tools/call", { name: "entra_notify", arguments: { notificationId, text } });
+    expect((await notify("ping")).error).toBeTruthy();
+    expect((await rpc("events/subscribe", params)).result).toBeTruthy();
+    for (let i = 0; i < 2; i++) expect((await notify("ping")).result).toBeTruthy();
+    expect((await notify("different")).error).toBeTruthy();
+    expect((await notify("second", "notice-2")).result).toBeTruthy();
+    expect((await api(path + "/messages")).messages).toHaveLength(2);
+    expect(events).toHaveLength(0);
+    await api(path + "/prompt", { content: "hello" });
+    expect(events[0].text).toBe("hello");
+    await api(path + "/prompt", { content: "reset" });
+    expect(events[1].text).toBe("reset");
+    const { agent } = await api("/api/agents", { name: "Checker", providerId: "simulated" });
+    const { channel } = await api("/api/channels", { title: "Test", leadAgentId: agent.id, memberIds: [thread.agentId, agent.id] });
+    const room = "/api/channels/" + channel.id;
+    const answer = (messageId: string) => rpc("tools/call", { name: "entra_reply", arguments: { messageId, text: "group result" } });
+    for (const prefix of ["", "/handoff "]) {
+      const content = prefix + "@OpenAI Dot test";
+      const { message, taskIds } = await api(room + "/messages", { content });
+      expect(taskIds).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ scope: prefix ? "handoff" : "group", text: content, messageId: message.id });
+      expect((await answer(message.id)).result).toBeTruthy();
+      expect((await answer(message.id)).result).toBeTruthy();
+    }
+    await vi.waitFor(async () => {
+      const { messages } = await api(room);
+      expect(messages).toHaveLength(5);
+      expect(messages[1]).toMatchObject({ authorAgentId: thread.agentId, replyToMessageId: messages[0].id });
+      expect(messages[4]).toMatchObject({ authorAgentId: agent.id, replyToMessageId: messages[3].id });
+    });
+    expect((await api(path + "/messages")).messages).toHaveLength(4);
+    const send = { content: "@OpenAI Dot file", requestId: randomUUID(),
+      attachments: [{ name: "sample.txt", mimeType: "text/plain", bytes: Buffer.from("group-file").toString("base64") }] };
+    const { message: prompt } = await api(room + "/messages", send);
+    expect((await api(room + "/messages", send)).message.id).toBe(prompt.id);
+    const readFile = () => rpc("tools/call", { name: "entra_read_attachment", arguments: {
+      messageId: prompt.id, artifactId: prompt.artifacts[0].id } });
+    expect(JSON.parse((await readFile()).result.content[0].text).utf8).toBe("group-file");
+    const fileReply = () => rpc("tools/call", { name: "entra_reply_text_file", arguments: {
+      messageId: prompt.id, filename: "result.txt", content: "result", text: "verified" } });
+    expect((await fileReply()).result).toBeTruthy();
+    expect((await fileReply()).result).toBeTruthy();
+    const result = (await api(room)).messages.filter((m: { replyToMessageId: string }) => m.replyToMessageId === prompt.id);
+    expect(result).toHaveLength(1);
+    expect(result[0].artifacts[0].name).toBe("result.txt");
+    expect((await api("/api/artifacts/" + result[0].artifacts[0].id + "?encoding=base64")).content).toBe(Buffer.from("result").toString("base64"));
+    expect((await readFile()).error).toBeTruthy();
+    const { message: second } = await api(room + "/messages", { ...send, requestId: randomUUID() });
+    expect((await rpc("tools/call", { name: "entra_read_attachment", arguments: {
+      messageId: second.id, artifactId: prompt.artifacts[0].id } })).error).toBeTruthy();
+    const upload = () => rpc("tools/call", { name: "entra_reply_files", arguments: {
+      messageId: second.id, text: "", files: [{ file_id: "binary", file_name: "sample.bin",
+        mime_type: "application/octet-stream", download_url: "https://example.invalid/binary" }] } });
+    expect((await upload()).result).toBeTruthy();
+    expect((await upload()).result).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(1);
+    const uploaded = (await api(room)).messages.filter((m: { replyToMessageId: string }) => m.replyToMessageId === second.id);
+    expect(uploaded).toHaveLength(1);
+    const artifact = uploaded[0].artifacts[0];
+    expect(artifact.name).toBe("sample.bin");
+    expect((await api("/api/artifacts/" + artifact.id + "?encoding=base64")).content).toBe(binary.toString("base64"));
+    const { message } = await api(room + "/messages", { content: "@OpenAI Dot pending" });
+    await api(room, { memberIds: [agent.id] }, "PATCH");
+    expect((await answer(message.id)).error).toBeTruthy();
+    await rpc("events/unsubscribe", params);
+    expect((await notify("ping")).error).toBeTruthy();
+  } finally {
+    await bridge.mcp.close();
+    await app.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+it("tracks external progress and restricts file exchange to the current request", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "entra-dot-files-"));
+  const events: string[] = [];
+  const read = vi.fn(async () => Buffer.from("result"));
+  const bridge = new DotBridge(key, async (_sub, _id, body) => {
+    if (JSON.parse(body).data) events.push(body);
+    return { status: 200, body };
+  }, undefined, Infinity, read);
+  const app = createEntraServer({ dataDir, externalChat: bridge, simulatedProviders: true, worktrees: false,
+    acpProviders: [], dreamIntervalMs: 0, routinePollIntervalMs: 0 });
+  const api = (url: string, payload?: object) => app.inject({ method: payload ? "POST" : "GET", url,
+    headers: { authorization: "Bearer " + app.authToken }, payload });
+  const rpc = async (method: string, params: object) => (await bridge.mcp.inject({ method: "POST", url: "/mcp",
+    headers: { authorization: "Bearer " + key }, payload: { jsonrpc: "2.0", id: 1, method, params } })).json();
+  const messageId = randomUUID();
+  const tool = (name: string, args: object) => rpc("tools/call", { name, arguments: { messageId, ...args } });
+  const activity = async () => (await api("/api/dot/activities")).json().entries[0];
+  try {
+    await app.ready();
+    expect((await rpc("events/subscribe", params)).result).toBeTruthy();
+    const thread = (await api("/api/conversations")).json().conversations.find((c: { title: string }) => c.title === "OpenAI Dot");
+    const path = "/api/conversations/" + thread.id;
+    const bytes = Buffer.alloc(24577, 42).toString("base64");
+    const send = () => api(path + "/prompt", { runId: messageId, content: "",
+      attachments: [{ name: "test.bin", mimeType: "application/octet-stream", bytes }] });
+    expect((await send()).statusCode).toBe(202);
+    expect((await send()).statusCode).toBe(202);
+    expect(events).toHaveLength(1);
+    const [file] = JSON.parse(events[0]).data.attachments;
+    expect(file).toEqual({ artifactId: expect.any(String), name: "test.bin", mimeType: "application/octet-stream", sizeBytes: 24577 });
+    expect(await activity()).toMatchObject({ id: messageId, status: "DELIVERED" });
+    expect((await tool("entra_progress", { text: "reading" })).result).toBeTruthy();
+    expect(await activity()).toMatchObject({ progress: "reading", status: "IN_PROGRESS" });
+    const get = (offset: number, artifactId = file.artifactId) => tool("entra_read_attachment", { offset, artifactId });
+    expect((await get(0, randomUUID())).error).toBeTruthy();
+    const first = JSON.parse((await get(0)).result.content[0].text);
+    const last = JSON.parse((await get(first.nextOffset)).result.content[0].text);
+    expect(last.nextOffset).toBeNull();
+    expect(first.base64 + last.base64).toBe(bytes);
+    const reply = () => tool("entra_reply_files", { text: "", files: [{ file_id: "fake",
+      file_name: "result.txt", mime_type: "text/plain", download_url: "https://example.invalid/test" }] });
+    read.mockResolvedValueOnce(Buffer.alloc(4194305));
+    expect((await reply()).error).toBeTruthy();
+    expect((await reply()).result).toBeTruthy();
+    expect((await reply()).result).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await get(0)).error).toBeTruthy();
+    expect(await activity()).toMatchObject({ status: "COMPLETED" });
+    const messages = (await api(path + "/messages")).json().messages;
+    expect(messages).toHaveLength(2);
+    const url = "/api/artifacts/" + messages[1].artifacts[0].id;
+    expect((await api(url)).body).toBe("result");
+    expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/api/dot/activities" })).statusCode).toBe(401);
+    const oldId = randomUUID();
+    const pending = { content: "pending", runId: oldId };
+    expect((await api(path + "/prompt", pending)).statusCode).toBe(202);
+    await rpc("events/unsubscribe", params);
+    await rpc("events/subscribe", params);
+    expect(await activity()).toMatchObject({ id: oldId, status: "EXPIRED" });
+    expect((await tool("entra_reply", { messageId: oldId, text: "stale" })).error).toBeTruthy();
+    expect((await api(path + "/prompt", pending)).statusCode).toBe(409);
+  } finally {
+    await bridge.mcp.close();
+    await app.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

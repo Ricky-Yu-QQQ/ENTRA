@@ -1,0 +1,1242 @@
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  maxChatAttachmentBytes,
+  maxChatAttachmentTotalBytes,
+  type ArtifactRef,
+  type Message,
+  type ReplyPartQuote,
+} from "@entra/contracts";
+import { download, fetchAttachments, fileReply, textFileReply, fileTools, type Attachment } from "./files.js";
+import {
+  ServiceError,
+  botDeliveryTimeoutMs,
+  delivery,
+  type TaskEngine,
+  type RunArtifacts,
+  type AgentService,
+  type AssistantMessaging,
+  type ChannelService,
+  type ConversationService,
+  type EventJournal,
+} from "@entra/core";
+import type { EntraDatabase } from "@entra/storage";
+import Fastify from "fastify";
+import { z } from "zod";
+import type { WorkspaceHosts } from "../workspace-hosts.js";
+import { BotReceipts, deliveryEvent } from "../bot-receipts.js";
+import { DotPresence, presenceTools, onlineEvent, watches, result as toolResult } from "./presence.js";
+import { DotReplica, type Entry, type Answer } from "./replica.js";
+import { installOAuth } from "./oauth.js";
+import { deliver, type Subscription } from "./webhook.js";
+
+const name = "entra.message";
+type Quote = { message: Message; part?: ReplyPartQuote };
+const text = z.string().trim().min(1).max(16000);
+const reply = z.object({ messageId: z.string().uuid(), text }).strict();
+const subscription = z.object({
+  name: z.enum([name, onlineEvent, deliveryEvent]),
+  arguments: z.object({}).strict().optional(),
+  delivery: z.object({
+    mode: z.literal("webhook"),
+    url: z.string().url().max(4096).startsWith("https://"),
+    secret: z
+      .string()
+      .regex(/^whsec_[a-zA-Z0-9+/]{32,86}={0,2}$/)
+      .optional(),
+  }),
+  ttlMs: z.number().int().positive().optional(),
+});
+const storedSubscription = z.object({
+  id: z.string().uuid(),
+  url: subscription.shape.delivery.shape.url,
+  secret: z.string(),
+  expires: z.number(),
+  previous: z.string().optional(),
+  rotateUntil: z.number().optional(),
+});
+const rpc = z.object({
+  id: z.union([z.string(), z.number()]).optional(),
+  jsonrpc: z.literal("2.0"),
+  method: z.string(),
+  params: z.unknown(),
+});
+const schema = (...fields: string[]) => ({
+  type: "object",
+  additionalProperties: false,
+  required: fields,
+  properties: Object.fromEntries(fields.map((key) => [key, { type: "string" }])),
+});
+const equal = (a: string, b: string) =>
+  Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const digest = (v: string) => createHash("sha256").update(v).digest("hex");
+
+export class DotBridge {
+  readonly mcp = Fastify({ bodyLimit: 65536 });
+  private db!: EntraDatabase;
+  private journal!: EventJournal;
+  private thread!: string;
+  private agentId!: string;
+  private channels!: ChannelService;
+  private messaging!: AssistantMessaging;
+  private artifacts!: RunArtifacts;
+  private readonly owner: string;
+  private verifiedUntil = 0;
+  private changing = false;
+  private presence!: DotPresence;
+  receipts!: BotReceipts;
+  private presenceTimer?: NodeJS.Timeout;
+  tasks?: TaskEngine;
+  onBotRoute?: (messageId: string, botId: string) => void;
+  available(agentId = this.agentId) {
+    return agentId === this.agentId && !this.stopping && !!this.current() && this.canDeliver();
+  }
+  async deliveryStatus(id: string) {
+    await this.deliveries.get(id)?.catch(() => {});
+    const row = this.db.sqlite
+      .prepare("SELECT d.delivered,a.target FROM dot_delivery d JOIN dot_activity a ON a.id=d.id WHERE d.id=?")
+      .get(id);
+    const task = row && this.db.getTask(String(row.target));
+    return delivery(
+      row?.delivered
+        ? "delivered"
+        : task?.status === "CANCELLED"
+          ? "cancelled"
+          : task?.errorMessage === "Bot delivery timeout"
+            ? "timeout"
+            : "offline",
+    );
+  }
+  private stopping = false;
+  private readonly deliveries = new Map<string, Promise<void>>();
+
+  async close() {
+    this.stopping = true;
+    clearInterval(this.presenceTimer);
+    this.receipts?.stop();
+    await this.mcp.close();
+    await Promise.allSettled([this.recovery, ...this.deliveries.values()]);
+  }
+
+  private generation = 0;
+  readonly oauth?: ReturnType<typeof installOAuth>;
+
+  constructor(
+    token: string,
+    private post = deliver,
+    oauth?: { issuer: string; pin?: string; route?: string },
+    private readonly deadline = Infinity,
+    private readonly read = download,
+  ) {
+    if (token.length < 32) throw Error("Use a random token of at least 32 characters");
+    this.owner = digest(JSON.stringify([token, oauth?.issuer]));
+    if (oauth)
+      this.oauth = installOAuth(
+        this.mcp,
+        oauth.issuer,
+        token,
+        oauth.pin,
+        () => {
+          if (this.db) this.save();
+        },
+        oauth.route,
+      );
+    const authorize = this.oauth?.authorize ?? ((header: string) => (equal(header, "Bearer " + token) ? Infinity : 0));
+    const challenge = oauth ? `Bearer resource_metadata="${oauth.issuer}/.well-known/oauth-protected-resource/mcp"` : "Bearer";
+    this.mcp.post("/mcp", async (req, res) => {
+      if (req.headers.origin) return res.code(403).send();
+      const header = req.headers.authorization ?? "";
+      const authorizedUntil = authorize(header);
+      if (!authorizedUntil) return res.code(401).header("WWW-Authenticate", challenge).send();
+      const parsed = rpc.safeParse(req.body);
+      if (!parsed.success) return res.code(400).send();
+      const { id, method, params } = parsed.data;
+      if (id === undefined) return res.code(202).send();
+      const base = { jsonrpc: "2.0", id };
+      const error = (code: number, message: string, data?: object) => ({ ...base, error: { code, message, data } });
+      try {
+        const result = await this.call(method, params, authorizedUntil);
+        return result === undefined ? error(-32601, "Unknown method") : { ...base, result };
+      } catch (e) {
+        if (e instanceof z.ZodError) return error(-32602, "Invalid parameters");
+        if (e instanceof ServiceError)
+          return error(
+            -32000,
+            e.message,
+            delivery(
+              e.statusCode === 503
+                ? "offline"
+                : e.statusCode === 504
+                  ? "timeout"
+                  : e.message === "Request cancelled"
+                    ? "cancelled"
+                    : "rejected",
+            ),
+          );
+        if (method === "events/subscribe") return error(-32015, "CallbackEndpointError", { reason: "challenge_failed" });
+        return error(-32603, "Bridge error");
+      }
+    });
+    this.mcp.get("/mcp", (_, res) => res.code(405).header("Allow", "POST").send());
+  }
+
+  bind(
+    db: EntraDatabase,
+    agents: AgentService,
+    chats: ConversationService,
+    journal: EventJournal,
+    channels: ChannelService,
+    messaging: AssistantMessaging,
+    artifacts: RunArtifacts,
+    cloudId?: string,
+  ) {
+    this.artifacts = artifacts;
+    this.db = db;
+    this.journal = journal;
+    db.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS dot_delivery_listener (owner TEXT PRIMARY KEY, subscription TEXT);
+      CREATE TABLE IF NOT EXISTS dot_online (owner TEXT PRIMARY KEY, subscription TEXT);
+      CREATE TABLE IF NOT EXISTS dot_auth (slot INTEGER PRIMARY KEY, owner TEXT, session TEXT);
+      CREATE TABLE IF NOT EXISTS dot_binding (slot INTEGER PRIMARY KEY, thread TEXT, owner TEXT, subscription TEXT);
+      CREATE TABLE IF NOT EXISTS dot_activity (id TEXT PRIMARY KEY, scope TEXT, target TEXT, started TEXT, updated TEXT,
+        progress TEXT, failed INTEGER DEFAULT 0, revoked INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS dot_file_events (message_id TEXT, tool TEXT, created TEXT, PRIMARY KEY(message_id,tool));
+      CREATE TABLE IF NOT EXISTS dot_room (id TEXT PRIMARY KEY, channel TEXT NOT NULL, handoff TEXT);
+      CREATE INDEX IF NOT EXISTS dot_activity_recent ON dot_activity(updated DESC);
+      CREATE TABLE IF NOT EXISTS dot_notification (id TEXT PRIMARY KEY, body TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS dot_delivery (id TEXT PRIMARY KEY, sub TEXT, delivered INTEGER DEFAULT 0, answer TEXT);
+    `);
+    this.presence = new DotPresence(
+      db,
+      this.owner,
+      () => this.host,
+      () => this.current(),
+      () => this.onConnectionChange?.(),
+      this.post,
+      () => this.available(),
+      () => this.onlineSubscription(),
+    );
+    this.receipts = new BotReceipts(db, "dot", async ({ owner, thread }, data) => {
+      if (owner !== this.owner || thread !== this.current()?.id) return true;
+      if (!this.available()) return false;
+      const sub = this.deliverySubscription();
+      if (!sub) return true; // The status tool remains available without a listener.
+      const response = await this.post(
+        sub,
+        data.deliveryId,
+        JSON.stringify({
+          name: deliveryEvent,
+          eventId: data.deliveryId,
+          timestamp: new Date().toISOString(),
+          data,
+          cursor: null,
+        }),
+      );
+      return response.status === 410 || (response.status >= 200 && response.status < 300);
+    });
+    this.presenceTimer = setInterval(() => {
+      this.presence.tick();
+      this.receipts.tick();
+    }, 2000).unref();
+    let binding = db.sqlite.prepare("SELECT * FROM dot_binding WHERE slot=1").get();
+    if (binding && cloudId && db.getConversation(String(binding.thread))?.agentId !== cloudId) {
+      // A different workspace must never inherit the former Dot's chat.
+      db.sqlite.exec("DELETE FROM dot_auth; DELETE FROM dot_binding; UPDATE dot_activity SET revoked=1");
+      binding = undefined;
+    }
+    if (!binding) {
+      db.transaction(() => {
+        const known = cloudId ? db.getAgent(cloudId) : undefined;
+        const agent = known?.providerId === "external-dot-mcp" ? known : agents.createDotAgent(cloudId);
+        this.thread = chats.createConversation(agent.id, agent.name).id;
+        db.sqlite.prepare("INSERT INTO dot_binding VALUES (1,?,?,NULL)").run(this.thread, this.owner);
+      });
+    } else {
+      this.thread = String(binding.thread);
+      if (binding.owner !== this.owner) {
+        db.transaction(() => {
+          db.sqlite.exec("DELETE FROM dot_auth");
+          this.save();
+          db.sqlite.prepare("UPDATE dot_binding SET owner=?").run(this.owner);
+        });
+      }
+    }
+    const auth = db.sqlite.prepare("SELECT session FROM dot_auth WHERE slot=1 AND owner=?").get(this.owner);
+    this.oauth?.restore(typeof auth?.session === "string" ? auth.session : null, this.storeSession);
+    const conversation = db.getConversation(this.thread);
+    if (!conversation) throw Error("Missing Dot conversation");
+    this.agentId = conversation.agentId;
+    this.channels = channels;
+    this.messaging = messaging;
+    // Upgrade acknowledged requests from the old five-minute reply lease.
+    for (const row of db.sqlite
+      .prepare(
+        "SELECT d.id FROM dot_delivery d JOIN dot_activity a ON a.id=d.id WHERE a.scope='assistant' AND d.delivered=1 AND d.answer IS NULL AND a.revoked=0",
+      )
+      .all())
+      messaging.confirmExternal(String(row.id));
+    messaging.registerExternal(this.agentId, (request) => {
+      const sub = this.current();
+      if (!sub || !this.canDeliver()) throw new ServiceError(409, "Dot is offline or not subscribed");
+      const files = request.artifactIds.map((id) => artifacts.read(id).artifact);
+      if (
+        files.some((f) => f.sizeBytes > maxChatAttachmentBytes) ||
+        files.reduce((n, f) => n + f.sizeBytes, 0) > maxChatAttachmentTotalBytes
+      )
+        throw new ServiceError(413, "Dot attachment limit exceeded");
+      this.begin(request.id, sub, "assistant", request.taskId!, request.createdAt);
+      db.afterCommit(() => {
+        void this.dispatch(sub, request.id, request.createdAt, request.body, "assistant").catch((error) => {
+          if (db.sqlite.isOpen && request.taskId && db.getTask(request.taskId)?.status === "WAITING_EXTERNAL") {
+            journal.commit((append) =>
+              messaging.finishExternal(append, request.id, {
+                error: error instanceof ServiceError && error.statusCode === 504 ? "Bot delivery timeout" : "Dot delivery failed",
+              }),
+            );
+          }
+        });
+      });
+    });
+    channels.registerExternal(this.agentId, (message, leadId) => {
+      const sub = this.current();
+      if (!sub || !this.canDeliver()) throw new ServiceError(409, "请确认 Dot 入口在线并订阅 entra.message");
+      const handoff = !message.authorAgentId && message.content.startsWith("/handoff ") ? leadId : null;
+      if (handoff === this.agentId) throw new ServiceError(400, "Choose another lead for handoff");
+      db.sqlite.prepare("INSERT INTO dot_room VALUES (?,?,?)").run(message.id, message.channelId, handoff);
+      this.begin(message.id, sub, handoff ? "handoff" : "group", message.channelId, message.createdAt);
+      db.afterCommit(() => {
+        void this.dispatch(sub, message.id, message.createdAt, message.content, handoff ? "handoff" : "group").catch(() =>
+          console.warn("Dot group delivery not confirmed. Check subscription and send again."),
+        );
+      });
+    });
+    return conversation.agentId;
+  }
+
+  replica?: DotReplica;
+  private host?: string;
+
+  replicate(hosts: WorkspaceHosts, active: () => boolean) {
+    this.host = hosts.id;
+    this.replica = new DotReplica(
+      hosts,
+      this.db,
+      this.artifacts,
+      this.owner,
+      () => !this.stopping && active(),
+      (event, files, save) => this.receive(event, files, save),
+    );
+  }
+
+  isReplica(id: string) {
+    const request = this.replica?.get(id, "request")?.event;
+    return request?.kind === "request" && request.origin !== this.host;
+  }
+
+  syncReplicas() {
+    if (!this.replica || this.stopping) return;
+    const sub = this.current();
+    if (sub) {
+      const rows = this.db.sqlite
+        .prepare(
+          `SELECT d.id FROM dot_delivery d JOIN dot_activity a ON a.id=d.id
+        WHERE d.sub=? AND d.answer IS NULL AND a.revoked=0 AND a.scope IN ('group','handoff')`,
+        )
+        .all(sub.id);
+      for (const row of rows) {
+        const id = String(row.id);
+        if (this.isReplica(id)) continue;
+        try {
+          this.pending(id);
+        } catch (error) {
+          if (!(error instanceof ServiceError)) throw error;
+          this.db.sqlite.prepare("UPDATE dot_activity SET revoked=1 WHERE id=?").run(id);
+          this.replica.save({ kind: "closed", id, sub: sub.id, at: new Date().toISOString() });
+        }
+      }
+    }
+    this.replica.tick();
+  }
+
+  private receive(event: Entry, files: ArtifactRef[], save: () => void) {
+    const { id, at, sub } = event;
+    if (event.kind === "request") {
+      if (event.scope === "assistant") return;
+      if (this.ownsMessage(id) || this.db.getMessage(id) || event.origin === this.host) return;
+      const begin = () => {
+        this.begin(id, { id: sub }, event.scope, event.scope === "direct" ? this.thread : event.origin, at);
+        save();
+      };
+      if (event.scope === "direct") {
+        const quote = event.quote && this.db.getMessage(event.quote)?.conversationId === this.thread ? event.quote : undefined;
+        this.append(id, "user", event.text, begin, files, quote, quote ? event.part : undefined, at);
+      } else this.db.transaction(begin);
+      return;
+    }
+    const request = this.replica?.get(id, "request")?.event;
+    if (request?.kind !== "request" || request.scope === "assistant" || request.sub !== sub) return;
+    const row = this.db.sqlite
+      .prepare("SELECT d.answer,a.revoked FROM dot_delivery d JOIN dot_activity a ON a.id=d.id WHERE d.id=? AND d.sub=?")
+      .get(id, sub);
+    if (!row) return;
+    if (event.kind === "reply") {
+      if (row.answer || this.db.getMessage(event.replyId) || this.replica?.get(id, "closed")) return;
+
+      if (request.origin === this.host && request.scope !== "direct") {
+        try {
+          this.checkTarget(id, request.scope);
+        } catch (e) {
+          if (e instanceof ServiceError) return;
+          throw e;
+        }
+      }
+      try {
+        this.complete(event, request.scope, files, save);
+      } catch (e) {
+        // A changed channel lead or revoked target must not block later receipts.
+        if (!(e instanceof ServiceError) || ![403, 404, 409].includes(e.statusCode)) throw e;
+        this.db.sqlite.prepare("UPDATE dot_activity SET revoked=1 WHERE id=?").run(id);
+        this.replica?.save({ kind: "closed", id, sub, at: new Date().toISOString() });
+      }
+      return;
+    }
+    this.db.transaction(() => {
+      if (event.kind === "closed") this.db.sqlite.prepare("UPDATE dot_activity SET revoked=1 WHERE id=?").run(id);
+      if (event.kind === "progress" && !row.answer && !row.revoked)
+        this.db.sqlite.prepare("UPDATE dot_activity SET progress=?, updated=? WHERE id=? AND updated<=?").run(event.text, at, id, at);
+      if (event.kind === "read") this.recordFileEvent(id, "entra_read_attachment");
+      if (event.kind === "delivered") this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1 WHERE id=?").run(id);
+      save();
+    });
+  }
+
+  canDeliver = () => true;
+  onConnectionChange?: () => void;
+  private storeSession = (value: string | null) => {
+    this.db.sqlite.prepare("INSERT OR REPLACE INTO dot_auth VALUES (1,?,?)").run(this.owner, value);
+    this.onConnectionChange?.();
+  };
+
+  ownsMessage(id: string) {
+    const row = this.db.sqlite.prepare("SELECT scope FROM dot_activity WHERE id=?").get(id);
+    return !!row && (row.scope !== "assistant" || !!this.db.getAssistantMessage(id));
+  }
+
+  private onlineSubscription() {
+    const raw = this.db.sqlite.prepare("SELECT subscription FROM dot_online WHERE owner=?").get(this.owner)?.subscription;
+    const sub = raw ? storedSubscription.parse(JSON.parse(String(raw))) : undefined;
+    return sub && sub.expires > Date.now() ? sub : undefined;
+  }
+  private saveOnline(sub?: Subscription) {
+    this.db.sqlite.prepare("INSERT OR REPLACE INTO dot_online VALUES (?,?)").run(this.owner, sub ? JSON.stringify(sub) : null);
+    this.onConnectionChange?.();
+  }
+
+  subscriptions() {
+    return {
+      subscribed: !!this.current(),
+      onlineSubscribed: !!this.onlineSubscription(),
+      deliverySubscribed: !!this.deliverySubscription(),
+    };
+  }
+
+  private deliverySubscription() {
+    const raw = this.db.sqlite.prepare("SELECT subscription FROM dot_delivery_listener WHERE owner=?").get(this.owner)?.subscription;
+    const sub = raw ? storedSubscription.parse(JSON.parse(String(raw))) : undefined;
+    return sub && sub.expires > Date.now() ? sub : undefined;
+  }
+  private saveDelivery(sub?: Subscription) {
+    this.db.sqlite
+      .prepare("INSERT OR REPLACE INTO dot_delivery_listener VALUES (?,?)")
+      .run(this.owner, sub ? JSON.stringify(sub) : null);
+    this.onConnectionChange?.();
+  }
+  private deliveryScope() {
+    const sub = this.current();
+    if (!sub) throw new ServiceError(403, "No active subscription");
+    return { owner: this.owner, thread: sub.id };
+  }
+  // The Worker sends only routing metadata to the receipt host, never a private reply.
+  registerDelivery(id: string, authorization: string, requestId: string, botId: string, deadline: number, provisional = false) {
+    if (!this.oauth?.authorize(authorization)) throw new ServiceError(401, "Unauthorized");
+    this.presence.call("entra_get_presence", { botId }, this.tasks, this.messaging, this.journal, this.agentId);
+    return this.receipts.open(this.deliveryScope(), requestId, botId, deadline, id, provisional);
+  }
+
+  connection() {
+    const session = this.db.sqlite.prepare("SELECT session FROM dot_auth WHERE slot=1 AND owner=?").get(this.owner)?.session;
+    const subscription = this.db.sqlite.prepare("SELECT subscription FROM dot_binding WHERE slot=1").get()?.subscription;
+    return JSON.stringify({
+      session: session ?? null,
+      sub: subscription ? JSON.parse(String(subscription)) : null,
+      watches: this.presence.state(),
+      online: this.onlineSubscription(),
+      deliveryListener: this.deliverySubscription(),
+    });
+  }
+
+  restoreConnection(value: string) {
+    if (value === this.connection()) return;
+    const {
+      session,
+      sub,
+      watches: list,
+      online,
+      deliveryListener,
+    } = z
+      .object({
+        session: z.string().nullable(),
+        watches: watches.default([]),
+        sub: storedSubscription.nullable(),
+        online: storedSubscription.optional(),
+        deliveryListener: storedSubscription.optional(),
+      })
+      .parse(JSON.parse(value));
+    const listener = this.onConnectionChange;
+    this.onConnectionChange = undefined;
+    try {
+      this.db.transaction(() => {
+        this.oauth?.restore(session, this.storeSession);
+        this.storeSession(session);
+        this.save(sub ?? undefined);
+        this.presence.restore(sub ? list : []);
+        this.saveOnline(online);
+        this.saveDelivery(deliveryListener);
+      });
+    } finally {
+      this.onConnectionChange = listener;
+    }
+  }
+
+  canResume(id: string, taskId: string) {
+    const sub = this.current();
+    return (
+      !!sub &&
+      !!this.db.sqlite
+        .prepare(
+          `
+      SELECT 1 FROM dot_delivery d JOIN dot_activity a ON d.id=a.id
+      WHERE d.id=? AND d.sub=? AND a.scope='assistant' AND a.target=? AND a.revoked=0 AND d.answer IS NULL
+    `,
+        )
+        .get(id, sub.id, taskId)
+    );
+  }
+
+  // A crash after the HTTP write but before the local receipt can replay a webhook.
+  // Always reuse eventId. Never replay acknowledged messages or across subscriptions.
+  resumeDeliveries() {
+    const sub = this.current();
+    if (!sub) return;
+    const rows = this.db.sqlite
+      .prepare(
+        `
+      SELECT d.id, a.scope FROM dot_delivery d JOIN dot_activity a ON d.id=a.id
+      WHERE d.sub=? AND a.revoked=0 AND a.failed=0 AND d.delivered=0 AND d.answer IS NULL ORDER BY a.rowid
+    `,
+      )
+      .all(sub.id);
+    const recover = async () => {
+      for (const row of rows) {
+        if (this.stopping || !this.canDeliver() || this.current()?.id !== sub.id) return;
+        const id = String(row.id);
+        if (this.isReplica(id)) continue;
+        const scope = String(row.scope);
+        const message =
+          scope === "assistant"
+            ? this.db.getAssistantMessage(id)
+            : scope === "direct"
+              ? this.db.getMessage(id)
+              : this.db.getChannelMessage(id);
+        if (!message) continue;
+        await this.dispatch(sub, id, message.createdAt, "body" in message ? message.body : message.content, scope).catch(() =>
+          this.db.sqlite.prepare("UPDATE dot_activity SET failed=1 WHERE id=?").run(id),
+        );
+      }
+    };
+    this.recovery = recover();
+  }
+
+  private recovery?: Promise<void>;
+
+  private begin(id: string, sub: Pick<Subscription, "id">, scope: string, target: string, now: string) {
+    this.db.sqlite.prepare("INSERT INTO dot_delivery(id,sub) VALUES (?,?)").run(id, sub.id);
+    this.db.sqlite
+      .prepare("INSERT INTO dot_activity(id,scope,target,started,updated) VALUES (?,?,?,?,?)")
+      .run(id, scope, target, now, now);
+  }
+
+  activities() {
+    const sub = this.current();
+    const entries = this.db.sqlite
+      .prepare(
+        `
+      SELECT a.*, d.sub, d.delivered, d.answer FROM dot_activity a JOIN dot_delivery d ON a.id=d.id
+      WHERE a.scope!='assistant' OR EXISTS(SELECT 1 FROM assistant_messages m WHERE m.id=a.id)
+      ORDER BY a.updated DESC, a.rowid DESC LIMIT 100
+    `,
+      )
+      .all()
+      .map(({ sub: owner, answer, delivered, failed, revoked, ...a }) => {
+        const task = a.scope === "assistant" ? this.db.getTask(String(a.target)) : undefined;
+        const shadow = this.isReplica(String(a.id));
+        const request = shadow ? this.replica?.get(String(a.id), "request") : undefined;
+        const result = shadow ? this.replica?.get(String(a.id), "reply") : undefined;
+        const expired = request?.event.kind === "request" && request.event.until && request.event.until <= Date.now();
+        const status = answer
+          ? "COMPLETED"
+          : task?.status === "CANCELLED"
+            ? "CANCELLED"
+            : failed || task?.status === "FAILED"
+              ? "FAILED"
+              : expired || revoked || owner !== sub?.id
+                ? "EXPIRED"
+                : a.progress
+                  ? "IN_PROGRESS"
+                  : delivered
+                    ? "DELIVERED"
+                    : "PENDING_DELIVERY";
+        const fileTools = this.db.sqlite
+          .prepare("SELECT tool FROM dot_file_events WHERE message_id=? ORDER BY created")
+          .all(a.id)
+          .map((row) => row.tool);
+        const id = String(a.id);
+        const summary = (
+          a.scope === "assistant"
+            ? this.db.getAssistantMessage(id)?.body
+            : a.scope === "direct"
+              ? this.db.getMessage(id)?.content
+              : this.db.getChannelMessage(id)?.content
+        )?.slice(0, 100);
+        return {
+          ...a,
+          summary: request?.event.kind === "request" ? request.event.text.slice(0, 100) : summary,
+          backedUp: a.scope !== "assistant" && !shadow && !answer && this.replica ? this.replica.copied(id, "request") : undefined,
+          returned:
+            shadow && answer && request?.event.kind === "request"
+              ? this.replica?.copied(id, "reply", request.event.origin)
+              : undefined,
+          replica: shadow || undefined,
+          reply: result?.event.kind === "reply" ? result.event.text : undefined,
+          attachments: shadow ? [...(request?.refs ?? []), ...(result?.refs ?? [])] : undefined,
+          fileTools,
+          status,
+          updated: task && task.updatedAt > String(a.updated) ? task.updatedAt : a.updated,
+        };
+      });
+    return {
+      agentId: this.agentId,
+      conversationId: this.thread,
+      connected: this.oauth?.connected() ?? !!sub,
+      subscribed: !!sub,
+      expiresAt: sub ? new Date(sub.expires).toISOString() : null,
+      entries,
+    };
+  }
+
+  private pending(id: string) {
+    const sub = this.current();
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT d.*, a.scope, a.revoked FROM dot_delivery d
+      LEFT JOIN dot_activity a ON a.id=d.id WHERE d.id=?`,
+      )
+      .get(id);
+    if (!sub || !row || row.sub !== sub.id || row.revoked) throw new ServiceError(404, "Unknown or expired message");
+    if (row.scope === "assistant" && this.isReplica(id)) throw new ServiceError(503, "Bot offline");
+    if (!row.answer) this.checkTarget(id, String(row.scope));
+    return row;
+  }
+
+  private checkTarget(id: string, scope: string) {
+    if (this.isReplica(id)) {
+      if (scope === "assistant") throw new ServiceError(503, "Bot offline");
+      return;
+    }
+    if (scope === "assistant") {
+      const request = this.db.getAssistantMessage(id);
+      const task = request?.taskId && this.db.getTask(request.taskId);
+      const agent = this.db.getAgent(this.agentId);
+      if (task && task.status === "CANCELLED") throw new ServiceError(409, "Request cancelled");
+      if (
+        task &&
+        (task.errorMessage === "Bot delivery timeout" || (task.leaseExpiresAt && Date.parse(task.leaseExpiresAt) <= Date.now()))
+      )
+        throw new ServiceError(504, "Bot delivery timeout");
+      if (request && task && task.status === "WAITING_EXTERNAL") {
+        const sender = this.db.getTaskRun(request.senderRunId);
+        const origin = sender && this.db.getAgent(sender.agentId);
+        if (!origin || !sender || this.db.getThread(sender.conversationId)?.archivedAt)
+          throw new ServiceError(403, "Bot access changed");
+        if (origin.status === "paused" || this.db.getProvider(origin.providerId)?.status !== "ready")
+          throw new ServiceError(503, "Bot offline");
+      }
+      if (
+        !task ||
+        !request ||
+        !agent ||
+        agent.status === "paused" ||
+        agent.workspacePath !== request.recipientWorkspacePath ||
+        (agent.projectId ?? null) !== request.recipientProjectId ||
+        task.leaseOwner !== id ||
+        task.status !== "WAITING_EXTERNAL" ||
+        (task.leaseExpiresAt && Date.parse(task.leaseExpiresAt) <= Date.now())
+      )
+        throw new ServiceError(409, "Request closed");
+    }
+    if (scope === "group" || scope === "handoff") {
+      const prompt = this.db.getChannelMessage(id);
+      const room = prompt && this.db.getChannel(prompt.channelId);
+      if (!room || room.archivedAt || !room.memberIds.includes(this.agentId)) throw new ServiceError(409, "Channel unavailable");
+    }
+  }
+
+  private recordFileEvent(id: string, tool: string) {
+    this.db.sqlite.prepare("INSERT OR IGNORE INTO dot_file_events VALUES (?,?,?)").run(id, tool, new Date().toISOString());
+  }
+
+  private filesFor(id: string, scope: string) {
+    if (scope === "assistant")
+      return (this.db.getAssistantMessage(id)?.artifactIds ?? []).map((key) => this.artifacts.read(key).artifact);
+    if (scope === "group" || scope === "handoff") return this.db.getChannelMessage(id)?.artifacts ?? [];
+    if (scope !== "direct") return [];
+    const message = this.db.getMessage(id);
+    return message?.role === "user" && message.conversationId === this.thread ? message.artifacts : [];
+  }
+
+  private current(): Subscription | undefined {
+    const raw = this.db.sqlite.prepare("SELECT subscription FROM dot_binding").get()?.subscription;
+    const sub = typeof raw === "string" && JSON.parse(raw);
+    return sub && (!this.oauth || this.oauth.connected()) && Math.min(sub.expires, this.deadline) > Date.now() ? sub : undefined;
+  }
+
+  private save(sub?: Subscription) {
+    if (!sub || this.current()?.id !== sub.id) {
+      this.generation++;
+      this.presence.restore([]);
+      if (!sub) {
+        this.saveOnline();
+        this.saveDelivery();
+      }
+      if (this.messaging) {
+        const pending = this.db.sqlite
+          .prepare(
+            `SELECT a.id,a.target FROM dot_activity a JOIN dot_delivery d ON a.id=d.id
+          WHERE a.scope='assistant' AND a.revoked=0 AND d.answer IS NULL AND d.sub IS NOT ?`,
+          )
+          .all(sub?.id ?? null);
+        for (const row of pending) {
+          const task = this.db.getTask(String(row.target));
+          if (task?.status === "WAITING_EXTERNAL" && task.leaseOwner === row.id)
+            this.journal.commit((append) =>
+              this.messaging.finishExternal(append, String(row.id), { error: "Dot subscription ended" }),
+            );
+        }
+      }
+      // Workspace replication can arrive before the matching Worker session.
+      this.db.sqlite
+        .prepare(
+          `UPDATE dot_activity SET revoked=1 WHERE revoked=0
+        AND NOT EXISTS (SELECT 1 FROM dot_delivery d WHERE d.id=dot_activity.id AND d.sub=?)`,
+        )
+        .run(sub?.id ?? null);
+    }
+    this.db.sqlite.prepare("UPDATE dot_binding SET subscription=?").run(sub ? JSON.stringify(sub) : null);
+    this.verifiedUntil = sub ? Date.now() + 300_000 : 0;
+    this.onConnectionChange?.();
+  }
+
+  private async call(method: string, params: unknown, authorizedUntil: number) {
+    switch (method) {
+      case "initialize": {
+        const version = z.object({ protocolVersion: z.string() }).parse(params).protocolVersion;
+        return {
+          protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(version) ? version : "2025-03-26",
+          capabilities: { tools: {}, events: {} },
+          serverInfo: { name: "entra-dot", version: "1.0.0" },
+        };
+      }
+      case "ping":
+        return {};
+      case "events/list":
+        return {
+          events: [
+            {
+              name,
+              description:
+                "A message for Dot. Read attached files via entra_read_attachment. Scope assistant means a private ENTRA Bot request. Reply with entra_reply using messageId.",
+              delivery: ["webhook"],
+              inputSchema: schema(),
+              payloadSchema: {
+                ...schema("messageId", "text", "scope"),
+                properties: {
+                  ...schema("messageId", "text", "scope", "threadKey", "senderKey", "botId", "replyToMessageId", "quote").properties,
+                  attachments: {
+                    type: "array",
+                    items: {
+                      ...schema("artifactId", "name", "mimeType"),
+                      properties: { ...schema("artifactId", "name", "mimeType").properties, sizeBytes: { type: "integer" } },
+                    },
+                  },
+                },
+              },
+            },
+            {
+              name: deliveryEvent,
+              description:
+                "Final result for a pending private Bot delivery. On timeout check presence and retry only if needed, with the original requestId. Never retry delivered or duplicate.",
+              delivery: ["webhook"],
+              inputSchema: schema(),
+              payloadSchema: {
+                ...schema("deliveryId", "requestId", "status", "botId", "deadline"),
+                properties: {
+                  ...schema("deliveryId", "requestId", "status", "botId", "deadline").properties,
+                  delivered: { type: "boolean" },
+                  retryable: { type: "boolean" },
+                  canWatchPresence: { type: "boolean" },
+                },
+              },
+            },
+            {
+              name: onlineEvent,
+              description: "A watched Bot is online. Retry pending messages yourself using the original ID.",
+              delivery: ["webhook"],
+              inputSchema: schema(),
+              payloadSchema: { ...schema("botId"), properties: { botId: { type: "string" }, online: { type: "boolean" } } },
+            },
+          ],
+        };
+      case "tools/list":
+        return {
+          tools: [
+            {
+              name: "entra_reply",
+              description:
+                "Reply once using messageId. If pending, wait for entra.delivery or check entra_get_delivery. If offline, retain your reply and use entra_watch_presence with botId. Retry with the original messageId when notified.",
+              inputSchema: schema("messageId", "text"),
+              annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+            },
+            {
+              name: "entra_notify",
+              description:
+                "Send a new notification to the owner’s direct ENTRA thread only. Use a unique notificationId, reusing it on retry.",
+              inputSchema: schema("notificationId", "text"),
+              annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+            },
+            {
+              name: "entra_progress",
+              description: "Report current progress without completing an ENTRA request.",
+              inputSchema: schema("messageId", "text"),
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+            ...presenceTools,
+            {
+              name: "entra_get_delivery",
+              description: "Look up a pending delivery by deliveryId. A pending result is not a failure. Wait for entra.delivery.",
+              inputSchema: schema("deliveryId"),
+              annotations: { readOnlyHint: true },
+            },
+            ...fileTools,
+          ],
+        };
+      case "tools/call": {
+        if (z.object({ name: z.literal("entra_notify") }).safeParse(params).success) {
+          const { arguments: input } = z
+            .object({ arguments: z.object({ notificationId: z.string().trim().min(1).max(128), text: text.max(500) }).strict() })
+            .parse(params);
+          const sub = this.current();
+          if (!sub) throw new ServiceError(403, "No active subscription");
+          const id = digest(JSON.stringify([this.owner, input.notificationId]));
+          const previous = this.db.sqlite.prepare("SELECT body FROM dot_notification WHERE id=?").get(id);
+          if (previous && previous.body !== digest(input.text)) throw new ServiceError(409, "Conflicting notification ID");
+          if (!previous)
+            this.append(randomUUID(), "assistant", input.text, () => {
+              const now = Date.now();
+              if (this.db.sqlite.prepare("SELECT 1 FROM dot_notification WHERE created>? LIMIT 1 OFFSET 9").get(now - 60000))
+                throw new ServiceError(429, "Notification rate limit reached");
+              this.db.sqlite.prepare("INSERT INTO dot_notification VALUES (?,?,?)").run(id, digest(input.text), now);
+            });
+          return { content: [{ type: "text", text: "Delivered" }] };
+        }
+        const tool = z.object({ name: z.string(), arguments: z.unknown() }).parse(params);
+        if (tool.name === "entra_get_delivery") {
+          const { deliveryId } = z.object({ deliveryId: z.string().uuid() }).strict().parse(tool.arguments);
+          return toolResult(this.receipts.get(this.deliveryScope(), deliveryId));
+        }
+        if (presenceTools.some((t) => t.name === tool.name))
+          return this.presence.call(tool.name, tool.arguments, this.tasks, this.messaging, this.journal, this.agentId);
+        if (tool.name === "entra_read_attachment") {
+          const { messageId, artifactId, offset } = z
+            .object({ messageId: z.string().uuid(), artifactId: z.string().uuid(), offset: z.number().int().min(0).default(0) })
+            .strict()
+            .parse(tool.arguments);
+          const row = this.pending(messageId);
+          const copy = this.isReplica(messageId) ? this.replica?.get(messageId, "request") : undefined;
+          const file = copy
+            ? copy.refs[copy.ids.indexOf(artifactId)]
+            : this.filesFor(messageId, String(row.scope)).find((f) => f.id === artifactId);
+          if (row.answer || !file) throw new ServiceError(403, "File unavailable for this request");
+          const { content, artifact } = this.artifacts.read(file.id);
+          if (offset >= content.length) throw new ServiceError(400, "Invalid offset");
+          const chunk = content.subarray(offset, offset + 24576);
+          const next = offset + chunk.length;
+          this.recordFileEvent(messageId, tool.name);
+          if (row.scope !== "assistant")
+            this.replica?.save({ kind: "read", id: messageId, sub: String(row.sub), at: new Date().toISOString() });
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  base64: chunk.toString("base64"),
+                  ...(artifact.mimeType === "text/plain" && !offset && next === content.length && { utf8: chunk.toString("utf8") }),
+                  nextOffset: next < content.length ? next : null,
+                }),
+              },
+            ],
+          };
+        }
+        if (tool.name === "entra_progress") {
+          const input = reply.extend({ text: text.max(500) }).parse(tool.arguments);
+          const row = this.pending(input.messageId);
+          if (row.answer) throw new ServiceError(409, "Already answered");
+          const at = new Date().toISOString();
+          this.db.transaction(() => {
+            this.db.sqlite.prepare("UPDATE dot_activity SET progress=?, updated=? WHERE id=?").run(input.text, at, input.messageId);
+            if (row.scope !== "assistant")
+              this.replica?.save({
+                kind: "progress",
+                update: randomUUID(),
+                at,
+                text: input.text,
+                id: input.messageId,
+                sub: String(row.sub),
+              });
+          });
+          return { content: [{ type: "text", text: "Recorded" }] };
+        }
+        const inline = tool.name === "entra_reply_text_file" ? textFileReply.parse(tool.arguments) : undefined;
+        const input = inline
+          ? { ...inline, files: [] }
+          : tool.name === "entra_reply_files"
+            ? fileReply.parse(tool.arguments)
+            : { ...z.object({ name: z.literal("entra_reply"), arguments: reply }).parse(params).arguments, files: [] };
+        const { files } = input;
+        const fingerprint = inline
+          ? digest(JSON.stringify(inline))
+          : files.length
+            ? digest(JSON.stringify([input.text, files.map((f) => f.file_id)]))
+            : digest(input.text);
+
+        const initial = this.pending(input.messageId);
+        const deadline = Date.now() + botDeliveryTimeoutMs;
+        const applyReply = async () => {
+          let row = initial;
+          const incoming = inline
+            ? [{ name: inline.filename, mimeType: "text/plain", content: Buffer.from(inline.content) }]
+            : !row.answer && files.length
+              ? await fetchAttachments(files, this.read)
+              : [];
+          if (Date.now() >= deadline) throw new ServiceError(504, "Bot delivery timeout");
+          row = this.pending(input.messageId);
+          if (row.answer && row.answer !== fingerprint) throw new ServiceError(409, "Already answered");
+          const attachments = row.answer
+            ? []
+            : incoming.map((f) => this.artifacts.importArtifact(f.name, "file", f.content, f.mimeType, maxChatAttachmentBytes));
+          if (!row.answer) {
+            const event: Answer = {
+              kind: "reply",
+              id: input.messageId,
+              sub: String(row.sub),
+              at: new Date().toISOString(),
+              tool: z.enum(["entra_reply", "entra_reply_files", "entra_reply_text_file"]).parse(tool.name),
+              fingerprint,
+              text: input.text,
+              replyId: randomUUID(),
+            };
+            this.complete(event, String(row.scope), attachments, () => {
+              if (row.scope !== "assistant") this.replica?.save(event, attachments);
+            });
+            if (row.scope !== "assistant") await this.replica?.flush();
+          }
+          return delivery(row.answer ? "duplicate" : "delivered");
+        };
+        // A connected Worker owns the timer across hosts. A standalone bridge
+        // needs the same receipt when attachment acquisition delays a reply.
+        const request =
+          !this.onBotRoute && initial.scope === "assistant" && files.length ? this.db.getAssistantMessage(input.messageId) : undefined;
+        const sender = request && this.db.getTaskRun(request.senderRunId);
+        const outcome = sender
+          ? await this.receipts.wait(
+              this.deliveryScope(),
+              input.messageId,
+              this.presence.contact(String(initial.sub), sender.agentId, sender.conversationId),
+              deadline,
+              applyReply(),
+            )
+          : await applyReply();
+        return toolResult({ ...outcome, messageId: input.messageId });
+      }
+      case "events/subscribe":
+      case "events/unsubscribe": {
+        const {
+          name: eventName,
+          delivery: { url, secret },
+          ttlMs,
+        } = subscription.parse(params);
+        if (this.changing) throw new ServiceError(409, "Subscription update in progress");
+        const presence = eventName === onlineEvent;
+        const receipt = eventName === deliveryEvent;
+        const old = receipt ? this.deliverySubscription() : presence ? this.onlineSubscription() : this.current();
+        if (method === "events/unsubscribe") {
+          if (old?.url === url) {
+            if (receipt) this.saveDelivery();
+            else if (presence) {
+              this.presence.restore([]);
+              this.saveOnline();
+            } else this.save();
+          }
+          return {};
+        }
+        if (old && old.url !== url) throw new ServiceError(409, "Unsubscribe the first Dot before switching");
+        if (Date.now() >= this.deadline) throw new ServiceError(410, "Subscription window closed");
+        const key = secret ?? old?.secret;
+        const bytes = Buffer.from(key?.slice(6) ?? "", "base64");
+        if (
+          !key ||
+          bytes.length < 24 ||
+          bytes.length > 64 ||
+          bytes.toString("base64").replace(/=+$/, "") !== key.slice(6).replace(/=+$/, "")
+        )
+          throw new ServiceError(400, "Invalid signing secret");
+        const id = old?.id ?? randomUUID();
+        const sub: Subscription = {
+          ...old,
+          id,
+          url,
+          secret: key,
+          expires: Math.min(this.deadline, authorizedUntil, Date.now() + Math.min(ttlMs ?? 86400000, 86400000)),
+        };
+        if (old && old.secret !== key) Object.assign(sub, { previous: old.secret, rotateUntil: Date.now() + 60000 });
+        const generation = this.generation;
+        this.changing = true;
+        try {
+          if (receipt || presence || !old || this.verifiedUntil < Date.now()) {
+            const challenge = randomUUID();
+            const response = await this.post(sub, randomUUID(), JSON.stringify({ type: "verification", challenge }));
+            if (response.status < 200 || response.status >= 300 || !equal(challenge, JSON.parse(response.body).challenge))
+              throw Error("Verification failed");
+          }
+          if (generation !== this.generation || Date.now() >= sub.expires) throw new ServiceError(409, "Authorization expired");
+          if (receipt) this.saveDelivery(sub);
+          else if (presence) this.saveOnline(sub);
+          else this.save(sub);
+          return { id, refreshBefore: new Date(sub.expires).toISOString(), cursor: null, truncated: false };
+        } finally {
+          this.changing = false;
+        }
+      }
+    }
+  }
+
+  private complete(event: Answer, scope: string, attachments: ArtifactRef[], save: () => void) {
+    const { id, at, text, fingerprint, tool, replyId } = event;
+    const record = () => {
+      if (attachments.length) this.recordFileEvent(id, tool);
+      this.db.sqlite.prepare("UPDATE dot_delivery SET answer=?, delivered=1 WHERE id=?").run(fingerprint, id);
+      this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=0 WHERE id=?").run(at, id);
+      save();
+    };
+    if (scope === "direct") this.append(replyId, "assistant", text, record, attachments, id, undefined, at);
+    else if (this.isReplica(id)) this.db.transaction(record);
+    else
+      this.journal.commit((append) => {
+        if (scope === "assistant") this.messaging.finishExternal(append, id, { text, artifacts: attachments });
+        else {
+          const room = this.db.sqlite.prepare("SELECT handoff FROM dot_room WHERE id=?").get(id);
+          if (!room) throw new ServiceError(409, "Missing Dot channel");
+          this.channels.publishExternal(
+            append,
+            this.agentId,
+            id,
+            text,
+            typeof room.handoff === "string" ? room.handoff : undefined,
+            attachments,
+          );
+        }
+        record();
+      });
+  }
+
+  private append(
+    id: string,
+    role: "user" | "assistant",
+    content: string,
+    record: () => void,
+    artifacts: ArtifactRef[] = [],
+    replyToMessageId?: string,
+    replyToPart?: ReplyPartQuote,
+    createdAt = new Date().toISOString(),
+  ) {
+    const conversationId = this.thread;
+    this.journal.commit((emit) => {
+      record();
+      const message = this.db.upsertMessage({
+        id,
+        role,
+        content,
+        conversationId,
+        createdAt,
+        artifacts,
+        replyToMessageId,
+        replyToPart,
+      });
+      const thread = this.db.getConversation(conversationId)!;
+      if (thread.updatedAt <= createdAt) this.db.upsertConversation({ ...thread, updatedAt: createdAt });
+      emit({ id: randomUUID(), type: "message_added", payload: { message }, conversationId, createdAt });
+    });
+  }
+
+  async send(thread: string, content: string, id: string, attachments: Attachment[] = [], quote?: Quote) {
+    if (this.db.getAgent(this.agentId)?.status === "paused") throw new ServiceError(409, "Dot is paused");
+    if (thread !== this.thread || content.length > 16000 || (!content.trim() && !attachments.length))
+      throw new ServiceError(400, "请在 Dot 主对话中发送最多 16000 字的消息或附件");
+    const sub = this.current();
+    if (!sub || !this.canDeliver()) throw new ServiceError(409, "请确认 Dot 入口在线并订阅 entra.message");
+    const previous = this.db.getMessage(id);
+    if (previous) {
+      const row = this.db.sqlite
+        .prepare("SELECT d.* FROM dot_delivery d JOIN dot_activity a ON a.id=d.id WHERE a.revoked=0 AND d.id=?")
+        .get(id);
+      if (
+        !row ||
+        row.sub !== sub.id ||
+        previous.content !== content ||
+        (previous.replyToMessageId ?? undefined) !== quote?.message.id ||
+        previous.replyToPart?.index !== quote?.part?.index ||
+        previous.artifacts.length !== attachments.length ||
+        previous.artifacts.some(
+          (f, i) =>
+            f.name !== attachments[i].name ||
+            f.mimeType !== attachments[i].mimeType.toLowerCase() ||
+            !this.artifacts.read(f.id).content.equals(attachments[i].content),
+        )
+      )
+        throw new ServiceError(409, "Duplicate request ID");
+      if (row.delivered) return;
+    } else
+      this.append(
+        id,
+        "user",
+        content,
+        () => {
+          this.begin(id, sub, "direct", thread, new Date().toISOString());
+        },
+        attachments.map((f) => this.artifacts.importArtifact(f.name, "file", f.content, f.mimeType, maxChatAttachmentBytes)),
+        quote?.message.id,
+        quote?.part,
+      );
+    await this.dispatch(sub, id, this.db.getMessage(id)!.createdAt, content, "direct");
+  }
+
+  private async dispatch(sub: Subscription, id: string, timestamp: string, content: string, scope: string) {
+    const pending = this.deliveries.get(id);
+    if (pending) return pending;
+    const delivery = this.deliverMessage(sub, id, timestamp, content, scope);
+    this.deliveries.set(id, delivery);
+    try {
+      await delivery;
+    } finally {
+      this.deliveries.delete(id);
+    }
+  }
+
+  private async deliverMessage(sub: Subscription, id: string, timestamp: string, content: string, scope: string) {
+    const attachments = this.filesFor(id, scope).map(({ id: artifactId, name, mimeType, sizeBytes }) => ({
+      artifactId,
+      name,
+      mimeType,
+      sizeBytes,
+    }));
+    const direct = scope === "direct" ? this.db.getMessage(id) : undefined;
+    const request = scope === "assistant" ? this.db.getAssistantMessage(id) : undefined;
+    const sender = request && this.db.getTaskRun(request.senderRunId);
+    const group = scope === "group" || scope === "handoff" ? this.db.getChannelMessage(id) : undefined;
+    const replyToMessageId = direct?.replyToMessageId ?? group?.replyToMessageId ?? undefined;
+    const quote = direct?.replyToMessageId
+      ? (direct.replyToPart?.content ?? this.db.getMessage(direct.replyToMessageId)?.content.slice(0, 4000))
+      : undefined;
+    const threadKey = digest(
+      JSON.stringify([this.owner, group?.channelId ?? sender?.conversationId ?? (this.host ? this.agentId : this.thread)]),
+    );
+    const senderKey = digest(JSON.stringify([this.owner, group?.authorAgentId ?? sender?.agentId ?? "user"]));
+    const botId = sender ? this.presence.contact(sub.id, sender.agentId, sender.conversationId) : undefined;
+    if (botId) this.onBotRoute?.(id, botId);
+    const body = JSON.stringify({
+      eventId: id,
+      name,
+      timestamp,
+      data: {
+        messageId: id,
+        text: content,
+        scope,
+        threadKey,
+        senderKey,
+        botId,
+        replyToMessageId,
+        quote,
+        ...(attachments.length && { attachments }),
+      },
+      cursor: null,
+    });
+    if (this.replica && this.host && scope !== "assistant") {
+      this.replica.save(
+        {
+          kind: "request",
+          id,
+          sub: sub.id,
+          origin: this.host,
+          at: timestamp,
+          text: content,
+          scope: z.enum(["direct", "assistant", "group", "handoff"]).parse(scope),
+
+          quote: direct?.replyToMessageId ?? undefined,
+          part: direct?.replyToPart ?? undefined,
+        },
+        this.filesFor(id, scope),
+      );
+      await this.replica.flush();
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await delay(250 * 2 ** attempt);
+      const active = this.current();
+      if (this.stopping || active?.id !== sub.id) break;
+      if (this.pending(id).answer) return;
+      const deadline = request?.taskId ? this.db.getTask(request.taskId)?.leaseExpiresAt : undefined;
+      const timeout = deadline ? Math.max(1, Date.parse(deadline) - Date.now()) : undefined;
+      const abort = new AbortController();
+      const { status } = await Promise.race([
+        this.post(active, id, body).catch(() => ({ status: 0 })),
+        ...(timeout ? [delay(timeout, { status: 504 }, { signal: abort.signal, ref: false })] : []),
+      ]).finally(() => abort.abort());
+      if (deadline && Date.now() >= Date.parse(deadline)) throw new ServiceError(504, "Bot delivery timeout");
+      if (this.current()?.id !== sub.id) break;
+      if (status >= 200 && status < 300) {
+        this.db.transaction(() => {
+          if (scope === "assistant") {
+            this.pending(id);
+            this.messaging.confirmExternal(id);
+          } else this.replica?.save({ kind: "delivered", id, sub: sub.id, at: new Date().toISOString() });
+          this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1 WHERE id=?").run(id);
+        });
+        this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=0 WHERE id=?").run(new Date().toISOString(), id);
+        return;
+      }
+      if (status === 410 && this.current()?.id === sub.id) this.save();
+      if (status && status < 500 && ![408, 429].includes(status)) break;
+    }
+    if (this.db.sqlite.prepare("SELECT 1 FROM dot_delivery WHERE id=? AND answer IS NOT NULL").get(id)) return;
+    this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=1 WHERE id=?").run(new Date().toISOString(), id);
+    throw new ServiceError(503, "消息已在本地保存，未确认 Dot 收到，请检查订阅后重试");
+  }
+}

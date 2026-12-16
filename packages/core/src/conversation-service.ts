@@ -1,3 +1,4 @@
+import { dotProviderId } from "./agent-service.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
@@ -225,6 +226,8 @@ export class ConversationService {
     workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
   }): Conversation {
     const agent = this.agents.getAgent(agentId);
+    if (agent.providerId === dotProviderId && scope?.kind !== "channel" && this.database.defaultConversation(agentId))
+      throw new ServiceError(409, "Dot uses one main conversation");
     const now = new Date().toISOString();
     return this.database.transaction(() => {
       const conversation = this.database.upsertConversation({
@@ -333,7 +336,7 @@ export class ConversationService {
     });
   }
 
-  private promptContext(conversationId: string, replyToMessageId?: string, replyToPartIndex?: number) {
+  promptContext(conversationId: string, replyToMessageId?: string, replyToPartIndex?: number) {
     if (this.database.getThread(conversationId)?.kind === "channel") {
       throw new ServiceError(409, "Send messages from the channel.");
     }
@@ -736,7 +739,7 @@ export class ExecutionCoordinator {
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), surfaces: new Map(),
-        settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: queued?.artifacts,
+        settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: channelDelivery ? this.database.getChannelMessage(channelDelivery.promptMessageId)?.artifacts : queued?.artifacts,
       };
       if (queued) {
         const message = this.database.upsertMessage({
@@ -818,6 +821,8 @@ export class ExecutionCoordinator {
       if (conversation.activeRunId || this.reprocessing.has(id)) {
         throw new ServiceError(409, "Finish this conversation's active run before switching runtimes");
       }
+      if (this.agents.getAgent(conversation.agentId).providerId === dotProviderId)
+        throw new ServiceError(409, "External Bots cannot switch runtimes");
       if (selection) this.agents.getProvider(selection.providerId);
       const saved = this.database.upsertConversation({
         ...conversation, runtimeOverride: selection && { ...selection, reasoningEffort: selection.reasoningEffort ?? null },

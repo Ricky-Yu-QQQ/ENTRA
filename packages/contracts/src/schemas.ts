@@ -245,6 +245,7 @@ export const ChannelSchema = z.object({
 export type Channel = z.infer<typeof ChannelSchema>;
 
 export const ChannelMessageSchema = z.object({
+  artifacts: z.array(ArtifactRefSchema).default([]),
   id: z.string(),
   channelId: z.string(),
   seq: z.number().int().positive(),

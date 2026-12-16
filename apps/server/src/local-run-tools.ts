@@ -210,6 +210,24 @@ export function createRunToolServer(
     return { forgotten: memoryId };
   }));
 
+  const collaboration=context.workspace;
+  if(collaboration && (context.assistantTools || database.findAssistantMessage({taskId:run.taskId})?.route==="message")) {
+    const presenceInput=z.object({botId:z.string().min(1).max(193)}).strict();
+    for(const name of ["get_presence","watch_presence","unwatch_presence"] as const) {
+      mcp.registerTool(name,{description: name==="get_presence"?"Check whether a known Bot is online.":name==="watch_presence"
+        ?"Notify this conversation once when an offline Bot is online. Does not resend messages.":"Cancel this conversation's Bot online notification.",
+        inputSchema:presenceInput,annotations:{...readOnly,readOnlyHint:name==="get_presence"}},
+        ({botId})=>reply(()=>collaboration.presence.call(run,botId,name,()=>context.authorize(true))));
+    }
+    mcp.registerTool("get_delivery", {
+      description:"Look up a pending Bot delivery by deliveryId in this conversation. Wait for entra.delivery before retrying.",
+      inputSchema:z.object({deliveryId:z.string().uuid()}).strict(),annotations:readOnly,
+    }, ({deliveryId})=>reply(()=>collaboration.receipts.get({owner:run.agentId,thread:run.conversationId},deliveryId)));
+    mcp.registerTool("reply_message",{description:"Reply once to an incoming private request by requestId. If pending, wait for entra.delivery or use get_delivery. If offline, watch botId, then retry with the original requestId and text in this conversation.",
+        inputSchema:z.object({requestId:z.string().uuid(),text:z.string().trim().min(1).max(4000)}).strict(),
+        annotations:{...readOnly,readOnlyHint:false}},
+      ({requestId,text})=>reply(()=>collaboration.reply(run,requestId,text)));
+  }
   const assistantTools = context.assistantTools;
   if (assistantTools) {
     const send = (input: SendAssistantMessage) => context.workspace && parseWorkspaceItemId(input.targetAgentId)
@@ -227,10 +245,14 @@ export function createRunToolServer(
       targetAgentId: z.string().trim().min(1).max(193), message: z.string().trim().min(1).max(4000), artifactIds: z.array(z.string().uuid()).max(4).optional(),
     });
     mcp.registerTool("send_message", {
-      description: "Send a private message to another ENTRA assistant when authorized by the current request. Use its default chat for a quick inquiry. Set taskId to add information to a task you delegated. Set priority=false for a note and expectsReply=false when no answer is needed. Use delegate_task for independent work.",
-      inputSchema: envelope.extend({ priority: z.boolean().default(true), expectsReply: z.boolean().optional(), taskId: id.optional() }).strict(),
+      description: "Send a private message to another ENTRA assistant when authorized by the current request. Use its default chat for a quick inquiry. If pending, wait for entra.delivery or use get_delivery. Reuse the original requestId on retry. Set taskId to add information to a task you delegated. Set priority=false for a note and expectsReply=false when no answer is needed. Use delegate_task for independent work.",
+      inputSchema: envelope.extend({ requestId:z.string().uuid().optional(), priority: z.boolean().default(true), expectsReply: z.boolean().optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, (input) => reply(() => send({ ...input, route: input.taskId ? "follow_up" : "message" })));
+    }, input=>reply(()=>{
+      const envelope:SendAssistantMessage={...input,route:input.taskId?"follow_up":"message"};
+      return collaboration ? collaboration.sendMessage(run,envelope,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(envelope))
+        : assistantTools.send(envelope);
+    }));
 
     mcp.registerTool("delegate_task", {
       description: "Send an authorized assignment to the other Bot's main chat. That Bot can open a workspace for the work. Returns a task ID for follow-ups. The result is delivered here. For a handoff, include sourceTaskId and summarize evidence and remaining work in message. No goal is required.",

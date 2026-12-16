@@ -173,3 +173,74 @@ test("uses each channel speaker's avatar color in both themes", { tag: "@fresh-d
     await page.screenshot({ path: info.outputPath(`${theme}-speakers.png`), animations: "disabled" });
   }
 });
+
+test("sends a channel attachment without text and downloads the original bytes", async ({ page, request }, info) => {
+  const { agent } = await (await request.post("/api/agents", { data: {
+    name: "文件核对助手", providerId: "codex-app-server", modelName: "codex-fast",
+  } })).json();
+  const { channel } = await (await request.post("/api/channels", { data: {
+    title: "文件核对", memberIds: [agent.id], leadAgentId: agent.id,
+  } })).json();
+  await page.goto(`/#channels/${channel.id}`);
+  const file = { name: "核对.txt", mimeType: "text/plain", buffer: Buffer.from("ENTRA 群聊文件") };
+  const pick = async () => {
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "添加群聊附件" }).click();
+    await (await chooser).setFiles(file);
+  };
+  await pick();
+  await page.getByRole("button", { name: "移除附件 核对.txt" }).click();
+  const send = page.getByRole("button", { name: "发送群聊消息" });
+  await expect(send).toBeDisabled();
+  await pick();
+  await send.click();
+  const tile = page.locator(".channel-user .message-artifacts button").first();
+  await expect(tile).toBeVisible();
+  await page.screenshot({ path: info.outputPath("group-files.png") });
+  await tile.click();
+  const preview = page.getByRole("dialog", { name: file.name });
+  await expect(preview).toContainText("ENTRA 群聊文件");
+  const downloading = page.waitForEvent("download");
+  await preview.locator("a[download]").click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe(file.name);
+  const data = await (await download.createReadStream()).toArray();
+  expect(Buffer.concat(data)).toEqual(file.buffer);
+});
+
+test("shows Dot activity for this channel independently of subscription state", async ({ page, request }, info) => {
+  const { agent } = await (await request.post("/api/agents", {
+    data: { name: "文件测试助手", providerId: "codex-app-server", modelName: "codex-fast" },
+  })).json();
+  const { channel } = await (await request.post("/api/channels", {
+    data: { title: "附件活动测试群", memberIds: [agent.id], leadAgentId: agent.id },
+  })).json();
+  await page.route("**/api/agents", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.agents.find((item: { id: string }) => item.id === agent.id), { providerId: "external-dot-mcp" });
+    await route.fulfill({ response, json: data });
+  });
+  let done = false;
+  await page.route("**/api/dot/activities", route => route.fulfill({ json: {
+    agentId: agent.id, connected: true, subscribed: !done, entries: [
+      { id: "one", scope: "group", target: channel.id, updated: new Date().toISOString(),
+        status: done ? "COMPLETED" : "IN_PROGRESS", replica: true, reply: done ? "文件内容已确认" : undefined, summary: "请核对附件", progress: "已核对附件",
+        fileTools: done ? ["entra_read_attachment", "entra_reply_files"] : ["entra_read_attachment"] },
+      { id: "two", scope: "direct", target: "other", status: "DELIVERED", summary: "其他会话" },
+    ],
+  } }));
+  await page.goto(`/#channels/${channel.id}`);
+  await expect(page.locator(".sidebar-agent-summary").filter({ hasText: "文件测试助手" }).locator(".sidebar-agent-host")).toHaveText("云端");
+  await page.getByRole("button", { name: /Dot 活动.*处理中/ }).click();
+  const dialog = page.locator(".dot-activity-dialog");
+  await expect(dialog).toContainText("已读取附件");
+  await expect(dialog).not.toContainText("其他会话");
+  done = true;
+  await expect(dialog).toContainText("待订阅", { timeout: 10000 });
+  await expect(dialog).toContainText("已回复");
+  await expect(dialog).toContainText("已回传文件");
+  await expect(dialog).toContainText("来自其他主机");
+  await expect(dialog).toContainText("文件内容已确认");
+  await page.screenshot({ path: info.outputPath("dot-activity.png"), animations: "disabled" });
+});

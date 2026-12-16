@@ -101,6 +101,9 @@ function withSkillIds(agent: Agent, skillIds: string[]): AgentWithSkills {
   return Object.defineProperty(agent, "skillIds", { value: skillIds }) as AgentWithSkills;
 }
 
+// Reserved storage identity for the required agents.provider_id foreign key. Never register a driver.
+export const dotProviderId = "external-dot-mcp";
+
 export class AgentService {
   private readonly registry: ProviderRegistry;
   private readonly simulatedProviders: boolean;
@@ -146,7 +149,7 @@ export class AgentService {
   }
 
   listProviders(): ProviderProfile[] {
-    return this.database.listProviders().filter((profile) => this.simulatedProviders || profile.kind !== "simulated")
+    return this.database.listProviders().filter(profile => profile.id !== dotProviderId && (this.simulatedProviders || profile.kind !== "simulated"))
       .map(profile => this.startupChecks.has(profile.id) ? { ...profile, startupPending: true } : profile);
   }
 
@@ -339,6 +342,7 @@ export class AgentService {
   }
 
   getProvider(id: string): AgentProvider {
+    if (id === dotProviderId) throw new ServiceError(409, "External Bots have no local runtime");
     if (this.configuringRunners.has(id)) throw new ServiceError(409, "The runner is being configured");
     const profile = this.database.getProvider(id);
     const provider = this.registry.get(id);
@@ -378,7 +382,23 @@ export class AgentService {
     return result;
   }
 
+  createDotAgent(cloudId?: string) {
+    if (cloudId && this.database.getAgent(cloudId)) throw new ServiceError(409, "Cloud Bot ID in use");
+    if (!this.database.getProvider(dotProviderId)) {
+      this.database.upsertProvider({ id: dotProviderId, name: "Dot MCP", kind: "simulated", command: "", args: [],
+        isolatedHomeDir: "", isolationMode: "l1-home", capabilities: UNKNOWN_CAPABILITIES, status: "disabled",
+        updatedAt: new Date().toISOString() });
+    }
+    const agent = this.insertAgent({ name: "OpenAI Dot", providerId: dotProviderId, role: "External Bot", memoryScopes: [] }, cloudId);
+    return this.database.upsertAgent({ ...agent, skillScopes: [] });
+  }
+
   createAgent(input: CreateAgentInput): AgentWithSkills {
+    if (input.providerId === dotProviderId) throw new ServiceError(409, "Dot is managed by its MCP connection");
+    return this.insertAgent(input);
+  }
+
+  private insertAgent(input: CreateAgentInput, cloudId?: string): AgentWithSkills {
     if (!this.database.getProvider(input.providerId)) {
       throw new ServiceError(404, `Provider ${input.providerId} was not found`);
     }
@@ -386,7 +406,7 @@ export class AgentService {
     if (!name) throw new ServiceError(400, "Agent name is required");
     const projectId = input.projectId?.trim();
     if (input.projectId != null && !projectId) throw new ServiceError(400, "Project ID is required");
-    const id = randomUUID();
+    const id = cloudId ?? randomUUID();
     const workspacePath = input.workspacePath === undefined
       ? this.files.ensureDirectory("worktrees", id)
       : this.validateWorkspace(input.workspacePath);
@@ -413,6 +433,7 @@ export class AgentService {
   }
 
   selectProvider(agent: Agent, providerId: string, model?: Pick<Agent, "modelName" | "reasoningEffort">): Agent {
+    if (agent.providerId === dotProviderId) throw new ServiceError(409, "External Bots cannot switch runtimes");
     this.getProvider(providerId);
     this.database.markAgentProviderSelected(agent.id);
     return this.database.upsertAgent({ ...agent, providerId, modelName: model?.modelName ?? null,
@@ -496,7 +517,7 @@ export class AgentService {
   }
 
   private async initializeProfiles(onSettled?: (profile: ProviderProfile) => void): Promise<void> {
-    const profiles = new Map(this.database.listProviders().map((profile) => [profile.id, profile.isolationMode === "l2-sandbox" && credentialPath(profile.kind)
+    const profiles = new Map(this.database.listProviders().filter(p => p.id !== dotProviderId).map((profile) => [profile.id, profile.isolationMode === "l2-sandbox" && credentialPath(profile.kind)
       ? { ...profile, isolationMode: "host" as const } : profile]));
     const previousRoots = new Set<string>();
     if (process.env.ENTRA_PORTABLE === "1") {

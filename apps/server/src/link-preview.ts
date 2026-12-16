@@ -9,7 +9,7 @@ type Preview = { title?: string; description?: string; image?: string };
 const maxHead = 192 * 1024;
 const maxImage = 1024 * 1024;
 
-function publicAddress(address: string) {
+export function publicAddress(address: string) {
   const ip = ipaddr.parse(address);
   return ip.range() === "unicast" && (ip instanceof ipaddr.IPv4 || ip.match(ipaddr.IPv6.parse("2000::"), 3));
 }

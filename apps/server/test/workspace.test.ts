@@ -524,6 +524,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
           ALTER TABLE routines DROP COLUMN schedule;
           ALTER TABLE conversations DROP COLUMN runtime_override;
           DROP TABLE task_plans;
+          ALTER TABLE channel_messages DROP COLUMN artifacts;
           ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
           PRAGMA user_version = 16;
         `);
@@ -691,5 +692,21 @@ it("writes chat attachments on the owning host and keeps them through a remote e
   } finally {
     await Promise.allSettled([first.close(), second.close()]);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("bounds unacknowledged Bot delivery at five minutes",async()=>{
+  vi.useFakeTimers();
+  const wire=new WorkspaceWire(()=>{},()=>{});
+  try {
+    const pending=wire.call({hostId:"a".repeat(64),action:"bot_reply",data:{}});
+    const rejected=expect(pending).rejects.toMatchObject({statusCode:504});
+    await vi.advanceTimersByTimeAsync(299999);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+  } finally {
+    wire.close();
+    vi.useRealTimers();
   }
 });

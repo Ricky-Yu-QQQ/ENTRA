@@ -730,6 +730,35 @@ export const migrations: readonly Migration[] = [
     // For queued prompts the user message is written when the run starts.
     sql: `ALTER TABLE assistant_messages ADD COLUMN prompt_message_id TEXT;`,
   },
+  {
+    version: 29,
+    sql: `ALTER TABLE channel_messages ADD COLUMN artifacts TEXT NOT NULL DEFAULT '[]';`,
+  },
+  {
+    version: 30,
+    sql: `
+      CREATE TABLE IF NOT EXISTS bot_watches (
+        id TEXT PRIMARY KEY, workspace TEXT NOT NULL, agent TEXT NOT NULL, thread TEXT NOT NULL,
+        target TEXT NOT NULL, UNIQUE(workspace,agent,thread,target)
+      );
+      CREATE TABLE IF NOT EXISTS bot_reply_attempts (
+        task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        request TEXT NOT NULL, fingerprint TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS bot_reply_request ON bot_reply_attempts(request);
+    `,
+  },
+  {
+    version: 31,
+    sql: `
+      CREATE TABLE IF NOT EXISTS bot_receipts (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, owner TEXT NOT NULL, thread TEXT NOT NULL,
+        request TEXT NOT NULL, target TEXT NOT NULL, deadline INTEGER NOT NULL,
+        status TEXT NOT NULL, notify INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS bot_receipts_due ON bot_receipts(kind,notify,deadline);
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

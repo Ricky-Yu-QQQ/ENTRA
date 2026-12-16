@@ -1,12 +1,15 @@
 import { continueOrderedList } from "./chat-editor";
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import type { Channel, ChannelMessage } from "@entra/contracts";
+import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } from "./artifact-preview";
+import { DotActivity } from "./dot-activity";
+import { encodeAttachment } from "./workspace";
+import type { ArtifactRef, Channel, ChannelMessage } from "@entra/contracts";
 import { api } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
-import { ArrowUp, ChevronRight, LoaderCircle } from "./icons";
+import { ArrowUp, ChevronRight, LoaderCircle, Plus } from "./icons";
 import { Markdown } from "./markdown";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage } from "./message-marks";
@@ -48,6 +51,15 @@ export function ChannelsPage(p: {
   const detail = () => snapshot.latest?.channel.id === id() ? snapshot.latest : undefined;
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
+  const fileKey = () => "channel:" + id();
+  const files = () => p.w.filesForDraft(fileKey());
+  const [preview, setPreview] = createSignal<ArtifactRef>();
+  const [draftPreview, setDraftPreview] = createSignal<File>();
+  let picker!: HTMLInputElement;
+  function attach(items: File[]) {
+    try { for (const file of items) p.w.addAttachment(file, fileKey()); }
+    catch (error) { p.w.report(error); }
+  }
   const [reply, setReply] = createSignal<ChannelMessage>();
   const [sendBusy, setSendBusy] = createSignal(false);
   const [older, setOlder] = createSignal<ChannelMessage[]>([]);
@@ -71,6 +83,8 @@ export function ChannelsPage(p: {
   });
   createEffect(on(id, () => {
     following = true;
+    setPreview(undefined);
+    setDraftPreview(undefined);
     setDetailsOpen(false);
     setReply(undefined);
     setOlder([]);
@@ -110,13 +124,16 @@ export function ChannelsPage(p: {
     }
   }
   async function send() {
-    const channelId = id(), content = drafts()[channelId]?.trim();
-    if (!content || sendBusy() || detail()?.channel.archivedAt) return;
+    const channelId = id(), content = drafts()[channelId]?.trim() ?? "";
+    const selected = files(), key = fileKey(), replyToMessageId = reply()?.id;
+    if ((!content && !selected.length) || sendBusy() || detail()?.channel.archivedAt) return;
     setSendBusy(true);
     try {
       await api(`channels/${enc(channelId)}/messages`, "POST", {
-        content, requestId: crypto.randomUUID(), replyToMessageId: reply()?.id,
+        content, requestId: crypto.randomUUID(), replyToMessageId,
+        ...(selected.length ? { attachments: await Promise.all(selected.map(encodeAttachment)) } : {}),
       });
+      for (const file of selected) p.w.removeAttachment(file, key);
       setDrafts((rows) => ({ ...rows, [channelId]: rows[channelId]?.trim() === content ? "" : rows[channelId] }));
       if (channelId === id()) {
         following = true;
@@ -167,6 +184,9 @@ export function ChannelsPage(p: {
                   <span title={room().channel.title}>{room().channel.title}</span>
                   <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
+                <Show when={room().channel.memberIds.some(member => agent(member)?.providerId === "external-dot-mcp")}>
+                  <DotActivity state={p.w.dotActivity()} channel={id()} />
+                </Show>
               </header>
               <div ref={transcript} class="channel-feed" role="log" aria-label={t("群聊消息", "Channel messages")}
                 onScroll={(event) => {
@@ -212,7 +232,13 @@ export function ChannelsPage(p: {
                             jump={() => void jump(message.replyToMessageId!)} />
                         </Show>
                         <div class="channel-message-line">
-                          <div class="channel-bubble"><Markdown text={message.content} report={p.w.report} /></div>
+                          <div class="channel-bubble">
+                            <Show when={message.content}><Markdown text={message.content} report={p.w.report} /></Show>
+                            <Show when={message.artifacts?.length}>
+                              <div class="message-artifacts"><For each={message.artifacts}>{item =>
+                                <ArtifactTile item={item} open={() => setPreview(item)} />}</For></div>
+                            </Show>
+                          </div>
                           <MessageActions content={message.content} runId={message.runId}
                             requestId={message.authorAgentId ? run()?.requestId : message.id}
                             createdAt={message.createdAt}
@@ -249,10 +275,23 @@ export function ChannelsPage(p: {
                     {(value) => <ReplyPreview author={author(value())} content={value().content}
                       jump={() => void jump(value().id)} cancel={() => setReply(undefined)} />}
                   </Show>
+                  <input class="file-input" ref={picker} type="file" multiple onChange={event => {
+                    attach(Array.from(event.currentTarget.files ?? []));
+                    event.currentTarget.value = "";
+                  }} />
+                  <Show when={files().length}><div class="composer-files">
+                    <For each={files()}>{file => <DraftAttachment file={file} open={() => setDraftPreview(file)}
+                      remove={() => p.w.removeAttachment(file, fileKey())} />}</For>
+                  </div></Show>
                   <div class="channel-composer-row">
+                    <button type="button" class="channel-attach" aria-label={t("添加群聊附件", "Attach channel files")}
+                      onClick={() => picker.click()}><Plus size={17} /></button>
                     <textarea rows={1} aria-label={t("群聊消息", "Channel message")} value={drafts()[id()] ?? ""}
                       ref={(element) => fitChatEditor(element, () => drafts()[id()] ?? "")}
                       placeholder={t("输入消息，可用 @ 点名", "Message or @mention a member")}
+                      onPaste={event => {
+                        if (event.clipboardData?.files.length) { event.preventDefault(); attach(Array.from(event.clipboardData.files)); }
+                      }}
                       onInput={(event) => setDrafts({ ...drafts(), [id()]: event.currentTarget.value })}
                       onKeyDown={(event) => {
                         if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
@@ -264,12 +303,14 @@ export function ChannelsPage(p: {
                         }
                       }} />
                     <button type="submit" class="send" aria-label={t("发送群聊消息", "Send channel message")}
-                      disabled={!drafts()[id()]?.trim() || sendBusy()}><ArrowUp size={17} /></button>
+                      disabled={(!drafts()[id()]?.trim() && !files().length) || sendBusy()}><ArrowUp size={17} /></button>
                   </div>
                 </form>
               </Show>
               </div>
             </div>
+            <Show when={p.active && preview()}>{item => <ArtifactPreview item={item()} close={() => setPreview(undefined)} />}</Show>
+            <Show when={p.active && draftPreview()}>{file => <DraftImagePreview file={file()} files={files()} close={() => setDraftPreview(undefined)} />}</Show>
             <Show when={p.active && detailsOpen()}>
               <ChannelDetails channel={room().channel} agents={p.w.agents()} memberThreads={room().members}
                 changed={channelChanged} close={closeDetails} />

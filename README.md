@@ -4,7 +4,7 @@
 
 我想在同一个地方处理邮件、跟进项目、写代码，也想让这些事各自保留上下文。受 Grokbot、Dots 等个人 Agent 的启发，我开始做 ENTRA。用它做开发时，我还需要随时知道任务跑到了哪一步，出了问题能找到具体是哪次工具调用、哪条事件。于是，ENTRA 逐渐长成了一个能看见执行过程的后台工作台。
 
-[下载桌面版](https://github.com/Ricky-Yu-QQQ/ENTRA/releases) · [从源码运行](#从源码运行) · [多机配对](apps/desktop/README.md#加入多机工作区) · [架构说明](docs/ARCHITECTURE.md)
+[下载桌面版](https://github.com/Ricky-Yu-QQQ/ENTRA/releases) · [从源码运行](#从源码运行) · [多机配对](apps/desktop/README.md#加入多机工作区) · [接入 OpenAI Dot](docs/dot-mcp.md) · [架构说明](docs/ARCHITECTURE.md)
 
 ## 一个入口，为什么没有主 Bot？
 

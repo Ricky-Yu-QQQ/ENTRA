@@ -124,7 +124,7 @@
 .row-tail,
 .skill-tile-description,
 .skill-tile-footer,
-.network-panel p,
+:is(.network-panel, .dot-panel) p,
 .chart-readout {
   font-size: 13px;
   color: var(--muted);
@@ -135,7 +135,7 @@
   white-space: nowrap;
 }
 .library-copy > small,
-.network-panel p {
+:is(.network-panel, .dot-panel) p {
   overflow-wrap: anywhere;
 }
 .row-tail {
@@ -339,7 +339,7 @@ button.danger-text {
   border-bottom: 1px solid var(--line);
 }
 .installation-list small,
-.network-panel p {
+:is(.network-panel, .dot-panel) p {
   display: block;
   margin-top: 3px;
 }
@@ -562,7 +562,7 @@ dialog.runtime-detail {
 .capability-list svg {
   color: var(--green);
 }
-.network-panel {
+:is(.network-panel, .dot-panel) {
   display: flex;
   align-items: center;
   gap: 13px;
@@ -572,7 +572,7 @@ dialog.runtime-detail {
   border-radius: 10px;
   margin: 18px 0;
 }
-.network-panel > div {
+:is(.network-panel, .dot-panel) > div {
   min-width: 0;
   flex: 1;
 }
@@ -747,7 +747,7 @@ dialog.runtime-detail {
   .usage-chart { padding: 12px; }
   .chart-columns { gap: 1px; }
   .usage-heatmap-month:nth-of-type(even) { display: none; }
-  .network-panel {
+  :is(.network-panel, .dot-panel) {
     flex-wrap: wrap;
     padding: 11px;
     gap: 9px;
@@ -1105,3 +1105,9 @@ dialog.runtime-detail {
 .gh-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .gh-filters label:not(.field) { display: flex; align-items: center; gap: 5px; }
 .gh-filters input[type="checkbox"] { width: auto; min-height: 0; }
+
+.dot-setup p { color: var(--muted); line-height: 1.65; margin: 12px 0; font-size: 13px; }
+.dot-setup a { color: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.dot-setup code { display: block; overflow-wrap: anywhere; background: var(--bubble); padding: 12px; border-radius: 10px; }
+.dot-steps, .dot-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.dot-steps span { border: 1px solid var(--line); border-radius: 16px; padding: 5px 10px; font-size: 12px; }

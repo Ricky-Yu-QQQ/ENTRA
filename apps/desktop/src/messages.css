@@ -1345,3 +1345,29 @@ details[open].timeline-tasks > .timeline-link {
 .queued-chat-prompts li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 8px; }
 .queued-chat-prompts span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued-chat-prompts small { flex: none; }
+
+.channel-attach, .dot-activity-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px; padding: 0 10px; border: 0; border-radius: 16px;
+  background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; pointer-events: auto;
+}
+.channel-attach { width: 30px; padding: 0; background: transparent; }
+.channel-attach:hover, .dot-activity-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+.channel-room .dot-activity-toggle { position: absolute; right: 16px; top: 16px; }
+.channel-room .chat-identity-bar:has(.dot-activity-toggle) .channel-details-toggle { max-width: min(420px, calc(100% - 224px)); }
+.channel-room .composer-files { margin-bottom: 8px; }
+.channel-bubble .message-artifacts { color: var(--text-primary); }
+.dot-activity-dialog { width: min(440px, 92vw); pointer-events: auto; }
+.dot-connection, .dot-event > div { display: flex; align-items: center; gap: 10px; }
+.dot-connection { justify-content: space-between; padding: 12px 0; }
+.dot-events { max-height: 56vh; overflow: auto; }
+.dot-event { padding: 14px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.dot-event time, .dot-event small { color: var(--text-secondary); font-size: 12px; }
+.dot-event small { display: inline-block; margin-right: 12px; overflow-wrap: anywhere; }
+.dot-event p { margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.dot-event span { margin-left: auto; color: var(--text-secondary); }
+.dot-event .dot-pending { color: var(--accent-primary); }
+@media (max-width: 640px) {
+  .dot-activity-toggle span { display: none; }
+  .channel-room .chat-identity-bar:has(.dot-activity-toggle) .channel-details-toggle { max-width: calc(100% - 120px); }
+}
