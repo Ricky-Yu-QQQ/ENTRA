@@ -9,7 +9,7 @@ import { A2uiSurfaceSchema, ArtifactRefSchema, TraceMetricsSchema } from "@entra
 import {
   AcpDriver, buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver,
   DockerSandboxExecutor, ensureIsolatedHome,
-  GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
+  grokQuotaFailure, grokSpendingLimit, GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
   type AgentProvider, type ProviderEvent, type StdioProviderOptions,
 } from "../src/index.js";
 import { resolveRunnerExecutable } from "../src/runner-executable.js";
@@ -342,6 +342,13 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       assert.equal(params.sessionId, sessionId);
       const input = params.prompt[0].text;
       if (input === "invalid") { error(id, "Grok rejected prompt"); return; }
+      if (input.startsWith("entra__")) {
+        promptId = id;
+        command("session/request_permission", 700, { sessionId, toolCall: { title: input, toolCallId: "review",
+          rawInput: { variant: "UseTool", tool_name: input, tool_input: {} } },
+          options: [{ optionId: "always", kind: "allow_always" }, { optionId: "once", kind: "allow_once" }] });
+        return;
+      }
       promptId = id;
       cancelling = false;
       text("Review ", input === "approval" ? "review" : undefined);
@@ -1015,6 +1022,26 @@ describe("Grok ACP", () => {
     const stream = await track(driver, session.id);
     await driver.prompt(session.id, { text: "still connected" });
     await stream.next("run_finished");
+  });
+
+  it("defers only registered Grok MCP operations to ENTRA, including after resume", async () => {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new GrokAcpDriver(await fakeOptions("acp")));
+    const session = await driver.createSession({ workspacePath: workspace, mcpServers: [
+      { name: "entra", type: "http", url: "http://127.0.0.1/mcp", headers: [],
+        approvalHandledTools: ["github_repository", "gmail_send"] },
+    ] });
+    await driver.resume(session.id);
+    const stream = await track(driver, session.id);
+    for (const text of ["entra__github_repository", "entra__gmail_send"]) {
+      await driver.prompt(session.id, { text, runId: text });
+      await stream.next("run_finished", text);
+    }
+    expect(stream.events.some(e => e.type === "approval_requested")).toBe(false);
+    await driver.prompt(session.id, { text: "quota" });
+    expect(await stream.next("run_failed")).toMatchObject({ error: grokSpendingLimit });
+    await driver.prompt(session.id, { text: "entra__unlisted" });
+    expect(await stream.next("approval_requested")).toMatchObject({ toolName: "entra__unlisted" });
   });
 
   it("sets Grok's native rules once, even when standard system prompts are advertised", async () => {

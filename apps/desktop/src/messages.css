@@ -1371,3 +1371,18 @@ details[open].timeline-tasks > .timeline-link {
   .dot-activity-toggle span { display: none; }
   .channel-room .chat-identity-bar:has(.dot-activity-toggle) .channel-details-toggle { max-width: calc(100% - 120px); }
 }
+
+.approval-fields {
+  display: grid;
+  grid-template-columns: fit-content(30%) minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 4px 0;
+  padding: 12px;
+  background: var(--frame);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.approval-fields dt, .chat-approval details { color: var(--muted); font-size: 12px; }
+.approval-fields dd, .approval-content { white-space: pre-wrap; max-height: 220px; overflow: auto; margin: 0; overflow-wrap: anywhere; }
+.chat-approval summary { cursor: pointer; }
+.chat-approval .approval-choice { padding-block: 8px; border-top: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }

@@ -376,6 +376,17 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       commandOrArgs: typeof tool.rawInput === "string" ? tool.rawInput : JSON.stringify(tool.rawInput ?? tool.locations ?? {}),
       riskLevel: tool.kind === "execute" || tool.kind === "delete" ? "high" : "medium", interaction,
     }, (decision) => {
+    // Grok wraps MCP calls in a UseTool permission request. Only the mounted
+    // ENTRA server can delegate approval to its own per-call permission checks.
+    const input = record(tool.rawInput);
+    const name = asString(input.tool_name);
+    if (this.grokCompatibility && allow && input.variant === "UseTool" && name?.startsWith("entra__") &&
+        tool.title === name && session.handle.mcpServerNames?.includes("entra") &&
+        session.config.mcpServers?.some(server => server.name === "entra" &&
+          server.approvalHandledTools?.includes(name.slice("entra__".length)))) {
+      session.rpc.reply(id, { outcome: { outcome: "selected", optionId: allow } });
+      return;
+    }
       const optionId = decision === "approved" ? allow
         : decision === "rejected" ? option("reject_once") : undefined;
       if (optionId) return session.rpc.replyDelivered(id, { outcome: { outcome: "selected", optionId } });

@@ -147,3 +147,33 @@ test("keeps following through fast approval and preserves wheel reading during d
     release.resolve();
   }
 });
+
+test("shows Gmail fields and only saves an explicit persistent decision", async ({ page, request }, info) => {
+  const { conversation } = await (await request.post("/api/agents", {data:{
+    name:"邮件测试", providerId:"codex-app-server", greetingLanguage:"zh-CN",
+  }})).json();
+  const approval = { id:crypto.randomUUID(), status:"pending", summary:"Send Gmail message", toolName:"gmail_send",
+    commandOrArgs:JSON.stringify({connector:"gmail",account:"test@example.test",operation:"send",
+      exact:"recipient@example.test\n项目进度\n\n第一阶段完成，周五演示。"}) };
+  const messageId = crypto.randomUUID();
+  await page.route("**/api/conversations/*/messages?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.approvals = [approval];
+    data.messages.push({id:messageId,role:"assistant",conversationId:conversation.id,content:"邮件",createdAt:new Date().toISOString(),
+      assistantInteraction:{kind:"received",peerName:"邮件测试",approvalId:approval.id}});
+    await route.fulfill({response,json:data});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const card = page.locator(".chat-approval");
+  await expect(card.getByText("recipient@example.test",{exact:true})).toBeVisible();
+  await expect(card.getByText("项目进度",{exact:true})).toBeVisible();
+  await expect(card.getByRole("button",{name:"仅允许这次"})).toBeVisible();
+  await card.getByRole("checkbox").check();
+  await page.screenshot({path:info.outputPath("gmail-approval.png")});
+  const resolve = "**/api/approvals/*/resolve";
+  await page.route(resolve, route => route.fulfill({json:{approval:{...approval,status:"approved"}}}));
+  const decision = page.waitForRequest(resolve);
+  await card.getByRole("button",{name:"允许并保存规则"}).click();
+  expect((await decision).postDataJSON()).toEqual({approved:true,rememberConnector:true});
+});

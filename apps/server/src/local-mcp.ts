@@ -5,7 +5,7 @@ import type { AcpMcpServer } from "@entra/providers";
 import type { EntraDatabase } from "@entra/storage";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import Fastify, { type FastifyRequest } from "fastify";
-import { connectorWriteTools } from "./connector-tools.js";
+import { connectorHandledTools } from "./connector-tools.js";
 import type { ConnectorService } from "./connectors.js";
 import { createRunToolServer } from "./local-run-tools.js";
 import type { PlanningRunTools } from "./local-planning-tools.js";
@@ -63,7 +63,7 @@ export class LocalRunMcp {
     const server: AcpMcpServer = {
       name: "entra", type: "http", optional: true, url: `${this.origin}/mcp`,
       headers: [{ name: "Authorization", value: `Bearer ${token}` }],
-      approvalHandledTools: ["forget_memory", ...connectorWriteTools],
+      approvalHandledTools: ["forget_memory", ...connectorHandledTools],
     };
     return { server, revoke: () => { this.runs.delete(token); } };
   }
