@@ -416,7 +416,7 @@ def usage_selection(desktop):
                 "mousemove", "--sync", str(end), str(y), "mouseup", "1")
         command("xdotool", "key", "ctrl+c")
     command("xdotool", "mousemove", str(x), str(y), "click", "1")
-    desktop.click(desktop.control("按助手", root=settings))
+    desktop.click(desktop.control("按助手", Atspi.Role.TOGGLE_BUTTON, root=settings))
     desktop.frame().image.save(desktop.output / "usage-after-selection.png")
     desktop.click(desktop.control("关闭", root=settings))
     desktop.wait_for("window responds after selection", lambda: not desktop.find("设置", Atspi.Role.DIALOG))
