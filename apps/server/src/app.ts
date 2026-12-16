@@ -159,6 +159,7 @@ const channelMessageBody = z.object({
   .refine(({ attachments }) => attachments.reduce((n, file) => n + file.bytes.length, 0) <= maxChatAttachmentTotalBytes,
     "Combined attachment size exceeded");
 const resolveApprovalBody = z.object({
+  rememberConnector: z.boolean().optional(),
   approved: z.boolean(),
   parameters: z.record(z.unknown()).optional(),
   note: z.string().optional(),
@@ -1683,8 +1684,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       reply.header("Cache-Control", "no-store");
       return conversations.getMemoryApprovalPreview(params.id);
     });
-    routes.post<{ Params: { id: string } }>("/api/approvals/:id/resolve", async (request) =>
-      ({ approval: await conversations.resolveApproval(request.params.id, parseBody(resolveApprovalBody, request.body)) }));
+    routes.post<{ Params: { id: string } }>("/api/approvals/:id/resolve", async (request) => {
+      const decision = parseBody(resolveApprovalBody, request.body);
+      if (decision.rememberConnector) requireAdmin(request);
+      return { approval: await conversations.resolveApproval(request.params.id, decision) };
+    });
 
     routes.get<{ Querystring: { lastSeq?: number; token?: string; journalGeneration?: string; lastEventId?: string } }>("/ws", {
       websocket: true,

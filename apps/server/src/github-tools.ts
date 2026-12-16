@@ -133,7 +133,7 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
   }
   // MCP advertises only object schemas. Validate each action strictly before dispatch.
   mcp.registerTool("github_manage_issue", {
-    description: "Manage issues or PRs: edit issue, close, reopen, assign users, add or remove labels. Requires approval.",
+    description: "Manage issues or PRs: edit issue, close, reopen, assign users, add or remove labels.",
     inputSchema: z.object({ ...target, action: z.enum(["edit","close","reopen","assign","add_labels","remove_label"]),
       title: line.optional(), body: body.optional(), reason: z.enum(["completed","not_planned"]).optional(),
       assignees: users.optional(), labels: labels.optional(), label: line.max(50).optional() }).strict(), annotations: writing,
@@ -158,8 +158,8 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     }
   }));
   mcp.registerTool("github_write_pull_request", {
-    description: "Open or edit a PR, request reviewers, submit a review or merge a specific head SHA after ENTRA approval. Use github_write_issue for comments.",
-    inputSchema: z.object({ ...repo, action: z.enum(["create","edit","request_review","review","merge"]),
+    description: "Open, edit, close or reopen a PR, request reviewers, submit a review or merge a specific head SHA. Use github_write_issue for comments.",
+    inputSchema: z.object({ ...repo, action: z.enum(["create","edit","close","reopen","request_review","review","merge"]),
       number: number.optional(), title: line.optional(), body: body.optional(), head: branch.optional(), base: branch.optional(),
       draft: z.boolean().optional(), reviewers: users.optional(), sha: sha.optional(),
       event: z.enum(["APPROVE","REQUEST_CHANGES","COMMENT"]).optional(), method: z.enum(["merge","squash","rebase"]).optional() }).strict(), annotations: writing,
@@ -167,6 +167,8 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     const a = z.discriminatedUnion("action", [
       z.object({ ...repo, action: z.literal("create"), title: line, head: branch, base: branch, body: body.optional(), draft: z.boolean().default(false) }).strict(),
       z.object({ ...target, action: z.literal("edit"), title: line, body: body.optional() }).strict(),
+      z.object({ ...target, action: z.literal("close") }).strict(),
+      z.object({ ...target, action: z.literal("reopen") }).strict(),
       z.object({ ...target, action: z.literal("request_review"), reviewers: users }).strict(),
       z.object({ ...target, action: z.literal("review"), event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]), sha, body }).strict(),
       z.object({ ...target, action: z.literal("merge"), sha, method: z.enum(["merge", "squash", "rebase"]).default("merge") }).strict(),
@@ -174,8 +176,12 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     const path = "/repos/" + a.repository + "/pulls" + ("number" in a ? "/" + a.number : "");
     const send = (method: string, suffix: string, data: object) => change("github_write_pull_request", a, signal, method, path + suffix, data);
     switch (a.action) {
-      case "create": return send("POST", "", { title: a.title, head: a.head, base: a.base, draft: a.draft, body: a.body });
+      case "create":
+        if (a.head === a.base) throw new ServiceError(400, "Choose different source and target branches for the PR.");
+        return send("POST", "", { title: a.title, head: a.head, base: a.base, draft: a.draft, body: a.body });
       case "edit": return send("PATCH", "", { title: a.title, body: a.body });
+      case "close": return send("PATCH", "", { state: "closed" });
+      case "reopen": return send("PATCH", "", { state: "open" });
       case "request_review": return send("POST", "/requested_reviewers", { reviewers: a.reviewers });
       case "review": return send("POST", "/reviews", { commit_id: a.sha, body: a.body, event: a.event });
       case "merge": return send("PUT", "/merge", { sha: a.sha, merge_method: a.method });
@@ -191,13 +197,13 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     return change("github_create_repository", a, signal, "POST", path, { name, private: a.private, description: a.description, auto_init: true });
   }));
   mcp.registerTool("github_create_branch", {
-    description: "Create a branch from an exact commit in a writable repository after approval.",
+    description: "Create a branch from an exact commit in a writable repository.",
     inputSchema: z.object({ ...repo, branch, sha }).strict(), annotations: writing,
   }, (a, { signal }) => reply(() => change("github_create_branch", a, signal, "POST",
     "/repos/" + a.repository + "/git/refs", { ref: "refs/heads/" + a.branch, sha: a.sha })));
   const visible = tools.visibleAttachment;
   if (visible) mcp.registerTool("github_attach_file", {
-    description: "Commit an attachment from this conversation to a new repository file. Use messageId and artifactId from history_read. After approval, use the returned link in a separately approved comment.",
+    description: "Commit an attachment from this conversation to a new repository file. Use messageId and artifactId from history_read. Use the returned link in a separate comment.",
     inputSchema: z.object({ ...repo, branch, path: file, messageId: line, artifactId: line }).strict(), annotations: writing,
   }, (a, { signal }) => reply(() => {
     tools.service.authorize(tools.agentId, a.connectionId, "github", true, a.repository);
@@ -214,7 +220,7 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     });
   }));
   mcp.registerTool("github_commit_file", {
-    description: "Commit a UTF-8 file. To update or delete provide its current blob SHA. Show the full change for approval.",
+    description: "Commit a UTF-8 file. To update or delete provide its current blob SHA.",
     inputSchema: z.object({ ...repo, action: z.enum(["put","delete"]), branch, path: file, message: line,
       content: z.string().max(16000).optional(), sha: sha.optional() }).strict(), annotations: writing,
   }, (input, { signal }) => reply(() => {
