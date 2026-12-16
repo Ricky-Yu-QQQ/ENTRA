@@ -1111,3 +1111,66 @@ dialog.runtime-detail {
 .dot-setup code { display: block; overflow-wrap: anywhere; background: var(--bubble); padding: 12px; border-radius: 10px; }
 .dot-steps, .dot-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
 .dot-steps span { border: 1px solid var(--line); border-radius: 16px; padding: 5px 10px; font-size: 12px; }
+
+.repo-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 94vw);
+  gap: 12px;
+}
+.repo-dialog .modal-head { margin: 0; }
+.repo-toolbar, .repo-dialog label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.repo-toolbar { justify-content: space-between; flex-wrap: wrap; }
+.repo-toolbar input[type=search] { flex: 1; min-width: 110px; width: auto; }
+.repo-dialog input[type=checkbox], .repo-dialog input[type=radio], .chat-approval input[type=checkbox] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+.repo-results { overflow: auto; min-height: 120px; border-block: 1px solid var(--line); }
+.repo-results section { padding: 12px 6px; overflow-wrap: anywhere; }
+.repo-results section + section { border-top: 1px solid var(--line); }
+.repo-results section:has(> label input:checked) { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.repo-results .repo-toolbar { justify-content: start; margin: 10px 0; }
+.repo-results .repo-heading { justify-content: space-between; margin: 0; }
+.repo-results button { font-size: 12px; padding: 5px 9px; }
+.connector-permissions {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.connector-permissions th, .connector-permissions td { padding: 0; font-weight: 400; }
+.connector-permissions th:first-child { text-align: left; padding: 4px 0 4px 8px; }
+.connector-permissions thead th {
+  background: var(--control);
+  font-size: 12px;
+  color: var(--text-secondary);
+  height: 30px;
+}
+.connector-permissions thead th:not(:first-child) { width: 19%; text-align: center; }
+.connector-permissions small { display: block; }
+.connector-permissions tbody tr + tr { border-top: 1px solid var(--line); }
+.connector-permissions label { min-height: 36px; justify-content: center; }
+.connector-permissions label:has(:enabled):hover { background: var(--control); }
+.connector-permissions label:has(:enabled), .connector-permissions input:enabled { cursor: pointer; }
+.connector-permissions input[type=radio] { margin: 0; }
+.repo-notes:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 0 0 24px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.repo-notes a { color: var(--accent-text); }
+.mail-grant[open] { width: min(480px, 94vw); }
+.mail-grant strong { min-width: 0; overflow-wrap: anywhere; }
+.mail-grant .primary { align-self: flex-end; }

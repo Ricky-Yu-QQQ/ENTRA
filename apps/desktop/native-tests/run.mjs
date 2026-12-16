@@ -128,7 +128,7 @@ test("macOS opens connector settings and persists a runtime connector switch", a
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
   await win.click("连接器", { root: ".workspace-account" });
-  await win.text(".connector-catalog", "Outlook");
+  await win.text(".connector-catalog", "Gmail");
   assert.equal(await win.evaluate(() => !!document.querySelector(".page-scroller .connector-catalog")), true);
   await win.click(null, { selector: '.connector-catalog a[href$="github"]' });
   await win.text(".connector-detail", "个人令牌直连 GitHub");

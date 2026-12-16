@@ -1,45 +1,97 @@
-import { ConnectorKindSchema, type ConnectorAccount, type ConnectorGrant, type ConnectorKind,
+import { GitHubOperationSchema, type ConnectorAccount, type ConnectorGrant,
   type ConnectorRuntime, type ConnectorSettings } from "@entra/contracts";
 import { createSignal, For, Show } from "solid-js";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { GitHubAutomation, RepositoryPicker } from "./github-connector";
+import { GitHubAutomation } from "./github-connector";
+import { RepositoryGrant } from "./repository-grant";
 import { api, native } from "./api";
-import { ConnectorMark, connectorNames as names, ConnectorSignIn } from "./connector-sign-in";
+import { ConnectorMark, connectorNames as names, ConnectorSignIn, type DesktopConnector } from "./connector-sign-in";
 import { ArrowLeft, Check, ChevronRight, Pencil, Plus, Search, Settings, X } from "./icons";
 import { t } from "./preferences";
 import { RuntimeIcon } from "./runtime-display";
-import { IconButton, options, textField } from "./ui";
+import { PermissionTable, type WritePolicy } from "./permission-table";
+import { Select } from "./select";
+import { IconButton, Modal, options, textField } from "./ui";
 import { agentName, path, Read, type ManagementProps } from "./workbench";
 
+const kinds = ["github", "gmail"] as const;
 const apps = {
   github: { zh: "代码、Issue、PR 评审与自动化", en: "Code, issues, PR reviews and automation" },
   gmail: { zh: "搜索、阅读和发送 Gmail 邮件", en: "Search, read and send Gmail messages" },
-  outlook: { zh: "搜索、阅读和发送 Outlook 邮件", en: "Search, read and send Outlook messages" },
 };
-const subtitle = (kind: ConnectorKind) => t(apps[kind].zh, apps[kind].en);
-const accountsOf = (settings: ConnectorSettings, kind: ConnectorKind) => settings.accounts.filter((a) => a.kind === kind);
+const subtitle = (kind: DesktopConnector) => t(apps[kind].zh, apps[kind].en);
+const accountsOf = (settings: ConnectorSettings, kind: DesktopConnector) => settings.accounts.filter((a) => a.kind === kind);
 const connectedCount = (accounts: ConnectorAccount[]) => accounts.filter((a) => !a.needsSignIn).length;
 
 const runtimes: { id: ConnectorRuntime; name: string }[] = [
   { id: "codex-app-server", name: "Codex" }, { id: "grok-acp", name: "Grok Build" },
 ];
-const accessLabel = (access: ConnectorGrant["access"]) => access === "write"
-  ? t("读写 · 写入需审批", "Read and write · approval required") : t("只读", "Read only");
-const accessField = (canWrite: boolean, initial: ConnectorGrant["access"] = "read") =>
-  options<ConnectorGrant["access"]>("access", t("权限", "Permission"), canWrite ? ["read", "write"] : ["read"], accessLabel, initial);
+type BotAccess = ConnectorGrant["access"] | "auto";
+function botAccess(grant?: ConnectorGrant): BotAccess {
+  return grant?.access === "write" ? grant.autoApproveWrites ? "auto" : "write" : "read";
+}
+function permissionLabel(account: ConnectorAccount, access: BotAccess) {
+  if (access === "read") return t("只读", "Read only");
+  if (account.kind === "gmail") return access === "auto"
+    ? t("发送邮件 · 免审批", "Send email · no approval")
+    : t("发送邮件 · 每次审批", "Send email · ask every time");
+  return access === "auto" ? t("读写 · 免审批", "Read and write · no approval")
+    : t("读写 · 每次审批", "Read and write · ask every time");
+}
+
+type GrantEditor = { account: ConnectorAccount; bot: boolean; grant?: ConnectorGrant; choices: { value: string; label: string }[] };
+
+function MailGrant(p: GrantEditor & { close(): void; changed(): void }) {
+  const [agent, setAgent] = createSignal(p.grant?.agentId ?? p.choices[0]?.value);
+  const [mode, setMode] = createSignal<WritePolicy>(!p.account.canWrite || p.grant?.access !== "write"
+    ? "deny" : p.grant.autoApproveWrites ? "auto" : "ask");
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal("");
+  async function save() {
+    if (saving() || !agent()) return;
+    setSaving(true);
+    try {
+      await api("connectors/grants", "PATCH", { connectionId: p.account.id, agentId: agent(),
+        access: mode() === "deny" ? "read" : "write", autoApproveWrites: mode() === "auto" || undefined, repositories: [] });
+      p.changed();
+      p.close();
+    } catch (reason) { setError(String(reason)); setSaving(false); }
+  }
+  return <Modal class="repo-dialog mail-grant" title={p.grant ? t("编辑 Bot 权限", "Edit Bot access") : t("授权 Bot", "Grant Bot access")} close={p.close}>
+    <div class="repo-toolbar">
+      <strong>{p.account.label}</strong>
+      <Select label="Bot" options={p.choices} disabled={!!p.grant} value={agent()} change={setAgent} />
+    </div>
+    <small class="muted">{t("授权后，Bot 可搜索和阅读邮件。下方仅设置发送权限。",
+      "The Bot can search and read mail. Choose whether it can send messages.")}</small>
+    <PermissionTable name={p.account.label} operations={["send"]} label={() => t("发送邮件", "Send email")}
+      value={mode} change={(_, value) => setMode(value)}
+      restriction={() => p.account.canWrite ? "" : t("账号只读", "Read-only account")} />
+    <Show when={mode() === "auto"}><small class="muted">{t("Bot 可直接向任意收件人发送邮件。", "The Bot can send mail to any recipient without approval.")}</small></Show>
+    <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+    <button class="primary" disabled={!agent() || saving()} onClick={() => void save()}>{t("保存","Save")}</button>
+  </Modal>;
+}
+
+function grantSummary(account: ConnectorAccount, grant: ConnectorGrant) {
+  if (!grant.githubAccess || grant.access === "read") return permissionLabel(account, botAccess(grant));
+  const count = grant.githubAccess.reduce((total, rule) =>
+    total + GitHubOperationSchema.options.filter(op => rule[op] === "auto").length, 0);
+  return count ? t(count + " 项操作免审批", count + " operations without approval") : t("写入需审批", "Ask before writing");
+}
 
 export function ConnectorsPage(p: ManagementProps) {
   const [query, setQuery] = createSignal("");
   const [connectedOnly, setConnectedOnly] = createSignal(false);
   const [signIn, setSignIn] = createSignal<{
-    kind: ConnectorKind; another: boolean; account?: ConnectorAccount;
+    kind: DesktopConnector; another: boolean; account?: ConnectorAccount;
   }>();
   const bots = (data: ConnectorSettings, id: string) => [
     ...p.w.agents().filter(bot => !bot.id.includes("~")).map(({ id, name }) => ({ id, name })),
     ...(data.connectorHosts ?? []).filter(host => host.accounts.includes(id))
       .flatMap(host => host.bots.map(bot => ({ id: bot.id, name: bot.name + " · " + host.name }))),
   ];
-  const available = (data: ConnectorSettings, kind: ConnectorKind) => data.availableAccounts?.filter(a => a.kind === kind) ?? [];
+  const available = (data: ConnectorSettings, kind: DesktopConnector) => data.availableAccounts?.filter(a => a.kind === kind) ?? [];
   function joinAccount(account: ConnectorAccount) {
     p.act(async () => {
       await api(resource + "/accounts/" + account.id + "/join", "POST", {});
@@ -52,9 +104,9 @@ export function ConnectorsPage(p: ManagementProps) {
   }
   const changed = () => p.w.changed();
   const resource = "connectors";
-  const selected = () => ConnectorKindSchema.safeParse(p.recordId).data;
+  const selected = () => kinds.find(kind => kind === p.recordId);
 
-  function connect(settings: ConnectorSettings, kind: ConnectorKind, account?: ConnectorAccount) {
+  function connect(settings: ConnectorSettings, kind: DesktopConnector, account?: ConnectorAccount) {
     setSignIn({ kind, account,
       another: !account && accountsOf(settings, kind).length > 0 });
   }
@@ -63,7 +115,9 @@ export function ConnectorsPage(p: ManagementProps) {
     setSignIn(undefined);
     p.show({
       title: t("连接 GitHub", "Connect GitHub"),
-      fields: [{ ...textField("token", t("细粒度访问令牌", "Fine-grained access token")), type: "password" }, accessField(true)],
+      fields: [{ ...textField("token", t("细粒度访问令牌", "Fine-grained access token")), type: "password" },
+        options<"read" | "write">("access", t("账号权限", "Account access"), ["read", "write"],
+          value => value === "write" ? t("读写", "Read and write") : t("只读", "Read only"), "read")],
       confirm: t("连接", "Connect"),
       submit: async ({ token, access }) => {
         await api(resource + "/github/token", "POST", { token, write: access === "write" });
@@ -98,22 +152,18 @@ export function ConnectorsPage(p: ManagementProps) {
     });
   }
 
-  function configureOAuth(kind: ConnectorKind, resume = false) {
+  function configureOAuth(kind: DesktopConnector, resume = false) {
     const account = signIn()?.account;
     setSignIn(undefined);
     p.show({
       title: t("配置 " + names[kind] + " OAuth", "Configure " + names[kind] + " OAuth"),
       fields: [
         textField("clientId", t("客户端 ID", "Client ID")),
-        ...(kind === "outlook" ? [
-          { ...textField("tenant", t("租户", "Tenant"), "common"), optional: true },
-        ] : [
-          { ...textField("secret", t("客户端密钥", "Client secret")), type: "password" as const, optional: kind === "github" },
-        ]),
+        { ...textField("secret", t("客户端密钥", "Client secret")), type: "password", optional: kind === "github" },
       ],
-      submit: async ({ clientId, secret, tenant }) => {
+      submit: async ({ clientId, secret }) => {
         const settings = await api<ConnectorSettings>(resource + "/oauth/" + kind, "PATCH", {
-          clientId, secret: secret || undefined, tenant: tenant || undefined,
+          clientId, secret: secret || undefined,
         });
         changed();
         if (resume) connect(settings, kind, account);
@@ -121,35 +171,11 @@ export function ConnectorsPage(p: ManagementProps) {
     });
   }
 
-  function editGrant(data: ConnectorSettings, account: ConnectorAccount, bot: boolean, grant?: ConnectorGrant, selected: string[] = []) {
-    const [selectedAccess, setAccess] = createSignal(grant?.access ?? "read");
-    const lines = (value?: string) => value?.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) ?? [];
-    p.show({
-      title: grant ? t("编辑 Bot 权限", "Edit Bot access") : t("授权 Bot", "Grant Bot access"),
-      fields: [
-        ...(!grant ? [{ key: "agentId", label: "Bot", type: "select" as const,
-          choices: bots(data, account.id).map(({ id, name }) => ({ value: id, label: name })) }] : []),
-        { ...accessField(account.canWrite, grant?.access), change: (value) => setAccess(value === "write" ? "write" : "read") },
-        ...(account.kind === "github" ? [
-          options<"off" | "manage">("githubMobile", t("已配对设备", "Paired devices"), ["off", "manage"],
-            v => v === "off" ? t("不共享", "Do not share") : t("允许查看和撤销仓库权限", "Allow viewing and revoking repository access"),
-            grant?.githubMobile ?? "off"),
-          ...(bot || grant?.githubIdentity === "bot" ? [options<"user" | "bot">("githubIdentity", t("操作身份", "Identity"),
-            ["user", "bot"], v => v === "bot" ? "GitHub App [bot]" : account.label, grant?.githubIdentity ?? "user")] : []),
-          textField("repositories", t("仓库 owner/repo（每行一项）", "Repositories owner/repo (one per line)"),
-            (grant?.repositories ?? selected).join("\n"), true),
-          { ...textField("writeRepositories", t("允许写入的仓库（每行一项）", "Writable repositories (one per line)"),
-            grant?.writeRepositories?.join("\n"), true), visible: () => selectedAccess() === "write" },
-        ] : []),
-      ],
-      submit: async ({ agentId, access, repositories, writeRepositories, githubIdentity, githubMobile }) => {
-        await api(resource + "/grants", "PATCH", { connectionId: account.id, agentId: grant?.agentId ?? agentId, access,
-          githubMobile: githubMobile === "manage" ? githubMobile : undefined, githubIdentity: githubIdentity || undefined, repositories: lines(repositories), ...(account.kind === "github" && access === "write" && {
-            writeRepositories: lines(writeRepositories),
-          }) });
-        changed();
-      },
-    });
+  const [editing, setEditing] = createSignal<GrantEditor>();
+  function editGrant(data: ConnectorSettings, account: ConnectorAccount, bot: boolean, grant?: ConnectorGrant) {
+    const choices = bots(data, account.id).filter(item => grant || !data.grants.some(g =>
+      g.connectionId === account.id && g.agentId === item.id)).map(({ id, name }) => ({ value: id, label: name }));
+    setEditing({ account, bot, grant, choices });
   }
 
   function confirmRemove(title: string, path: string) {
@@ -158,8 +184,8 @@ export function ConnectorsPage(p: ManagementProps) {
   }
 
   function catalog(settings: () => ConnectorSettings) {
-    const total = () => connectedCount(settings().accounts);
-    const matches = () => ConnectorKindSchema.options.filter((kind) => {
+    const total = () => connectedCount(settings().accounts.filter(a => a.kind !== "outlook"));
+    const matches = () => kinds.filter((kind) => {
       const accounts = accountsOf(settings(), kind);
       if (connectedOnly() && !connectedCount(accounts)) return false;
       return [names[kind], subtitle(kind), ...accounts.flatMap((a) => [a.label, a.nickname ?? ""])]
@@ -214,6 +240,14 @@ export function ConnectorsPage(p: ManagementProps) {
         }}</For>
       </section>
       <Show when={!query() && !connectedOnly()}>
+        <For each={settings().accounts.filter(a => a.kind === "outlook")}>{account =>
+          <div class="connector-account-line">
+            <small>Outlook · {account.label}</small>
+            <button type="button" onClick={() => confirmRemove(
+              t("在所有主机断开 " + account.label + "？", "Disconnect " + account.label + " on all hosts?"),
+              resource + "/accounts/" + account.id)}>{t("断开旧账号", "Disconnect legacy account")}</button>
+          </div>}
+        </For>
         <section class="connector-runtime" aria-label={t("运行时自带连接器", "Runtime connectors")}>
           <h2>{t("运行时自带连接器", "Runtime connectors")}</h2>
           <p>{t("对从 ENTRA 打开或恢复的会话生效。", "Applies to sessions opened or resumed in ENTRA.")}</p>
@@ -311,10 +345,12 @@ export function ConnectorsPage(p: ManagementProps) {
                   </div>
                   <Show when={account.nickname}><small>{account.label}</small></Show>
                   <small>{account.needsSignIn ? t("需要重新登录", "Sign-in required")
-                    : grants().length ? accessLabel(account.canWrite ? "write" : "read") : t("尚未授权 Bot", "No Bot access")}</small>
+                    : account.canWrite ? account.kind === "gmail" ? t("可读取和发送邮件", "Read and send email") : t("可读写", "Read and write")
+                    : t("只读 · 重新授权可开启写入", "Read only · reauthorize to enable writes")}</small>
+                  <Show when={!grants().length}><small>{t("尚未授权 Bot", "No Bot access")}</small></Show>
                 </div>
                 <Show when={!account.needsSignIn}>
-                  <button type="button" disabled={!choices().length} onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot)}>
+                  <button type="button" disabled={!choices().some(bot => !grants().some(g => g.agentId === bot.id))} onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot)}>
                     {t("授权 Bot", "Grant Bot access")}
                   </button>
                 </Show>
@@ -348,13 +384,10 @@ export function ConnectorsPage(p: ManagementProps) {
                   }}</For>
                 </details>
               </Show>
-              <Show when={account.kind === "github" && !account.needsSignIn && settings().github && choices().length}>
-                <RepositoryPicker id={account.id} grant={repos => editGrant(settings(), account, supportsApp() && !!settings().github?.bot, undefined, repos)} />
-              </Show>
               <For each={grants()}>{(grant) => <><div class="connector-account-line connector-grant">
                 <div class="library-copy">
                   <strong>{botName(grant.agentId)}</strong>
-                  <small>{accessLabel(grant.access)}{grant.repositories.length ? " · " + grant.repositories.join(", ") : ""}</small>
+                  <small>{grantSummary(account, grant)}{grant.repositories.length ? " · " + grant.repositories.join(", ") : ""}</small>
                   <Show when={grant.githubMobile === "manage"}><small>{t("已共享给配对设备", "Shared with paired devices")}</small></Show>
                   <Show when={grant.githubIdentity === "bot"}><small>GitHub App [bot]</small></Show>
                   <Show when={grant.writeRepositories?.length}>
@@ -410,9 +443,21 @@ export function ConnectorsPage(p: ManagementProps) {
       <Show when={signIn()} keyed>{(request) => (
         <ConnectorSignIn {...request} configured={settings().signInAvailable[request.kind]}
           configure={() => configureOAuth(request.kind, true)}
+          grant={account => {
+            const data = settings();
+            if (!bots(data, account.id).some(bot => !data.grants.some(g => g.connectionId === account.id && g.agentId === bot.id))) return;
+            return () => {
+              setSignIn(undefined);
+              editGrant(data, account, !!data.github?.bot && (data.github.managedAccounts?.includes(account.id) ?? true));
+            };
+          }}
           token={useToken} changed={changed} close={() => setSignIn(undefined)} />
       )}</Show>
       </>}
     </Read>
+    <Show when={editing()} keyed>{value => {
+      const Editor = value.account.kind === "github" ? RepositoryGrant : MailGrant;
+      return <Editor {...value} close={() => setEditing(undefined)} changed={changed} />;
+    }}</Show>
   </div>;
 }

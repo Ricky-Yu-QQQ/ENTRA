@@ -1,41 +1,41 @@
-import { approvalLoginUrl, type ConnectorAccount, type ConnectorKind, type ConnectorLogin } from "@entra/contracts";
+import { approvalLoginUrl, type ConnectorAccount, type ConnectorLogin } from "@entra/contracts";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createEffect, createSignal, Match, onCleanup, Show, Switch } from "solid-js";
 import { api, ApiError, native } from "./api";
 import github from "./assets/connectors/github.svg";
 import gmail from "./assets/connectors/gmail.svg";
-import outlook from "./assets/connectors/outlook.svg";
 import { Check, CircleCheck, Copy, ExternalLink, Link2 } from "./icons";
 import { t } from "./preferences";
 import { Select } from "./select";
 import { copyText, IconButton, Modal } from "./ui";
 import { WorkspaceBrandIcon } from "./workspace-brand";
 
-export const connectorNames = { github: "GitHub", gmail: "Gmail", outlook: "Outlook" };
-const logos = { github, gmail, outlook };
+export const connectorNames = { github: "GitHub", gmail: "Gmail" };
+export type DesktopConnector = keyof typeof connectorNames;
+const logos = { github, gmail };
 const signInHosts = {
   github: ["github.com"],
   gmail: ["accounts.google.com"],
-  outlook: ["microsoft.com", "www.microsoft.com", "login.microsoftonline.com"],
 };
 
-export function ConnectorMark(p: { kind: ConnectorKind }) {
+export function ConnectorMark(p: { kind: DesktopConnector }) {
   return <span class="connector-mark"><img src={logos[p.kind]} alt="" /></span>;
 }
 
-function authorizationPage(login: ConnectorLogin, kind: ConnectorKind) {
+function authorizationPage(login: ConnectorLogin, kind: DesktopConnector) {
   const url = approvalLoginUrl(login.url);
   return login.kind === kind && url?.protocol === "https:" && !url.port && signInHosts[kind].includes(url.hostname)
     ? url.href : undefined;
 }
 
 export function ConnectorSignIn(p: {
-  kind: ConnectorKind;
+  kind: DesktopConnector;
   configured: boolean;
   another: boolean;
   account?: ConnectorAccount;
   configure(): void;
   token(): void;
+  grant(account: ConnectorAccount): (() => void) | undefined;
   changed(): void;
   close(): void;
 }) {
@@ -172,8 +172,8 @@ export function ConnectorSignIn(p: {
       </Match>
       <Match when={!record()}>
         <p>{p.account ? t("请在浏览器中重新授权 " + p.account.label, "Reauthorize " + p.account.label + " in the browser.")
-          : t("请在浏览器中选择账号。连接后可单独授权给 Bot。",
-            "Choose an account in the browser. Grant access to individual Bots after connecting.")}</p>
+          : t("连接后，再为每个 Bot 设置权限和是否需要审批。",
+            "After connecting, set access and approval preferences for each Bot.")}</p>
         <form onSubmit={(e) => { e.preventDefault(); void start(); }}>
           <Show when={p.another}>
             <label class="field">{t("账号标签（可选）", "Account label (optional)")}
@@ -186,7 +186,7 @@ export function ConnectorSignIn(p: {
             <Select label={t("权限", "Permission")} value={write() ? "write" : "read"} disabled={busy()}
               change={(value) => setWrite(value === "write")} options={[
                 { value: "read", label: t("只读", "Read only") },
-                { value: "write", label: t("读写 · 写入需审批", "Read and write · approval required") },
+                { value: "write", label: p.kind === "gmail" ? t("读取和发送邮件", "Read and send email") : t("读写", "Read and write") },
               ]} />
           </div>
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
@@ -236,7 +236,12 @@ export function ConnectorSignIn(p: {
       <Match when={record()?.status === "connected"}>
         <h3 role="status"><CircleCheck size={18} />{t("账号已连接", "Account connected")}</h3>
         <p>{record()?.account?.label}</p>
-        <div class="form-footer"><button class="primary" onClick={p.close}>{t("完成", "Done")}</button></div>
+        <div class="form-footer">
+          <button onClick={p.close}>{t("完成", "Done")}</button>
+          <Show when={record()?.account && p.grant(record()!.account!)} keyed>{grant =>
+            <button class="primary" onClick={grant}>{t("授权 Bot", "Grant Bot access")}</button>}
+          </Show>
+        </div>
       </Match>
       <Match when={record()}>
         <p role="alert" class="error">{record()?.reason === "already_connected"
