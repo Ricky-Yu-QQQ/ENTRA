@@ -61,7 +61,7 @@ macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` �
 
 在「设置 → 用量 → 账号额度」查看各设备当前登录账号的 5 小时与每周剩余百分比。时间按查看设备的本地时区显示。打开额度页或点击刷新时，工作区向在线主机分别查询 Codex、Grok 和 Antigravity。多个 Bot 共用同一账号时只展示一份。跨设备不合计，同一账号可能在多台设备上显示。没有上报的时间窗口标为「未提供」。Google 的 Gemini 和 Claude/GPT 分开显示，需使用支持 `agy usage --json` 的 CLI。
 
-Antigravity 的工具自动审批默认关闭。在「运行时 → Antigravity」确认开启后，主机上使用该运行时的所有助手从下次新建或恢复会话开始以 `--dangerously-skip-permissions` 启动，可能直接执行命令和修改文件。仅在可信环境开启，可在原处关闭。运行时仍要求确认的操作会显示审批卡片，ENTRA 连接器的授权独立生效。
+在「运行时」里按主机和运行时设置权限。当前运行结束后可更改，下次新建或恢复会话生效，影响使用该运行时的所有 Bot。默认沿用各运行时原策略。Codex 可选工作区写入、只读、完全访问（容器仍受工作区限制），Grok 可选询问或 YOLO，Antigravity 可选沙箱或跳过确认，OpenCode 可选询问或允许。完全访问或允许可能直接执行命令、改文件，仅在可信环境确认开启，可随时恢复默认。旧守护进程和自定义运行器可能不提供这些选项。原生应用审批单独配置，ENTRA 连接器仍按各账号和 Bot 授权。
 
 Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账号的 CLI 登录态。未登录时，在「运行时」点击「连接 Antigravity」，在浏览器完成 Google 授权，将授权码粘贴回连接窗口。凭据由 CLI 管理。也可在宿主机运行 `agy acp --login` 后点击「检查 Antigravity」。创建或切换助手时可选择账号提供的 Gemini 4 Hydrogen（`gemini-4-hydrogen`）等模型。
 

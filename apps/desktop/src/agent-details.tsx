@@ -225,6 +225,7 @@ function AgentSummary(p: {
             <div><dt>{t("角色", "Role")}</dt><dd>{p.agent.role}</dd></div>
           </Show>
         </dl>
+        <Show when={p.agent.providerId !== "external-dot-mcp"}>
         <h3 class="context-section-caption">{t("工作区与能力", "Workspace and capabilities")}</h3>
         <div class="context-links context-workbench-links">
           <Show when={p.agent.id} keyed>
@@ -240,6 +241,7 @@ function AgentSummary(p: {
             )}
           </For>
         </div>
+        </Show>
       </Show>
     </>
   );

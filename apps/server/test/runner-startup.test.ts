@@ -204,8 +204,10 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
         .toMatchObject({ phase: "failed", error: expect.stringContaining("configuration changed") }));
       expect(await profile("opencode-acp")).toMatchObject({ command: alternate });
       await install("opencode-acp");
-      await vi.waitFor(async () => expect(await profile("opencode-acp")).toMatchObject({ version: "2.5.1", status: "ready" }));
-      expect((await updates()).find(({ id }) => id === original.id)).toMatchObject({ updateAvailable: false, phase: "idle" });
+      await vi.waitFor(async () => {
+        expect(await profile("opencode-acp")).toMatchObject({ version: "2.5.1", status: "ready" });
+        expect((await updates()).find(({ id }) => id === original.id)).toMatchObject({ updateAvailable: false, phase: "idle" });
+      }, { timeout: 10_000 });
     } finally {
       releaseDownload?.();
       await app.close();
@@ -261,6 +263,30 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
           .toMatchObject({ role: "assistant", content: modelName + ":" + reasoningEffort });
       });
       if (reasoningEffort === "high") {
+        const readHistory = async () => (await request(app, path + "/messages?replyParts=1")).json();
+        const content = "Recover the same model";
+        const db = new EntraDatabase(join(root, "data", "entra.sqlite"));
+        try {
+          const initial = db.getTaskRun((await readHistory()).messages.at(-1).runId)!.sessionId;
+          let previous: { id: string; runId: string } | undefined;
+          for (const mode of ["EOF", "empty", "removed", "recovered"]) {
+            if (mode === "recovered") await rm(auth + ".failure");
+            else await writeFile(auth + ".failure", mode);
+            const result = previous
+              ? await request(app, path + "/messages/" + previous.id + "/reprocess", "POST", { expectedRunId: previous.runId, content })
+              : await request(app, path + "/prompt", "POST", { content });
+            expect(result.statusCode).toBe(202);
+            const { runId } = result.json();
+            await vi.waitFor(() => expect(db.getTaskRun(runId)?.status).toBe(mode === "recovered" ? "COMPLETED" : "FAILED"));
+            expect(db.getTaskRun(runId)?.sessionId).toBe(initial);
+            const { messages, promptFailures } = await readHistory();
+            const sent = messages.filter((m: { content: string }) => m.content === content);
+            expect(sent).toHaveLength(1);
+            if (mode === "recovered") expect(messages.at(-1).content).toBe(modelName + ":" + reasoningEffort);
+            else expect(promptFailures[sent[0].id]).toBe(mode === "removed" ? "agy_missing" : "agy_config");
+            previous = sent[0];
+          }
+        } finally { db.close(); }
         const policy = "providers/antigravity-acp/auto-approval";
         expect((await request(app, policy)).json()).toEqual({ enabled: false });
         for (const enabled of [true, false]) {
@@ -388,3 +414,111 @@ it("distinguishes interrupted, stalled and malformed downloads without exposing 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("passes native permission modes to new and resumed runners, retaining explicit settings on restart", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-permission-")));
+  const dataDir = join(root, "data");
+  let app = createEntraServer({ ...options, dataDir });
+  try {
+    const bin = await fixtureEnvironment(root);
+    for (const name of Object.values(runnerNames)) await writeFile(join(bin, name), fixtureExecutable(), { mode: 0o700 });
+    for (const name of ["host-codex/auth.json", "host-grok/auth.json", "host-xdg-data/agy-fixture.json"]) {
+      await mkdir(dirname(join(root, name)), { recursive: true });
+      await writeFile(join(root, name), '{"fixture":true}', { mode: 0o600 });
+    }
+    await app.ready();
+    const scenarios = {
+      "codex-app-server": { auto: "on-request/danger-full-access", full: "never/danger-full-access",
+        "read-only": "never/read-only", workspace: "on-request/workspace-write" },
+      "grok-acp": { auto: "true/false", allow: "false/true", ask: "false/false" },
+      "antigravity-acp": { auto: "--include-default-customizations=false", allow: "--dangerously-skip-permissions", sandbox: "--sandbox" },
+      "opencode-acp": { auto: "native", allow: '{"permission":"allow"}', ask: '{"permission":"ask"}' },
+    };
+    for (const [providerId, cases] of Object.entries(scenarios)) {
+      const path = "providers/" + providerId + "/permissions";
+      expect((await app.inject({ url: "/api/" + path })).statusCode).toBe(401);
+      expect((await request(app, path)).json().mode).toBe("auto");
+      expect((await request(app, path, "PATCH", { mode: providerId === "codex-app-server" ? "sandbox" : "full" })).statusCode).toBe(400);
+      const create = await request(app, "agents", "POST", { name: providerId, providerId });
+      expect(create.statusCode, create.body).toBe(201);
+      const chat = "conversations/" + (await request(app, "conversations", "POST", { agentId: create.json().agent.id, title: providerId })).json().conversation.id;
+      if(providerId==="codex-app-server") {
+        const sent=await request(app,chat+"/prompt","POST",{content:"Fixture active replies"});
+        await vi.waitFor(async()=>{
+          const rows=(await request(app,chat+"/messages")).json().messages.filter((m:{runId:string;role:string})=>m.runId===sent.json().runId && m.role==="assistant");
+          expect(rows.map((m:{content:string})=>m.content)).toEqual(["progress","result"]);
+        },{timeout:4000});
+        await vi.waitFor(async()=>expect((await request(app,"conversations")).json().conversations.find((c:{id:string})=>chat.endsWith(c.id)).activeRunId).toBeNull());
+      }
+      for (const [mode, expected] of [...Object.entries(cases), ["auto", cases.auto]]) {
+        const result = await request(app, path, "PATCH", { mode });
+        expect(result.json().mode).toBe(mode);
+        const sent = await request(app, chat + "/prompt", "POST", { content: "Fixture native policy" });
+        expect(sent.statusCode, sent.body).toBe(202);
+        await vi.waitFor(async () => expect((await request(app, chat + "/messages")).json().messages.at(-1))
+          .toMatchObject({ runId: sent.json().runId, role: "assistant", content: expected }), { timeout: 3500 });
+      }
+    }
+    await request(app, "providers/antigravity-acp/auto-approval", "PATCH", { enabled: true });
+    await request(app, "providers/codex-app-server/permissions", "PATCH", { mode: "read-only" });
+    await app.close();
+    app = createEntraServer({ ...options, dataDir });
+    await app.ready();
+    expect((await request(app, "providers/antigravity-acp/permissions")).json().mode).toBe("allow");
+    expect((await request(app, "providers/codex-app-server/permissions")).json().mode).toBe("read-only");
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("bounds public exchanges and stops without cancelling the next human request",async()=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),"entra-discussion-")));
+  const dataDir=join(root,"data");
+  const app=createEntraServer({...options,dataDir});
+  try {
+    const bin=await fixtureEnvironment(root);
+    await writeFile(join(bin,runnerNames["codex-app-server"]),fixtureExecutable(),{mode:0o700});
+    await mkdir(join(root,"host-codex"),{recursive:true});
+    await writeFile(join(root,"host-codex/auth.json"),'{"fixture":true}',{mode:0o600});
+    await app.ready();
+    const members=[];
+    for(const name of ["Dev","QA","PM","Design"]) {
+      const reply=await request(app,"agents","POST",{name,providerId:"codex-app-server"});
+      members.push(reply.json().agent.id);
+    }
+    const room="channels/"+(await request(app,"channels","POST",{title:"Discussion",memberIds:members})).json().channel.id;
+    const send=async(content:string,targetAgentIds?:string[])=>{
+      const result=await request(app,room+"/messages","POST",{content,targetAgentIds});
+      expect(result.statusCode,result.body).toBe(202);
+      return result.json().message.id;
+    };
+    const settled=async()=>vi.waitFor(async()=>{
+      const snapshot=(await request(app,room)).json();
+      expect(snapshot.pending).toBe(0);
+      return snapshot;
+    },{timeout:9000});
+    const silent=await send("Silent group");
+    expect((await settled()).stats[silent]).toMatchObject({started:4,replies:0});
+    const cycle=await send("Ping cycle",[members[0]]);
+    const view=await settled();
+    expect(view.stats[cycle]).toMatchObject({started:3,replies:3});
+    expect(view.messages.slice(-3).map((m:{authorAgentId:string})=>m.authorAgentId)).toEqual([members[0],members[1],members[0]]);
+    const burst=await send("Burst limit");
+    const ended=await settled();
+    expect(ended.stats[burst].replies).toBe(10);
+    for(const id of members) expect(ended.messages.filter((m:{authorAgentId:string;audience:{root:string}})=>m.audience.root===burst&&m.authorAgentId===id).length).toBeLessThanOrEqual(3);
+    const stopped=await send("Stop this discussion");
+    await vi.waitFor(async()=>expect((await request(app,room)).json().stats[stopped].started).toBe(4),{timeout:5000});
+    expect((await request(app,room+"/stop","POST",{})).statusCode).toBe(204);
+    const again=await send("Silent group");
+    expect((await settled()).stats[again]).toMatchObject({started:4,replies:0});
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root,{recursive:true,force:true});
+  }
+},30000);

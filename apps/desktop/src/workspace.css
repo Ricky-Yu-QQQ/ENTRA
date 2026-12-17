@@ -524,7 +524,6 @@ pre {
 .chat-list .sidebar-agent.chosen {
   background: var(--bg-active);
 }
-.sidebar-agent.chosen > .channel-avatar { outline: 1px solid var(--avatar-selection); outline-offset: 2px; border-radius: 50%; }
 .sidebar-agent .avatar.avatar-compact {
   width: var(--sidebar-avatar-size);
   height: var(--sidebar-avatar-size);

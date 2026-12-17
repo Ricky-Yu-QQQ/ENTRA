@@ -1072,7 +1072,7 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
-      "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
+      "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
       "list_tasks", "task_status",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
@@ -1258,24 +1258,31 @@ it.each([
     }, 201);
     const room = `/api/channels/${channel.id}`;
     const threadId = (await api("GET", room)).members.find(({ agentId }: { agentId: string }) => agentId === sender.id).threadId;
-    await api("POST", `${room}/messages`, { content: "Hold a private check in the room" }, 202);
+    await api("POST", `${room}/messages`, { content: "Hold a private check in the room",targetAgentIds:[sender.id] }, 202);
     const heldRun = await vi.waitFor(() => {
       const id = [...inputs].find(([, text]) => text.includes("Hold a private check in the room"))?.[0];
       expect(id).toBeDefined();
       return id!;
     });
+    const statusPost={content:"Private status",to:"dm",kind:"progress",requestId:randomUUID()};
+    const dm=await tool(heldRun,"send_to_user",statusPost);
+    expect(dm.messageId).toBeTruthy();
+    expect(await tool(heldRun,"send_to_user",statusPost)).toEqual(dm);
+    expect(await tool(heldRun,"send_to_user",{...statusPost,content:"Conflicting private status"})).toMatchObject({isError:true});
+    expect((await api("GET",room)).messages).toHaveLength(1);
     const privateTask = await tool(heldRun, "delegate_task", { ...toRecipient, message: "Internal signing detail" });
     expect(privateTask).toMatchObject({ accepted: true });
     await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
       role: "system", content: expect.stringMatching(/^← 验收助手/u),
     })));
-    await tool(heldRun, "channel_post", { content: "The private check is complete." });
+    const publicResult = await tool(heldRun,"send_to_user",{content:"The private check is complete."});
+    expect(await tool(heldRun, "channel_post", { content: "The private check is complete." })).toMatchObject({id:publicResult.messageId});
     hold.get("Hold a private check in the room")!.resolve();
     await waitForIdle(threadId);
     expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
       "Hold a private check in the room", "The private check is complete.",
     ]);
-    await api("POST", `${room}/messages`, { content: "Continue the public discussion" }, 202);
+    await api("POST", `${room}/messages`, { content: "Continue the public discussion",targetAgentIds:[sender.id] }, 202);
     await vi.waitFor(() => {
       const prompt = [...inputs.values()].find((text) => text.includes("Continue the public discussion"));
       expect(prompt).toContain('"kind":"reply"');
@@ -1782,7 +1789,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       for (const text of ["## Conversation history", "history_search", "history_read", "history_threads",
         "## Private and shared memory", "agent.private", "project.shared", "user.public", "remember", "forget_memory",
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
-        "send_message", "## Tasks and results", "delegate_task", "start_task", "update_task", "list_tasks", "task_status",
+        "send_to_agent", "## Tasks and results", "send_to_user", "start_task", "update_task", "list_tasks", "task_status",
         "give the update after the tool succeeds", "one short, natural sentence", "One input can combine",
         "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {
         expect(firstPrefix).toContain(text);
@@ -1815,7 +1822,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_message", "delegate_task", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
+        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });
@@ -2289,6 +2296,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     }
     const { agents } = await tool("assistant_search", { query: "Linux regression" });
     expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
+    const note = {target:{type:"agent",id:agents[0].id},message:"Package information only",priority:false,requestId:randomUUID()};
+    expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
+    expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});
+    expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
     const receipt = await tool("delegate_task", args);

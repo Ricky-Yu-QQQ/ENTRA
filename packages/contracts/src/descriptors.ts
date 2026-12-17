@@ -233,6 +233,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "spaceId", type: "String" },
       { name: "title", type: "String" },
       { name: "instructions", type: "String" },
+      { name: "filterOpen", type: "bool", nullable: true },
       { name: "leadAgentId", type: "String" },
       { name: "memberIds", type: "List<String>" },
       { name: "archivedAt", type: "String", nullable: true },
@@ -243,6 +244,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
     name: "ChannelMessageModel",
     fields: [
+      { name: "audience", type: "Map<String, dynamic>", nullable: true },
       { name: "artifacts", type: "List<ArtifactRef>" },
       { name: "id", type: "String" },
       { name: "channelId", type: "String" },

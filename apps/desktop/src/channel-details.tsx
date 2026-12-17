@@ -6,12 +6,11 @@ import { api } from "./api";
 import { ChannelAvatar } from "./channel-editor";
 import { Plus, Search, X } from "./icons";
 import { t } from "./preferences";
-import { Select } from "./select";
 import { Avatar, IconButton } from "./ui";
 import { find } from "./workbench";
 
 export const channelDetailsId = "channel-details";
-type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "leadAgentId" | "memberIds">> & { archived?: boolean };
+type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "filterOpen" | "memberIds">> & { archived?: boolean };
 
 export function ChannelDetails(p: {
   channel: Channel;
@@ -23,7 +22,7 @@ export function ChannelDetails(p: {
   const [tab, setTab] = createSignal("info");
   const [title, setTitle] = createSignal<string>();
   const [instructions, setInstructions] = createSignal<string>();
-  const [lead, setLead] = createSignal<string>();
+  const [filter, setFilter] = createSignal<boolean>();
   const [adding, setAdding] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -37,8 +36,7 @@ export function ChannelDetails(p: {
   const matches = createMemo(() => nonMembers().filter((agent) => find(query(), agent.name)));
   const shownTitle = () => title() ?? p.channel.title;
   const shownInstructions = () => instructions() ?? p.channel.instructions;
-  const shownLead = () => p.channel.memberIds.find((id) => id === lead()) ?? p.channel.leadAgentId;
-  const dirty = () => shownTitle().trim() !== p.channel.title || shownInstructions().trim() !== p.channel.instructions || shownLead() !== p.channel.leadAgentId;
+  const dirty = () => shownTitle().trim() !== p.channel.title || shownInstructions().trim() !== p.channel.instructions || filter() !== undefined && filter() !== !!p.channel.filterOpen;
 
   async function save(changes: ChannelPatch) {
     if (busy()) return false;
@@ -62,11 +60,11 @@ export function ChannelDetails(p: {
     const changes: ChannelPatch = {};
     if (shownTitle().trim() !== p.channel.title) changes.title = shownTitle().trim();
     if (shownInstructions().trim() !== p.channel.instructions) changes.instructions = shownInstructions().trim();
-    if (shownLead() !== p.channel.leadAgentId) changes.leadAgentId = shownLead();
+    if (filter() !== undefined) changes.filterOpen = filter();
     if (await save(changes)) {
       setTitle(undefined);
       setInstructions(undefined);
-      setLead(undefined);
+      setFilter(undefined);
     }
   }
 
@@ -89,8 +87,7 @@ export function ChannelDetails(p: {
   function removeMember(id: string) {
     const memberIds = p.channel.memberIds.filter((member) => member !== id);
     if (!memberIds.length) return;
-    const leadAgentId = memberIds.includes(p.channel.leadAgentId) ? p.channel.leadAgentId : memberIds[0];
-    void save({ memberIds, leadAgentId });
+    void save({ memberIds });
   }
 
   return <aside class="context channel-details" id={channelDetailsId} aria-label={t("群聊资料", "Channel details")}
@@ -120,15 +117,13 @@ export function ChannelDetails(p: {
             <label class="field">{t("群聊名称", "Channel name")}
               <input value={shownTitle()} maxLength={160} required disabled={busy()} onInput={(event) => setTitle(event.currentTarget.value)} />
             </label>
+            <details><summary>{t("群聊选项","Channel options")}</summary>
             <label class="field">{t("群聊说明", "Channel instructions")}
               <textarea value={shownInstructions()} maxLength={4000} rows={3} disabled={busy()}
                 onInput={(event) => setInstructions(event.currentTarget.value)} />
             </label>
-            <div class="field">
-              <span>{t("负责人", "Lead")}</span>
-              <Select label={t("负责人", "Lead")} value={shownLead()} change={setLead} disabled={busy()}
-                options={p.channel.memberIds.map((id) => ({ value: id, label: agents().get(id)?.name ?? id }))} />
-            </div>
+            <label><input type="checkbox" checked={filter() ?? p.channel.filterOpen} onChange={e => setFilter(e.currentTarget.checked)} />
+              {t("纯致谢或确认不唤醒 Bot","Skip simple thanks and acknowledgements")}</label></details>
             <div class="form-footer channel-detail-actions">
               <button type="button" disabled={busy()} onClick={() => void save({ archived: !p.channel.archivedAt })}>
                 {p.channel.archivedAt ? t("恢复群聊", "Restore channel") : t("归档群聊", "Archive channel")}
@@ -141,7 +136,7 @@ export function ChannelDetails(p: {
           <ul class="channel-members" aria-label={t("群成员", "Channel members")}>
             <For each={p.channel.memberIds}>{(id) => {
               const member = () => agents().get(id);
-              const thread = () => threads().get(id);
+              const thread = () => !id.includes("~") && threads().get(id);
               return <li class="channel-member">
                 <Dynamic component={thread() ? "a" : "span"} class="channel-member-thread"
                   href={thread() ? `#chat/${encodeURIComponent(thread()!)}` : undefined}>

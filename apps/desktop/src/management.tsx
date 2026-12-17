@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Sun,
 } from "./icons";
-import type { ProviderCapabilities, ProviderProfile } from "@entra/contracts";
+import type { ProviderCapabilities, ProviderProfile, RunnerPermissionMode } from "@entra/contracts";
 import { api } from "./api";
 import { language, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
 import { Avatar, DownloadProgress, IconButton } from "./ui";
@@ -41,40 +41,74 @@ const capabilities: Record<keyof ProviderCapabilities, readonly [string, string]
   supportsMediaInput: ["媒体输入", "Media input"],
   reportsCacheMetrics: ["缓存计量", "Cache metrics"],
 };
-function AntigravityApproval() {
-  const endpoint = "providers/antigravity-acp/auto-approval";
-  const [policy, { mutate }] = createResource(() => api<{ enabled: boolean }>(endpoint).catch(() => undefined));
-  const [confirm, setConfirm] = createSignal(false);
+type PermissionSettings = { mode: RunnerPermissionMode; options: RunnerPermissionMode[] };
+function RunnerPermissions(p: { runner: ProviderProfile }) {
+  const endpoint = "providers/" + encodeURIComponent(p.runner.id) + "/permissions";
+  const [policy, { mutate }] = createResource(() => api<PermissionSettings>(endpoint).catch(() => undefined));
+  const [pending, setPending] = createSignal<RunnerPermissionMode>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  async function save(enabled: boolean) {
+  const codex = p.runner.id === "codex-app-server";
+  const grok = p.runner.id === "grok-acp";
+  const agy = p.runner.id === "antigravity-acp";
+  const host = p.runner.isolationMode === "host";
+  const docker = p.runner.isolationMode === "l3-docker";
+  const labels = (): Record<RunnerPermissionMode, string> => ({
+    auto: codex ? "Auto · on-request" : grok ? "Auto · autoMode" : agy ? "Auto · default"
+      : host ? t("Auto · 沿用 OpenCode 设置", "Auto · OpenCode settings") : "Auto · ask",
+    ask: grok ? "Ask" : "permission: ask",
+    workspace: t("工作区写入 · workspace-write", "Workspace write · workspace-write"),
+    "read-only": t("只读 · read-only", "Read only · read-only"),
+    sandbox: t("终端沙箱 · --sandbox", "Terminal sandbox · --sandbox"),
+    allow: grok ? "Always approve · yoloMode" : agy ? "--dangerously-skip-permissions" : "permission: allow",
+    full: docker ? t("容器内免询问 · never", "No prompts in container · never") : t("完整权限 · danger-full-access", "Full access · danger-full-access"),
+  });
+  function description(mode: RunnerPermissionMode) {
+    switch (mode) {
+      case "full": return docker
+        ? t("容器内启用工作区写入，不再询问。", "Workspace write without prompts inside the container.")
+        : t("Codex 可直接执行命令、修改工作区外的文件并访问网络，不再询问。", "Codex can execute commands, modify files outside the workspace and use the network without prompting.");
+      case "allow": return t("运行时可直接执行工具，包括命令与文件修改。不会解除系统或容器限制。", "Tools may run commands and edit files without asking. System and container restrictions remain.");
+      case "workspace": return t("允许在工作区写入，越界操作由 Codex 请求确认。", "Allow workspace writes. Codex asks for escalations.");
+      case "read-only": return t("Codex 的本地命令不能写文件，也不请求提权。外部应用仍有独立权限。", "Local commands cannot write or escalate. External apps have separate permissions.");
+      case "sandbox": return t("启用 Antigravity 的终端限制。", "Apply Antigravity terminal restrictions.");
+      case "ask": return t("由运行时发出工具确认请求。", "The runtime requests tool approvals.");
+      case "auto": return codex && !docker
+        ? t("沿用本机文件和网络权限，Codex 按需询问。", "Use host file and network access. Codex asks as needed.")
+        : grok ? t("由 Grok 自动审查，必要时询问。", "Grok reviews actions and asks when necessary.")
+        : t("沿用所示运行时策略，转交运行时发出的确认请求。", "Use the indicated native policy and forward approval requests.");
+    }
+  }
+  async function save(mode: RunnerPermissionMode) {
     setBusy(true);
     setError("");
     try {
-      mutate(await api<{ enabled: boolean }>(endpoint, "PATCH", { enabled }));
-      setConfirm(false);
+      mutate(await api<PermissionSettings>(endpoint, "PATCH", { mode }));
+      setPending(undefined);
     } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
   }
-  return <Show when={policy()}>{(current) => <>
-    <h3>{t("工具自动审批", "Automatic tool approval")}</h3>
-    <p class="muted runner-dialog-note">{t(
-      "仅在可信环境开启。从下次新建或恢复会话起，此主机上所有使用 Antigravity 的助手都可能直接执行命令和修改文件。ENTRA 连接器仍按各自的授权执行。",
-      "Enable only in a trusted environment. From the next new or resumed session, all Antigravity bots on this host may run commands and edit files directly. ENTRA connector permissions still apply.",
+  return <Show when={policy()}>{current => <>
+    <h3>{t("权限模式", "Permission mode")}</h3>
+    <Select label={t("权限模式", "Permission mode")} disabled={busy()} value={pending() ?? current().mode}
+      options={current().options.map(value => ({ value, label: labels()[value] }))}
+      change={value => {
+        const mode = current().options.find(option => option === value);
+        setPending(undefined);
+        setError("");
+        if (!mode || mode === current().mode) return;
+        if (mode === "allow" || mode === "full") setPending(mode);
+        else void save(mode);
+      }} />
+    <p class="muted runner-dialog-note">{description(pending() ?? current().mode)} {t(
+      "对本机使用该运行时的所有助手，在下次新建或恢复会话时生效。连接器授权单独设置。",
+      "Applies to all bots using this runtime on this host when starting or resuming a session. Connector permissions are separate.",
     )}</p>
-    <div class="actions">
-      <Show when={confirm()} fallback={
-        <button disabled={busy()} onClick={() => current().enabled ? void save(false) : setConfirm(true)}>
-          {current().enabled ? t("关闭自动审批", "Disable automatic approval") : t("开启自动审批", "Enable automatic approval")}
-        </button>
-      }>
-        <button disabled={busy()} onClick={() => void save(true)}>{t("确认允许自动执行", "Confirm automatic execution")}</button>
-        <button disabled={busy()} onClick={() => setConfirm(false)}>{t("取消", "Cancel")}</button>
-      </Show>
-    </div>
+    <Show when={pending()}>{mode => <div class="actions">
+      <button disabled={busy()} onClick={() => void save(mode())}>{t("确认允许自动执行", "Confirm automatic execution")}</button>
+      <button disabled={busy()} onClick={() => setPending(undefined)}>{t("取消", "Cancel")}</button>
+    </div>}</Show>
     <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
   </>}</Show>;
 }
@@ -260,7 +294,9 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
             />
             <div class="actions"><RunnerAction runner={r()} detail /></div>
             <RunnerInstallStatus id={r().id} />
-            <Show when={r().id === "antigravity-acp"}><AntigravityApproval /></Show>
+            <Show when={["codex-app-server", "grok-acp", "opencode-acp", "antigravity-acp"].includes(r().id) && r().id} keyed>
+              {(_id) => <RunnerPermissions runner={r()} />}
+            </Show>
             <Show when={supportsCheck(r()) && !r().startupPending && r().status === "unavailable"}>
               <p class="error runner-dialog-note" role={checked() === r().id ? "status" : undefined}>{runnerDiagnostic(r())}</p>
             </Show>

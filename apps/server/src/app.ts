@@ -7,10 +7,11 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
+import { WorkspaceChannels } from "./workspace-channels.js";
 import { historyPage, traceVersion } from "./history-page.js";
 import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
-  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
+  A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import { dispatchGitHubEvent, registerGitHubWebhook } from "./github-events.js";
@@ -145,10 +146,10 @@ const reprocessBody = z.object({
   expectedRunId: z.string().uuid(),
 }).strict();
 const conversationName = z.string().trim().min(1).max(160);
-const channelMemberIds = z.array(z.string().trim().min(1).max(128)).min(1).max(32);
+const channelMemberIds = z.array(z.string().trim().min(1).max(193)).min(1).max(32);
 const channelBody = z.object({
   title: conversationName, instructions: z.string().trim().max(4000).default(""),
-  leadAgentId: z.string().trim().min(1).max(128), memberIds: channelMemberIds,
+  filterOpen: z.boolean().optional(), leadAgentId: z.string().trim().min(1).max(128).optional(), memberIds: channelMemberIds,
 }).strict();
 const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
 const channelMessageBody = z.object({
@@ -363,6 +364,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let conversations: ConversationService;
   let assistantMessaging: AssistantMessaging;
   let channels: ChannelService;
+  let peers: WorkspaceChannels;
   let tasks: TaskEngine;
   let skills: SkillEngine;
   let outcomes: OutcomeManager;
@@ -489,7 +491,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         pingTailnet: (host) => tailscale.ping(host),
         embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
         listAgents: listBots,
-        handle: (call, origin) => runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
+        handle: (call, origin) => call.action === "channel_turn" ? peers.accept(origin, call.data) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
         diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
@@ -497,7 +499,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       channels = new ChannelService(database, journal, () => tasks, artifacts);
       execution = new ExecutionCoordinator(database, agents, journal, {
         worktrees: options.worktrees, memoryService: memories, skills, assistantMessaging, channels,
-        antigravityAuto: () => integrations.antigravityAuto(),
+        permissionMode: id => integrations.permissionMode(id),
         runtimeConnectorsAsk: (providerId) => integrations.runtimeAsks(providerId),
         runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
@@ -520,6 +522,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         }, { ...options, deferStart: true }),
       });
       conversations = new ConversationService(database, agents, execution, journal);
+      peers = new WorkspaceChannels(database,workspaceHosts,channels,conversations);
+      channels.remote = peers;
       tasks = new TaskEngine(database, journal, conversations, outcomes, assistantMessaging, channels);
       workspaceDelegations = new WorkspaceDelegations(database, journal, conversations, tasks, assistantMessaging, artifacts, workspaceHosts);
       await mcp.listen();
@@ -565,12 +569,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           () => publishResource("workspace_updated", {}));
         workspaceHosts.start();
         workspaceDelegations.start();
+
       }
       if (options.dotMcp && dot) {
         const address = await dot.mcp.listen({ host: "127.0.0.1", port: options.dotMcp.port });
         app.log.info({ address }, "Dot MCP listening");
       }
       if (!worker?.mesh) dot?.resumeDeliveries();
+      channels.recover();
       tasks.drainQueued();
       tasks.startLeaseRecovery();
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
@@ -618,6 +624,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
+    peers?.stop();
+    channels?.stop();
     await login?.close();
     link?.stop();
     await dot?.close();
@@ -803,6 +811,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (!dot) throw new ServiceError(404, "Dot MCP is disabled");
         return reply.header("Cache-Control", "no-store").send(dot.activities());
       });
+      routes.post("/api/dot/activities/:id/retry", async (request) => {
+        requireAdmin(request);
+        if (!dot) throw new ServiceError(404, "Dot MCP is disabled");
+        const { id } = parseBody(z.object({ id: z.string().uuid() }), request.params);
+        await dot.retryDelivery(id);
+        return { ok: true };
+      });
       routes.post("/api/dot/pairing", (request, reply) => {
         requireAdmin(request);
         if (!dot?.oauth) throw new ServiceError(409, "Dot OAuth is disabled");
@@ -941,6 +956,30 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { connectionId, agentId } = parseBody(ConnectorGrantSchema.pick({ connectionId: true, agentId: true }), request.params);
       connectors!.removeGrant(connectionId, agentId);
       return connectors!.settings();
+    });
+    const modes: Record<ManagedRunnerId, RunnerPermissionMode[]> = {
+      "codex-app-server": ["auto", "workspace", "read-only", "full"],
+      "grok-acp": ["auto", "ask", "allow"],
+      "opencode-acp": ["auto", "ask", "allow"],
+      "antigravity-acp": ["auto", "sandbox", "allow"],
+    };
+    const permissionSettings = (id: ManagedRunnerId) => ({
+      mode: connectors!.permissionMode(id), options: modes[id],
+    });
+    routes.get("/api/providers/:id/permissions", (request, reply) => {
+      requireAdmin(request);
+      const { id } = parseBody(idParams.extend({ id: ManagedRunnerIdSchema }), request.params);
+      reply.header("Cache-Control", "no-store");
+      return permissionSettings(id);
+    });
+    routes.patch("/api/providers/:id/permissions", (request) => {
+      requireAdmin(request);
+      const { id } = parseBody(idParams.extend({ id: ManagedRunnerIdSchema }), request.params);
+      const { mode } = parseBody(z.object({ mode: RunnerPermissionModeSchema }).strict(), request.body);
+      if (!modes[id].includes(mode)) throw new ServiceError(400, "Unsupported runtime permission mode");
+      if (execution?.hasActiveProviderRuns(id)) throw new ServiceError(409, "Finish active turns before changing runtime permissions.");
+      connectors!.setPermissionMode(id, mode);
+      return permissionSettings(id);
     });
     const agyApproval = "/api/providers/antigravity-acp/auto-approval";
     routes.get(agyApproval, (request, reply) => {
@@ -1587,14 +1626,30 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       channels: channels.list(),
       ...(query.previews === "1" ? { previews: database!.latestChannelPreviews() } : {}),
     }));
-    routes.post("/api/channels", (request, reply) =>
-      reply.code(201).send({ channel: channels.create(parseBody(channelBody, request.body), conversations) }));
+    routes.post("/api/channels", async (request, reply) => {
+      const input = parseBody(channelBody,request.body);
+      await peers.resolve(input.memberIds);
+      return reply.code(201).send({channel:channels.create(input,conversations)});
+    });
     routes.get<{ Params: { id: string }; Querystring: { before?: string } }>("/api/channels/:id", ({ params, query }) => {
       const { before } = parseBody(z.object({ before: z.coerce.number().int().positive().optional() }).strict(), query);
       return channels.read(params.id, before);
     });
-    routes.patch<{ Params: { id: string } }>("/api/channels/:id", (request) =>
-      ({ channel: channels.update(request.params.id, parseBody(channelUpdate, request.body), conversations) }));
+    routes.patch<{ Params: { id: string } }>("/api/channels/:id", async (request) => {
+      const input = parseBody(channelUpdate,request.body);
+      const previous = database!.getChannel(request.params.id);
+      await peers.resolve(input.memberIds?.filter(id=>!previous?.memberIds.includes(id)));
+      return { channel: channels.update(request.params.id,input,conversations) };
+    });
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/retry",({params,body},reply)=>{
+      const input=parseBody(z.object({agentId:z.string().min(1).max(193),prompt:z.string().uuid()}).strict(),body);
+      channels.retryMember(params.id,input.prompt,input.agentId);
+      return reply.code(204).send();
+    });
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/stop",async({params},reply)=>{
+      await channels.cancel(params.id);
+      return reply.code(204).send();
+    });
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, (request, reply) =>
       reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
     // Recover older Grok failures without changing saved conversations or replaying a prompt.

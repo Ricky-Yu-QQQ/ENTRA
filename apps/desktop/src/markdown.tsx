@@ -1,3 +1,4 @@
+import { createEffect, onCleanup } from "solid-js";
 import { copyText } from "./ui";
 import { t } from "./preferences";
 import MarkdownIt from "markdown-it";
@@ -35,11 +36,17 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   tokens[i].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, i, opts);
 };
-export function Markdown(p: { text: string; report(error: unknown): void }) {
+export function Markdown(p: { text: string; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
+  let root!: HTMLDivElement;
+  if (p.decorate) createEffect(() => {
+    root.innerHTML = md.render(p.text);
+    onCleanup(p.decorate!(root));
+  });
   return (
     <div
       class="markdown"
-      innerHTML={md.render(p.text)}
+      ref={root}
+      innerHTML={p.decorate ? "" : md.render(p.text)}
       onKeyDown={e => {
         if (e.target instanceof HTMLElement && e.target.matches(".markdown-file-reference") && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();

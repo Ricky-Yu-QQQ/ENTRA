@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import {
+  ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode,
   writableRepository, GitHubDeliverySchema, type GitHubDelivery, GitHubRuleSchema, GitHubRepositorySchema, type GitHubRule, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorRuntimeSchema,
   type ConnectorAccount, type ConnectorGrant, type ConnectorKind, type ConnectorLogin, type ConnectorSettings,
 } from "@entra/contracts";
@@ -24,6 +25,7 @@ const stateSchema = z.object({
   replica: replicaSchema,
   accounts: z.array(accountSchema), grants: z.array(ConnectorGrantSchema), nativeDisabled: z.array(ConnectorRuntimeSchema),
   antigravityAuto: z.boolean().optional(),
+  permissionModes: z.record(ManagedRunnerIdSchema, RunnerPermissionModeSchema).optional(),
   nativeAsk: z.array(ConnectorRuntimeSchema).default([]),
   applications: z.record(ConnectorKindSchema, OAuthApplicationSchema).default({}),
   deliveries: z.array(GitHubDeliverySchema).default([]),
@@ -150,10 +152,22 @@ export class ConnectorService {
     return runtime.success && this.state.nativeDisabled.includes(runtime.data);
   }
 
-  antigravityAuto() { return this.state.antigravityAuto === true; }
+  permissionMode(id: string): RunnerPermissionMode {
+    const parsed = ManagedRunnerIdSchema.safeParse(id);
+    if (!parsed.success) return "auto";
+    if (id === "antigravity-acp" && this.state.antigravityAuto) return "allow";
+    return this.state.permissionModes?.[parsed.data] ?? "auto";
+  }
+
+  setPermissionMode(id: ManagedRunnerId, mode: RunnerPermissionMode) {
+    this.save({ ...this.state, permissionModes: { ...this.state.permissionModes, [id]: mode },
+      ...(id === "antigravity-acp" && { antigravityAuto: mode === "allow" }) });
+  }
+
+  antigravityAuto() { return this.permissionMode("antigravity-acp") === "allow"; }
 
   setAntigravityAuto(enabled: boolean) {
-    this.save({ ...this.state, antigravityAuto: enabled });
+    this.setPermissionMode("antigravity-acp", enabled ? "allow" : "auto");
   }
 
   runtimeAsks(id: string): boolean {

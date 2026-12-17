@@ -29,6 +29,8 @@ class CodexRun extends ProviderRun {
   interrupting?: Promise<void>;
   baseline?: TokenUsage;
   readonly messages = new Map<string, string>();
+  readonly phases = new Map<string,"commentary"|"final_answer">();
+  readonly connectorCalls = new Map<string, string>();
   readonly approvalRequests = new Map<RequestId, CodexApproval>();
 }
 
@@ -174,20 +176,27 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
 
   protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint) {
     const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
+    const mode = config.permissionMode;
+    const sandbox = mode === "read-only" ? "read-only"
+      : mode === "workspace" || this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access";
     const params = {
       cwd,
       model: config.modelName ?? undefined,
       developerInstructions: instructions || undefined,
-      approvalPolicy: config.approvalPolicy ?? "on-request",
+      approvalPolicy: mode === "full" || mode === "read-only" ? "never" : config.approvalPolicy ?? "on-request",
       config: {
         project_doc_max_bytes: 0,
+        // Keep app-tool approval independent of shell and file permissions.
+        ...(!config.disableRuntimeConnectors && { apps: { _default: {
+          default_tools_approval_mode: config.askRuntimeConnectors ? "writes" : "approve",
+        } } }),
         features: { skip_host_skill_discovery: true, skill_search: false,
           ...(config.disableRuntimeConnectors && { apps: false }) },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
       },
       // Direct launches use the daemon account's permissions. L2 confines the entire process.
-      sandbox: this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access",
+      sandbox,
     };
     const result = record(await (fork
       ? rpc.request("thread/fork", { ...params, threadId: fork.externalSessionId, lastTurnId: fork.turnId, excludeTurns: true })
@@ -298,7 +307,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         if (!delta) return;
         const itemId = asString(params.itemId);
         if (itemId) run.messages.set(itemId, (run.messages.get(itemId) ?? "") + delta);
-        this.text(session, run, delta, itemId);
+        this.text(session, run, delta, itemId, itemId ? run.phases.get(itemId) : undefined);
         return;
       }
       case "item/started":
@@ -412,8 +421,14 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     // Only runtime connector confirmations, never URL flows or requests for user input.
     const schema = record(params.requestedSchema);
     if (mcpTool && !session.config.askRuntimeConnectors && mcpServerName === "codex_apps" &&
-        meta.source === "connector" && asString(meta.connector_name) &&
-        !Object.keys(record(schema.properties)).length && !asArray(schema.required).length) {
+        ((meta.source === "connector" && asString(meta.connector_name)) ||
+          (meta.source == null && typeof params.itemId === "string" && run.connectorCalls.get(params.itemId) === mcpTool)) &&
+        schema.type === "object" &&
+        (schema.properties === undefined || (!!schema.properties && typeof schema.properties === "object" &&
+          !Array.isArray(schema.properties) && !Object.keys(schema.properties).length)) &&
+        (schema.required === undefined || (Array.isArray(schema.required) && !schema.required.length)) &&
+        (schema.additionalProperties === undefined || typeof schema.additionalProperties === "boolean") &&
+        Object.keys(schema).every(key => ["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(key))) {
       session.rpc.reply(id, response("approved"));
       return;
     }
@@ -455,10 +470,17 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const itemId = asString(item.id);
     const type = asString(item.type);
     if (!itemId || !type) return;
+    // Older app-server events may identify the app only on the matching MCP item.
+    if (type === "mcpToolCall") {
+      run.connectorCalls.delete(itemId);
+      if (!completed && item.server === "codex_apps" && asString(item.appName) && asString(item.connectorId) &&
+          typeof item.tool === "string") run.connectorCalls.set(itemId, item.tool);
+    }
+    if (type === "agentMessage" && (item.phase === "commentary" || item.phase === "final_answer")) run.phases.set(itemId,item.phase);
     if (type === "agentMessage" && completed) {
       const already = run.messages.get(itemId) ?? "";
       const final = asString(item.text);
-      if (final?.startsWith(already)) this.text(session, run, final.slice(already.length), itemId);
+      if (final?.startsWith(already)) this.text(session, run, final.slice(already.length), itemId, run.phases.get(itemId));
     } else if (type === "plan" && completed && typeof item.text === "string") {
       this.emit(session, run, { type: "plan_updated", plan: [{ content: item.text, status: "pending" }] });
     } else if (type === "enteredReviewMode" || type === "exitedReviewMode") {

@@ -44,7 +44,7 @@ function TraceSteps(p: { steps: TraceStep[] }) {
       <For each={p.steps}>{(step) => {
         const line = () => <>
           <span class="trace-step-state" title={statusLabel(step.status)}><StepStatus status={step.status} /></span>
-          <span class="trace-step-label">{step.label}</span>
+          <span class="trace-step-label">{step.kind === "commentary" ? t("过程说明","Commentary") : step.label}</span>
           <span class="trace-step-time">{step.status === "running" || step.status === "waiting"
             ? statusLabel(step.status) : elapsedLabel(step.durationMs)}</span>
         </>;

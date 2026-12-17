@@ -22,7 +22,10 @@ const id = z.string().uuid();
 const attachment = ArtifactRefSchema.pick({ name: true, kind: true, mimeType: true }).extend({
   bytes: z.string().max(1_398_104).regex(/^[A-Za-z0-9+/]*={0,2}$/u),
 });
+const noteBody = z.object({id,recipient:WorkspaceItemIdSchema,sender:WorkspaceItemIdSchema,name,message,
+  attachments:z.array(attachment).max(4)}).strict();
 const dispatchBody = z.object({
+  manual:z.boolean().optional(),
   id, targetAgentId: WorkspaceItemIdSchema, sourceAgentId: WorkspaceItemIdSchema, sourceConversationId: WorkspaceItemIdSchema,
   sourceName: name, message, ancestors: z.array(z.string().max(193)).min(1).max(8),
   deliveryDeadline:z.number().int().positive().optional(), attachments: z.array(attachment).max(4), cancel: z.boolean(), expectsReply: z.boolean().optional(),
@@ -41,12 +44,14 @@ type Dispatch = z.infer<typeof dispatchBody>;
 type Snapshot = z.infer<typeof snapshot>;
 type FollowUp = Omit<z.infer<typeof followUpBody>, "attachments"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
 type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" | "sourceName" | "message" | "ancestors"> & {
-  expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
+  manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
 type Outgoing = WorkspaceDelegation & {
   sourceTaskId?: string;
   agentId: string; sourceName: string; ancestors: string[]; artifactIds: string[]; expectsReply: boolean;
+  manual?:boolean;
   respondToReply?: boolean;
+  originRunId?: string;
   explicitReply?: string;
   deliveryDeadline?: number;
   followUps: FollowUp[]; retryAttempt?: number; repliedAttempt?: number; replyMessageId?: string; deliveredRunId?: string;
@@ -131,16 +136,23 @@ export class WorkspaceDelegations {
       }))).slice(0, limit);
   }
 
-  async reply(run: TaskRun, requestId: string, text: string) {
+  async reply(run: TaskRun, requestId: string, text: string, target?: string) {
     const previous = this.database.sqlite
       .prepare(
         `SELECT t.id FROM bot_reply_attempts r JOIN tasks t ON t.id=r.task
       WHERE r.request=? AND t.conversation_id=? AND t.agent_id=?`,
       )
       .get(requestId, run.conversationId, run.agentId);
-    const taskId = previous ? String(previous.id) : run.taskId;
+    const manual = this.database.sqlite.prepare(`SELECT t.id FROM workspace_incoming i JOIN tasks t ON t.id=i.task_id
+      WHERE i.id=? AND t.conversation_id=? AND t.agent_id=? AND json_extract(i.request,'$.manual')=1`).get(requestId,run.conversationId,run.agentId);
+    const taskId = previous ? String(previous.id) : manual ? String(manual.id) : run.taskId;
     const incoming = this.incomingForRun({ ...run, taskId });
-    if (!incoming) return this.assistants.replyMessage(run, requestId, text);
+    if (!incoming) {
+      const source=this.database.getAssistantMessage(requestId);
+      if(target && (!source || this.database.getTaskRun(source.senderRunId)?.agentId!==target)) return delivery("rejected");
+      return this.assistants.replyMessage(run, requestId, text);
+    }
+    if(target && target!==workspaceItemId(incoming.hostId,incoming.sourceAgentId)) return delivery("rejected");
     if (
       incoming.id !== requestId ||
       incoming.expectsReply === false ||
@@ -197,7 +209,7 @@ export class WorkspaceDelegations {
         new Date().toISOString(),
       );
       this.save({ ...entry, explicitReply: fingerprint, replyMessageId: reply.id });
-      if (entry.respondToReply) this.tasks.respondToAssistantReply(reply);
+      if (entry.respondToReply) this.tasks.respondToAssistantReply(reply,entry.manual ? entry.originRunId : undefined);
       return "delivered";
     });
   }
@@ -228,7 +240,7 @@ export class WorkspaceDelegations {
         const deadline = Date.now() + botDeliveryTimeoutMs;
         const dot = this.dot?.();
         const ack =
-          this.database.getAgent(target)?.providerId === "external-dot-mcp"
+          input.priority && this.database.getAgent(target)?.providerId === "external-dot-mcp"
             ? await this.receipts.wait(
                 { owner: run.agentId, thread: run.conversationId },
                 receipt.requestId,
@@ -239,6 +251,16 @@ export class WorkspaceDelegations {
             : delivery("delivered");
         const outcome = ack.delivered && receipt.duplicate ? delivery("duplicate") : ack;
         return { ...receipt, ...outcome, accepted: outcome.delivered, botId: target };
+      }
+      if(input.manual && !input.priority) {
+        const sender=this.database.getAgent(run.agentId)!;
+        const address=parseWorkspaceItemId(target)!;
+        const requestId=stableFollowUpId(run.id,{...input,taskId:target});
+        const assets=this.selectArtifacts(run.conversationId,input.artifactIds??[],floor);
+        const status = await this.hosts.call(address.hostId,"bot_note",{id:requestId,recipient:address.id,sender:sender.id,name:sender.name,
+          message:input.message,attachments:this.exportArtifacts(assets.map(a=>a.id))});
+        const result=delivery(z.enum(["delivered","duplicate"]).parse(status));
+        return {...result,accepted:true,requestId};
       }
       const sent = await this.send(run, input, floor, authorize);
       const current = this.requireOutgoing(sent.requestId);
@@ -334,7 +356,7 @@ export class WorkspaceDelegations {
           existing.agentId !== origin.agentId ||
           workspaceItemId(existing.targetHostId, existing.targetAgentId) !== input.targetAgentId ||
           existing.message !== input.message ||
-          existing.expectsReply !== (input.expectsReply ?? true) ||
+          !!existing.manual!==!!input.manual || existing.expectsReply !== (input.expectsReply ?? true) ||
           JSON.stringify([...existing.artifactIds].sort()) !== JSON.stringify([...new Set(input.artifactIds)].sort())
         )
           throw new ServiceError(409, "Conflicting Bot request ID");
@@ -361,7 +383,7 @@ export class WorkspaceDelegations {
       input.requestId ?? randomUUID(),
       historyAfterSeq,
       input.sourceTaskId,
-      input.requestId,
+      input.requestId,input.manual,
     );
   }
 
@@ -380,7 +402,7 @@ export class WorkspaceDelegations {
   }
 
   private async submit(origin: Origin, target: string, brief: string, artifactIds: string[], expectsReply: boolean,
-    ancestors: string[], originRunId: string | undefined, authorize: () => boolean, requestId: string, historyAfterSeq = 0, sourceTaskId?: string, clientId?:string) {
+    ancestors: string[], originRunId: string | undefined, authorize: () => boolean, requestId: string, historyAfterSeq = 0, sourceTaskId?: string, clientId?:string,manual?:boolean) {
     const address = parseWorkspaceItemId(target);
     if (!address || address.hostId === this.hosts.id) throw new ServiceError(400, "Choose a Bot on another workspace host");
     if (ancestors.length >= 8 || ancestors.includes(target)) throw new ServiceError(409, "The recipient is already in the delegation chain");
@@ -389,7 +411,7 @@ export class WorkspaceDelegations {
     const recipient = host?.agents.find(({ id, status }) => id === address.id && status !== "paused");
     if (!host || !recipient) throw new ServiceError(404, "The recipient Bot is unavailable");
     if (!authorize()) throw new ServiceError(409, "This run is no longer active");
-    const dedupe = createHash("sha256").update(JSON.stringify([clientId ? [origin.id,clientId] : originRunId ?? requestId, target, brief, [...artifactIds].sort(), expectsReply, ...(sourceTaskId ? [sourceTaskId] : [])])).digest("hex");
+    const dedupe = createHash("sha256").update(JSON.stringify([clientId ? [origin.id,clientId] : originRunId ?? requestId, target, brief, [...artifactIds].sort(), expectsReply, ...(manual?["manual"]:[]), ...(sourceTaskId ? [sourceTaskId] : [])])).digest("hex");
     return this.journal.commit((append) => {
       const row = this.database.sqlite.prepare("SELECT state FROM workspace_outgoing WHERE dedupe_key = ?").get(dedupe);
       if (typeof row?.state === "string") {
@@ -413,7 +435,7 @@ export class WorkspaceDelegations {
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
         attemptCount: 0, cancellationPending: false, followUps: [], artifactIds: assets.map(({ id }) => id),
         deliveryDeadline:originRunId ? Date.now()+botDeliveryTimeoutMs : undefined,
-        ancestors, expectsReply, sourceTaskId, respondToReply: !!originRunId, updatedAt: now,
+        ancestors, expectsReply, manual, sourceTaskId, originRunId, respondToReply: !!originRunId, updatedAt: now,
       };
       this.database.sqlite.prepare(`
         INSERT INTO workspace_outgoing (id, conversation_id, agent_id, dedupe_key, state) VALUES (?, ?, ?, ?, ?)
@@ -425,7 +447,7 @@ export class WorkspaceDelegations {
   }
 
   list(conversationId: string): WorkspaceDelegation[] {
-    return this.records(conversationId).map((record) => WorkspaceDelegationSchema.parse(record));
+    return this.records(conversationId).filter(entry=>!entry.manual).map((record) => WorkspaceDelegationSchema.parse(record));
   }
 
   readChat(conversationId: string, messageId: string): AssistantChat {
@@ -475,14 +497,14 @@ export class WorkspaceDelegations {
       SELECT seq FROM messages WHERE conversation_id = ? AND json_extract(assistant_interaction, '$.requestId') = ?
         AND json_extract(assistant_interaction, '$.kind') = 'sent' ORDER BY seq LIMIT 1
     `).get(run.conversationId, taskId);
-    if (!entry || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
+    if (!entry || entry.manual || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
     const task = WorkspaceDelegationSchema.parse(entry);
     const result = entry.replyMessageId ? this.database.getMessage(entry.replyMessageId)?.content.slice(0, 4000) : undefined;
     return { task: { ...task, sourceTaskId: entry.sourceTaskId, agentId: workspaceItemId(task.targetHostId, task.targetAgentId), title: task.message.slice(0, 160) }, result };
   }
 
   tasksFor(run: TaskRun, floor: number) {
-    return this.records(run.conversationId).flatMap(({ id }) => this.taskStatus(run, id, floor)?.task ?? []);
+    return this.records(run.conversationId).filter(entry=>!entry.manual).flatMap(({ id }) => this.taskStatus(run, id, floor)?.task ?? []);
   }
 
   followUp(id: string, brief: string, artifactIds: string[] = [], actionId: string = randomUUID(), floor = 0): WorkspaceDelegation {
@@ -536,7 +558,7 @@ export class WorkspaceDelegations {
   inbox(run: TaskRun, historyAfterSeq: number): { request?: AssistantInboxItem; replies: AssistantInboxItem[] } {
     const incoming = this.incomingForRun(run);
     const request = incoming && {
-      requestId: incoming.id, botId:workspaceItemId(incoming.hostId,incoming.sourceAgentId), from: incoming.sourceName, body: incoming.message,
+      manual:incoming.manual,requestId: incoming.id, botId:workspaceItemId(incoming.hostId,incoming.sourceAgentId), from: incoming.sourceName, body: incoming.message,
       artifactIds: incoming.artifactIds, kind: "request" as const,
     };
     const replies = this.database.transaction(() => this.records(run.conversationId).flatMap((record) => {
@@ -549,12 +571,43 @@ export class WorkspaceDelegations {
       return { requestId: record.id, from: record.targetName, body: reply.content.slice(0, 4000),
         kind: "reply", artifactIds: [], messageId: reply.id };
     }));
+    const recipient = this.database.getAgent(run.agentId);
+    if (recipient && !incoming && this.database.defaultConversation(run.agentId)?.id === run.conversationId) {
+      const sql=this.database.sqlite;
+      const notes=sql.prepare(`SELECT * FROM workspace_notes WHERE recipient=? AND workspace_path=? AND project_id IS ?
+        AND (delivered IS NULL OR delivered=? OR
+        EXISTS(SELECT 1 FROM task_runs WHERE id=delivered AND status IN ('FAILED','CANCELLED'))) ORDER BY rowid LIMIT 8`)
+        .all(run.agentId, recipient.workspacePath, recipient.projectId ?? null, run.id);
+      for(const n of notes) {
+        replies.push({kind:"note",requestId:String(n.id),botId:workspaceItemId(String(n.host),String(n.sender)),from:String(n.name),
+          body:String(n.body),artifactIds:JSON.parse(String(n.artifacts))});
+        sql.prepare("UPDATE workspace_notes SET delivered=? WHERE host=? AND id=?").run(run.id,n.host,n.id);
+      }
+    }
     return { request, replies };
   }
 
   handle(call: WorkspaceCall, originHostId: string): unknown {
     if (originHostId === this.hosts.id) throw new ServiceError(403, "Cross-host origin required");
     switch (call.action) {
+      case "bot_note": {
+        const note=parse(noteBody,call.data);
+        const agent=this.database.getAgent(note.recipient);
+        if(!agent || agent.status==="paused" || agent.providerId==="external-dot-mcp") throw new ServiceError(403,"Unavailable recipient");
+        const sql=this.database.sqlite;
+        const prior=sql.prepare("SELECT * FROM workspace_notes WHERE host=? AND id=?").get(originHostId,note.id);
+        if(prior) {
+          if(prior.sender!==note.sender || prior.recipient!==note.recipient || prior.body!==note.message ||
+              prior.workspace_path !== agent.workspacePath || prior.project_id !== (agent.projectId ?? null))
+            throw new ServiceError(409,"Conflicting note ID");
+          return "duplicate";
+        }
+        sql.prepare(`INSERT INTO workspace_notes
+          (host, id, recipient, sender, name, body, artifacts, workspace_path, project_id) VALUES(?,?,?,?,?,?,?,?,?)`)
+          .run(originHostId, note.id, note.recipient, note.sender, note.name, note.message,
+            JSON.stringify(this.importArtifacts(note.attachments)), agent.workspacePath, agent.projectId ?? null);
+        return "delivered";
+      }
       case "bot_presence": return this.presence.local(parse(z.object({id:WorkspaceItemIdSchema}).strict(),call.data).id);
       case "bot_reply": return this.acceptReply(originHostId,call.data);
       case "dispatch": return this.accept(originHostId, parse(dispatchBody, call.data));
@@ -600,7 +653,7 @@ export class WorkspaceDelegations {
       const task = this.tasks.createTask({ agentId: agent.id, title, description: input.message,
         conversationId: main.id, autoStart: !input.cancel }, { deferStart: true });
       const request: Incoming = {
-        id: input.id, expectsReply: input.expectsReply ?? true, hostId: originHostId, sourceAgentId: input.sourceAgentId, sourceName: input.sourceName,
+        id: input.id, manual:input.manual, expectsReply: input.expectsReply ?? true, hostId: originHostId, sourceAgentId: input.sourceAgentId, sourceName: input.sourceName,
         sourceConversationId: input.sourceConversationId, message: input.message, ancestors: input.ancestors,
         artifactIds: this.importArtifacts(input.attachments), projectId: agent.projectId ?? null, workspacePath: agent.workspacePath,
       };
@@ -739,7 +792,7 @@ export class WorkspaceDelegations {
         if(entry.deliveryDeadline && !entry.cancellationPending && Date.now()>=entry.deliveryDeadline) throw new ServiceError(504,"timeout");
         const dispatch = {
           id, targetAgentId: entry.targetAgentId, sourceAgentId: entry.agentId, sourceConversationId: entry.conversationId,
-          sourceName: entry.sourceName, message: entry.message, ancestors: entry.ancestors,
+          sourceName: entry.sourceName, message: entry.message, ancestors: entry.ancestors, ...(entry.manual && {manual:true}),
           ...(entry.deliveryDeadline && !entry.cancellationPending && {deliveryDeadline:entry.deliveryDeadline}),
           attachments: this.exportArtifacts(entry.artifactIds), cancel: entry.cancellationPending,
         };
@@ -814,13 +867,13 @@ export class WorkspaceDelegations {
         cancellationPending: terminal.has(status) ? false : current.cancellationPending,
       };
       const origin = this.database.getConversation(entry.conversationId);
-      if (origin?.agentId === entry.agentId && terminal.has(status) && entry.expectsReply && !entry.explicitReply && !snapshot.manualReply &&
+      if (origin?.agentId === entry.agentId && terminal.has(status) && !entry.manual && entry.expectsReply && !entry.explicitReply && !snapshot.manualReply &&
           (entry.repliedAttempt !== entry.attemptCount || current.status !== status)) {
         const reply = this.publishResult(append, origin, entry, snapshot);
         entry.repliedAttempt = entry.attemptCount;
         entry.replyMessageId = reply.id;
         entry.deliveredRunId = undefined;
-        if (entry.respondToReply && status === "COMPLETED") this.tasks.respondToAssistantReply(reply);
+        if (entry.respondToReply && status === "COMPLETED") this.tasks.respondToAssistantReply(reply,entry.manual ? entry.originRunId : undefined);
       }
       if (JSON.stringify(entry) !== JSON.stringify(current)) {
         const now = new Date().toISOString();
@@ -838,7 +891,7 @@ export class WorkspaceDelegations {
       const result = origin?.agentId === current.agentId ? this.publishResult(append, origin, current, outcome, actionId) : undefined;
       this.save({ ...current, replyMessageId: result?.id ?? current.replyMessageId, deliveredRunId: result ? undefined : current.deliveredRunId,
         followUps: current.followUps.map((item) => item.actionId === actionId ? { ...item, finished: true } : item) });
-      if (current.respondToReply && outcome.status === "COMPLETED" && result) this.tasks.respondToAssistantReply(result);
+      if (current.respondToReply && outcome.status === "COMPLETED" && result) this.tasks.respondToAssistantReply(result,current.manual ? current.originRunId : undefined);
     });
   }
 

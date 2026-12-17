@@ -406,6 +406,10 @@ export class EntraDatabase {
       SELECT m.id, CASE
         WHEN instr(lower(t.error_message), 'workspace routing discovery failed') > 0 THEN 'routing'
         WHEN t.error_message = 'Grok spending-limit (402)' OR t.error_message LIKE 'Grok API 402 Payment Required · spending-limit:%' THEN 'grok_quota'
+        WHEN r.provider_id = 'antigravity-acp' AND t.error_message LIKE 'Antigravity model not listed:%' THEN 'agy_missing'
+        WHEN r.provider_id = 'antigravity-acp' AND (t.error_message LIKE 'Antigravity model configuration unavailable:%'
+          OR t.error_message LIKE '%failed to get model config%' OR t.error_message LIKE '%loadCodeAssist%EOF%'
+          OR t.error_message LIKE '%unknown model key MODEL_PLACEHOLDER_%' OR lower(t.error_message) = 'eof') THEN 'agy_config'
         WHEN lower(t.error_message) = 'internal error' THEN 'internal'
         ELSE 'failed' END AS reason
       FROM task_runs r JOIN tasks t ON t.id = r.task_id
@@ -736,6 +740,7 @@ export class EntraDatabase {
   addChannelMember(channelId: string, agentId: string, threadId: string): void {
     this.sqlite.prepare("INSERT INTO channel_members (channel_id, agent_id, thread_id) VALUES (?, ?, ?)")
       .run(channelId, agentId, threadId);
+    this.sqlite.prepare("INSERT INTO channel_progress(thread) VALUES (?)").run(threadId);
   }
 
   removeChannelMember(channelId: string, agentId: string): void {

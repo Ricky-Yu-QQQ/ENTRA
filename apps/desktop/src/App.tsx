@@ -24,7 +24,6 @@ import { LinuxTitlebar } from "./linux-titlebar";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
 import { ChannelsPage } from "./channels";
-import { DotActivity } from "./dot-activity";
 import { ChatIndicator, type ChatActivity } from "./chat-status";
 import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
@@ -377,7 +376,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   let focusComposer: number | undefined;
   function newChat() {
     const agent = w.agent();
-    if (!chatActive() || !agent) return;
+    if (!chatActive() || !agent || agent.providerId === "external-dot-mcp") return;
     if (mainChat()) {
       addSideThread();
       return;
@@ -471,7 +470,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   function openDetail(section: AgentSection, recordId?: string) {
     const agentId = w.agent()?.id;
-    if (!agentId || !chatActive()) return;
+    if (!agentId || !chatActive() || w.agent()?.providerId === "external-dot-mcp") return;
     setDetail({ agentId, section, recordId });
     revealDetails();
   }
@@ -513,6 +512,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Show when={mobile()}>
           <IconButton icon={ArrowLeft} label={t("返回对话列表", "Back to chats")} onClick={() => route("chat")} />
         </Show>
+        <Show when={agent().providerId !== "external-dot-mcp"}>
         <WorkspacePopover class="conversation-switcher" hover={!mobile()} placement="bottom"
           label={t("会话列表", "Chat list")} description={chatDescription()} trigger={<>
             <Messages size={16} aria-hidden="true" />
@@ -543,6 +543,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
             disabled={action().disabled} onClick={() => action().run()} />
         }</Show>
+        </Show>
       </div>
       <button type="button" ref={detailsTrigger} class="bot-details-toggle"
         aria-label={t("查看助手资料：" + agent().name, "View agent details: " + agent().name)}
@@ -562,7 +563,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         </Show>
       </button>
       <div class="chat-header-tools" data-tauri-drag-region>
-        <Show when={agent().providerId !== "external-dot-mcp"} fallback={<DotActivity state={w.dotActivity()} />}>
+        <Show when={agent().providerId !== "external-dot-mcp"}>
         <button type="button" class="runner" aria-label={t("切换运行时", "Switch runtime")}
           aria-haspopup="dialog" aria-expanded={runnerTarget()?.source === "chat"}
           onClick={(event) => openRunner(event.currentTarget, "chat")} disabled={chatRuntimeBusy()}
@@ -800,7 +801,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <ChannelsPage w={w} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
           create={newChannel} changed={updateChannel} />
         <Show when={creatingChannel()}>
-          <ChannelEditor agents={w.agents().filter((agent) => !agent.id.includes("~"))} close={() => setCreatingChannel(false)} saved={(channel) => {
+          <ChannelEditor agents={w.agents()} close={() => setCreatingChannel(false)} saved={(channel) => {
             updateChannel(channel);
             route("channels", channel.id);
           }} />

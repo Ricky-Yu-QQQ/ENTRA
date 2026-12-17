@@ -1125,7 +1125,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       clearPending();
       await Promise.all([refresh(), history()]).catch(report);
     } catch (error) {
-      if (clearedEarly) {
+      if (clearedEarly && target) {
+        await history().catch(()=>undefined);
+        if (histories.get(target)?.messages.some(m=>m.id===initial.runId)) return;
         const key = `${scope}.draft.${target}`;
         const current = draftKey() === key;
         if (!(current ? draft() : read(key)) && !draftFiles()[key]?.length && !read(key + ".reply")) {

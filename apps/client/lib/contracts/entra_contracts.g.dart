@@ -783,6 +783,7 @@ class ChannelModel {
   final String spaceId;
   final String title;
   final String instructions;
+  final bool? filterOpen;
   final String leadAgentId;
   final List<String> memberIds;
   final String? archivedAt;
@@ -794,6 +795,7 @@ class ChannelModel {
     required this.spaceId,
     required this.title,
     required this.instructions,
+    this.filterOpen,
     required this.leadAgentId,
     required this.memberIds,
     this.archivedAt,
@@ -807,6 +809,7 @@ class ChannelModel {
       spaceId: (json['spaceId'] as String?) ?? '',
       title: (json['title'] as String?) ?? '',
       instructions: (json['instructions'] as String?) ?? '',
+      filterOpen: json['filterOpen'] as bool?,
       leadAgentId: (json['leadAgentId'] as String?) ?? '',
       memberIds: (json['memberIds'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
       archivedAt: json['archivedAt'] as String?,
@@ -821,6 +824,7 @@ class ChannelModel {
       'spaceId': spaceId,
       'title': title,
       'instructions': instructions,
+      'filterOpen': filterOpen,
       'leadAgentId': leadAgentId,
       'memberIds': memberIds,
       'archivedAt': archivedAt,
@@ -831,6 +835,7 @@ class ChannelModel {
 }
 
 class ChannelMessageModel {
+  final Map<String, dynamic>? audience;
   final List<ArtifactRef> artifacts;
   final String id;
   final String channelId;
@@ -842,6 +847,7 @@ class ChannelMessageModel {
   final String createdAt;
 
   const ChannelMessageModel({
+    this.audience,
     required this.artifacts,
     required this.id,
     required this.channelId,
@@ -855,6 +861,7 @@ class ChannelMessageModel {
 
   factory ChannelMessageModel.fromJson(Map<String, dynamic> json) {
     return ChannelMessageModel(
+      audience: json['audience'] is Map<String, dynamic> ? Map<String, dynamic>.from(json['audience'] as Map) : null,
       artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ArtifactRef.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
       id: (json['id'] as String?) ?? '',
       channelId: (json['channelId'] as String?) ?? '',
@@ -869,6 +876,7 @@ class ChannelMessageModel {
 
   Map<String, dynamic> toJson() {
     return {
+      'audience': audience,
       'artifacts': artifacts.map((e) => e.toJson()).toList(),
       'id': id,
       'channelId': channelId,

@@ -38,7 +38,9 @@ export function routedRequest(resource: string, body: unknown) {
   const segments = path.split("/");
   const params = new URLSearchParams(query);
   const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.entries(body) : [];
-  const scope = [...segments, ...params.values(), ...fields.flatMap(([key, value]) => bodyRoutes.has(key) ? [value] : [])]
+  // Channel delivery records belong to the channel host. A recipient can live on a different host.
+  const bodyScope = segments[0] === "channels" ? [] : fields.flatMap(([key, value]) => bodyRoutes.has(key) ? [value] : []);
+  const scope = [...segments, ...params.values(), ...bodyScope]
     .map(parseWorkspaceItemId).find(Boolean);
   if (!scope) return { resource, body };
   const unqualify = (value: unknown): unknown => {

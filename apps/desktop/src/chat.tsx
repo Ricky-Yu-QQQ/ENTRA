@@ -1,3 +1,4 @@
+import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
   Archive,
@@ -81,6 +82,7 @@ export function Chat(p: {
   branch(messageId: string): void;
 }) {
   const w = p.w;
+  const dot = () => w.agent()?.providerId === "external-dot-mcp";
   const offlineHost = () => {
     const agent = w.agent();
     const host = agent && w.hostFor(agent.id);
@@ -102,7 +104,7 @@ export function Chat(p: {
   const delegationFor = (id: string | undefined) => delegations.latest?.conversationId === w.id()
     ? delegations.latest.records.find((entry) => entry.id === id) : undefined;
   const [related] = createResource(
-    () => !!w.id() && w.agent() && !offlineHost() && { chatId: w.id(), agentId: w.agent()!.id, revision: w.revision() },
+    () => !!w.id() && w.agent() && !dot() && !offlineHost() && { chatId: w.id(), agentId: w.agent()!.id, revision: w.revision() },
     async ({ chatId, agentId }) => {
       try {
         const query = `?agentId=${encodeURIComponent(agentId)}`;
@@ -748,8 +750,8 @@ export function Chat(p: {
                         openThread={linkedThread() ? openLinkedMessage : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
                           ? () => { w.writeReply(m.id, partIndex); surface().focus(); } : undefined}
-                        branch={writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined}
-                        edit={writable() && !w.sending() && w.editableMessageId() === m.id && m.runId
+                        branch={!dot() && writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined}
+                        edit={!dot() && writable() && !w.sending() && w.editableMessageId() === m.id && m.runId
                           ? () => setEditing({ ...m }) : undefined} />
                     </Show>
                   );
@@ -807,6 +809,9 @@ export function Chat(p: {
                         </div>
                         <Show when={activity !== "reply"}>{actions(text, partIndex)}</Show>
                       </div>
+                      <Show when={dot() && lastPart(partIndex) && m.role === "user"}>
+                        <DotReceipt state={w.dotActivity()} target={w.id()} id={m.id} />
+                      </Show>
                       <Show when={lastPart(partIndex) && w.promptFailure(m.id)}>{reason =>
                         <div class="prompt-failure" role="status">
                           <CircleAlert size={14} aria-hidden="true" />
@@ -818,6 +823,8 @@ export function Chat(p: {
                                 <code>API error (status 402 Payment Required) · spending-limit: You have run out of credits or need a Grok subscription.</code>
                               </details>
                             </>
+                            : reason() === "agy_config" ? t("暂时无法获取 Antigravity 模型配置，请检查网络后重试。", "Antigravity model configuration is unavailable. Check your connection and retry.")
+                            : reason() === "agy_missing" ? t("Antigravity 返回的模型列表中没有当前模型，请刷新列表后重新选择。", "The selected model is absent from the Antigravity catalog. Refresh the list and choose a model.")
                             : reason() === "internal" ? t("运行时返回内部错误，任务未完成。", "The runtime returned an internal error. The task did not finish.")
                             : m.role === "assistant" ? t("回复中断，任务未完成。", "Reply interrupted. The task did not finish.")
                             : t("运行失败，未收到回复。", "Run failed before a reply arrived.")}</div>
@@ -965,6 +972,7 @@ export function Chat(p: {
                 </>;
               }}
             </For>
+            <Show when={dot() && w.dotActivity()?.agentId === w.agent()?.id}><DotConnection state={w.dotActivity()} /></Show>
             <Show when={w.run()}>
               {(r) => (
                 <>
