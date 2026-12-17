@@ -446,6 +446,27 @@ def trace_load(desktop, bot, conversation_id):
                      if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
                      and "Load 149" in (node.get_name() or "")), None)
 
+    def live_step_visible():
+        # The last page contains calls 100–149. The group label itself is Load 149.
+        return any(node.get_role() == Atspi.Role.PUSH_BUTTON and "Load 100" in (node.get_name() or "")
+                   and visible(node) for node in descendants(desktop.window))
+
+    def expanded_and_stable(trigger, streaming):
+        # AT-SPI can publish EXPANDED before WebKit lays out the list and scrolls.
+        previous = None
+
+        def ready():
+            nonlocal previous
+            if not has_state(trigger, Atspi.StateType.EXPANDED) or (streaming and not live_step_visible()):
+                previous = None
+                return False
+            bounds = Rect.from_accessible(trigger)
+            stable = bounds == previous
+            previous = bounds
+            return stable
+
+        desktop.wait_for("expanded process at a stable position", ready)
+
     def finished():
         with urlopen(chat + "/messages", timeout=3) as response:
             return any("Load finished" in row["content"] for row in json.load(response)["messages"])
@@ -470,7 +491,7 @@ def trace_load(desktop, bot, conversation_id):
             desktop.wait_for("picker dismissed", lambda: not has_state(picker, Atspi.StateType.EXPANDED) and not named("搜索工作区"))
             trigger = desktop.wait_for("process summary", live_group if phase == "stream" else process_button)
             desktop.click(trigger)
-            desktop.wait_for("process expanded", lambda: has_state(trigger, Atspi.StateType.EXPANDED))
+            expanded_and_stable(trigger, phase == "stream")
             if index == 0:
                 desktop.frame().image.save(desktop.output / (phase + ".png"))
             if phase == "stream" and index == 19:
@@ -479,7 +500,8 @@ def trace_load(desktop, bot, conversation_id):
                 desktop.wait_for("process collapsed", lambda: not live_group() and process_button())
             else:
                 desktop.click(trigger)
-                desktop.wait_for("released steps", lambda: not has_state(trigger, Atspi.StateType.EXPANDED))
+                desktop.wait_for("released steps", lambda: not has_state(trigger, Atspi.StateType.EXPANDED)
+                                 and (phase != "stream" or not live_step_visible()))
             durations.append(time.monotonic() - start)
         print(f"Trace {phase}: {len(durations)} cycles, slowest {max(durations):.2f}s", flush=True)
     editor = desktop.control("消息", Atspi.Role.ENTRY)
