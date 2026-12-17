@@ -634,6 +634,31 @@ if (agyUsage) {
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (channel.request.content.startsWith("Fixture channel confirm")) {
+            const mode = channel.request.content.split(" ").at(-1);
+            const args = { content: "Confirmed in this channel", ...(mode === "dm" && { to: "dm" }) };
+            const itemId = randomUUID();
+            if (mode === "item") notify("item/started", { ...scope, item: {
+              id: itemId, type: "mcpToolCall", server: "entra", tool: "send_to_user", arguments: args,
+            } });
+            pendingApproval = { id: randomUUID(), resolve: result => {
+              if (result?.action !== "accept") return complete("Declined");
+              void call("send_to_user", args).then(() => complete("Done"));
+            } };
+            send({ id: pendingApproval.id, method: "mcpServer/elicitation/request", params: {
+              ...scope, itemId, serverName: mode === "other" ? "other" : "entra", mode: "form",
+              message: "Allow send_to_user?", requestedSchema: { type: "object", properties: mode === "input" ? { answer: { type: "string" } } : {} },
+              _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "send_to_user", ...(!["item", "unknown"].includes(mode) && { tool_params: args }) },
+            } });
+            break;
+          }
+          if (channel.request.content === "Fixture group approval") {
+            askForApproval("Check group files", result => {
+              if (result?.decision !== "accept") return complete("Declined");
+              void call("send_to_user", { content: "Approved group result" }).then(() => complete("Done"));
+            });
+            break;
+          }
           if(channel.request.content.startsWith("Ping cycle")) {
             const next=channel.members.find(m=>m.id!==channel.agentId);
             void call("send_to_user",{content:"Ping cycle @"+next.name}).then(()=>complete("not published"));

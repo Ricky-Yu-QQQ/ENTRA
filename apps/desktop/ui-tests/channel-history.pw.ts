@@ -353,3 +353,48 @@ test("shows unavailable remote members and retries only their delivery", async (
   await search.press("Escape");
   await expect(panel).toBeVisible();
 });
+
+test("群聊按成员处理审批，刷新后可以继续，其他端处理后收起", async ({ page, request }, info) => {
+  async function post(resource: string, data: object) {
+    const response = await request.post("/api/" + resource, { data });
+    await expect(response).toBeOK();
+    return response.json();
+  }
+  const memberIds = [];
+  for (const name of ["复核甲", "复核乙"]) {
+    const { agent } = await post("agents", { name, providerId: "codex-app-server", modelName: "codex-fast" });
+    memberIds.push(agent.id);
+  }
+  const { channel } = await post("channels", { title: "审批验证", memberIds });
+  const room = "channels/" + channel.id;
+  await page.goto("/#" + room);
+  await expect(page.locator(".channel-feed")).toBeVisible();
+  await post(room + "/messages", { content: "Fixture group approval" });
+  const cards = page.locator(".channel-approval");
+  await expect(cards.locator(".chat-approval")).toHaveCount(2, { timeout: 12000 });
+  await page.reload();
+  await expect(cards.locator(".chat-approval")).toHaveCount(2);
+  await expect(cards.first()).toContainText("Fixture group approval");
+  await page.screenshot({ path: info.outputPath("channel-approval.png") });
+  const first = cards.filter({ hasText: "复核甲" });
+  await first.getByRole("button", { name: "批准", exact: true }).click();
+  await expect(page.locator(".channel-approval-result")).toContainText("复核甲 · 已批准");
+  await expect(page.locator(".channel-bubble").filter({ hasText: "Approved group result" })).toHaveCount(1);
+  const second = cards.filter({ hasText: "复核乙" });
+  await expect(second).toContainText("等待审批");
+  const snapshot = await (await request.get("/api/" + room)).json();
+  const pending = snapshot.approvalRefs.find((item: { status: string }) => item.status === "pending");
+  await post("approvals/" + pending.id + "/resolve", { approved: false });
+  await expect(page.locator(".channel-approval-result").filter({hasText:"复核乙"})).toContainText("已拒绝");
+  await expect(cards.locator(".chat-approval")).toHaveCount(0);
+  expect(JSON.stringify(snapshot.messages)).not.toContain("fixture approval");
+  await post(room + "/messages", { content: "Fixture group approval", targetAgentIds: [memberIds[0]] });
+  await expect(cards.locator(".chat-approval")).toHaveCount(1);
+  await cards.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(page.locator(".channel-approval-result").filter({hasText:"复核甲 · 已拒绝"})).toHaveCount(1);
+  await post(room + "/messages", { content: "Fixture group approval", targetAgentIds: [memberIds[1]] });
+  await expect(cards.locator(".chat-approval")).toHaveCount(1);
+  await expect(await request.post("/api/" + room + "/stop", { data: {} })).toBeOK();
+  await expect(cards).toHaveCount(0);
+  await expect(page.locator(".channel-approval-result").filter({hasText:"审批已失效"})).toHaveCount(1);
+});

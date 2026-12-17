@@ -18,7 +18,7 @@ export interface SessionConfig {
   approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
 }
 
-export type AcpMcpServer = { optional?: boolean; approvalHandledTools?: readonly string[] } & (
+export type AcpMcpServer = { optional?: boolean; currentChannelReply?: boolean; approvalHandledTools?: readonly string[] } & (
   | { name: string; command: string; args: readonly string[]; env: readonly { name: string; value: string }[] }
   | { name: string; type: "http" | "sse"; url: string; headers: readonly { name: string; value: string }[] }
 );
