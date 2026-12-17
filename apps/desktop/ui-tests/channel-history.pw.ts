@@ -51,7 +51,9 @@ test("retries paging and sending without offering message pinning", async ({ pag
   await expect(feed.locator("article[data-message-id]")).toHaveCount(snapshot.messages.length);
   await expect(loadEarlier).toHaveCount(0);
   await page.unroute(channelResource);
-
+  // A scroll dismisses message menus. Finish restoring the page before opening one.
+  await first.scrollIntoViewIfNeeded();
+  await expect(first).toBeInViewport();
   await first.getByRole("button", { name: "消息操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "回复", exact: true }).click();
   const input = page.getByRole("textbox", { name: "群聊消息", exact: true });
@@ -137,7 +139,7 @@ test("keeps channel creation and edits after errors, including the lead and memb
   await page.screenshot({ path: info.outputPath("channel-member-thread-readonly.png"), animations: "disabled" });
 });
 
-test("uses each channel speaker's avatar color in both themes", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+test("keeps neutral bubbles and distinguishes speakers by name in both themes", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   async function post(resource: string, data: object) {
     const response = await request.post(`/api/${resource}`, { data });
     await expect(response).toBeOK();
@@ -160,7 +162,10 @@ test("uses each channel speaker's avatar color in both themes", { tag: "@fresh-d
     await expect(bubbles).toHaveCount(2);
     await expect(page.locator(".channel-message .channel-author")).toHaveText([blue.name, green.name]);
     const colors = await bubbles.evaluateAll(rows => rows.map(row => getComputedStyle(row).backgroundColor));
-    expect(colors[0]).not.toBe(colors[1]);
+    expect(colors).toEqual(Array(2).fill(theme==="dark"?"rgb(30, 30, 32)":"rgb(242, 242, 244)"));
+    await expect(page.locator(".channel-user .channel-bubble").first()).toHaveCSS("background-color",colors[0]);
+    const names=await page.locator(".channel-author").evaluateAll(rows=>rows.map(row=>getComputedStyle(row).color));
+    expect(names[0]).not.toBe(names[1]);
     await page.screenshot({ path: info.outputPath(`${theme}-speakers.png`), animations: "disabled" });
   }
 });
@@ -230,7 +235,7 @@ test("shows Dot activity for this channel independently of subscription state", 
     return route.fulfill({ json: { ok: true } });
   });
   await page.goto(`/#channels/${channel.id}`);
-  const receipt = page.locator(`article[data-message-id="${message.id}"] .dot-receipt`);
+  const receipt = page.locator(`article[data-message-id="${message.id}"] + .dot-receipt`);
   await expect(receipt).toHaveText("Dot · 处理中");
   await expect(page.locator(".dot-activity-toggle, .dot-activity-dialog")).toHaveCount(0);
   await expect(page.locator(".sidebar-channel.chosen .channel-avatar")).toHaveCSS("outline-style", "none");
@@ -251,15 +256,28 @@ test("shows Dot activity for this channel independently of subscription state", 
 test("selects recipients by ID and preserves them on reload", async ({page,request},info)=>{
   const post = async (path:string,data:object) => (await request.post("/api/"+path,{data})).json();
   const members = await Promise.all(["前端甲","前端乙"].map(async name=>
-    (await post("agents",{name,providerId:"codex-app-server"})).agent));
+    (await post("agents",{name,avatarId:name==="前端甲"?"jade":"iris",providerId:"codex-app-server"})).agent));
   const {channel}=await post("channels",{title:"点名验证",memberIds:members.map(m=>m.id)});
   await page.goto("/#channels/"+channel.id);
   const input=page.getByRole("textbox",{name:"群聊消息"});
   const form=page.locator(".channel-compose");
+  await expect(form.getByText("知道了")).toBeVisible();
+  await expect(input).toHaveCount(0);
+  await expect(form.locator(".channel-attach, .send")).toHaveCount(0);
+  const height=(await form.boundingBox())!.height;
   await form.getByText("知道了").click();
+  await expect(input).toBeFocused();
+  expect((await form.boundingBox())!.height).toBe(height);
   await input.fill("@");
+  const selected=form.locator('[aria-selected="true"]');
+  await expect(selected).toHaveText("@所有人");
+  await expect(form.getByRole("listbox")).toHaveCSS("width","220px");
+  await expect(form.getByRole("alert")).toHaveCount(0);
   await input.press("ArrowDown");
+  await expect(selected).toHaveText("前端甲");
+  await expect(selected).toHaveCSS("background-color","rgb(30, 30, 32)");
   await input.press("ArrowUp");
+  await expect(selected).toHaveText("@所有人");
   await input.press("Escape");
   await expect(form.getByRole("listbox")).toHaveCount(0);
   await input.fill("@前端");
@@ -281,14 +299,22 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   await input.press("Enter");
   expect((await (await sent).json()).message.audience.targets.map((m:{id:string})=>m.id)).toEqual([members[0].id]);
   await page.reload();
-  await expect(page.locator(".channel-bubble .channel-tag")).toHaveText("@前端甲");
+  const mention = page.locator(".channel-bubble .channel-tag");
+  await expect(mention).toHaveText("前端甲");
+  await expect(mention).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(mention).toHaveCSS("padding", "0px");
+  const botColor = await mention.evaluate(el => getComputedStyle(el).color);
+  await expect(form.locator(".channel-cost")).toHaveCount(0);
   await input.fill("@不存在");
   await expect(form.getByRole("alert")).toBeVisible();
   await input.fill("@");
   await form.getByRole("option",{name:"所有人"}).click();
+  await expect(form.locator(".channel-tag")).toHaveText("@所有人");
+  await expect(form.locator(".channel-tag .avatar")).toHaveCount(0);
   await input.pressSequentially("Silent group");
   await input.press("Enter");
   await expect(page.locator(".channel-bubble .channel-tag").last()).toHaveText("@所有人");
+  await expect(page.locator(".channel-bubble .channel-tag").last()).not.toHaveCSS("color", botColor);
   await input.focus();
   await input.evaluate(field=>{
     const data=new DataTransfer();
@@ -299,10 +325,13 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   await input.press("Enter");
   const pasted = page.locator(".channel-bubble").filter({hasText:"一起确认"}).first();
   await expect(pasted.locator(".channel-tag")).toHaveCount(2);
-  await expect(pasted).toContainText("请 @前端甲@前端乙 一起确认");
+  await expect(pasted).toContainText("请 前端甲前端乙 一起确认");
   await input.fill("Stop this discussion");
   await input.press("Enter");
-  await page.getByRole("button",{name:"停止讨论"}).click();
+  await expect(page.locator(".channel-bubble").last()).toContainText("Stop this discussion");
+  await expect(form.locator(".channel-audience")).toHaveCount(0);
+  await expect(page.locator(".channel-progress")).toHaveCount(0);
+  expect(await request.post("/api/channels/"+channel.id+"/stop",{data:{}})).toBeOK();
   await expect(page.getByRole("button",{name:"停止讨论"})).toHaveCount(0);
   await page.getByRole("button",{name:"查看群聊资料：点名验证"}).click();
   const panel=page.getByRole("complementary",{name:"群聊资料"});
@@ -312,7 +341,7 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   await expect.poll(async()=> (await (await request.get("/api/channels/"+channel.id)).json()).channel.filterOpen).toBe(true);
   await panel.getByRole("button",{name:"收起群聊资料"}).click();
   await input.fill("谢谢");
-  await expect(form).toContainText("已启用筛选");
+  await expect(form).not.toContainText("已启用筛选");
   await input.press("Enter");
   await expect(page.locator(".channel-bubble").last()).toContainText("谢谢");
 });
@@ -329,14 +358,14 @@ test("shows unavailable remote members and retries only their delivery", async (
     const room=await response.json();
     room.channel.memberIds.push(remoteId);
     room.members.push({agentId:remoteId,threadId:"remote-thread"});
-    room.failed=[{prompt:message.id,agentId:remoteId,attempts:1}];
+    room.failed=[{prompt:message.id,agentId:remoteId,attempts:3}];
     room.stats[message.id]={started:1,replies:0,tokens:null,partial:true};
     await route.fulfill({response,json:room});
   });
   await page.route("**/api/"+path+"/retry",route=>route.fulfill({status:204}));
   await page.goto("/#"+path);
-  await expect(page.locator(".channel-usage")).toContainText("用量不完整");
-  await expect(page.locator(".channel-usage")).toBeVisible();
+  await expect(page.locator(".delivery-note")).toBeVisible();
+  await expect(page.locator(".channel-usage")).toHaveCount(0);
   const retry=page.waitForRequest("**/api/"+path+"/retry");
   await page.getByRole("alert").getByRole("button",{name:"重试"}).click();
   expect((await retry).postDataJSON()).toEqual({agentId:remoteId,prompt:message.id});
@@ -374,14 +403,15 @@ test("群聊按成员处理审批，刷新后可以继续，其他端处理后�
   await expect(cards.locator(".chat-approval")).toHaveCount(2, { timeout: 12000 });
   await page.reload();
   await expect(cards.locator(".chat-approval")).toHaveCount(2);
-  await expect(cards.first()).toContainText("Fixture group approval");
+  await expect(cards.first().locator(".chat-approval")).toBeHidden();
   await page.screenshot({ path: info.outputPath("channel-approval.png") });
   const first = cards.filter({ hasText: "复核甲" });
+  await first.locator("summary").first().click();
   await first.getByRole("button", { name: "批准", exact: true }).click();
   await expect(page.locator(".channel-approval-result")).toContainText("复核甲 · 已批准");
   await expect(page.locator(".channel-bubble").filter({ hasText: "Approved group result" })).toHaveCount(1);
   const second = cards.filter({ hasText: "复核乙" });
-  await expect(second).toContainText("等待审批");
+  await expect(second).toContainText("查看审批");
   const snapshot = await (await request.get("/api/" + room)).json();
   const pending = snapshot.approvalRefs.find((item: { status: string }) => item.status === "pending");
   await post("approvals/" + pending.id + "/resolve", { approved: false });
@@ -390,6 +420,7 @@ test("群聊按成员处理审批，刷新后可以继续，其他端处理后�
   expect(JSON.stringify(snapshot.messages)).not.toContain("fixture approval");
   await post(room + "/messages", { content: "Fixture group approval", targetAgentIds: [memberIds[0]] });
   await expect(cards.locator(".chat-approval")).toHaveCount(1);
+  await cards.locator("summary").first().click();
   await cards.getByRole("button", { name: "拒绝", exact: true }).click();
   await expect(page.locator(".channel-approval-result").filter({hasText:"复核甲 · 已拒绝"})).toHaveCount(1);
   await post(room + "/messages", { content: "Fixture group approval", targetAgentIds: [memberIds[1]] });
@@ -397,4 +428,32 @@ test("群聊按成员处理审批，刷新后可以继续，其他端处理后�
   await expect(await request.post("/api/" + room + "/stop", { data: {} })).toBeOK();
   await expect(cards).toHaveCount(0);
   await expect(page.locator(".channel-approval-result").filter({hasText:"审批已失效"})).toHaveCount(1);
+});
+
+test("shows only the member and task reference for a channel workspace", async ({page,request}, info)=>{
+  const post=async (path:string,data:object)=>(await request.post("/api/"+path,{data})).json();
+  const {agent}=await post("agents",{name:"发布助手",avatarId:"jade",providerId:"codex-app-server",modelName:"codex-fast"});
+  const {channel}=await post("channels",{title:"工作台任务",memberIds:[agent.id]});
+  const path="channels/"+channel.id;
+  await page.goto("/#"+path);
+  await post(path+"/messages",{content:"Fixture channel workspace",targetAgentIds:[agent.id]});
+  const tasks=page.locator(".group-task");
+  for (const action of ["派发任务","更新任务","完成任务"]) {
+    const row=tasks.filter({hasText:action}).first();
+    await expect(row).toContainText("整理发布说明",{timeout:12000});
+    await expect(row.locator(".member-name")).toHaveText("发布助手");
+    await expect(row.locator(".avatar")).toHaveCount(1);
+  }
+  await page.reload();
+  await expect(tasks.filter({hasText:"完成任务"})).toHaveCount(1);
+  await expect(tasks).toHaveCount(3);
+  const assigned=tasks.filter({hasText:"派发任务"});
+  await expect(assigned).toHaveCount(1);
+  await assigned.locator("button").hover();
+  await expect(assigned.locator("button")).toHaveCSS("border-top-width","0px");
+  const snapshot=await (await request.get("/api/"+path)).json();
+  expect(JSON.stringify(snapshot)).not.toMatch(/private brief|Private workspace result/);
+  await page.screenshot({path:info.outputPath("group-workspace.png")});
+  await assigned.locator("button").click();
+  await expect(page).toHaveURL(new RegExp("#chat/"+snapshot.taskActivities[0].workspaceId+"$"));
 });

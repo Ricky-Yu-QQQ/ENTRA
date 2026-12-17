@@ -1,8 +1,10 @@
-import { channelAudience, type Recipient } from "@entra/contracts";
+import { taskActivityLabel } from "./task-activity";
+import { channelAudience, type AssistantInteraction, type Recipient } from "@entra/contracts";
+import { connectorPreview } from "./approval-preview";
 import { ApprovalCard } from "./approval-card";
-import { ChannelCostHint } from "./channel-editor";
+import { ChannelCostHint, costAcknowledged } from "./channel-editor";
 import { continueOrderedList } from "./chat-editor";
-import { For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { createStore, reconcile } from "solid-js/store";
 import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } from "./artifact-preview";
@@ -13,7 +15,7 @@ import { api } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
-import { ArrowUp, ChevronRight, LoaderCircle, Plus } from "./icons";
+import { ArrowUp, ChevronRight, ListChecks, Plus } from "./icons";
 import { Markdown } from "./markdown";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage } from "./message-marks";
@@ -23,14 +25,17 @@ import { Avatar, fitChatEditor } from "./ui";
 import type { Workspace } from "./workspace";
 
 type ChannelRun = { conversationId: string; requestId: string; durationMs: number | null };
+type ChannelTaskActivity = Pick<AssistantInteraction, "workspaceActivity"> & {
+  id: string; agentId: string; createdAt: string; taskId: string; taskTitle: string; workspaceId?: string;
+};
 type ChannelSnapshot = {
+  taskActivities?: ChannelTaskActivity[];
   channel: Channel;
   messages: ChannelMessage[];
   members: { agentId: string; threadId: string }[];
-  pending: number;
   approvalRefs?: { id: string; prompt: string; seq: number; expired: number; agentId: string; status: "pending" | "approved" | "rejected" }[];
-  stats?: Record<string,{started:number;replies:number;tokens:number|null;partial:boolean}>;
   failed?: {prompt:string;agentId:string;attempts:number}[];
+  retryStates?: {prompt:string;agentId:string;state:string}[];
   nextBefore: number | null;
   runs?: Record<string, ChannelRun>;
 };
@@ -63,6 +68,13 @@ export function ChannelsPage(p: {
   const files = () => p.w.filesForDraft(fileKey());
   const [preview, setPreview] = createSignal<ArtifactRef>();
   const [draftPreview, setDraftPreview] = createSignal<File>();
+  const needsAck = () => roster().length > 1 && !costAcknowledged();
+  function focusComposer() {
+    requestAnimationFrame(() => {
+      if (p.active) transcript?.parentElement?.querySelector<HTMLElement>(
+        ".channel-compose textarea:not([hidden]), .channel-compose .inline-draft:not([hidden])")?.focus({preventScroll:true});
+    });
+  }
   let picker!: HTMLInputElement;
   function attach(items: File[]) {
     try { for (const file of items) p.w.addAttachment(file, fileKey()); }
@@ -95,18 +107,20 @@ export function ChannelsPage(p: {
   const current = () => drafts()[id()] ?? "";
   const body = () => current().replace(tokenPattern, " ");
   const picked = () => Array.from(current().matchAll(tokenPattern), hit => hit[1]);
+  const memberColor = (key: string) => key === "*" ? "var(--broadcast-blue)" : botColor(agent(key) ?? { id: key });
+  const mentionName = (member: Recipient) => member.id === "*" ? "@" + member.name : member.name;
   function parts(text: string) {
     const result: {text: string; chip?: () => HTMLElement}[] = [];
     let start = 0;
     for (const hit of text.matchAll(tokenPattern)) {
       const key = hit[1];
       result.push({text:text.slice(start, hit.index)}, {text:hit[0],chip:() =>
-        <span class="message-bot-mention channel-tag" data-source={hit[0]} contenteditable="false"
+        <span class="message-bot-mention channel-tag" data-source={hit[0]} style={{"--tag":memberColor(key)}} contenteditable="false"
           title={key === "*" ? everyone().name : key} onMouseDown={e=>e.preventDefault()}
           onClick={()=>{sync(); const start=editor.value.indexOf(hit[0]); if(start<0)return; editor.setRangeText("",start,start+hit[0].length,"end"); writeDraft(editor.value);}}>
-          <Show when={key!=="*"} fallback={<span class="channel-everyone" aria-hidden="true" />}>
+          <Show when={key!=="*"}>
             <Avatar agent={agent(key) ?? {id:key}} size="tiny" /></Show>
-          @{key==="*" ? everyone().name : agent(key)?.name ?? t("已离群","Removed")}
+          {key==="*" ? "@"+everyone().name : agent(key)?.name ?? t("已离群","Removed")}
         </span> as HTMLElement});
       start=hit.index+hit[0].length;
     }
@@ -116,7 +130,9 @@ export function ChannelsPage(p: {
   const [search, setSearch] = createSignal<{start:number; end:number; query:string}>();
   const [focus, setFocus] = createSignal(0);
   const everyone = () => ({id:"*", name:t("所有人","Everyone")});
-  const candidates = () => [everyone(),...roster()].filter(m => m.name.toLowerCase().includes(search()?.query ?? ""));
+  const candidates = createMemo(() =>
+    [everyone(), ...roster()].filter(m => m.name.toLowerCase().includes(search()?.query ?? "")));
+  const selecting = () => !!search() && candidates().length > 0;
   const recipientPreview = () => {
     const raw = channelAudience(roster(), body(), {quoted:reply()?.authorAgentId});
     if (!picked().length || raw.invalid) return raw;
@@ -137,7 +153,7 @@ export function ChannelsPage(p: {
     sync();
     writeDraft(editor.value);
     const end = editor.selectionStart;
-    const match = /(?:^|[\s\uE001])@([^@\n\uE001]*)$/u.exec(editor.value.slice(0,end));
+    const match = /(?:^|[^a-zA-Z0-9._%+-])@([^@\s\uE001]*)$/u.exec(editor.value.slice(0,end));
     setFocus(0);
     setSearch(match ? {start:end-match[1].length-1,end,query:match[1].toLowerCase()} : undefined);
   }
@@ -170,7 +186,8 @@ export function ChannelsPage(p: {
         return;
       }
     }
-    if (search() && candidates().length) {
+    if (selecting()) {
+      if(["ArrowUp","ArrowDown","Enter","Escape"].includes(event.key)) event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); setSearch(undefined); return; }
       if (event.key === "Enter") { event.preventDefault(); choose(candidates()[focus()] ?? candidates()[0]); return; }
       if (["ArrowUp","ArrowDown"].includes(event.key)) {
@@ -192,10 +209,10 @@ export function ChannelsPage(p: {
     const link=()=>agent(member.id) && !member.id.includes("~") && detail()?.members.find(m=>m.agentId===member.id)?.threadId;
     return <a class="channel-tag" title={member.id==="*" ? member.name : member.id}
       href={link() ? "#chat/"+encodeURIComponent(String(link())) : undefined}
-      style={{"--tag": botColor(agent(member.id) ?? {id:member.id})}}>
-      <Show when={member.id!=="*"} fallback={<span class="channel-everyone" aria-hidden="true" />}>
+      style={{"--tag": memberColor(member.id)}}>
+      <Show when={member.id!=="*"}>
         <Avatar agent={agent(member.id) ?? {id:member.id}} size="tiny" />
-      </Show>@{member.name}</a>;
+      </Show>{mentionName(member)}</a>;
   }
   // Decorate text nodes after Markdown parsing. Never replace code, URLs or quoted names.
   function decorateMessage(root:HTMLElement,message:ChannelMessage) {
@@ -240,6 +257,20 @@ export function ChannelsPage(p: {
   const runFor = (runId?: string | null) => runId ? detail()?.runs?.[runId] ?? olderRuns()[runId] : undefined;
   const [feed, updateFeed] = createStore<{ messages: ChannelMessage[] }>({ messages: [] });
   const messages = () => feed.messages;
+  const [olderActivities, setOlderActivities] = createSignal<ChannelTaskActivity[]>([]);
+  const activities = createMemo(() => {
+    const groups = new Map<string, ChannelTaskActivity[]>();
+    const rows = messages();
+    let index = 0;
+    for (const item of [...olderActivities(), ...(detail()?.taskActivities ?? [])]) {
+      while (index + 1 < rows.length && rows[index+1].createdAt <= item.createdAt) index++;
+      const anchor = rows[index]?.id;
+      if (!anchor) continue;
+      if (!groups.has(anchor)) groups.set(anchor, []);
+      groups.get(anchor)!.push(item);
+    }
+    return groups;
+  });
   createEffect(() => {
     const messages = new Map([...older(), ...(detail()?.messages ?? [])].map((message) => [message.id, message]));
     updateFeed("messages", reconcile([...messages.values()].sort((left, right) => left.seq - right.seq)));
@@ -257,9 +288,10 @@ export function ChannelsPage(p: {
     setOlderError("");
     setOlder([]);
     setOlderRuns({});
+    setOlderActivities([]);
     setOlderCursor(undefined);
   }));
-  createEffect(on([() => detail()?.messages.at(-1)?.id, () => approvalIds().join(","), detailsOpen], () => {
+  createEffect(on([() => detail()?.messages.at(-1)?.id, () => approvalIds().join(","), () => detail()?.taskActivities?.at(-1)?.id, detailsOpen], () => {
     const frame = requestAnimationFrame(() => {
       if (p.active && transcript && following) transcript.scrollTop = transcript.scrollHeight;
     });
@@ -275,6 +307,7 @@ export function ChannelsPage(p: {
       const page = await api<ChannelSnapshot>(`channels/${enc(channelId)}?before=${before}`);
       if (channelId !== id()) return false;
       setOlder((rows) => [...page.messages, ...rows]);
+      setOlderActivities(rows => [...(page.taskActivities ?? []), ...rows]);
       setOlderRuns((rows) => ({ ...rows, ...page.runs }));
       setOlderCursor(page.nextBefore);
       return page.messages.length > 0;
@@ -292,6 +325,7 @@ export function ChannelsPage(p: {
     }
   }
   async function send() {
+    if (needsAck()) return;
     const channelId = id(), draft = current();
     const content = draft.replace(tokenPattern,(_,key:string,index:number) =>
       draft.slice(0,index).replace(tokenPattern,"").trim() ? "@"+(key==="*" ? everyone().name : agent(key)?.name ?? "") : " ").trim();
@@ -375,8 +409,8 @@ export function ChannelsPage(p: {
                     const original = () => messages().find(({ id }) => id === message.replyToMessageId);
                     const run = () => runFor(message.runId);
                     const previous = () => messages()[index() - 1];
-                    const continues = () => sameGroup(previous(), message);
-                    const followedBySameBot = () => sameGroup(message, messages()[index() + 1]);
+                    const continues = () => !activities().has(previous()?.id ?? "") && sameGroup(previous(), message);
+                    const followedBySameBot = () => !activities().has(message.id) && sameGroup(message, messages()[index() + 1]);
                     return <>
                     <Show when={!previous() || day(previous()!) !== day(message)}>
                       <div class="day">{new Date(message.createdAt).toLocaleDateString(language(), { month: "long", day: "numeric" })} · {stamp(message.createdAt)}</div>
@@ -404,12 +438,6 @@ export function ChannelsPage(p: {
                           <ReplyPreview author={original() ? author(original()!) : undefined} content={original()?.content ?? ""}
                             jump={() => void jump(message.replyToMessageId!)} />
                         </Show>
-                        <Show when={!message.authorAgentId && room().stats?.[message.id]}>{stat=>
-                          <small class="muted channel-usage">
-                            {t(`本机启动 ${stat().started} 次 · 回复 ${stat().replies} 条`,`${stat().started} local runs · ${stat().replies} replies`)}
-                            {stat().tokens!=null ? " · "+stat().tokens+" tokens" : ""}
-                            {stat().partial ? t(" · 用量不完整"," · Partial usage") : ""}
-                          </small>}</Show>
                         <div class="channel-message-line">
                           <div class="channel-bubble">
                             <Show when={message.content || tags(message).length}>
@@ -420,10 +448,6 @@ export function ChannelsPage(p: {
                                 <ArtifactTile item={item} open={() => setPreview(item)} />}</For></div>
                             </Show>
                           </div>
-                          <For each={room().failed?.filter(f=>f.prompt===message.id)}>{f=>
-                            <small role="alert">{agent(f.agentId)?.name ?? f.agentId} · {t("未送达，请检查连接或授权","Delivery failed. Check connection or permissions")}
-                              <Show when={f.attempts<3}><button type="button" onClick={()=>api(`channels/${enc(id())}/retry`,"POST",
-                                {agentId:f.agentId,prompt:f.prompt}).catch(p.w.report)}>{t("重试","Retry")}</button></Show></small>}</For>
                           <MessageActions content={message.content} runId={message.runId}
                             requestId={message.authorAgentId ? run()?.requestId : message.id}
                             createdAt={message.createdAt}
@@ -435,15 +459,37 @@ export function ChannelsPage(p: {
                             jumpToReply={message.authorAgentId && message.replyToMessageId ? () => void jump(message.replyToMessageId!) : undefined}
                             reply={!room().channel.archivedAt ? () => {
                               setReply(message);
-                              transcript?.parentElement?.querySelector<HTMLTextAreaElement>(".channel-compose textarea")?.focus();
+                              focusComposer();
                             } : undefined}
                             report={p.w.report} />
                         </div>
-                        <Show when={room().channel.memberIds.includes(p.w.dotActivity()?.agentId ?? "")}>
-                          <DotReceipt group state={p.w.dotActivity()} target={id()} id={message.id} />
-                        </Show>
                       </div>
                     </article>
+                    <Show when={room().channel.memberIds.includes(p.w.dotActivity()?.agentId ?? "")}>
+                      <DotReceipt group state={p.w.dotActivity()} target={id()} id={message.id} />
+                    </Show>
+                    <DeliveryNotices room={room()} prompt={message.id} agentName={key=>agent(key)?.name}
+                      refresh={refetchDetail} />
+                    <For each={activities().get(message.id)}>{item =>
+                      <article class="message-activity group-task">
+                        <div class="activity-line">
+                          <button type="button" class="timeline-summary collaboration-link" data-hint={item.taskTitle}
+                            onClick={() => {
+                              location.hash = item.workspaceActivity === "started" && item.workspaceId
+                                ? "chat/" + enc(item.workspaceId) : "tasks/" + enc(item.taskId);
+                            }}>
+                            <Avatar agent={agent(item.agentId) ?? {id:item.agentId}} size="tiny" />
+                            <span class="timeline-name member-name" style={{"--tag":memberColor(item.agentId)}}>
+                              {agent(item.agentId)?.name ?? t("群成员","Member")}
+                            </span>
+                            <ListChecks size={14} aria-hidden="true" />
+                            <span>{taskActivityLabel(item)}</span>
+                            <strong class="timeline-name timeline-task-name">{item.taskTitle}</strong>
+                            <ChevronRight size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </article>
+                    }</For>
                     <For each={room().approvalRefs?.filter(a => a.prompt === message.id && a.status !== "pending")}>{item =>
                       <div class="channel-approval-result muted" role="status">
                         {agent(item.agentId)?.name ?? t("群成员", "Member")} · {item.status === "approved" ? t("已批准", "Approved")
@@ -455,84 +501,82 @@ export function ChannelsPage(p: {
                 </For>
                 <For each={approvalIds()}>{approvalId => {
                   const ref = () => detail()?.approvalRefs?.find(a => a.id === approvalId);
-                  const source = () => feed.messages.find(m => m.id === ref()?.prompt);
                   const status = () => p.w.approvalDecision(approvalId) ?? ref()?.status;
                   const pending = () => {
                     const approval = p.w.approvals()[approvalId];
                     return status() === "pending" && approval && room().members.some(member =>
                       member.agentId === ref()?.agentId && member.threadId === approval.conversationId) ? approval : undefined;
                   };
+                  const description = () => {
+                    const approval = pending();
+                    return approval ? connectorPreview(approval)?.title ?? approval.summary : t("等待审批","Awaiting approval");
+                  };
                   return <Show when={ref()}>{item =>
                     <section class="channel-approval" aria-label={t("群聊审批", "Group approval")}>
-                      <div class="channel-approval-label" role="status">
-                        {agent(item().agentId)?.name ?? t("群成员", "Member")} · {status() === "approved" ? t("已批准", "Approved")
-                          : status() === "rejected" ? t("已拒绝或失效", "Rejected or expired") : t("等待审批", "Awaiting approval")}
-                      </div>
-                      <div class="muted">#{item().seq} · {source()?.content.slice(0, 96) || t("群消息", "Group message")}</div>
-                      <Show when={pending()} keyed>{approval =>
-                        <ApprovalCard approval={approval} resolved={p.w.recordApprovalDecision} />
-                      }</Show>
+                      <details>
+                        <summary>
+                          <strong>{agent(item().agentId)?.name ?? t("群成员", "Member")}</strong>
+                          <span>{description()}</span>
+                          <span>{t("查看审批","Review")} <ChevronRight size={13} /></span>
+                        </summary>
+                        <Show when={pending()} keyed>{approval =>
+                          <ApprovalCard approval={approval} resolved={p.w.recordApprovalDecision} />
+                        }</Show>
+                      </details>
                     </section>
                   }</Show>;
                 }}</For>
                 <Show when={!room().channel.archivedAt && room().channel.memberIds.includes(p.w.dotActivity()?.agentId ?? "")}>
                   <DotConnection state={p.w.dotActivity()} />
                 </Show>
-                <Show when={room().pending > 0}>
-                  <p class="channel-progress muted" role="status">
-                    <LoaderCircle size={15} class="run-spinner" aria-hidden={true} />
-                    {t(`${room().pending} 个回合待处理或运行中`, `${room().pending} turns queued or running`)}
-                    <button type="button" onClick={()=>api(`channels/${enc(id())}/stop`,"POST").catch(p.w.report)}>{t("停止讨论","Stop discussion")}</button>
-                  </p>
-                </Show>
                 </div>
               </div>
               <div class="chat-dock">
               <Show when={!room().channel.archivedAt} fallback={<p class="channel-progress muted">{t("已归档。", "Archived.")}</p>}>
                 <form class="channel-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-                  <Show when={roster().length>1 && recipientPreview().kind === "open"}><ChannelCostHint /></Show>
-                  <Show when={search() && candidates().length}>
-                    <div class="channel-suggestions" role="listbox" aria-label={t("点名","Mentions")}>
-                      <For each={candidates()}>{(m,i)=><button type="button" role="option" aria-selected={i()===focus()}
-                        onMouseDown={event=>event.preventDefault()} onClick={()=>choose(m)}>
-                        <Avatar agent={agent(m.id) ?? {id:m.id}} size="tiny" />{m.name}
-                        <Show when={roster().filter(other=>other.name===m.name).length>1}><small>{m.id}</small></Show>
-                      </button>}</For>
+                  <Show when={!needsAck()} fallback={<ChannelCostHint confirmed={focusComposer} />}>
+                    <Show when={selecting()}>
+                      <div class="channel-suggestions" role="listbox" aria-label={t("点名","Mentions")}>
+                        <For each={candidates()}>{(m,i)=>
+                          <button type="button" role="option" tabIndex={-1} aria-selected={i()===focus()}
+                            onMouseMove={()=>setFocus(i())}
+                            onMouseDown={event=>event.preventDefault()} onClick={()=>choose(m)}>
+                            <Show when={m.id!=="*"}><Avatar agent={agent(m.id) ?? {id:m.id}} size="tiny" /></Show>
+                            <span class="member-name" style={{"--tag":memberColor(m.id)}}>{mentionName(m)}</span>
+                            <Show when={roster().filter(other=>other.name===m.name).length>1}><small>{m.id}</small></Show>
+                          </button>}</For>
+                      </div>
+                    </Show>
+                    <Show when={recipientPreview().invalid && !selecting()}>
+                      <small role="alert">{t("请重新选择群成员","Please reselect members")}</small>
+                    </Show>
+                    <Show when={reply()}>
+                      {(value) => <ReplyPreview author={author(value())} content={value().content}
+                        jump={() => void jump(value().id)} cancel={() => setReply(undefined)} />}
+                    </Show>
+                    <input class="file-input" ref={picker} type="file" multiple onChange={event => {
+                      attach(Array.from(event.currentTarget.files ?? []));
+                      event.currentTarget.value = "";
+                    }} />
+                    <Show when={files().length}><div class="composer-files">
+                      <For each={files()}>{file => <DraftAttachment file={file} open={() => setDraftPreview(file)}
+                        remove={() => p.w.removeAttachment(file, fileKey())} />}</For>
+                    </div></Show>
+                    <div class="channel-composer-row">
+                      <button type="button" class="channel-attach" aria-label={t("添加群聊附件", "Attach channel files")}
+                        onClick={() => picker.click()}><Plus size={17} /></button>
+                      <textarea rows={1} aria-label={t("群聊消息", "Channel message")} value={drafts()[id()] ?? ""}
+                        ref={(element) => {editor=element;fitChatEditor(element, () => drafts()[id()] ?? "");}}
+                        placeholder={t("输入消息，可用 @ 点名", "Message or @mention a member")}
+                        onPaste={paste} onInput={updateDraft} onBlur={()=>setSearch(undefined)} onKeyDown={keydown} />
+                      <div class="inline-draft" contenteditable="plaintext-only" role="textbox" aria-multiline="true"
+                        aria-label={t("群聊消息","Channel message")}
+                        ref={view=>{view.hidden=true;sync=inlineDraft(editor,view,current,p.w.agents,parts);}}
+                        onPaste={paste} onInput={updateDraft} onBlur={()=>setSearch(undefined)} onKeyDown={keydown} />
+                      <button type="submit" class="send" aria-label={t("发送群聊消息", "Send channel message")}
+                        disabled={recipientPreview().invalid || (!body().trim() && !files().length) || sendBusy()}><ArrowUp size={17} /></button>
                     </div>
                   </Show>
-                  <div class="channel-audience">
-                    <Show when={drafts()[id()] || reply() || picked().length}>
-                      <small role={recipientPreview().invalid ? "alert":undefined}>{recipientPreview().invalid ? t("请重新选择群成员","Please reselect members")
-                        : recipientPreview().kind === "direct" ? t("发送给 ","To ")+recipientPreview().targets.map(m=>m.name).join(", ")
-                        : t("全员","Everyone") + (room().channel.filterOpen && recipientPreview().kind==="open" ? t(" · 已启用筛选"," · Filter on") : "")}</small>
-                    </Show>
-                  </div>
-                  <Show when={reply()}>
-                    {(value) => <ReplyPreview author={author(value())} content={value().content}
-                      jump={() => void jump(value().id)} cancel={() => setReply(undefined)} />}
-                  </Show>
-                  <input class="file-input" ref={picker} type="file" multiple onChange={event => {
-                    attach(Array.from(event.currentTarget.files ?? []));
-                    event.currentTarget.value = "";
-                  }} />
-                  <Show when={files().length}><div class="composer-files">
-                    <For each={files()}>{file => <DraftAttachment file={file} open={() => setDraftPreview(file)}
-                      remove={() => p.w.removeAttachment(file, fileKey())} />}</For>
-                  </div></Show>
-                  <div class="channel-composer-row">
-                    <button type="button" class="channel-attach" aria-label={t("添加群聊附件", "Attach channel files")}
-                      onClick={() => picker.click()}><Plus size={17} /></button>
-                    <textarea rows={1} aria-label={t("群聊消息", "Channel message")} value={drafts()[id()] ?? ""}
-                      ref={(element) => {editor=element;fitChatEditor(element, () => drafts()[id()] ?? "");}}
-                      placeholder={t("输入消息，可用 @ 点名", "Message or @mention a member")}
-                      onPaste={paste} onInput={updateDraft} onBlur={()=>setSearch(undefined)} onKeyDown={keydown} />
-                    <div class="inline-draft" contenteditable="plaintext-only" role="textbox" aria-multiline="true"
-                      aria-label={t("群聊消息","Channel message")}
-                      ref={view=>{view.hidden=true;sync=inlineDraft(editor,view,current,p.w.agents,parts);}}
-                      onPaste={paste} onInput={updateDraft} onBlur={()=>setSearch(undefined)} onKeyDown={keydown} />
-                    <button type="submit" class="send" aria-label={t("发送群聊消息", "Send channel message")}
-                      disabled={recipientPreview().invalid || (!body().trim() && !files().length) || sendBusy()}><ArrowUp size={17} /></button>
-                  </div>
                 </form>
               </Show>
               </div>
@@ -547,4 +591,52 @@ export function ChannelsPage(p: {
         </Show>
     </section>
   );
+}
+
+function DeliveryNotices(p: {
+  room: ChannelSnapshot; prompt: string; agentName(id: string): string | undefined; refresh(): unknown;
+}) {
+  const [submitted, setSubmitted] = createSignal<string[]>([]);
+  const failed = () => p.room.failed?.filter(f => f.prompt === p.prompt).map(f => f.agentId) ?? [];
+  return <For each={[...new Set([...failed(), ...submitted()])]}>{key => {
+    const [busy, setBusy] = createSignal(false);
+    const [error, setError] = createSignal("");
+    const state = () => p.room.retryStates?.find(f => f.prompt === p.prompt && f.agentId === key)?.state;
+    const name = () => p.agentName(key) ?? t("群成员", "Member");
+    const clear = () => setSubmitted(ids => ids.filter(id => id !== key));
+    createEffect(() => {
+      if (!submitted().includes(key) || busy()) return;
+      if (failed().includes(key) || !state() || state() === "cancelled" || state() === "exhausted") {
+        clear();
+      } else if (state() === "done") {
+        const timer = setTimeout(clear, 2000);
+        onCleanup(() => clearTimeout(timer));
+      }
+    });
+    async function retry() {
+      if (busy()) return;
+      setBusy(true);
+      setError("");
+      const channel = p.room.channel.id;
+      setSubmitted(ids => [...ids, key]);
+      try {
+        await api(`channels/${enc(channel)}/retry`, "POST", {agentId:key, prompt:p.prompt});
+        if (channel === p.room.channel.id) await p.refresh();
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+      } finally { setBusy(false); }
+    }
+    return <Show when={!busy() && failed().includes(key)} fallback={
+      <div class="delivery-note" role="status">{state() === "done" ? t(`已送达${name()}`,`Delivered to ${name()}`)
+        : t(`正在重新投递给${name()}`,`Retrying delivery to ${name()}`)}</div>
+    }>
+      <div class="delivery-note" role="alert">
+        <span>{t(`未能送达${name()}`, `Could not deliver to ${name()}`)}</span>
+        <Show when={!p.room.channel.archivedAt}>
+          <button type="button" onClick={retry}>{t("重试","Retry")}</button>
+        </Show>
+        <Show when={error()}><span class="error">{error()}</span></Show>
+      </div>
+    </Show>;
+  }}</For>;
 }

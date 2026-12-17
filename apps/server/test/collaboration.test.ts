@@ -195,3 +195,52 @@ it("routes a channel mention and broadcast through separate reusable member thre
     await rm(dataDir, { recursive: true, force: true });
   }
 }, 20_000);
+
+it("retries only the failed channel member after three attempts and rejects a duplicate retry", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "entra-retry-"));
+  const app = createEntraServer({ dataDir, worktrees: false, simulatedProviders: true, acpProviders: [],
+    dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
+  const prompt = SimulatedProviderDriver.prototype.prompt;
+  let failing = "", attempts = 0;
+  const driver = vi.spyOn(SimulatedProviderDriver.prototype, "prompt").mockImplementation(async function (
+    this: SimulatedProviderDriver, session, input,
+  ) {
+    const line = input.text.split("<channel_context>\n")[1]?.split("\n")[0];
+    if (line && JSON.parse(line).agentId === failing && ++attempts <= 3) throw new Error("Fixture unavailable");
+    return prompt.call(this, session, input);
+  });
+  const api = async (path: string, payload?: object, status = 200) => {
+    const response = await app.inject({ method: payload ? "POST" : "GET", url: "/api/" + path, payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  };
+  try {
+    await app.ready();
+    const { agent: online } = await api("agents", {name:"Online",providerId:"simulated"}, 201);
+    const { agent: offline } = await api("agents", {name:"Offline",providerId:"simulated"}, 201);
+    failing = offline.id;
+    const { channel } = await api("channels", {title:"Retries",memberIds:[online.id,offline.id]}, 201);
+    const room = "channels/" + channel.id;
+    const {message} = await api(room+"/messages",{content:"Review",broadcast:true},202);
+    const retry = {agentId:failing,prompt:message.id};
+    await vi.waitFor(async () => {
+      expect((await api(room)).failed).toEqual([{...retry,attempts:3}]);
+    }, {timeout:8000});
+    await api(room+"/retry", {...retry, agentId:online.id}, 409);
+    await api(room+"/retry", retry, 204);
+    await api(room+"/retry", retry, 409);
+    await vi.waitFor(async () => {
+      const snapshot = await api(room);
+      expect(snapshot.pending).toBe(0);
+      expect(snapshot.failed).toEqual([]);
+      expect(snapshot.retryStates).toContainEqual({...retry,state:"done"});
+      expect(snapshot.messages.slice(1).map((m:ChannelMessage)=>m.authorAgentId).sort()).toEqual([online.id,offline.id].sort());
+    }, {timeout:5000});
+    expect(attempts).toBe(4);
+  } finally {
+    driver.mockRestore();
+    await app.close();
+    await rm(dataDir,{recursive:true,force:true});
+  }
+}, 20000);

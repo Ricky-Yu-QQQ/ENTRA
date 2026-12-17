@@ -1,3 +1,4 @@
+import { taskActivityLabel } from "./task-activity";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
@@ -38,19 +39,6 @@ import { DelegationCard } from "./workspace-tasks";
 export type MessageFocus = {
   conversationId: string; messageId?: string; requestId: string; kind: "sent" | "received" | "reply"; runId?: string;
 };
-
-function taskActivityLabel(interaction: AssistantInteraction) {
-  if (interaction.taskUpdateByUser) return t("已补充任务信息", "Task information added");
-  switch (interaction.workspaceActivity) {
-    case "started": return t("派发任务", "Task assigned");
-    case "updated": return t("更新任务", "Task updated");
-    case "progress": return t("收到任务更新", "Task update received");
-    case "completed": return t("完成任务", "Task completed");
-    case "failed": return t("任务失败", "Task failed");
-    case "cancelled": return t("任务已取消", "Task cancelled");
-    default: return t("查看任务", "View task");
-  }
-}
 
 function messageText(message: Message): string {
   const peer = message.assistantInteraction;

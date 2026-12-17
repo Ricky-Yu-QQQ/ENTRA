@@ -14,13 +14,19 @@ export function ChannelAvatar(p: { channel: Pick<Channel, "memberIds">; agents: 
   </span>;
 }
 
-export function ChannelCostHint() {
-  const key = "entra.channel.cost.dismissed";
-  const [hidden, hide] = createSignal(localStorage.getItem(key) === "1");
-  return <Show when={!hidden()}><div class="channel-cost">
+const costKey = "entra.channel.cost.dismissed";
+const [confirmedCost, acknowledgeCost] = createSignal(localStorage.getItem(costKey) === "1");
+export const costAcknowledged = confirmedCost;
+
+export function ChannelCostHint(p: { confirmed?(): void }) {
+  return <Show when={!costAcknowledged()}><div class="channel-cost">
     {t("普通消息会让多个 Bot 阅读，即使不回复也可能消耗 Token。只想问某位成员时可 @ 它。",
       "Several bots may use tokens even when silent. @mention a member to narrow the audience.")}
-    <button type="button" onClick={() => {localStorage.setItem(key,"1");hide(true);}}>{t("知道了","Got it")}</button>
+    <button type="button" onClick={() => {
+      try { localStorage.setItem(costKey, "1"); } catch { /* Session-only acknowledgement. */ }
+      acknowledgeCost(true);
+      p.confirmed?.();
+    }}>{t("知道了","Got it")}</button>
   </div></Show>;
 }
 

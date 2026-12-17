@@ -264,7 +264,9 @@ export class ConversationService {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);
       const parentThread = this.database.getThread(parent.id)!;
-      if (parentThread.kind === "channel" || (parentThread.archivedAt &&
+      // Only internal task dispatch can create a fresh, history-free child of a channel thread.
+      const dispatch = options?.workspaceOrigin === "bot" && !!options.id && !branchMessageId;
+      if ((parentThread.kind === "channel" && !dispatch) || (parentThread.archivedAt &&
         (parentThread.kind !== "main" || branchMessageId !== undefined))) {
         throw new ServiceError(409, "Open a private thread before creating a side thread.");
       }
