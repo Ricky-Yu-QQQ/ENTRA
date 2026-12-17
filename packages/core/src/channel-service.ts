@@ -110,10 +110,32 @@ export class ChannelService {
     });
   }
 
-  private external?: { id: string; enqueue: (message: ChannelMessage) => void; pending: (id: string) => boolean };
+  private external?: {
+    id: string;
+    enqueue: (message: ChannelMessage) => void;
+    sending: (thread: string) => boolean;
+  };
 
-  registerExternal(id: string, enqueue: (message: ChannelMessage) => void, pending: (id: string) => boolean) {
-    this.external = { id, enqueue, pending };
+  registerExternal(id: string, enqueue: (message: ChannelMessage) => void, sending: (thread: string) => boolean) {
+    this.external = { id, enqueue, sending };
+  }
+
+  // The webhook orders events, not answers. Keep each sent wake independently
+  // replyable until Dot completes it or the original authority is revoked.
+  externalDeliveryFinished(id: string, agentId: string) {
+    if (this.external?.id !== agentId) return;
+    const db = this.database.sqlite;
+    const queued = db.prepare(`SELECT m.channel_id, m.thread_id FROM channel_members m
+      JOIN channel_wakes w ON w.thread=m.thread_id
+      WHERE w.prompt=? AND w.state='sent' AND m.agent_id=?
+      AND EXISTS (SELECT 1 FROM channel_wakes q WHERE q.thread=w.thread AND q.state='queued')`).get(id, agentId);
+    if (!queued) return;
+    const room = this.database.getChannel(String(queued.channel_id));
+    if (!room || room.archivedAt) return;
+    this.journal.commit(append => {
+      this.pump(room, agentId, String(queued.thread_id));
+      this.changed(append, room.id);
+    });
   }
 
   externalTurn(id: string, agentId: string) {
@@ -292,7 +314,7 @@ export class ChannelService {
         )
         .all(id);
       db.prepare(
-        "UPDATE channel_wakes SET state='cancelled' WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('running','queued','sent','remote')",
+        "UPDATE channel_wakes SET state='cancelled' WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('running','queued','sent','remote','failed')",
       ).run(id);
       this.changed(append, id);
       return rows;
@@ -398,11 +420,12 @@ export class ChannelService {
             .get(id)?.n,
         ),
       // Keep an explicit receipt for manual retries. A missing failure may also mean cancellation.
+      // Sent external turns already have a Dot receipt, even while awaiting a reply.
       retryStates: this.database.sqlite.prepare(`
         SELECT prompt, agent_id AS agentId, state FROM channel_wakes
         JOIN channel_members ON thread=thread_id
         WHERE channel_id=? AND prompt IN (SELECT value FROM json_each(?))
-          AND (attempts>3 OR (attempts=3 AND state='queued')) AND state!='failed'
+          AND (attempts>3 OR (attempts=3 AND state='queued')) AND state NOT IN ('failed','sent')
       `).all(id, JSON.stringify(messages.map(m => m.id))),
       failed: this.database.sqlite
         .prepare(
@@ -477,7 +500,7 @@ export class ChannelService {
         this.database.sqlite
           .prepare(
             `UPDATE channel_wakes SET state='cancelled'
-        WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('sent','queued','remote')`,
+        WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('sent','queued','remote','failed')`,
           )
           .run(id);
       for (const agentId of removed) this.database.removeChannelMember(id, agentId);
@@ -945,7 +968,7 @@ export class ChannelService {
       }
       db.prepare("UPDATE channel_progress SET woken=max(woken,?) WHERE thread=?").run(message.seq, threadId);
       // Merge overlapping bot updates for this discussion. A new human request retains its own budget.
-      if (depth > 0 && !message.artifacts.length)
+      if (this.external?.id !== agentId && depth > 0 && !message.artifacts.length)
         db.prepare(
           `UPDATE channel_wakes SET state='merged'
         WHERE thread=? AND root=? AND depth>0 AND state='queued' AND attempts=0 AND owed=0
@@ -968,13 +991,7 @@ export class ChannelService {
     const db = this.database.sqlite;
     if (db.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state IN ('running','remote')").get(threadId))
       return;
-    // An accepted webhook is not completion. Release stale subscriptions before dispatching the next turn.
-    if (this.external?.id === agentId) {
-      for (const sent of db.prepare("SELECT ticket,prompt FROM channel_wakes WHERE thread=? AND state='sent'").all(threadId)) {
-        if (this.external.pending(String(sent.prompt))) return;
-        db.prepare("UPDATE channel_wakes SET state='cancelled' WHERE ticket=?").run(sent.ticket);
-      }
-    }
+    if (this.external?.id === agentId && this.external.sending(threadId)) return;
     const wake = db
       .prepare("SELECT * FROM channel_wakes WHERE thread=? AND state='queued' ORDER BY ticket LIMIT 1")
       .get(threadId);
