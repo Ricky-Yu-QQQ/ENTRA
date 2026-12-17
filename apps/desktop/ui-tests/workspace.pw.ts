@@ -1342,6 +1342,8 @@ test("drops a settled remote approval after reconnect and restores an approval s
     await expect(card).toHaveCount(0);
     await expect(waiting).toHaveCount(0);
   } finally {
+    // The final approval can trigger a workspace refresh through the page route.
+    await owner.tab.unrouteAll({ behavior: "wait" });
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();
   }
