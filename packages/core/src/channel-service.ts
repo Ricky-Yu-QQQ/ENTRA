@@ -193,7 +193,13 @@ export class ChannelService {
         title: channel.title,
         author: author(prompt),
         members: members.map((m) => m.name),
-        recipients: members.filter(m=>m.id!==agentId).map(({name,key})=>({name,key})),
+        originalTargets: (prompt.audience?.targets ?? [{ id: agentId }]).flatMap(target => {
+          const member = members.find(m => m.id === target.id);
+          return member ? [{ name: member.name, self: member.id === agentId }] : [];
+        }),
+        directlyAddressed: prompt.audience?.kind === "direct" && prompt.audience.targets.some(m => m.id === agentId),
+        // Keep the original outgoing field for existing subscribers.
+        recipients: members.filter(m => m.id !== agentId).map(({name, key}) => ({name, key})),
         gap: page.length === turnLimit ? [shown+1,page[0].seq] : undefined,
         seq: prompt.seq,
         audience: prompt.audience?.kind ?? "direct",
@@ -343,6 +349,25 @@ export class ChannelService {
       stats: this.stats(id, messages),
       nextBefore: page.length > messages.length ? messages[0].seq : null,
       members: this.database.channelMemberThreads(id),
+      // Only link approvals to prompts. Details come from the user's private approval stream.
+      approvalRefs: this.database.sqlite.prepare(`
+        WITH relevant(task_id) AS (
+          SELECT task_id FROM channel_deliveries
+          WHERE channel_id=? AND root_message_id IN (SELECT value FROM json_each(?))
+          UNION
+          SELECT r.task_id FROM channel_members m JOIN conversations c ON c.id=m.thread_id
+          JOIN task_runs r ON r.id=c.active_run_id WHERE m.channel_id=?
+        )
+        SELECT a.id, a.status, d.prompt_message_id AS prompt, m.agent_id AS agentId, p.seq,
+          CASE WHEN a.status='rejected' AND a.resolution_note IN
+            ('The run ended','The tool call was cancelled','The provider cancelled the approval request')
+            THEN 1 ELSE 0 END AS expired
+        FROM relevant JOIN channel_deliveries d USING(task_id)
+        JOIN channel_messages p ON p.id=d.prompt_message_id
+        JOIN task_runs r ON r.task_id=d.task_id JOIN approvals a ON a.run_id=r.id
+        JOIN channel_members m ON m.thread_id=a.conversation_id AND m.channel_id=d.channel_id
+        WHERE d.channel_id=? ORDER BY a.created_at
+      `).all(id, JSON.stringify(messages.map(m => m.audience?.root ?? m.id)), id, id),
       pending:
         this.database.countOpenChannelTurns(id) +
         Number(
@@ -578,7 +603,7 @@ export class ChannelService {
         ? "You were addressed. Respond to the request unless already resolved."
         : kind === "broadcast"
           ? "Everyone was addressed. Give only your own contribution."
-          : "Stay silent unless you have specific new information or your expertise is needed.",
+          : "If the user requests a reply from everyone, give your own answer once. Otherwise stay silent unless you have specific new information or your expertise is needed.",
       (context?.depth ?? delivery.depth) >= 2 || this.postCount(delivery.rootMessageId) >= 8
         ? "Discussion is closing. Only add essential facts or risks."
         : "",

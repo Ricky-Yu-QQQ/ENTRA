@@ -385,6 +385,30 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete };
           break;
         }
+        if (lines.includes("Fixture trace load")) {
+          // A real app-server stream. Hold the turn open until the test steers it so
+          // slow builders cannot accidentally exercise only the completed state.
+          let index = 0;
+          let finishRequested = false;
+          const tick = () => {
+            if (index < 150) {
+              const item = { id: "load-" + index, type: "mcpToolCall", tool: "Load " + index };
+              notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+              notify("item/completed", { ...scope, item: { ...item, status: "completed", result: "ok" } });
+            }
+            if (index < 244) emitDelta(index ? "." : "Trace workload", "load");
+            else if (finishRequested) {
+              streamTimer = undefined;
+              complete(" Load finished", "load");
+              return;
+            } else emitDelta(" ", "load");
+            index++;
+            streamTimer = setTimeout(tick, index < 244 ? 22 : 150);
+          };
+          heldForSteer = { ...scope, complete: () => { finishRequested = true; } };
+          tick();
+          break;
+        }
         if (lines.includes("Fixture independent traces")) {
           emitDelta("准备检查。", "intro");
           const labels = ["检查提交", "查看构建", "合入主线"];
@@ -634,6 +658,31 @@ if (agyUsage) {
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (channel.request.content.startsWith("Fixture channel confirm")) {
+            const mode = channel.request.content.split(" ").at(-1);
+            const args = { content: "Confirmed in this channel", ...(mode === "dm" && { to: "dm" }) };
+            const itemId = randomUUID();
+            if (mode === "item") notify("item/started", { ...scope, item: {
+              id: itemId, type: "mcpToolCall", server: "entra", tool: "send_to_user", arguments: args,
+            } });
+            pendingApproval = { id: randomUUID(), resolve: result => {
+              if (result?.action !== "accept") return complete("Declined");
+              void call("send_to_user", args).then(() => complete("Done"));
+            } };
+            send({ id: pendingApproval.id, method: "mcpServer/elicitation/request", params: {
+              ...scope, itemId, serverName: mode === "other" ? "other" : "entra", mode: "form",
+              message: "Allow send_to_user?", requestedSchema: { type: "object", properties: mode === "input" ? { answer: { type: "string" } } : {} },
+              _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "send_to_user", ...(!["item", "unknown"].includes(mode) && { tool_params: args }) },
+            } });
+            break;
+          }
+          if (channel.request.content === "Fixture group approval") {
+            askForApproval("Check group files", result => {
+              if (result?.decision !== "accept") return complete("Declined");
+              void call("send_to_user", { content: "Approved group result" }).then(() => complete("Done"));
+            });
+            break;
+          }
           if(channel.request.content.startsWith("Ping cycle")) {
             const next=channel.members.find(m=>m.id!==channel.agentId);
             void call("send_to_user",{content:"Ping cycle @"+next.name}).then(()=>complete("not published"));

@@ -1,4 +1,5 @@
 import { channelAudience, type Recipient } from "@entra/contracts";
+import { ApprovalCard } from "./approval-card";
 import { ChannelCostHint } from "./channel-editor";
 import { continueOrderedList } from "./chat-editor";
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup } from "solid-js";
@@ -28,6 +29,7 @@ type ChannelSnapshot = {
   messages: ChannelMessage[];
   members: { agentId: string; threadId: string }[];
   pending: number;
+  approvalRefs?: { id: string; prompt: string; seq: number; expired: number; agentId: string; status: "pending" | "approved" | "rejected" }[];
   stats?: Record<string,{started:number;replies:number;tokens:number|null;partial:boolean}>;
   failed?: {prompt:string;agentId:string;attempts:number}[];
   nextBefore: number | null;
@@ -45,7 +47,7 @@ export function ChannelsPage(p: {
 }) {
   const id = () => p.recordId ?? "";
   const [snapshot, { refetch: refetchDetail }] = createResource(
-    () => id() ? { id: id(), revision: p.w.revision() } : undefined,
+    () => id() ? { id: id(), revision: p.w.revision(), approvals: p.w.approvals() } : undefined,
     async ({ id }) => {
       try {
         return await api<ChannelSnapshot>(`channels/${enc(id)}`);
@@ -55,6 +57,7 @@ export function ChannelsPage(p: {
     },
   );
   const detail = () => snapshot.latest?.channel.id === id() ? snapshot.latest : undefined;
+  const approvalIds = () => detail()?.approvalRefs?.filter(a => a.status === "pending").map(a => a.id) ?? [];
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const fileKey = () => "channel:" + id();
@@ -259,7 +262,7 @@ export function ChannelsPage(p: {
     setOlderCursor(undefined);
     setTrace(undefined);
   }));
-  createEffect(on([() => detail()?.messages.at(-1)?.id, detailsOpen], () => {
+  createEffect(on([() => detail()?.messages.at(-1)?.id, () => approvalIds().join(","), detailsOpen], () => {
     const frame = requestAnimationFrame(() => {
       if (p.active && transcript && following) transcript.scrollTop = transcript.scrollHeight;
     });
@@ -445,9 +448,37 @@ export function ChannelsPage(p: {
                         </Show>
                       </div>
                     </article>
+                    <For each={room().approvalRefs?.filter(a => a.prompt === message.id && a.status !== "pending")}>{item =>
+                      <div class="channel-approval-result muted" role="status">
+                        {agent(item.agentId)?.name ?? t("群成员", "Member")} · {item.status === "approved" ? t("已批准", "Approved")
+                          : item.expired ? t("审批已失效", "Approval expired") : t("已拒绝", "Rejected")}
+                      </div>
+                    }</For>
                     </>;
                   }}
                 </For>
+                <For each={approvalIds()}>{approvalId => {
+                  const ref = () => detail()?.approvalRefs?.find(a => a.id === approvalId);
+                  const source = () => feed.messages.find(m => m.id === ref()?.prompt);
+                  const status = () => p.w.approvalDecision(approvalId) ?? ref()?.status;
+                  const pending = () => {
+                    const approval = p.w.approvals()[approvalId];
+                    return status() === "pending" && approval && room().members.some(member =>
+                      member.agentId === ref()?.agentId && member.threadId === approval.conversationId) ? approval : undefined;
+                  };
+                  return <Show when={ref()}>{item =>
+                    <section class="channel-approval" aria-label={t("群聊审批", "Group approval")}>
+                      <div class="channel-approval-label" role="status">
+                        {agent(item().agentId)?.name ?? t("群成员", "Member")} · {status() === "approved" ? t("已批准", "Approved")
+                          : status() === "rejected" ? t("已拒绝或失效", "Rejected or expired") : t("等待审批", "Awaiting approval")}
+                      </div>
+                      <div class="muted">#{item().seq} · {source()?.content.slice(0, 96) || t("群消息", "Group message")}</div>
+                      <Show when={pending()} keyed>{approval =>
+                        <ApprovalCard approval={approval} resolved={p.w.recordApprovalDecision} />
+                      }</Show>
+                    </section>
+                  }</Show>;
+                }}</For>
                 <Show when={!room().channel.archivedAt && room().channel.memberIds.includes(p.w.dotActivity()?.agentId ?? "")}>
                   <DotConnection state={p.w.dotActivity()} />
                 </Show>

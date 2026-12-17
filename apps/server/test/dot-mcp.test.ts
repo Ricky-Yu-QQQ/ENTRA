@@ -229,9 +229,22 @@ it("keeps notifications private, and routes group replies and a single handoff",
     expect((await api("/api/artifacts/" + artifact.id + "?encoding=base64")).content).toBe(binary.toString("base64"));
     const silent = (messageId:string)=>rpc("tools/call",{name:"entra_reply",arguments:{messageId,text:"",silent:true}});
     expect((await silent(events[0].messageId)).error).toBeTruthy();
+    const {message: everyone} = await api(room+"/messages", { content: "请每人简短回答一次" });
+    expect(events.at(-1)).toMatchObject({messageId:everyone.id, channel:{audience:"open", directlyAddressed:false,
+      originalTargets:[{self:true},{self:false}], recipients:[{name:"Checker"}]}});
+    expect((await answer(everyone.id)).result).toBeTruthy();
+    expect((await answer(everyone.id)).result).toBeTruthy();
+    await vi.waitFor(async()=>expect((await api(room)).pending).toBe(0),{timeout:5000});
+    const replies = (await api(room)).messages.filter((m:{authorAgentId:string;replyToMessageId:string}) =>
+      m.authorAgentId === thread.agentId && m.replyToMessageId === everyone.id);
+    expect(replies).toHaveLength(1);
+    const {message: other} = await api(room+"/messages", { content: "@Checker 单独核对" });
+    await vi.waitFor(async()=>expect((await api(room)).pending).toBe(0),{timeout:5000});
+    expect(events.some(e => e.messageId === other.id)).toBe(false);
     const {message: open}=await api(room+"/messages",{content:"普通问题"});
     expect(events.at(-1)).toMatchObject({messageId:open.id,channel:{title:"Test",audience:"open",author:"User",
-      members:["OpenAI Dot","Checker"],round:1,closing:false}});
+      originalTargets: [{name:"OpenAI Dot",self:true},{name:"Checker",self:false}],
+      directlyAddressed:false,recipients:[{name:"Checker"}],members:["OpenAI Dot","Checker"],round:1,closing:false}});
     expect(JSON.stringify(events.at(-1))).not.toContain(thread.agentId);
     expect(JSON.stringify(events.at(-1))).not.toContain("notice-2");
     expect((await silent(open.id)).result).toBeTruthy();
@@ -241,7 +254,7 @@ it("keeps notifications private, and routes group replies and a single handoff",
     const after=(await api(room)).messages;
     expect(after.filter((m:{replyToMessageId:string})=>m.replyToMessageId===open.id)).toHaveLength(1);
     const {message: quoted}=await api(room+"/messages",{content:"@OpenAI Dot 请复核",replyToMessageId:open.id});
-    expect(events.at(-1)).toMatchObject({quote:"User: 普通问题",channel:{audience:"direct",recent:expect.arrayContaining([
+    expect(events.at(-1)).toMatchObject({quote:"User: 普通问题",channel:{audience:"direct",directlyAddressed:true,originalTargets:[{name:"OpenAI Dot",self:true}],recent:expect.arrayContaining([
       expect.objectContaining({author:"Checker"})])}});
     await rpc("tools/call",{name:"entra_progress",arguments:{messageId:quoted.id,text:"private progress"}});
     expect(JSON.stringify((await api(room)).messages)).not.toContain("private progress");

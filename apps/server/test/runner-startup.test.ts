@@ -500,6 +500,24 @@ it("bounds public exchanges and stops without cancelling the next human request"
       expect(snapshot.pending).toBe(0);
       return snapshot;
     },{timeout:9000});
+    for (const mode of ["auto", "full", "auto"]) {
+      const policy = await request(app, "providers/codex-app-server/permissions", "PATCH", { mode });
+      expect(policy.statusCode).toBe(200);
+      const sent = await send(mode === "full" ? "Fixture channel confirm item" : "Fixture channel confirm public", [members[0]]);
+      expect((await settled()).stats[sent].replies).toBe(1);
+    }
+    for (const mode of ["dm", "other", "input", "unknown"]) {
+      const sent = await send("Fixture channel confirm " + mode, [members[0]]);
+      const pending = await vi.waitFor(async () => {
+        const snapshot = (await request(app, room)).json();
+        const item = snapshot.approvalRefs.find((a: {prompt:string}) => a.prompt === sent);
+        expect(item?.status).toBe("pending");
+        expect(item).not.toHaveProperty("commandOrArgs");
+        return item;
+      }, {timeout:5000});
+      expect((await request(app, "approvals/" + pending.id + "/resolve", "POST", {approved:false})).statusCode).toBe(200);
+      expect((await settled()).stats[sent].replies).toBe(0);
+    }
     const silent=await send("Silent group");
     expect((await settled()).stats[silent]).toMatchObject({started:4,replies:0});
     const cycle=await send("Ping cycle",[members[0]]);

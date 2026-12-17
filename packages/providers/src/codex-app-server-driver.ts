@@ -23,6 +23,12 @@ interface CodexApproval {
   decision?: ApprovalDecision | "cancelled";
 }
 
+function isCurrentChannelReply(input: unknown) {
+  const args = record(input);
+  return typeof args.content === "string" && !!args.content.trim() &&
+    Object.keys(args).every(key => ["content", "kind", "requestId"].includes(key));
+}
+
 class CodexRun extends ProviderRun {
   turnId?: string;
   started?: Promise<string>;
@@ -30,6 +36,7 @@ class CodexRun extends ProviderRun {
   baseline?: TokenUsage;
   readonly messages = new Map<string, string>();
   readonly phases = new Map<string,"commentary"|"final_answer">();
+  readonly channelReplies = new Set<string>();
   readonly connectorCalls = new Map<string, string>();
   readonly approvalRequests = new Map<RequestId, CodexApproval>();
 }
@@ -420,15 +427,26 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     }
     // Only runtime connector confirmations, never URL flows or requests for user input.
     const schema = record(params.requestedSchema);
-    if (mcpTool && !session.config.askRuntimeConnectors && mcpServerName === "codex_apps" &&
-        ((meta.source === "connector" && asString(meta.connector_name)) ||
-          (meta.source == null && typeof params.itemId === "string" && run.connectorCalls.get(params.itemId) === mcpTool)) &&
-        schema.type === "object" &&
+    const confirmationOnly = schema.type === "object" &&
         (schema.properties === undefined || (!!schema.properties && typeof schema.properties === "object" &&
           !Array.isArray(schema.properties) && !Object.keys(schema.properties).length)) &&
         (schema.required === undefined || (Array.isArray(schema.required) && !schema.required.length)) &&
         (schema.additionalProperties === undefined || typeof schema.additionalProperties === "boolean") &&
-        Object.keys(schema).every(key => ["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(key))) {
+        Object.keys(schema).every(key => ["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(key));
+    const channelReply = meta.tool_params === undefined
+      ? typeof params.itemId === "string" && run.channelReplies.has(params.itemId)
+      : isCurrentChannelReply(meta.tool_params);
+    // Only the daemon's run-scoped channel mount can vouch for this destination.
+    // A private DM, unknown arguments or a form requesting input still requires review.
+    if (mcpServer?.currentChannelReply && mcpServerName === "entra" && mcpTool === "send_to_user" &&
+        confirmationOnly && channelReply) {
+      session.rpc.reply(id, response("approved"));
+      return;
+    }
+    if (mcpTool && !session.config.askRuntimeConnectors && mcpServerName === "codex_apps" &&
+        ((meta.source === "connector" && asString(meta.connector_name)) ||
+          (meta.source == null && typeof params.itemId === "string" && run.connectorCalls.get(params.itemId) === mcpTool)) &&
+        confirmationOnly) {
       session.rpc.reply(id, response("approved"));
       return;
     }
@@ -472,6 +490,10 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     if (!itemId || !type) return;
     // Older app-server events may identify the app only on the matching MCP item.
     if (type === "mcpToolCall") {
+      run.channelReplies.delete(itemId);
+      if (!completed && item.server === "entra" && item.tool === "send_to_user" && isCurrentChannelReply(item.arguments)) {
+        run.channelReplies.add(itemId);
+      }
       run.connectorCalls.delete(itemId);
       if (!completed && item.server === "codex_apps" && asString(item.appName) && asString(item.connectorId) &&
           typeof item.tool === "string") run.connectorCalls.set(itemId, item.tool);

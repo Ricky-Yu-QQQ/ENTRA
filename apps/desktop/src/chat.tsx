@@ -189,6 +189,16 @@ export function Chat(p: {
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
   const [trace, setTrace] = createSignal<{ runId: string; reply?: () => ReplyTrace }>();
+  let restoredStream: Element | null = null;
+  function closeTrace() {
+    setTrace(undefined);
+    // The dialog may close either before or after the saved reply replaces its trigger.
+    queueMicrotask(() => {
+      if (!p.active) return;
+      restoredStream = document.activeElement?.closest(".live-message") ?? null;
+      if (document.activeElement === document.body) surface()?.focus({ preventScroll: true });
+    });
+  }
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement;
   }>();
@@ -326,10 +336,19 @@ export function Chat(p: {
     </Show>;
   }
   function renderLivePart(id: string, index: Accessor<number>) {
+    const conversation = w.id();
+    onCleanup(() => {
+      if (restoredStream?.getAttribute("data-message-id") !== id) return;
+      restoredStream = null;
+      queueMicrotask(() => {
+        if (p.active && w.id() === conversation && document.activeElement === document.body)
+          surface()?.focus({ preventScroll: true });
+      });
+    });
     const adjacentStream = (offset: number) => timeline().liveParts.has(timeline().ids[index() + offset]);
     return <Show when={livePart(id)}>{(part) => <>
       {dateDivider(index, part().createdAt)}
-      <div class="turn message-turn assistant" tabIndex={-1} data-message-id={id} classList={{
+      <div class="turn message-turn assistant live-message" tabIndex={-1} data-message-id={id} classList={{
         "message-joined-previous": adjacentStream(-1), "message-joined-next": adjacentStream(1),
       }}>
         <div class="message-line">
@@ -421,6 +440,8 @@ export function Chat(p: {
     lastOffset = scroll.scrollTop;
   }
   function scrollToEnd() {
+    // Do not dismiss an open message menu by scrolling the transcript underneath it.
+    if (scroll.querySelector('.message-menu-trigger[aria-expanded="true"]')) return;
     scrollToOffset(scroll.scrollHeight - scroll.clientHeight);
   }
   function allowReadingScroll(down = false) {
@@ -442,6 +463,7 @@ export function Chat(p: {
     setPreviewImage(undefined);
     setHistoryExpanded(false);
     setTrace(undefined);
+    restoredStream = null;
     setAssistantChat(undefined);
     setEditing(undefined);
     mentions.dismiss();
@@ -1139,7 +1161,7 @@ export function Chat(p: {
         {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
       </Show>
       <Show when={trace()} keyed>
-        {target => <TraceDialog runId={target.runId} reply={target.reply?.()} revision={w.revision()} close={() => setTrace(undefined)} />}
+        {target => <TraceDialog runId={target.runId} reply={target.reply?.()} revision={w.revision()} close={closeTrace} />}
       </Show>
       <Show when={editing()} keyed>{(message) =>
         <ReprocessMessage message={message} close={() => setEditing(undefined)} submit={w.reprocess} />
