@@ -69,7 +69,7 @@ export function nativeWindow(child) {
   }
 
   async function click(name, { root = "body", selector = "button" } = {}) {
-    const locate = () => evaluate((root, selector, name) => {
+    const locate = () => evaluate((root, selector, name, probe) => {
       if (!document.hasFocus()) return null;
       const elements = [...(document.querySelector(root)?.querySelectorAll(selector) ?? [])];
       const control = elements.find(element => {
@@ -84,6 +84,17 @@ export function nativeWindow(child) {
       const y = top + height / 2;
       const topElement = document.elementFromPoint(x, y);
       if (!control.contains(topElement)) return null;
+      // DOM hit testing can see a newly opened popup before WKWebView presents it.
+      // Require the same control and position across a paint before dispatching once.
+      const previous = globalThis.entraNativeTarget;
+      if (previous?.probe !== probe || previous.control !== control || previous.x !== x || previous.y !== y) {
+        const target = { probe, control, x, y, ready: false };
+        globalThis.entraNativeTarget = target;
+        requestAnimationFrame(() => requestAnimationFrame(() => { target.ready = true; }));
+        return null;
+      }
+      if (!previous.ready) return null;
+      delete globalThis.entraNativeTarget;
       globalThis.entraNativeInput?.abort();
       const observer = new AbortController();
       globalThis.entraNativeInput = observer;
@@ -99,8 +110,9 @@ export function nativeWindow(child) {
         }, { capture: true, signal: observer.signal });
       }
       return { x, y };
-    }, root, selector, name);
+    }, root, selector, name, probe);
 
+    const probe = id + 1;
     let target;
     const deadline = Date.now() + 15_000;
     for (;;) {
