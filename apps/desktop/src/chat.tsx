@@ -270,7 +270,8 @@ export function Chat(p: {
   });
   const executionLabel = createMemo(() => {
     if (!execution()) return;
-    const content = promptExcerpt();
+    const step = !workbench() && w.run()?.steps.findLast(item => item.status === "running")?.label.trim();
+    const content = step ? messageExcerpt(step, 36) : promptExcerpt();
     const phase = execution() === "thinking" ? t("思考中", "Thinking") : t("执行中", "Working");
     return content ? phase + " · " + content : phase;
   });

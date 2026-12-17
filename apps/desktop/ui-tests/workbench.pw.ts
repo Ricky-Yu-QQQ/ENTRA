@@ -492,9 +492,9 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   expect((await myBubble.boundingBox())!.x).toBeGreaterThan((await botBubble.boundingBox())!.x);
   const bubbleBackground = (bubble: Locator) => bubble.evaluate((element) => getComputedStyle(element).backgroundColor);
   const researchColor = await bubbleBackground(myBubble);
-  await expect(botBubble).toHaveCSS("background-color", /^color\(srgb/u);
+  await expect(botBubble).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(botBubble).toHaveCSS("color", "rgb(229, 229, 231)");
-  await expect(botBubble).toHaveCSS("border-top-color", "rgba(255, 255, 255, 0.06)");
+  await expect(botBubble).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
   await expect(page).toHaveURL(new RegExp(`#chat/${saved.id}$`));
 
   await post(`conversations/${writerFirst.id}/prompt`, { content: "测试另一个助手的未读回复" });
