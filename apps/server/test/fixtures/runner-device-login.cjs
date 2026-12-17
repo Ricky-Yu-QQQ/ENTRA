@@ -776,8 +776,19 @@ if (agyUsage) {
           break;
         }
         const channelIndex = lines.lastIndexOf("<channel_context>");
+        if (channelIndex < 0 && lines.some(line => line.includes("Group task private brief"))) {
+          setTimeout(() => complete("Private workspace result."), 350);
+          break;
+        }
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (channel.request.content === "Fixture channel workspace") {
+            void call("send_to_user", { content: "我来整理发布说明。" })
+              .then(() => assign({ title:"整理发布说明",description:"Group task private brief" }))
+              .then(({taskId}) => call("update_task",{taskId,message:"Group task private brief update"}))
+              .then(() => complete("Done")).catch(error => complete(error.message));
+            break;
+          }
           if (channel.request.content.startsWith("Fixture channel confirm")) {
             const mode = channel.request.content.split(" ").at(-1);
             const args = { content: "Confirmed in this channel", ...(mode === "dm" && { to: "dm" }) };

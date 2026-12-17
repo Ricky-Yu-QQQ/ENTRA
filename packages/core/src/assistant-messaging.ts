@@ -309,6 +309,11 @@ export class AssistantMessaging {
     if (incoming?.route === "legacy" || (incoming?.route === "message" && !this.manual(incoming.id))) return;
     const kind = this.database.getThread(run.conversationId)?.kind;
     const privateThread = kind === "main" || kind === "side";
+    // Public handoffs and mirrored channels cannot open a member's workspaces.
+    const delivery = kind === "channel" && this.database.getChannelDelivery(run.taskId);
+    const channelRequest = delivery && delivery.depth === 0 &&
+      !this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?").get(delivery.channelId) &&
+      this.database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
     const canManageWorkspaces = privateThread &&
       (!incoming || !!incoming.promptMessageId || this.isMainChat(run.agentId, run.conversationId));
     const background = kind === "side" && incoming && this.database.getTaskRun(incoming.senderRunId)?.agentId === run.agentId
@@ -333,10 +338,12 @@ export class AssistantMessaging {
         return { agents };
       },
       send: (input) => this.send(run, historyAfterSeq, input, conversations, tasks, steer),
-      ...(canManageWorkspaces && {
+      ...((canManageWorkspaces || channelRequest) && {
         startTask: (input: TaskStart) => this.journal.commit(append => {
           const { sender, origin } = this.requireOrigin(run);
           const { title, description, outcomeId, sourceTaskId, newWorkspace } = input;
+          if (channelRequest && (input.threadId || input.outcomeId || !newWorkspace))
+            throw new ServiceError(400, "Channel tasks require a new workspace owned by this member.");
           const dependencies = [...new Set(input.dependsOn)];
           const taskId = input.taskId ?? keyFor("plan", title, description, dependencies, outcomeId, sourceTaskId, input.key);
           if (!input.taskId && !this.database.getTask(taskId)) {
@@ -381,6 +388,8 @@ export class AssistantMessaging {
           const work = this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked: task, append });
           return { taskId, threadId: target.id, executionId: work.taskId };
         }),
+      }),
+      ...(canManageWorkspaces && {
         listWorkspaces: () => {
           const { origin } = this.requireOrigin(run);
           return this.database.listConversations(run.agentId).flatMap(({ id, title }) => {
@@ -1064,13 +1073,16 @@ export class AssistantMessaging {
     const text = externalResult?.text ?? ((status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status]);
     const ownWorkspace = sender.agentId === request.recipientAgentId && !!target && this.database.getThread(target.id)?.kind === "side";
     const groupId = request.targetTaskId ?? task.id;
-    const group = !request.promptMessageId && ownWorkspace && this.isMainChat(sender.agentId, origin.id) && this.database.shouldSummarizeWorkspace(sender)
+    // An update runs as a separate execution. Only the last execution ends the shared task.
+    const channelWorkspace = ownWorkspace && this.database.getThread(origin.id)?.kind === "channel";
+    const group = !request.promptMessageId && ownWorkspace && (channelWorkspace ||
+      (this.isMainChat(sender.agentId, origin.id) && this.database.shouldSummarizeWorkspace(sender)))
       ? this.workspaceGroup(origin.id, target.id, groupId) : [];
     const pending = group.some(({ task: member }) => !isTerminalTask(member.status));
     const resultId = workspaceResultId(task.id, attemptCount);
     const report = request.promptMessageId
       ? `${status} · ${request.body.slice(0, 400)}\n${(errorMessage || text).slice(0, 2400)}`
-      : group.length && !pending && !this.database.getMessage(resultId)
+      : !channelWorkspace && group.length && !pending && !this.database.getMessage(resultId)
       ? group.map(({ request: memberRequest, task: member }) => {
         const outcome = member.id === task.id ? { status, content } : this.taskOutcome(member);
         const result = outcome.content.trim() || (isTerminalTask(outcome.status) ? terminalReplies[outcome.status] : "");
@@ -1087,7 +1099,8 @@ export class AssistantMessaging {
         ? this.database.getMessage(request.promptMessageId)?.id
         : conversationId ? interactionMessageId(conversationId, request.id, "received") : undefined), traceRunId: run?.id,
       ...(ownWorkspace && {
-        workspaceTitle: target.title, workspaceActivity, ...this.workspaceTaskReference(groupId),
+        workspaceTitle: target.title, workspaceActivity,
+        ...(!(channelWorkspace && pending) && this.workspaceTaskReference(groupId)),
       }),
       durationMs: run?.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined,
     }, report ?? text, now, { artifacts, id: report !== undefined ? resultId : undefined });

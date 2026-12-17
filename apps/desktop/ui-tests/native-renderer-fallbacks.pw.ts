@@ -338,6 +338,12 @@ test("uses the Linux clipboard bridge for an empty WebView paste without replaci
   await expect(editor).toHaveValue("保留文字");
 });
 
+test("keeps Linux web chat flush with the window edge", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Linux x86_64" }));
+  await page.goto("/#chat");
+  await expect(page.locator(".shell")).toHaveCSS("padding-right", "0px");
+});
+
 test("uses Linux titlebar controls and requests a guarded close", async ({ page }, info) => {
   await page.exposeFunction("tryNativeConnect", () => undefined);
   await mockNativeBridge(page);
@@ -345,8 +351,10 @@ test("uses Linux titlebar controls and requests a guarded close", async ({ page 
   await page.goto("/#chat");
   const bar = page.locator(".linux-titlebar");
   await expect(bar).toHaveAttribute("data-tauri-drag-region", "deep");
+  await expect(page.locator(".shell")).toHaveCSS("padding-right", "4px");
   await bar.getByRole("button", { name: "最大化" }).press("Enter");
   await expect(page.locator(".linux-edge")).toHaveCount(0);
+  await expect(page.locator(".shell")).toHaveCSS("padding-right", "4px");
   await bar.getByRole("button", { name: "还原" }).click();
   await expect(page.locator(".linux-edge")).toHaveCount(8);
   await bar.getByRole("button", { name: "最小化" }).click();

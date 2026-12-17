@@ -1267,6 +1267,9 @@ it.each([
       expect(id).toBeDefined();
       return id!;
     });
+    // A group run may create its own fresh workspace, never target a private one by ID.
+    expect(await tool(heldRun, "start_task", {title:"Wrong workspace",description:"Private",threadId:owned.threadId}))
+      .toMatchObject({isError:true});
     const statusPost={content:"Private status",to:"dm",kind:"progress",requestId:randomUUID()};
     const dm=await tool(heldRun,"send_to_user",statusPost);
     expect(dm.messageId).toBeTruthy();
