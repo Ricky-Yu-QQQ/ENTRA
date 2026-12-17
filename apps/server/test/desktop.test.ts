@@ -1791,7 +1791,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
         "send_to_agent", "## Tasks and results", "send_to_user", "start_task", "update_task", "list_tasks", "task_status",
         "give the update after the tool succeeds", "one short, natural sentence", "One input can combine",
-        "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {
+        "even when it takes seconds", "filing or updating issues", "check for duplicates before writing",
+        "read back the saved issue", "explicitly asks to do the work in this chat", "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {
         expect(firstPrefix).toContain(text);
       }
       expect(rpc.mock.calls).toContainEqual(expect.arrayContaining(providerId === "codex-app-server"
