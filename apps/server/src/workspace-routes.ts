@@ -1,3 +1,4 @@
+import { processEvent } from "./process-view.js";
 import {
   maxChatAttachmentBytes, maxChatRequestBytes, WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
 } from "@entra/contracts";
@@ -26,6 +27,7 @@ const profileDiagnostic = z.union([
 ]);
 const attachmentIds = z.array(id).max(4).default([]);
 const cursor = z.object({
+  compact: z.literal("1").optional(),
   lastSeq: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
   journalGeneration: z.string().max(128).optional(),
   lastEventId: z.string().max(128).optional(),
@@ -81,7 +83,8 @@ export function runWorkspaceRequest(call: WorkspaceCall, app: FastifyInstance, j
     const reset = query.lastSeq > snapshot.maxSeq ||
       !!query.journalGeneration && query.journalGeneration !== snapshot.journalGeneration ||
       !!query.lastEventId && query.lastSeq > 0 && journal.eventIdAt(query.lastSeq) !== query.lastEventId;
-    return { ...snapshot, reset, events: reset ? [] : journal.listEventsSince(query.lastSeq, { limit: 100 }) };
+    const events = reset ? [] : journal.listEventsSince(query.lastSeq, { limit: 100 });
+    return { ...snapshot, reset, events: query.compact ? events.map(processEvent) : events };
   }
   if (call.action === "api") return relayWorkspaceApi(app, call.data);
   return delegations.handle(call, originHostId);

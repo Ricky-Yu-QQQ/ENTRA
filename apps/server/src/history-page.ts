@@ -8,13 +8,13 @@ export function traceVersion(steps: TraceStep[]) {
 
 // Offsets refer to the whole authenticated prefix, never to the size of the client's window.
 export function historyPage(messages: Message[], parts: Record<string, string[]>, positions: Record<string, ReplyPosition>,
-  version: string | undefined, page?: { limit: number; before?: string }) {
+  version: string | undefined, page?: { limit: number; before?: string }, compact = false) {
   let from = 0, historyVersion: string | undefined;
   if (version !== undefined || page) {
     const length = Number(version?.split("-")[0]);
     const hash = createHash("sha256");
     // A compact cursor must not acknowledge a legacy full-trace snapshot (or vice versa).
-    if (page) hash.update("compact-history-v1");
+    if (page || compact) hash.update("compact-history-v1");
     for (const [index, message] of messages.entries()) {
       hash.update(JSON.stringify([message, parts[message.id], positions[message.id]]));
       if (index + 1 === length && version === length + "-" + hash.copy().digest("hex")) from = length;
@@ -26,7 +26,15 @@ export function historyPage(messages: Message[], parts: Record<string, string[]>
       delete parts[messages[i].id];
       delete positions[messages[i].id];
     }
-    return { messages: messages.slice(from), ...(historyVersion && { historyVersion, from }),
+    const rows = messages.slice(from);
+    const traceRefs: Record<string, { version: string; count: number }> = {};
+    const visible = compact ? rows.map(message => {
+      const steps = message.traceSteps;
+      if (!steps.length) return message;
+      traceRefs[message.id] = { version: traceVersion(steps), count: steps.length };
+      return { ...message, traceSteps: [] };
+    }) : rows;
+    return { messages: visible, ...(compact && { traceRefs }), ...(historyVersion && { historyVersion, from }),
       replyParts: parts, replyPositions: positions };
   }
   const end = page.before ? messages.findIndex(m => m.id === page.before) : messages.length;

@@ -185,6 +185,7 @@ interface Execution {
   historyScope?: { key: string; floor: number };
   settled?: () => void;
   promptSkills?: RunPromptSkills;
+  commands?: Map<string, { command: string; output: string }>;
   skillReadCalls?: Map<string, string[]>;
   toolSkillReads?: Set<string>;
   mcpSkillReads?: Map<string, Skill>;
@@ -1488,17 +1489,29 @@ export class ExecutionCoordinator {
         }));
         break;
       case "tool_call":
+        if (event.toolName === "commandExecution" && typeof event.args === "string") {
+          (execution.commands ??= new Map()).set(event.toolCallId, { command: event.args, output: "" });
+        }
         steps = [{
-          id: event.toolCallId, kind: "tool", label: event.toolName,
+          id: event.toolCallId, kind: "tool", label: event.toolName, actions: event.actions,
           status: toolStatuses[event.status], detail: formatDetail(event.args),
         }];
         break;
-      case "tool_update":
+      case "tool_update": {
+        let detail = formatDetail(event.output);
+        const shell = execution.commands?.get(event.toolCallId);
+        if (shell) {
+          // Codex streams deltas and then supplies the full output. Bound intermediate journal snapshots.
+          shell.output = event.status ? detail ?? shell.output : (shell.output + (detail ?? "")).slice(-8192);
+          detail = "$ " + shell.command + "\n" + shell.output;
+          if (event.status) execution.commands?.delete(event.toolCallId);
+        }
         steps = [{
           id: event.toolCallId, kind: "tool",
-          status: event.status && toolStatuses[event.status], detail: formatDetail(event.output),
+          status: event.status && toolStatuses[event.status], detail, actions: event.actions,
         }];
         break;
+      }
     }
 
     if (event.type === "tool_call" || event.type === "tool_update") {
@@ -1876,7 +1889,7 @@ function runEvent(run: TaskRun, type: TaskEvent["type"], payload: TaskEvent["pay
   return { id: randomUUID(), type, payload, createdAt, runId: run.id, taskId: run.taskId, conversationId: run.conversationId };
 }
 
-type StepUpdate = Pick<TraceStep, "id" | "kind"> & Partial<Pick<TraceStep, "label" | "status" | "detail">>;
+type StepUpdate = Pick<TraceStep, "id" | "kind"> & Partial<Pick<TraceStep, "label" | "status" | "detail" | "actions">>;
 
 function replaceSteps(current: TraceStep[], changes: StepUpdate[], now: string): TraceStep[] {
   const steps = new Map(current.map((step) => [step.id, step]));
@@ -1885,6 +1898,7 @@ function replaceSteps(current: TraceStep[], changes: StepUpdate[], now: string):
     const startedAt = previous?.startedAt ?? now;
     steps.set(change.id, {
       id: change.id, kind: change.kind, label: change.label ?? previous?.label ?? "Tool",
+      actions: change.actions ?? previous?.actions,
       status: change.status ?? previous?.status ?? "running", detail: change.detail ?? previous?.detail,
       startedAt, durationMs: Math.max(0, Date.parse(now) - Date.parse(startedAt)),
     });

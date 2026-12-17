@@ -12,11 +12,23 @@ const pageSchema = z.object({
 });
 const tracePath = /^conversations\/([\w.-]+)\/messages\/([\w.-]+)\/trace\?version=([\da-f]{64})$/u;
 
+const processPath = /^conversations\/[\w.-]+\/messages\/[\w.-]+\/trace\?version=[\da-f]{64}&(?:page=\d+|step=\d+&offset=\d+)$/u;
+const summaryPage = z.object({
+  total: z.number().int().nonnegative(),
+  steps: TraceStepSchema.extend({ hasDetail: z.boolean().optional() }).array().max(50),
+});
+const outputChunk = z.object({ detail: z.string().max(8192), next: z.number().int().nonnegative().nullable() });
+
 export function cachedTrace(cache: PeerChatCache, workspace: string, host: string, resource: string) {
-  if (tracePath.test(resource)) return cache.read(workspace, host, "trace", resource);
+  if (tracePath.test(resource) || processPath.test(resource)) return cache.read(workspace, host, "trace", resource);
 }
 
 export function rememberPeerRead(cache: PeerChatCache, workspace: string, host: string, resource: string, result: unknown) {
+  if (processPath.test(resource)) {
+    const value = (resource.includes("&page=") ? summaryPage : outputChunk).safeParse(result);
+    if (value.success) cache.write(workspace, host, "trace", resource, value.data);
+    return;
+  }
   const trace = tracePath.exec(resource);
   if (trace) {
     const value = z.object({ traceSteps: TraceStepSchema.array() }).safeParse(result);

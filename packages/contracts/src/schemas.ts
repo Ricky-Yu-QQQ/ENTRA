@@ -191,7 +191,16 @@ export const DailyTokenUsageSchema = z.object({
 });
 export type DailyTokenUsage = z.infer<typeof DailyTokenUsageSchema>;
 
+// Bounded display hints only. Raw commands and connector arguments stay in the step detail.
+export const TraceActionSchema = z.object({
+  kind: z.enum(["readFiles", "listFiles", "searchFiles", "commandExecution", "runTests", "checkBuild",
+    "inspectGit", "githubIssues", "githubPullRequests", "gmailSearch", "gmailRead", "gmailSend"]),
+  target: z.string().max(64).nullish(),
+});
+export type TraceAction = z.infer<typeof TraceActionSchema>;
+
 export const TraceStepSchema = z.object({
+  actions: TraceActionSchema.array().max(8).nullish(),
   id: z.string(),
   kind: z.enum(["thinking", "tool", "command", "approval", "memory", "skill", "output", "commentary"]),
   label: z.string(),

@@ -1,3 +1,4 @@
+import { codexActions } from "./codex-actions.js";
 import { randomUUID } from "node:crypto";
 import { RuntimeModelSchema, type ApprovalAnswer, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
 import { codexQuota } from "./quota.js";
@@ -47,7 +48,7 @@ interface CodexState {
 type CodexSession = LiveSession<CodexRun, CodexState>;
 
 const TOOL_ITEMS = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
-  "collabToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"]);
+  "collabToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration", "contextCompaction"]);
 
 export interface CodexDeviceLogin extends DeviceLogin {
   type: "chatgptDeviceCode";
@@ -508,15 +509,16 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     } else if (type === "enteredReviewMode" || type === "exitedReviewMode") {
       if (completed) this.emit(session, run, { type: "mode_changed", mode: type === "enteredReviewMode" ? "review" : "default" });
     } else if (TOOL_ITEMS.has(type)) {
+      const actions = codexActions(item);
       if (completed) {
-        this.emit(session, run, { type: "tool_update", toolCallId: itemId, status: toolStatus(item.status) ?? "completed",
+        this.emit(session, run, { type: "tool_update", toolCallId: itemId, ...(actions && { actions }), status: toolStatus(item.status) ?? "completed",
           output: item.aggregatedOutput ?? item.result ?? item.error ?? item.changes ?? item.contentItems });
       } else {
         const args = type === "fileChange" ? asArray(item.changes).map((entry) => {
           const change = record(entry);
           return [asString(change.path), asString(change.diff)].filter(Boolean).join("\n");
         }).filter(Boolean).join("\n\n") : item.command ?? item.arguments ?? item.query;
-        this.emit(session, run, { type: "tool_call", toolCallId: itemId, toolName: asString(item.tool) ?? type,
+        this.emit(session, run, { type: "tool_call", toolCallId: itemId, toolName: asString(item.tool) ?? type, ...(actions && { actions }),
           status: toolStatus(item.status) ?? "running", args });
       }
     }

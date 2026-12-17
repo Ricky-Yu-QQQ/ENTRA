@@ -1,4 +1,4 @@
-import type { A2uiSurface, ApprovalAnswer, ApprovalInteraction, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RunnerQuota, RuntimeModel, TraceMetrics } from "@entra/contracts";
+import type { A2uiSurface, ApprovalAnswer, ApprovalInteraction, ArtifactRef, IsolationMode, ProviderCapabilities, RunnerExecutableSource, RunnerQuota, RuntimeModel, TraceAction, TraceMetrics } from "@entra/contracts";
 import type { DockerRunOptions, DockerSandboxOptions } from "./docker-sandbox.js";
 
 export interface SessionConfig {
@@ -104,8 +104,8 @@ export interface PlanEntry {
 
 export type ProviderEvent = { sessionId: string; runId: string } & (
   | { type: "message_delta"; phase?: "commentary" | "final_answer"; delta: string; itemId?: string }
-  | { type: "tool_call"; toolCallId: string; toolName: string; status: ToolStatus; args?: unknown }
-  | { type: "tool_update"; toolCallId: string; status?: ToolStatus; output?: unknown }
+  | { type: "tool_call"; actions?: TraceAction[]; toolCallId: string; toolName: string; status: ToolStatus; args?: unknown }
+  | { type: "tool_update"; actions?: TraceAction[]; toolCallId: string; status?: ToolStatus; output?: unknown }
   | { type: "plan_updated"; plan: PlanEntry[]; explanation?: string }
   | { type: "mode_changed"; mode: string }
   | { type: "trace_metrics"; metrics: ProviderTraceMetrics; contextUsage?: ContextUsage }
