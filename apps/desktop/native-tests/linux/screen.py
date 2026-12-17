@@ -453,12 +453,14 @@ def trace_load(desktop, bot, conversation_id):
             desktop.wait_for("stream action", lambda: len(actions()) >= 4)
         durations = []
         for index in range(20):
+            if index % 5 == 0:
+                print(f"Trace {phase}: cycle {index + 1}", flush=True)
             start = time.monotonic()
-            picker = desktop.wait_for("chat picker", lambda: named("会话列表"))
+            picker = desktop.control("会话列表")
             desktop.click(picker)
             desktop.wait_for("full chat picker", lambda: named("搜索工作区"))
             command("xdotool", "key", "Escape")
-            desktop.wait_for("picker dismissed", lambda: not has_state(picker, Atspi.StateType.EXPANDED))
+            desktop.wait_for("picker dismissed", lambda: not has_state(picker, Atspi.StateType.EXPANDED) and not named("搜索工作区"))
             # The last visible reply has live steps during the burst and saved steps afterwards.
             trigger = desktop.wait_for("message controls", actions)[-1]
             desktop.click(trigger)
