@@ -76,7 +76,7 @@ async function localReport(): Promise<Report> {
     await Promise.all(
       chats.slice(i, i + 4).map(async (c) => {
         const { messages } = await api<{ messages: Message[] }>(
-          "conversations/" + encodeURIComponent(c.id) + "/messages",
+          "conversations/" + encodeURIComponent(c.id) + "/messages?compact=1",
         );
         const byDay = new Map<string, DailyTokenUsage>();
         for (const m of messages) {

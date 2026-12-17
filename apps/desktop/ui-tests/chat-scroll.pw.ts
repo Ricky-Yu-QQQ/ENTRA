@@ -271,7 +271,17 @@ test("previews GitHub write targets and separates connector decisions from runti
   await expect(deletion.getByRole("checkbox")).not.toBeChecked();
   await expect(deletion.locator("label")).toContainText("demo/release · 删除远端分支");
   await expect(deletion.locator("dd").first()).toHaveText("feature/test");
-  await deletion.locator("summary").click();
+  // Use a real reading gesture. Automatic scrollIntoView is undone by bottom-following in WebKit.
+  const summary = deletion.locator("summary");
+  const transcript = page.locator(".transcript");
+  const viewport = (await transcript.boundingBox())!;
+  const target = (await summary.boundingBox())!;
+  if (target.y < viewport.y + 72 || target.y + target.height > viewport.y + viewport.height) {
+    await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
+    await page.mouse.wheel(0, target.y - viewport.y - viewport.height / 2);
+    await expect(summary).toBeInViewport();
+  }
+  await summary.click();
   await expect(deletion.locator("code")).toContainText("github_delete_branch");
   await page.screenshot({ path: info.outputPath("branch-approval.png") });
   await expect(cards.nth(8)).toContainText("查看代码差异");

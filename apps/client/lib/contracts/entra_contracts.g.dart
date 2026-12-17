@@ -482,7 +482,32 @@ class TraceMetrics {
   }
 }
 
+class TraceAction {
+  final String kind;
+  final String? target;
+
+  const TraceAction({
+    required this.kind,
+    this.target,
+  });
+
+  factory TraceAction.fromJson(Map<String, dynamic> json) {
+    return TraceAction(
+      kind: (json['kind'] as String?) ?? '',
+      target: json['target'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'kind': kind,
+      'target': target,
+    };
+  }
+}
+
 class TraceStep {
+  final List<TraceAction>? actions;
   final String id;
   final String kind;
   final String label;
@@ -492,6 +517,7 @@ class TraceStep {
   final String? detail;
 
   const TraceStep({
+    this.actions,
     required this.id,
     required this.kind,
     required this.label,
@@ -503,6 +529,7 @@ class TraceStep {
 
   factory TraceStep.fromJson(Map<String, dynamic> json) {
     return TraceStep(
+      actions: (json['actions'] as List<dynamic>?)?.map((e) => TraceAction.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
       id: (json['id'] as String?) ?? '',
       kind: (json['kind'] as String?) ?? '',
       label: (json['label'] as String?) ?? '',
@@ -515,6 +542,7 @@ class TraceStep {
 
   Map<String, dynamic> toJson() {
     return {
+      'actions': actions?.map((e) => e.toJson()).toList(),
       'id': id,
       'kind': kind,
       'label': label,

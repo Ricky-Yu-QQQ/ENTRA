@@ -1,3 +1,4 @@
+import { processEvent, processQuery, processView } from "./process-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, statSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -1357,9 +1358,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get("/api/tasks/:id/events", (request) => {
       const { id } = parseBody(idParams, request.params);
-      const { runId } = parseBody(z.object({ runId: z.string().optional() }), request.query);
+      const { runId, compact } = parseBody(z.object({ runId: z.string().optional(), compact: z.literal("1").optional() }), request.query);
       const events = tasks.getTaskEvents(id);
-      return { events: runId ? events.filter(event => event.runId === runId) : events };
+      const selected = runId ? events.filter(event => event.runId === runId) : events;
+      return { events: compact ? selected.map(processEvent) : selected };
     });
 
     function skillForAgent<T extends Skill>(skill: T, agent?: Agent): T {
@@ -1672,7 +1674,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       return failures;
     }
-    routes.get<{ Params: { id: string }; Querystring: { replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
+    routes.get<{ Params: { id: string }; Querystring: { compact?: string; replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", async ({ params, query }) => {
         const messages = conversations.listMessages(params.id);
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
@@ -1688,7 +1690,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         const page = query.limit === undefined ? undefined : parseBody(z.object({
           limit: z.coerce.number().int().min(1).max(30), before: z.string().uuid().optional(),
         }), query);
-        const history = historyPage(messages, parts, positions, query.replyParts === "1" ? query.historyVersion : undefined, page);
+        const history = historyPage(messages, parts, positions, query.replyParts === "1" ? query.historyVersion : undefined, page, query.compact === "1");
         const { replyParts, replyPositions, ...result } = history;
         // Capture the journal cursor before awaiting local diagnostics so no concurrent message is skipped.
         const response = {
@@ -1711,7 +1713,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!row || row.conversationId !== id) throw new ServiceError(404, "Message not found");
       const { traceSteps } = MessageSchema.parse(row);
       if (traceVersion(traceSteps) !== version) throw new ServiceError(409, "Message trace changed");
-      return { traceSteps };
+      return processView(traceSteps, parseBody(processQuery, request.query));
     });
     routes.get("/api/conversations/:id/messages/:messageId/assistant-chat", (request) => {
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
@@ -1766,6 +1768,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { cancelled: await conversations.cancelRun(params.id, runId) };
     });
     routes.get<{ Params: { id: string }; Querystring: { summary?: string } }>("/api/runs/:id/trace", ({ params, query }) => {
+      const view = parseBody(processQuery, query);
+      if (view.step !== undefined || view.page !== undefined) return processView(conversations.getRunTrace(params.id).traceSteps, view);
       if (query.summary !== "1") return conversations.getRunTrace(params.id);
       const run = database!.getTaskRun(params.id);
       if (!run) throw new ServiceError(404, "Run not found");
@@ -1788,12 +1792,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { approval: await conversations.resolveApproval(request.params.id, decision) };
     });
 
-    routes.get<{ Querystring: { lastSeq?: number; token?: string; journalGeneration?: string; lastEventId?: string } }>("/ws", {
+    routes.get<{ Querystring: { compact?: string; lastSeq?: number; token?: string; journalGeneration?: string; lastEventId?: string } }>("/ws", {
       websocket: true,
       schema: {
         querystring: {
           type: "object",
           properties: {
+            compact: { type: "string", enum: ["1"] },
             lastSeq: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
             journalGeneration: { type: "string", maxLength: 128 },
             lastEventId: { type: "string", maxLength: 128 },
@@ -1842,7 +1847,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             journal.checkpoint(last.seq, last.id);
             for (const event of events) {
               if (socket.readyState !== socket.OPEN) return;
-              await send({ event, journalGeneration: journal.generation });
+              await send({ event: request.query.compact ? processEvent(event) : event, journalGeneration: journal.generation });
               cursor = event.seq;
             }
             await yieldTurn();

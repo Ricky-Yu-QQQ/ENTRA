@@ -1809,7 +1809,7 @@ test("开屏期间已连接事件流并从配对主机取回会话", { tag: "@la
   }
 });
 
-test("pages remote history, requests a single reply trace on demand and restores SQLite snapshots", async ({ browser }, info) => {
+test("pages remote history, keeps main chat process details unloaded and restores SQLite snapshots", async ({ browser }, info) => {
   const { hosts: [mac, linux], service, close } = await startPairedWorkspaceFixture("--history-pages");
   const owner = await openHost(browser, mac);
   const peer = await openHost(browser, linux);
@@ -1837,16 +1837,13 @@ test("pages remote history, requests a single reply trace on demand and restores
     await expect(feed).not.toContainText("History row 01");
     expect(log.some(resource => resource.includes("/trace?version="))).toBe(false);
     const traceRow = page.messages.find((m: { id: string }) => page.traceRefs[m.id]);
-    const openTrace = async () => {
+    const checkMain = async () => {
       const row = feed.locator('[data-message-id$="' + traceRow.id + '"]').first();
-      await row.hover();
-      await row.getByRole("button", { name: "消息操作" }).click();
-      await tab.getByRole("menuitem", { name: "查看 Trace" }).click();
-      await expect(tab.locator(".run-step-count")).toHaveText("共 " + page.traceRefs[traceRow.id].count + " 步");
-      await tab.keyboard.press("Escape");
+      await expect(row).toBeVisible();
+      await expect(feed.locator(".run-process")).toHaveCount(0);
+      expect(log.some(resource => resource.includes("/trace?version="))).toBe(false);
     };
-    await openTrace();
-    expect(log.filter(resource => resource.includes("/trace?version="))).toHaveLength(1);
+    await checkMain();
     const older = feed.getByRole("button", { name: "查看更早消息" });
     await feed.hover();
     await tab.mouse.wheel(0, -10000);
@@ -1869,7 +1866,7 @@ test("pages remote history, requests a single reply trace on demand and restores
     await tab.reload();
     await expect(feed).toContainText("History row 65");
     await expect(tab.getByText("正在显示已保存的消息")).toBeVisible();
-    await openTrace();
+    await checkMain();
     await older.click();
     await expect(feed).toContainText("History row 20");
   } finally {

@@ -1,3 +1,4 @@
+export { classifyCommand } from "./codex-actions.js";
 export * from "./types.js";
 export { buildIsolatedEnv, ensureIsolatedHome, protectConfigPaths, type IsolatedEnvOptions } from "./env-isolation.js";
 export * from "./sandbox.js";

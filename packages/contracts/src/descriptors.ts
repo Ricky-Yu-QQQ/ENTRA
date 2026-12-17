@@ -146,8 +146,16 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "TraceAction",
+    fields: [
+      { name: "kind", type: "String" },
+      { name: "target", type: "String", nullable: true },
+    ],
+  },
+  {
     name: "TraceStep",
     fields: [
+      { name: "actions", type: "List<TraceAction>", nullable: true },
       { name: "id", type: "String" },
       { name: "kind", type: "String" },
       { name: "label", type: "String" },

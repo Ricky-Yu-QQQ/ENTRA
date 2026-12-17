@@ -385,6 +385,126 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete };
           break;
         }
+        if (lines.includes("Fixture streaming output")) {
+          notify("item/started", { ...scope, item: { id: "progress", type: "agentMessage", phase: "commentary" } });
+          emitDelta("正在检查两组测试。", "progress");
+          const item = { id: "test", type: "commandExecution", command: "npm test" };
+          const other = { id: "search", type: "commandExecution", command: "rg test" };
+          for (const entry of [item, other]) notify("item/started", { ...scope, item: { ...entry, status: "inProgress" } });
+          const output = delta => notify("item/commandExecution/outputDelta", { ...scope, itemId: item.id, delta });
+          output("first chunk");
+          heldForSteer = { ...scope, complete: () => {
+            output(" second chunk");
+            notify("item/completed", { ...scope, item: { ...other, status: "failed", aggregatedOutput: "No matches" } });
+            heldForSteer = { ...scope, complete: () => {
+              notify("item/completed", { ...scope, item: { ...item, status: "completed", aggregatedOutput: "first chunk second chunk" } });
+              complete("测试结束。", "final");
+            } };
+          } };
+          break;
+        }
+        if (lines.some(line => ["播放", "重播", "演示一下工作台的执行过程", "Fixture command actions"].includes(line))) {
+          const fast = lines.includes("Fixture command actions");
+          const note = (id, text) => {
+            notify("item/started", { ...scope, item: { id, type: "agentMessage", phase: "commentary" } });
+            emitDelta(text, id);
+          };
+          const start = item => notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+          const end = (item, result) => notify("item/completed", { ...scope, item: { ...item, status: "completed", result } });
+          const command = (id, text, ...commandActions) => ({
+            id, type: "commandExecution", command: text, commandActions,
+          });
+          const output = (item, delta) => notify("item/commandExecution/outputDelta", { ...scope, itemId: item.id, delta });
+          const read = command("read", "sed -n '1,40p' src/chat.tsx", {
+            type: "read", command: "sed -n '1,40p' src/chat.tsx", path: "/demo/src/chat.tsx", name: "chat.tsx",
+          });
+          const search = command("search", "ls src && rg RunProcess src", {
+            type: "listFiles", command: "ls src", path: "/demo/src",
+          }, { type: "search", command: "rg RunProcess src", query: "RunProcess", path: "/demo/src" });
+          const issue = { type: "mcpToolCall", server: "entra", tool: "github_read_issues", id: "issue",
+            arguments: { repository: "demo/workspace", number: 208 } };
+          const mail = { type: "mcpToolCall", server: "entra", tool: "gmail_search", id: "mail",
+            arguments: { query: "subject:private-fixture" } };
+          const compact = { type: "contextCompaction", id: "compact" };
+          const image = { type: "imageView", id: "image", path: "/demo/layout.png" };
+          const tests = command("tests", "cd apps/desktop && npx playwright test", {
+            type: "unknown", command: "cd apps/desktop && npx playwright test",
+          });
+          const build = command("build", "npm run build:web");
+          const report = "workspace-" + "long-path-without-spaces-".repeat(6) + "layout.json";
+          const check = command("other", "node layout-report.mjs --input /demo/results/" + report);
+          const events = [
+            () => note("intro", "这是一次模拟演示。我先对照截图，"),
+            () => emitDelta("定位工作台展示执行过程的代码。", "intro"),
+            () => start(image), () => end(image, "layout.png · 1440 × 900"),
+            () => start(read), () => end(read, "import { RunProcess } from './run-trace';"),
+            () => start(search), () => end(search, "chat.tsx:351  <RunProcess live />"),
+            () => note("verify", "我会并行核对 Issue 和反馈邮件，看看它们描述的是不是同一个问题。"),
+            () => start(issue), () => start(mail), () => end(issue, "#208 · 长会话展开卡顿"),
+            () => end(mail, "2 封模拟反馈，均提到展开耗时。"),
+            () => start(compact), () => end(compact, "保留复现步骤和验证目标。"),
+            () => note("checks", "接下来运行测试和构建。我会检查收起详情后，页面有没有释放输出节点。"),
+            () => start(tests), () => output(tests, "Running 3 tests\n/demo/results/" + report + "\n"),
+            () => start(build), () => output(tests, "✓ 首屏未加载详情\n"),
+            () => output(tests, "✓ 展开后按需读取\n"), () => end(build, "Build passed"),
+            () => output(tests, "✓ 收起后释放节点\n"), () => end(tests, "3 passed · 首屏、展开、收起"),
+            () => start(check), () => end(check, "hidden output nodes = 0"),
+            () => emitDelta("**模拟检查完成。** ", "answer"),
+            () => complete("3 项测试通过，折叠后输出节点已释放。发送「重播」可再看一次。", "answer"),
+          ];
+          let index = 0;
+          function advance() {
+            events[index++]();
+            streamTimer = index < events.length ? setTimeout(advance, fast ? 20 : 1000) : undefined;
+          }
+          advance();
+          break;
+        }
+        if (lines.includes("Fixture process icons")) {
+          notify("item/started", { ...scope, item: { id: "note", type: "agentMessage", phase: "commentary" } });
+          emitDelta("我会先核对截图，再读取配置和运行检查。", "note");
+          for (const item of [
+            { id: "compact", type: "contextCompaction" },
+            { id: "view", type: "imageView" },
+            { id: "read", type: "commandExecution", command: "cat config.json" },
+            { id: "run", type: "commandExecution", command: "node check.js" },
+          ]) {
+            notify("item/started", { ...scope, item });
+            notify("item/completed", { ...scope, item: { ...item, status: "completed" } });
+          }
+          complete("截图与配置一致，检查通过。", "final");
+          break;
+        }
+        if (lines.includes("Fixture process pages")) {
+          notify("item/started", { ...scope, item: { id: "status", type: "agentMessage", phase: "commentary" } });
+          emitDelta("正在核对构建结果。", "status");
+          for (let i = 1; i < 300; i++) {
+            const item = { id: "check-" + i, type: "commandExecution", command: "echo check-" + i };
+            notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+            notify("item/completed", { ...scope, item: { ...item, status: "completed",
+              aggregatedOutput: i === 299 ? "detail-only".repeat(900) + "output-end" : "private-output" } });
+          }
+          complete("检查完成。", "result");
+          break;
+        }
+        if (lines.includes("Fixture rolling tools")) {
+          notify("item/started", { ...scope, item: { id: "intro", type: "agentMessage", phase: "commentary" } });
+          emitDelta("检查工具行刷新时的阅读位置。", "intro");
+          const labels = ["查看图片", "读取文件", "搜索配置文件", "检查构建结果", "运行测试",
+            "读取很长的文件路径并校验工作台中展开的运行记录是否正确换行", "核对结果"];
+          let frame = 0;
+          function tick() {
+            const index = Math.floor(frame / 2);
+            const item = { id: "tool-" + index, type: "mcpToolCall", tool: labels[index] };
+            if (frame % 2) notify("item/completed", { ...scope, item: { ...item, status: "completed", result: "ok" } });
+            else notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+            frame++;
+            streamTimer = frame < labels.length * 2 ? setTimeout(tick, 180) : undefined;
+            if (!streamTimer) heldForSteer = { ...scope, complete: () => complete("工具刷新检查完成。", "answer") };
+          }
+          tick();
+          break;
+        }
         if (lines.includes("Fixture trace load")) {
           // A real app-server stream. Hold the turn open until the test steers it so
           // slow builders cannot accidentally exercise only the completed state.

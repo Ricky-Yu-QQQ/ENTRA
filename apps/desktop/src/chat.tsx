@@ -28,7 +28,7 @@ import { continueOrderedList } from "./chat-editor";
 import { language, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
-import { elapsedBetween, runningStepLabel, TraceDialog, type ReplyTrace } from "./run-trace";
+import { elapsedBetween, RunProcess, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
@@ -188,17 +188,7 @@ export function Chat(p: {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
-  const [trace, setTrace] = createSignal<{ runId: string; reply?: () => ReplyTrace }>();
-  let restoredStream: Element | null = null;
-  function closeTrace() {
-    setTrace(undefined);
-    // The dialog may close either before or after the saved reply replaces its trigger.
-    queueMicrotask(() => {
-      if (!p.active) return;
-      restoredStream = document.activeElement?.closest(".live-message") ?? null;
-      if (document.activeElement === document.body) surface()?.focus({ preventScroll: true });
-    });
-  }
+  const workbench = createMemo(() => w.threadFor(w.id())?.kind === "side");
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement;
   }>();
@@ -280,8 +270,7 @@ export function Chat(p: {
   });
   const executionLabel = createMemo(() => {
     if (!execution()) return;
-    const run = w.run();
-    const step = run && runningStepLabel(run.steps);
+    const step = !workbench() && w.run()?.steps.findLast(item => item.status === "running")?.label.trim();
     const content = step ? messageExcerpt(step, 36) : promptExcerpt();
     const phase = execution() === "thinking" ? t("思考中", "Thinking") : t("执行中", "Working");
     return content ? phase + " · " + content : phase;
@@ -292,7 +281,10 @@ export function Chat(p: {
   const timeline = createMemo(() => {
     const liveParts = new Map<string, string>();
     let lastSeq = 0;
-    const rows = w.messages().map((message) => {
+    const rows = w.messages().filter(message => {
+      const activity = message.assistantInteraction;
+      return !(workbench() && activity?.workspaceActivity === "completed" && !messageText(message).trim() && !message.artifacts.length);
+    }).map((message) => {
       lastSeq = message.seq ?? lastSeq;
       const position = w.replyPosition(message.id);
       return { id: message.id, order: position ? position.afterMessageSeq + 0.5 : lastSeq };
@@ -336,18 +328,10 @@ export function Chat(p: {
     </Show>;
   }
   function renderLivePart(id: string, index: Accessor<number>) {
-    const conversation = w.id();
-    onCleanup(() => {
-      if (restoredStream?.getAttribute("data-message-id") !== id) return;
-      restoredStream = null;
-      queueMicrotask(() => {
-        if (p.active && w.id() === conversation && document.activeElement === document.body)
-          surface()?.focus({ preventScroll: true });
-      });
-    });
     const adjacentStream = (offset: number) => timeline().liveParts.has(timeline().ids[index() + offset]);
     return <Show when={livePart(id)}>{(part) => <>
       {dateDivider(index, part().createdAt)}
+      <Show when={timeline().liveParts.keys().next().value === id}>{liveProcess()}</Show>
       <div class="turn message-turn assistant live-message" tabIndex={-1} data-message-id={id} classList={{
         "message-joined-previous": adjacentStream(-1), "message-joined-next": adjacentStream(1),
       }}>
@@ -357,37 +341,18 @@ export function Chat(p: {
           </div>
           <Show when={p.active && w.run()}>{(run) =>
             <MessageActions content={part().content} createdAt={part().createdAt} runId={run().id}
-              trace={() => {
-                const messageId = part().messageId;
-                const snapshot = liveTraces().get(id);
-                setTrace({ runId: run().id, reply: () => {
-                  const saved = messageId && messagesById().get(messageId);
-                  return saved ? savedTrace(saved)
-                    : liveTraces().get(id) ?? snapshot ?? { steps: [] };
-                } });
-              }} report={w.report} />
+              report={w.report} />
           }</Show>
         </div>
       </div>
     </>}</Show>;
   }
-  const liveTraces = createMemo(() => {
-    const run = w.run();
-    const traces = new Map<string, ReplyTrace & { from: string; through?: string }>();
-    if (!run) return traces;
-    let start = 0;
-    let from = run.startedAt;
-    for (const [id, part] of run.parts) {
-      const through = traces.size + 1 === run.parts.size ? undefined : part.createdAt;
-      traces.set(`${run.id}:live:${id}`, {
-        steps: run.steps.slice(start, through ? part.stepEnd : undefined),
-        from, through, durationMs: elapsedBetween(from, through),
-      });
-      start = part.stepEnd;
-      from = part.createdAt;
-    }
-    return traces;
-  });
+  const processSteps = createMemo(() => workbench() ? w.run()?.steps : undefined);
+  function liveProcess() {
+    return <Show when={p.active && processSteps()?.length && w.run()?.id} keyed>{id =>
+      <RunProcess live reply={{ steps: processSteps() ?? [], resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+    }</Show>;
+  }
 
   const replyTiming = createMemo(() => {
     const starts = new Map<string, string>();
@@ -413,7 +378,7 @@ export function Chat(p: {
   function savedTrace(message: Message): ReplyTrace {
     const ref = w.traceRef(message.id);
     return {
-      steps: message.traceSteps ?? [], ...replyTiming().get(message.id),
+      count: ref?.count, steps: message.traceSteps ?? [], ...replyTiming().get(message.id),
       resource: ref && `conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/trace?version=${ref.version}`,
     };
   }
@@ -462,8 +427,6 @@ export function Chat(p: {
     setArtifact(undefined);
     setPreviewImage(undefined);
     setHistoryExpanded(false);
-    setTrace(undefined);
-    restoredStream = null;
     setAssistantChat(undefined);
     setEditing(undefined);
     mentions.dismiss();
@@ -580,10 +543,14 @@ export function Chat(p: {
   createEffect(() => {
     const target = p.focus;
     if (!p.active || !target || target.conversationId !== w.id()) return;
-    const match = (target.messageId ? messagesById().get(target.messageId) : undefined) ?? w.messages().find(({ assistantInteraction }) =>
+    const linked = (target.messageId ? messagesById().get(target.messageId) : undefined) ?? w.messages().find(({ assistantInteraction }) =>
       assistantInteraction?.requestId === target.requestId && assistantInteraction.kind === target.kind)
       ?? (target.kind === "reply" && target.runId ? w.messages().findLast((message) =>
         message.runId === target.runId && message.role === "assistant") : undefined);
+    // Completion links can target the hidden delivery receipt. Focus the actual reply.
+    const match = linked && !timeline().ids.includes(linked.id) && linked.assistantInteraction?.traceRunId
+      ? w.messages().findLast(message => message.runId === linked.assistantInteraction?.traceRunId && message.role === "assistant" && !message.assistantInteraction)
+      : linked;
     if (!match) {
       if (w.historyChecked() && w.hasOlder()) {
         if (!w.loadingOlder() && !w.olderFailed()) void earlier();
@@ -653,6 +620,16 @@ export function Chat(p: {
       <div
         ref={scroll}
         class="transcript"
+        on:click={(event) => {
+          // Pause bottom following before Solid's delegated click opens a row.
+          // Its placeholder and lazy output can resize the feed on separate frames.
+          if (!(event.target instanceof Element && event.target.closest(".run-process button"))) return;
+          if (scroll.scrollHeight > scroll.clientHeight) {
+            follow = false;
+            lastOffset = scroll.scrollTop;
+            scrollInputUntil = 0;
+          }
+        }}
         onWheel={event => { if (event.deltaY) allowReadingScroll(event.deltaY > 0); }}
         onTouchMove={() => allowReadingScroll()}
         onFocusIn={(event) => {
@@ -684,7 +661,7 @@ export function Chat(p: {
           if (lastOffset < 96 && !scrollingDown && w.hasOlder() && !w.loadingOlder() && !w.olderFailed()) void earlier();
         }}
       >
-        <div ref={feed} class="feed">
+        <div ref={feed} class="feed" data-workbench={workbench() || undefined}>
           <Show
             when={w.messages().length || w.run() || w.running()}
             fallback={
@@ -767,8 +744,6 @@ export function Chat(p: {
                         createdAt={createdAt()} report={w.report}
                         unread={isUnread(partIndex)}
                         toggleUnread={() => w.messageMarks.markUnread(w.id(), isUnread(partIndex) ? undefined : rowId)}
-                        trace={runId() ? () => setTrace({ runId: runId()!, reply: m.role === "assistant" && !peer()
-                          ? () => savedTrace(m) : undefined }) : undefined}
                         openThread={linkedThread() ? openLinkedMessage : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
                           ? () => { w.writeReply(m.id, partIndex); surface().focus(); } : undefined}
@@ -883,6 +858,9 @@ export function Chat(p: {
                 );
                 return <>
                   {dateDivider(i, createdAt())}
+                  <Show when={p.active && workbench() && m.role === "assistant" && (w.traceRef(m.id)?.count || m.traceSteps?.length)}>
+                    <RunProcess reply={savedTrace(m)} report={w.report} />
+                  </Show>
                   <Show when={peer()} fallback={
                     <>
                       <Show when={parts()} fallback={row()}>
@@ -940,10 +918,12 @@ export function Chat(p: {
                         {row(body, undefined, "origin")}
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
-                        {activity(<span>{interaction().workspaceActivity === "progress"
-                          ? t("已向主聊天更新", "Updated the main chat")
-                          : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
-                        <Show when={body()}>{row(body, undefined, "reply")}</Show>
+                        <Show when={interaction().workspaceActivity !== "completed"}>
+                          {activity(<span>{interaction().workspaceActivity === "progress"
+                            ? t("已向主聊天更新", "Updated the main chat")
+                            : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
+                        </Show>
+                        <Show when={body()}>{row(body, undefined, interaction().workspaceActivity === "completed" ? undefined : "reply")}</Show>
                       </Match>
                       <Match when={interaction().taskId}>{(id) =>
                         activity(<>
@@ -994,6 +974,7 @@ export function Chat(p: {
                 </>;
               }}
             </For>
+            <Show when={!timeline().liveParts.size}>{liveProcess()}</Show>
             <Show when={dot() && w.dotActivity()?.agentId === w.agent()?.id}><DotConnection state={w.dotActivity()} /></Show>
             <Show when={w.run()}>
               {(r) => (
@@ -1159,9 +1140,6 @@ export function Chat(p: {
       </div>
       <Show when={artifact()} keyed>
         {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
-      </Show>
-      <Show when={trace()} keyed>
-        {target => <TraceDialog runId={target.runId} reply={target.reply?.()} revision={w.revision()} close={closeTrace} />}
       </Show>
       <Show when={editing()} keyed>{(message) =>
         <ReprocessMessage message={message} close={() => setEditing(undefined)} submit={w.reprocess} />

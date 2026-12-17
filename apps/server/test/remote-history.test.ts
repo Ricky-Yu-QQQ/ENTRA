@@ -63,6 +63,10 @@ it("persists compact pages and versioned traces separately and clears them on re
     rememberPeerRead(cache, "first", hostId, trace, rows[1]);
     expect(cachedTrace(cache, "first", hostId, trace)).toBeUndefined();
     rememberPeerRead(cache, "first", hostId, trace, rows[2]);
+    const summary = { steps: [{ ...rows[2].traceSteps[0], detail: undefined, hasDetail: true }], total: 1 };
+    const chunk = { detail: "excerpt", next: null };
+    rememberPeerRead(cache, "first", hostId, trace + "&page=0", summary);
+    rememberPeerRead(cache, "first", hostId, trace + "&step=0&offset=0", chunk);
     rows.push(message(31));
     const delta = historyPage(rows, {}, {}, page.historyVersion, { limit: 30 });
     rememberPeerRead(cache, "first", hostId, resource + page.historyVersion, { ...delta, promptFailures: {} });
@@ -72,6 +76,9 @@ it("persists compact pages and versioned traces separately and clears them on re
     expect(cache.read("first", hostId, "history", conversationId)).toMatchObject({ pageStart: 2, historyVersion: delta.historyVersion });
     expect(cache.read("second", hostId, "history", conversationId)).toBeUndefined();
     expect(cachedTrace(cache, "first", hostId, trace)).toEqual({ traceSteps: rows[2].traceSteps });
+    expect(cachedTrace(cache, "first", hostId, trace + "&page=0")).toEqual(summary);
+    expect(cachedTrace(cache, "first", hostId, trace + "&step=0&offset=0")).toEqual(chunk);
+    expect(cachedTrace(cache, "first", hostId, trace + "&step=0&offset=8192")).toBeUndefined();
     cache.clear(hostId);
     expect(cachedTrace(cache, "first", hostId, trace)).toBeUndefined();
     expect(db.prepare("SELECT * FROM existing").get()?.id).toBe(1);

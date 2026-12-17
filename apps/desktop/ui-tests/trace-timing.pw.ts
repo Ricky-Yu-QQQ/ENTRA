@@ -1,117 +1,72 @@
-import type { Conversation, TraceStep } from "@entra/contracts";
+import type { APIRequestContext } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 
-test("shows historical trace timing and preserves the failed step details", async ({ page, request }, info) => {
-  const created = await request.post("/api/agents", { data: {
-    name: "轨迹时间助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+async function workspace(request: APIRequestContext, name: string) {
+  const response = await request.post("/api/agents", { data: {
+    name, providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
-  await expect(created).toBeOK();
-  const { conversation } = await created.json() as { conversation: Conversation };
-  const text = "耗时检查的运行结果。";
-  const prompted = await request.post(`/api/conversations/${conversation.id}/prompt`, { data: {
-    content: `Fixture metered reply: ${JSON.stringify({ reply: text, inputTokens: 20, cachedInputTokens: 10, outputTokens: 5 })}`,
-  } });
-  await expect(prompted).toBeOK();
-  const { runId } = await prompted.json() as { runId: string };
-  const trace = `/api/runs/${runId}/trace`;
-  const history = async () => {
-    const response = await request.get(trace);
-    await expect(response).toBeOK();
-    return response.json();
-  };
-  await expect.poll(async () => (await history()).run.status).toBe("COMPLETED");
-  const saved = await history();
-  const startedAt: string = saved.run.startedAt;
-  const finishedAt = new Date(Date.parse(startedAt) + 125_000).toISOString();
-  const steps: TraceStep[] = [
-    { id: "archive", label: "核对记录", kind: "tool", status: "completed", startedAt, durationMs: 12_000 },
-    { id: "wait", label: "等待确认", kind: "approval", status: "waiting", startedAt, durationMs: 0 },
-    { id: "check", label: "读取文件", kind: "tool", status: "failed", startedAt, durationMs: 63_000, detail: "原始附件已移除。" },
-  ];
-  await page.route(`**/api/conversations/${conversation.id}/messages?*`, async route => {
-    const response = await route.fetch();
-    const data = await response.json();
-    const message = data.messages.find((m: { role: string; runId: string }) => m.role === "assistant" && m.runId === runId);
-    Object.assign(message, { traceSteps: steps, createdAt: finishedAt, traceMetrics: saved.traceMetrics });
-    await route.fulfill({ json: data });
-  });
-  await page.goto(`/#chat/${conversation.id}`);
-  const reply = page.locator("article.message-turn.assistant[data-message-id]").filter({ hasText: text });
-  await reply.getByRole("button", { name: "消息操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "查看 Trace", exact: true }).click();
-  const panel = page.getByRole("dialog", { name: "运行轨迹", exact: true });
-  await expect(panel.getByText("2 分 5 秒", { exact: true })).toBeVisible();
-  await expect(panel.getByText("首字延迟", { exact: true })).toBeVisible();
-  const timeline = panel.locator(".trace-timeline");
-  await expect(timeline.locator('[data-status="waiting"]')).toContainText("等待中");
-  await expect(timeline.locator('[data-status="completed"]')).toContainText("12 秒");
-  const failure = timeline.locator('[data-status="failed"]');
-  await expect(failure).toContainText("1 分 3 秒");
-  await expect(failure.getByText("原始附件已移除。", { exact: true })).toBeHidden();
-  await failure.getByText("读取文件", { exact: true }).click();
-  await expect(failure.getByText("原始附件已移除。", { exact: true })).toBeVisible();
-  await page.screenshot({ path: info.outputPath("historical-trace-duration.png"), animations: "disabled" });
+  const { conversation } = await response.json();
+  const side = await request.post("/api/conversations/" + conversation.id + "/side-threads", { data: { title: "验证执行过程" } });
+  await expect(side).toBeOK();
+  return (await side.json()).conversation.id as string;
+}
+
+test("workspace reads 300 steps by page, retries, and only fetches a selected output chunk", async ({ page, request }, info) => {
+  const id = await workspace(request, "过程分页");
+  const endpoint = "/api/conversations/" + id;
+  const { runId } = await (await request.post(endpoint + "/prompt", { data: { content: "Fixture process pages" } })).json();
+  await expect.poll(async () => (await (await request.get(endpoint + "/messages?limit=10&replyParts=1")).json()).messages
+    .some((m: {runId:string;role:string}) => m.runId === runId && m.role === "assistant"), {timeout:15000}).toBe(true);
+  const reads: URL[] = [];
+  page.on("request", req => { if (req.url().includes("/trace?version=")) reads.push(new URL(req.url())); });
+  await page.route("**/trace?version=*&page=0", route => route.fulfill({ status:502, body:"unavailable" }), {times:1});
+  await page.goto("/#chat/" + id);
+  const process = page.locator(".run-process").last();
+  const toggle = process.locator(".process-toggle").first();
+  await expect(toggle).toHaveText(/^用时 [^步]+$/u);
+  await expect(page.locator(".transcript")).toContainText("检查完成。");
+  expect(reads).toHaveLength(0);
+  await toggle.click();
+  await expect(process.getByRole("alert")).toHaveText("HTTP 502");
+  const response = page.waitForResponse(r => r.url().endsWith("&page=0"));
+  await process.getByText("重试").click();
+  const payload = await (await response).json();
+  expect(payload.steps).toHaveLength(50);
+  expect(JSON.stringify(payload)).not.toMatch(/private-output|echo check-/);
+  await expect(process.locator(".process-comment")).toContainText("正在核对构建结果。");
+  await expect(process.locator(".trace-step")).toHaveCount(0);
+  await process.getByText("最后一页").click();
+  await process.locator(".process-group").click();
+  await expect(process.locator(".trace-step")).toHaveCount(50);
+  await expect(process.locator("pre")).toHaveCount(0);
+  expect(reads.map(url => url.searchParams.get("page"))).toEqual(["0","0","5"]);
+  await process.locator(".trace-step").last().click();
+  await expect(process.locator("pre")).toContainText("$ echo check-299");
+  expect(reads.at(-1)!.searchParams.get("step")).toBe("299");
+  expect((await process.locator("pre").innerText()).length).toBeLessThanOrEqual(8192);
+  await process.getByText("下一段").click();
+  await expect(process.locator("pre")).toContainText("output-end");
+  await page.screenshot({path:info.outputPath("workspace-details.png")});
+  await toggle.click();
+  await expect(process.locator(".trace-timeline, pre, .process-comment")).toHaveCount(0);
 });
 
-test("long inline trace opens with bounded work, pages to the last detail and returns focus", async ({ page, request }, info) => {
-  const { conversation } = await (await request.post("/api/agents", { data: {
-    name: "Trace load", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
-  } })).json();
-  const path = "/api/conversations/" + conversation.id;
-  const { runId } = await (await request.post(path + "/prompt", { data: { content: "Fixture reply: Historical result" } })).json();
-  await expect.poll(async () => (await (await request.get("/api/runs/" + runId + "/trace")).json()).run.status).toBe("COMPLETED");
-  await page.route("**" + path + "/messages?*", async route => {
-    const data = await (await route.fetch()).json();
-    const reply = data.messages.find((m: { role: string; runId: string }) => m.runId === runId && m.role === "assistant");
-    reply.traceSteps = Array.from({ length: 300 }, (_, i) => ({
-      id: String(i), kind: "tool", status: "completed", label: "Tool " + i, durationMs: 50,
-      startedAt: reply.createdAt, detail: "Detail " + i + "\n" + "x".repeat(8000),
-    }));
-    await route.fulfill({ json: data });
-  });
-  await page.goto("/#chat/" + conversation.id);
-  const trigger = page.locator("article.assistant").filter({ hasText: "Historical result" }).getByRole("button", {name:"消息操作"});
-  const dialog = page.getByRole("dialog", {name:"运行轨迹"});
-  for (const escape of [false, true]) {
-    await trigger.click();
-    await page.getByRole("menuitem", {name:"查看 Trace"}).click();
-    await expect(dialog.locator(".run-step-count")).toHaveText("共 300 步");
-    expect(await dialog.locator("li").count()).toBeLessThanOrEqual(50);
-    await expect(dialog.locator("pre")).toHaveCount(0);
-    await expect(dialog.getByText("Tool 0", {exact:true})).toBeVisible();
-    if (escape) await page.keyboard.press("Escape");
-    else {
-      await dialog.getByRole("button", {name:"最后一页"}).click();
-      await dialog.getByText("Tool 299", {exact:true}).click();
-      await expect(dialog.locator("pre")).toContainText("Detail 299");
-      await page.screenshot({path:info.outputPath("large-trace.png")});
-      await dialog.getByRole("button", {name:"关闭",exact:true}).click();
-    }
-    await expect(dialog).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-  }
-});
-
-test("Trace and the chat picker remain interactive through tool bursts and completion", async ({ page, request }) => {
-  test.setTimeout(90000);
-  const { conversation } = await (await request.post("/api/agents", { data: {
-    name:"Stream load", providerId:"codex-app-server", modelName:"codex-fast", greetingLanguage:"zh-CN",
-  } })).json();
-  const endpoint = "/api/conversations/" + conversation.id;
-  await page.goto("/#chat/" + conversation.id);
+test("workspace stays interactive during tool bursts and collapses on completion", async ({ page, request }, info) => {
+  const id = await workspace(request, "连续调用");
+  const endpoint = "/api/conversations/" + id;
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/#chat/" + id);
   await expect(page.locator(".composer textarea")).toBeVisible();
-  const { runId } = await (await request.post(endpoint + "/prompt", {data:{content:"Fixture trace load"}})).json();
-  const row = page.locator(".message-turn.assistant").filter({hasText:"Trace workload"}).last();
-  const picker = page.getByRole("button", { name:"会话列表", exact:true });
-  const panel = page.getByRole("dialog", {name:"运行轨迹"});
-  const trigger = row.getByRole("button", {name:"消息操作"});
+  const {runId} = await (await request.post(endpoint + "/prompt", {data:{content:"Fixture trace load"}})).json();
+  const row = page.locator(".live-message").filter({hasText:"Trace workload"});
   await expect(row).toBeVisible();
-  const position = await trigger.boundingBox();
+  await expect(row.locator(".bubble")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const length = (await row.innerText()).length;
   await expect.poll(async () => (await row.innerText()).length).toBeGreaterThan(length + 5);
-  expect((await trigger.boundingBox())!.x).toBeCloseTo(position!.x, 0);
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
+  const group = page.locator(".process-group");
+  await expect(group).toHaveCount(1);
+  const picker = page.getByRole("button", { name:"会话列表", exact:true });
   await page.evaluate(() => {
     let last = performance.now();
     let maxGap = 0;
@@ -122,37 +77,227 @@ test("Trace and the chat picker remain interactive through tool bursts and compl
       last = now;
     }, 20);
   });
-  const saved = Promise.withResolvers<void>();
-  for (let i=0; i<20; i++) {
+  for (let i=0; i<10; i++) {
     await picker.click();
     await expect(page.locator(".conversation-search input")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(picker).toBeFocused();
-    await trigger.click();
-    await page.getByRole("menuitem",{name:"查看 Trace"}).click();
-    await expect(panel.locator(".trace-step-label").first()).toBeVisible();
-    if (i === 19) {
-      // Make the server finish before the saved transcript can replace the focused button.
-      await page.route("**" + endpoint + "/messages?*", async route => {
-        await saved.promise;
-        await route.continue();
-      });
-      const follow = await request.post(endpoint + "/prompt", {data:{content:"Finish",allowFollowUp:true}});
-      expect((await follow.json()).delivery).toBe("steered");
-      await expect.poll(async () => (await (await request.get("/api/runs/"+runId+"/trace")).json()).run.status, {timeout:15000}).toBe("COMPLETED");
-      await expect(panel.locator(".run-step-count")).toBeVisible();
-    }
-    if (i % 2) await page.keyboard.press("Escape");
-    else await panel.getByRole("button",{name:"关闭",exact:true}).click();
-    await expect(page.locator("dialog[open], .message-menu, .conversation-tabs")).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-    if (i === 19) saved.resolve();
+    await group.click();
+    await expect(page.locator(".trace-step").first()).toBeVisible();
+    await group.click();
   }
-  await expect(page.locator(".live-message")).toHaveCount(0);
+  await expect(group).toContainText("Load 149", {timeout:15000});
+  await group.click();
+  await page.locator(".trace-step").last().click();
+  await expect(page.locator(".trace-step-detail pre")).toHaveText("ok");
+  await page.screenshot({ path: info.outputPath("workspace-live.png") });
+  const follow = await request.post(endpoint + "/prompt", {data:{content:"Finish",allowFollowUp:true}});
+  expect((await follow.json()).delivery).toBe("steered");
+  await expect.poll(async () => (await (await request.get("/api/runs/"+runId+"/trace")).json()).run.status, {timeout:15000}).toBe("COMPLETED");
+  await expect(page.locator(".live-message, .trace-step-detail")).toHaveCount(0);
   await expect(page.locator(".transcript")).toContainText("Load finished");
-  await expect(page.locator(".composer textarea")).toBeFocused();
+  await expect(page.locator(".run-process")).toHaveText([/^用时 [^步]+$/u, /^用时 [^步]+$/u]);
   await page.locator(".composer textarea").fill("Still responsive");
   await expect(page.locator(".composer textarea")).toHaveValue("Still responsive");
   expect(errors).toEqual([]);
   expect(Number(await page.locator("html").getAttribute("data-max-gap"))).toBeLessThan(1500);
+});
+
+test("parallel calls refresh in place, restore after reload and abort an open read when leaving", async ({ page, request }, info) => {
+  const id = await workspace(request, "实时输出");
+  const endpoint = "/api/conversations/" + id;
+  const prompt = (content: string) => request.post(endpoint + "/prompt", {data:{content,allowFollowUp:true}});
+  const details: string[] = [];
+  page.on("request", req => { if (req.url().includes("&step=")) details.push(req.url()); });
+  await page.goto("/#chat/" + id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  await prompt("Fixture streaming output");
+  const group = page.locator(".process-group");
+  await expect(group).toContainText("并行执行 2 项");
+  await page.reload();
+  await expect(page.locator(".process-comment")).toContainText("正在检查两组测试。");
+  await group.click();
+  expect(details).toHaveLength(0);
+  await page.locator(".trace-step").first().click();
+  const output = page.locator(".trace-step-detail pre");
+  await expect(output).toContainText("first chunk");
+  await prompt("Update");
+  await expect(output).toContainText("first chunk second chunk");
+  await expect(group).toContainText("1 项失败");
+  await expect(page.locator(".trace-step")).toHaveCount(2);
+  await page.screenshot({path:info.outputPath("parallel-live.png")});
+  await prompt("Finish");
+  await expect(page.locator(".transcript")).toContainText("测试结束。");
+  await expect(output).toHaveCount(0);
+  const toggle = page.locator(".run-process .process-toggle").filter({hasText:"用时"});
+  await toggle.click();
+  await group.click();
+  await page.locator(".trace-step").last().click();
+  await expect(output).toHaveText("$ rg test\nNo matches");
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  await page.route("**/trace?version=*&step=1&*", async route => {
+    started.resolve();
+    await pending.promise;
+    await route.continue();
+  });
+  const aborted = page.waitForEvent("requestfailed", req => req.url().includes("&step=1&"));
+  try {
+    await page.locator(".trace-step").first().click();
+    await started.promise;
+    await page.getByRole("button", {name:"会话列表", exact:true}).click();
+    await page.getByRole("tab", {name:"实时输出", exact:true}).click();
+    await aborted;
+    await expect(page.locator(".run-process")).toHaveCount(0);
+  } finally { pending.resolve(); }
+});
+
+test("workspace aligns commentary with reply text and distinguishes operations without a step count", async ({page, request}, info) => {
+  const id = await workspace(request, "操作图标");
+  const endpoint = "/api/conversations/" + id;
+  await expect(await request.post(endpoint + "/prompt", { data: { content: "Fixture process icons" } })).toBeOK();
+  await page.goto("/#chat/" + id);
+  const process = page.locator(".run-process");
+  const toggle = process.locator(".process-toggle").first();
+  await expect(toggle).toHaveText(/^用时 [^步]+$/u);
+  await toggle.click();
+  await process.locator(".process-group").click();
+  const icons = process.locator(".process-compact .process-icon, .trace-step .process-icon");
+  await expect(icons).toHaveCount(4);
+  expect(await icons.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-operation"))))
+    .toEqual(["compact", "image", "read", "command"]);
+  await expect(process.locator(".process-compact")).toHaveText("压缩上下文");
+  await expect(process.locator(".trace-step-label")).toHaveText(["查看图片","读取文件","运行命令"]);
+  const primary = process.locator(":scope > .process-toggle, :scope > .process-comment");
+  const gaps = (nodes: Element[]) => nodes.slice(1).map((el, i) =>
+    Math.round(el.getBoundingClientRect().top - nodes[i].getBoundingClientRect().bottom));
+  expect(await primary.evaluateAll(gaps)).toEqual([14,14,14]);
+  expect(await process.locator(".trace-timeline li").evaluateAll(gaps)).toEqual([6,6]);
+  for (const mode of ["on", "off"]) {
+    await page.evaluate(value => document.documentElement.dataset.replyBackground = value, mode);
+    await expect(page.locator(".run-process + .message-turn .bubble")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    const [comment, reply, panel, turn] = await Promise.all([
+      process.locator(".process-comment").boundingBox(),
+      page.locator(".run-process + .message-turn .bubble .markdown").boundingBox(),
+      process.boundingBox(), page.locator(".run-process + .message-turn").boundingBox(),
+    ]);
+    expect(Math.abs(comment!.x - reply!.x)).toBeLessThan(1);
+    expect(turn!.y - panel!.y - panel!.height).toBeCloseTo(14, 0);
+    await page.screenshot({path:info.outputPath("operations-" + mode + ".png")});
+  }
+});
+
+test("Codex action summaries survive completion and reload without fetching tool details", async ({page, request}) => {
+  const id = await workspace(request, "命令分类");
+  const endpoint = "/api/conversations/" + id;
+  const reads: string[] = [];
+  page.on("request", req => { if (req.url().includes("&step=")) reads.push(req.url()); });
+  await page.goto("/#chat/" + id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  await expect(await request.post(endpoint + "/prompt", { data: { content: "Fixture command actions" } })).toBeOK();
+  const toggle = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
+  await expect(toggle).toBeVisible();
+  await page.reload();
+  await toggle.click();
+  const groups = page.locator(".process-group");
+  await expect(groups).toHaveCount(3);
+  for (const group of await groups.all()) await group.click();
+  await expect(page.locator(".trace-step-label")).toHaveText([
+    "查看图片", "读取文件 chat.tsx", "列出目录 src、搜索文件 RunProcess",
+    "查询 GitHub Issue #208", "搜索 Gmail 邮件", "运行测试", "检查构建", "运行命令",
+  ]);
+  await expect(page.locator(".run-process")).not.toContainText(/private-fixture|layout-report|\/demo\//u);
+  expect(reads).toHaveLength(0);
+  await page.locator(".trace-step").last().click();
+  await expect(page.locator(".trace-step-detail pre")).toContainText("node layout-report.mjs");
+  expect(reads).toHaveLength(1);
+  await page.setViewportSize({width: 480, height: 800});
+  const output = page.locator(".trace-step-detail pre");
+  await expect(output).toContainText("layout.json");
+  expect(await output.evaluate(el => el.scrollHeight > parseFloat(getComputedStyle(el).lineHeight))).toBe(true);
+  expect(await page.locator(".run-process, .run-process *").evaluateAll(nodes => nodes
+    .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => [el.className,el.clientWidth,el.scrollWidth,el.textContent?.slice(0,35)].join(" ")))).toEqual([]);
+});
+
+test("opening a compacted context keeps the clicked row still in a bottom-following transcript", async ({ page, request }) => {
+  const id = await workspace(request, "展开定位");
+  const endpoint = "/api/conversations/" + id;
+  await request.post(endpoint + "/prompt", { data: { content: "Fixture command actions" } });
+  await page.goto("/#chat/" + id);
+  const toggle = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
+  await expect(toggle).toBeVisible();
+  // Simulate a long preceding message without waiting for extra runs.
+  await page.locator(".run-process").evaluate(el => { el.style.paddingBlock = "1100px 370px"; });
+  const feed = page.locator(".transcript");
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  const top = async () => (await toggle.boundingBox())!.y;
+  const y = await top();
+  await toggle.click();
+  const group = page.locator(".process-group").nth(1);
+  await group.click();
+  const row = page.locator(".process-compact");
+  await expect(row).toBeVisible();
+  const before = (await row.boundingBox())!.y;
+  await row.click();
+  await expect(page.locator(".trace-step-detail pre")).toContainText("保留复现步骤");
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(Math.abs((await row.boundingBox())!.y - before)).toBeLessThan(1);
+  expect(Math.abs(await top() - y)).toBeLessThan(1);
+  await row.click();
+  await expect(page.locator(".trace-step-detail")).toHaveCount(0);
+  expect(Math.abs((await row.boundingBox())!.y - before)).toBeLessThan(1);
+});
+
+test("a rolling tool group keeps the previous paragraph still at the bottom of a long chat", async ({page, request}) => {
+  const id = await workspace(request, "滚动稳定");
+  await page.goto("/#chat/" + id);
+  const editor = page.locator(".composer textarea");
+  await page.addStyleTag({content: ".feed { max-width: 330px }"});
+  await editor.fill("Fixture reply: Earlier\n\n" + "Earlier paragraph.\n\n".repeat(30));
+  await editor.press("Enter");
+  await expect(page.locator("article.assistant").last()).toContainText("Earlier");
+  await editor.fill("Fixture rolling tools");
+  await editor.press("Enter");
+  const group = page.locator(".process-group").last();
+  const frames = await group.evaluate(async el => {
+    const feed = el.closest(".transcript")!;
+    const samples: [string, number, number, number][] = [];
+    while (el.isConnected && samples.length < 40) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      // ResizeObserver follows the bottom after rAF. Start at the first anchored frame.
+      if (!samples.length && feed.scrollHeight - feed.clientHeight - feed.scrollTop > 1) continue;
+      const label = el.textContent ?? "";
+      if (label.includes("查看图片") && !samples.length) continue;
+      const y = el.previousElementSibling!.getBoundingClientRect().top;
+      if (samples.at(-1)?.[0] !== label || samples.at(-1)?.[1] !== y)
+        samples.push([label, y, el.clientHeight, feed.scrollTop]);
+      if (label.includes("核对结果") && !el.querySelector(".run-spinner")) break;
+    }
+    return samples;
+  }, undefined, {timeout: 8000});
+  expect(frames.length).toBeGreaterThan(3);
+  expect(frames.at(-1)?.[0]).toContain("核对结果");
+  const wrapped = frames.findIndex(([label]) => label.includes("很长的文件路径"));
+  expect(wrapped).toBeGreaterThan(2);
+  const positions = frames.slice(0, wrapped).map(([, y]) => y);
+  expect(Math.max(...positions) - Math.min(...positions), JSON.stringify(frames)).toBeLessThan(1);
+  // A genuinely long tool can grow the row once. A shorter successor must not shrink it.
+  expect(frames[wrapped][2]).toBeGreaterThan(frames[0][2]);
+  expect(frames.at(-1)![2]).toBe(frames[wrapped][2]);
+  expect(frames.at(-1)![3]).toBeGreaterThan(frames[0][3]);
+  await request.post("/api/conversations/" + id + "/prompt", {data:{content:"Finish",allowFollowUp:true}});
+  await expect(page.locator(".transcript")).toContainText("工具刷新检查完成。");
+});
+
+test("main chat keeps its own reply background preference", async ({page, request}) => {
+  const {conversation} = await (await request.post("/api/agents", {data:{
+    name:"主聊天背景", providerId:"codex-app-server", greetingLanguage:"zh-CN",
+  }})).json();
+  await page.goto("/#chat/" + conversation.id);
+  const bubble = page.locator(".message-turn.assistant .bubble").first();
+  await expect(bubble).toBeVisible();
+  for (const mode of ["on", "off", "on"]) {
+    await page.evaluate(mode => document.documentElement.dataset.replyBackground = mode, mode);
+    expect(await bubble.evaluate(el => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)")).toBe(mode === "off");
+  }
 });

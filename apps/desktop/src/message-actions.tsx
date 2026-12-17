@@ -15,7 +15,6 @@ export function MessageActions(p: {
   reply?(): void;
   edit?(): void;
   jumpToReply?(): void;
-  trace?(): void;
   branch?(): void;
   openThread?(): void;
   report(error: unknown): void;
@@ -108,7 +107,6 @@ export function MessageActions(p: {
     { label: () => t("编辑并重新处理", "Edit and reprocess"), enabled: () => !!p.edit, run: () => p.edit?.() },
     { label: () => t("回复", "Reply"), enabled: () => !!p.reply, run: () => p.reply?.() },
     { label: () => t("查看引用消息", "Show quoted message"), enabled: () => !!p.jumpToReply, run: () => p.jumpToReply?.() },
-    { label: () => t("查看 Trace", "View trace"), enabled: () => !!p.trace, run: () => p.trace?.() },
     { label: () => t("查看关联消息", "View linked message"), enabled: () => !!p.openThread, run: () => p.openThread?.() },
     { label: () => p.unread ? t("标为已读", "Mark as read") : t("标为未读", "Mark as unread"), enabled: () => !!p.toggleUnread,
       run: () => p.toggleUnread?.() },

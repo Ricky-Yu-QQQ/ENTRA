@@ -464,6 +464,7 @@ impl Daemon {
         let mut url = Url::parse(&format!("ws://127.0.0.1:{port}/ws")).unwrap();
         {
             let mut query = url.query_pairs_mut();
+            query.append_pair("compact", "1");
             query.append_pair("lastSeq", &cursor.last_seq.to_string());
             if let Some(value) = cursor.journal_generation {
                 query.append_pair("journalGeneration", &value);
