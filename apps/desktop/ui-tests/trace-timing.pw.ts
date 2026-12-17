@@ -122,6 +122,7 @@ test("Trace and the chat picker remain interactive through tool bursts and compl
       last = now;
     }, 20);
   });
+  const saved = Promise.withResolvers<void>();
   for (let i=0; i<20; i++) {
     await picker.click();
     await expect(page.locator(".conversation-search input")).toBeVisible();
@@ -131,6 +132,11 @@ test("Trace and the chat picker remain interactive through tool bursts and compl
     await page.getByRole("menuitem",{name:"查看 Trace"}).click();
     await expect(panel.locator(".trace-step-label").first()).toBeVisible();
     if (i === 19) {
+      // Make the server finish before the saved transcript can replace the focused button.
+      await page.route("**" + endpoint + "/messages?*", async route => {
+        await saved.promise;
+        await route.continue();
+      });
       const follow = await request.post(endpoint + "/prompt", {data:{content:"Finish",allowFollowUp:true}});
       expect((await follow.json()).delivery).toBe("steered");
       await expect.poll(async () => (await (await request.get("/api/runs/"+runId+"/trace")).json()).run.status, {timeout:15000}).toBe("COMPLETED");
@@ -139,10 +145,12 @@ test("Trace and the chat picker remain interactive through tool bursts and compl
     if (i % 2) await page.keyboard.press("Escape");
     else await panel.getByRole("button",{name:"关闭",exact:true}).click();
     await expect(page.locator("dialog[open], .message-menu, .conversation-tabs")).toHaveCount(0);
-    if (i < 19) await expect(trigger).toBeFocused();
-    else await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    await expect(trigger).toBeFocused();
+    if (i === 19) saved.resolve();
   }
+  await expect(page.locator(".live-message")).toHaveCount(0);
   await expect(page.locator(".transcript")).toContainText("Load finished");
+  await expect(page.locator(".composer textarea")).toBeFocused();
   await page.locator(".composer textarea").fill("Still responsive");
   await expect(page.locator(".composer textarea")).toHaveValue("Still responsive");
   expect(errors).toEqual([]);

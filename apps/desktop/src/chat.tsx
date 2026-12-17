@@ -189,11 +189,14 @@ export function Chat(p: {
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
   const [trace, setTrace] = createSignal<{ runId: string; reply?: () => ReplyTrace }>();
+  let restoredStream: Element | null = null;
   function closeTrace() {
     setTrace(undefined);
-    // A finished turn can replace the streaming message and its menu trigger.
+    // The dialog may close either before or after the saved reply replaces its trigger.
     queueMicrotask(() => {
-      if (p.active && document.activeElement === document.body) surface()?.focus({ preventScroll: true });
+      if (!p.active) return;
+      restoredStream = document.activeElement?.closest(".live-message") ?? null;
+      if (document.activeElement === document.body) surface()?.focus({ preventScroll: true });
     });
   }
   const [assistantChat, setAssistantChat] = createSignal<{
@@ -333,6 +336,15 @@ export function Chat(p: {
     </Show>;
   }
   function renderLivePart(id: string, index: Accessor<number>) {
+    const conversation = w.id();
+    onCleanup(() => {
+      if (restoredStream?.getAttribute("data-message-id") !== id) return;
+      restoredStream = null;
+      queueMicrotask(() => {
+        if (p.active && w.id() === conversation && document.activeElement === document.body)
+          surface()?.focus({ preventScroll: true });
+      });
+    });
     const adjacentStream = (offset: number) => timeline().liveParts.has(timeline().ids[index() + offset]);
     return <Show when={livePart(id)}>{(part) => <>
       {dateDivider(index, part().createdAt)}
@@ -451,6 +463,7 @@ export function Chat(p: {
     setPreviewImage(undefined);
     setHistoryExpanded(false);
     setTrace(undefined);
+    restoredStream = null;
     setAssistantChat(undefined);
     setEditing(undefined);
     mentions.dismiss();
