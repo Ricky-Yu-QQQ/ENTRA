@@ -39,7 +39,8 @@ export type LiveRun = {
   id: string;
   startedAt: string;
   parts: ReadonlyMap<string, { messageId?: string; stepEnd: number; content: string; createdAt: string; afterMessageSeq?: number }>;
-  steps: TraceStep[];
+  stepIndexes: Map<string, number>;
+  steps: (TraceStep & { hasDetail?: boolean; revision?: number })[];
   surfaces: A2uiSurface[];
   metrics?: TraceMetrics;
   finished?: boolean;
@@ -399,7 +400,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       return;
     }
     const version = cached?.historyVersion;
-    const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") + "&limit=30" : "";
+    const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") + "&limit=30" : "&compact=1";
     if (peer && historySync[current] === "saved") setHistorySync(current, undefined);
     const finishedRun = live()[current]?.finished ? live()[current].id : undefined;
     try {
@@ -768,12 +769,11 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
   async function readActive(index: ChatIndex, through: number) {
     const results = await Promise.all(index.conversations.flatMap((conversation) => !conversation.activeRunId ? [] : [(async () => {
-      const remote = !!parseWorkspaceItemId(conversation.id);
       const { run } = await api<{ run: { taskId: string } }>(
-        `runs/${encodeURIComponent(conversation.activeRunId!)}/trace` + (remote ? "?summary=1" : ""));
+        `runs/${encodeURIComponent(conversation.activeRunId!)}/trace?summary=1`);
 
       const { events } = await api<{ events: TaskEvent[] }>(`tasks/${encodeURIComponent(run.taskId)}/events` +
-        (remote ? "?runId=" + encodeURIComponent(conversation.activeRunId!) : ""));
+        "?compact=1&runId=" + encodeURIComponent(conversation.activeRunId!));
       return events.filter((event) => event.runId === conversation.activeRunId && event.seq <= through);
     })()]));
     return results.flat();
@@ -807,6 +807,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       return next;
     });
   }
+  const legacyEventCursors = new WeakSet<Cursor>();
   async function pollHosts() {
     const selected = id();
     if (historySync[selected] === "retrying" && hostFor(selected)?.online && !historyRequests.has(selected)) {
@@ -822,7 +823,15 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         try {
           const params = new URLSearchParams({ lastSeq: String(cursor.lastSeq), journalGeneration: cursor.journalGeneration! });
           if (cursor.lastEventId) params.set("lastEventId", cursor.lastEventId);
-          const page = await api<{ reset: boolean; events: unknown[] }>(`workspace/hosts/${id}/events?${params}`);
+          if (!legacyEventCursors.has(cursor)) params.set("compact", "1");
+          const read = () => api<{ reset: boolean; events: unknown[] }>(`workspace/hosts/${id}/events?${params}`);
+          const page = await read().catch(error => {
+            // Older peers reject unknown cursor keys. Negotiate once per journal connection.
+            if (!(error instanceof ApiError) || error.status !== 400 || !params.has("compact")) throw error;
+            legacyEventCursors.add(cursor);
+            params.delete("compact");
+            return read();
+          });
           if (disposed || remoteCursors.get(id) !== cursor) return;
           if (page.reset) {
             remoteCursors.delete(id);
@@ -867,7 +876,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }, { defer: true }));
   function apply(event: TaskEvent, replay: boolean) {
     const { type, payload, conversationId, runId } = event;
-    if (!replay) notifyBackground(type);
+    if (!replay && !(type === "run_finished" && conversationId && threadFor(conversationId)?.kind === "side")) notifyBackground(type);
     if (type === "approval_requested" || type === "human_interrupt" || type === "approval_resolved") {
       const parsed = ApprovalSchema.safeParse(payload.approval);
       if (parsed.success) {
@@ -899,7 +908,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const current = currentRuns[conversationId];
     if (type !== "run_started" && current?.id !== runId) return;
     const next: LiveRun =
-      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), steps: [], surfaces: [] };
+      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), stepIndexes: new Map(), steps: [], surfaces: [] };
     switch (type) {
       case "run_started":
         reactToRun(conversationId);
@@ -926,12 +935,18 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       case "tool_call":
       case "tool_update":
       case "plan_updated": {
-        const steps = new Map(next.steps.map((s) => [s.id, s]));
+        // The append-only index belongs to this run. Avoid rebuilding a Map for every output delta.
+        const steps = next.steps.slice();
         for (const item of Array.isArray(payload.traceSteps) ? payload.traceSteps : [payload.step]) {
           const step = TraceStepSchema.safeParse(item);
-          if (step.success) steps.set(step.data.id, step.data);
+          if (!step.success) continue;
+          const index = next.stepIndexes.get(step.data.id) ?? steps.length;
+          next.stepIndexes.set(step.data.id, index);
+          steps[index] = {
+            ...step.data, revision: event.seq, hasDetail: !!(item as { hasDetail?: boolean }).hasDetail,
+          };
         }
-        next.steps = [...steps.values()];
+        next.steps = steps;
         break;
       }
       case "a2ui_surface": {

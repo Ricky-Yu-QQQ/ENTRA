@@ -18,7 +18,6 @@ import { Markdown } from "./markdown";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage } from "./message-marks";
 import { language, stamp, t } from "./preferences";
-import { TraceDialog } from "./run-trace";
 import { inlineDraft } from "./bot-mentions";
 import { Avatar, fitChatEditor } from "./ui";
 import type { Workspace } from "./workspace";
@@ -76,7 +75,6 @@ export function ChannelsPage(p: {
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
   const [olderError, setOlderError] = createSignal("");
   const [loadingOlder, setLoadingOlder] = createSignal(false);
-  const [trace, setTrace] = createSignal<string>();
   const unread = () => p.w.messageMarks.unread(id());
   let transcript: HTMLDivElement | undefined, detailsTrigger: HTMLButtonElement | undefined, following = true;
   function agent(agentId: string | null) {
@@ -260,7 +258,6 @@ export function ChannelsPage(p: {
     setOlder([]);
     setOlderRuns({});
     setOlderCursor(undefined);
-    setTrace(undefined);
   }));
   createEffect(on([() => detail()?.messages.at(-1)?.id, () => approvalIds().join(","), detailsOpen], () => {
     const frame = requestAnimationFrame(() => {
@@ -432,7 +429,6 @@ export function ChannelsPage(p: {
                             createdAt={message.createdAt}
                             unread={unread() === message.id}
                             toggleUnread={() => p.w.messageMarks.markUnread(id(), unread() === message.id ? undefined : message.id)}
-                            trace={message.runId ? () => setTrace(message.runId!) : undefined}
                             openThread={run()?.conversationId ? () => {
                               location.hash = `chat/${enc(run()!.conversationId)}`;
                             } : undefined}
@@ -549,9 +545,6 @@ export function ChannelsPage(p: {
             </Show>
           </>}
         </Show>
-      <Show when={trace()} keyed>
-        {(runId) => <TraceDialog runId={runId} revision={p.w.revision()} close={() => setTrace(undefined)} />}
-      </Show>
     </section>
   );
 }

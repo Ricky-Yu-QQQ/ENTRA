@@ -111,8 +111,6 @@
 .message-turn:is(.user, .workspace-origin-message) .message-line { flex-direction: row-reverse; }
 .message-turn:is(.user, .workspace-origin-message) .message-content { align-items: flex-end; }
 [data-message-id]:focus { outline: none; }
-.run-elapsed,
-.run-step-count,
 .trace-step-time {
   display: inline-flex;
   align-items: center;
@@ -201,6 +199,7 @@
   background: color-mix(in srgb, var(--bot-color, var(--bg-bot-reply)) 14%, var(--bg-bot-reply));
   color: var(--text-bot-reply);
 }
+.feed[data-workbench] .message-turn.assistant:not(.workspace-origin-message) .bubble,
 :root[data-reply-background="off"] :is(
   .message-turn.assistant .bubble,
   .message-turn.collaboration-message .bubble,
@@ -211,6 +210,7 @@
   background: transparent;
   border-color: transparent;
 }
+.feed[data-workbench] .message-turn.assistant.message-joined-previous,
 :root[data-reply-background="off"] .message-turn.assistant.message-joined-previous {
   margin-block-start: calc(8px - var(--chat-feed-gap));
 }
@@ -793,11 +793,6 @@
 }
 .message-reply-draft > .icon-button svg { width: 14px; height: 14px; }
 
-.trace-step-detail summary {
-  list-style: none;
-  cursor: pointer;
-}
-.trace-step-detail summary::-webkit-details-marker { display: none; }
 .trace-chevron { flex: none; }
 .trace-chevron { transition: transform var(--message-motion); }
 details[open] > summary > .trace-chevron { transform: rotate(90deg); }
@@ -814,12 +809,13 @@ details[open].timeline-tasks > .timeline-link {
 }
 .trace-timeline {
   list-style: none;
-  margin: 3px 0 0;
+  margin: 6px 0 0;
   padding: 0 0 0 8px;
   border-inline-start: 1px solid var(--line);
   max-height: min(42dvh, 380px);
   overflow: auto;
 }
+.trace-timeline > li + li { margin-block-start: 6px; }
 .trace-step {
   display: flex;
   align-items: flex-start;
@@ -834,10 +830,9 @@ details[open].timeline-tasks > .timeline-link {
   color: var(--text);
   overflow-wrap: anywhere;
 }
-.trace-step-time,
-.trace-step-state { color: var(--muted); }
-.trace-step-state { display: flex; padding-top: 2px; }
-.trace-timeline [data-status="failed"] .trace-step-state { color: var(--danger); }
+.trace-step-time { color: var(--muted); }
+.process-icon { display: inline-flex; flex: none; align-items: center; }
+.trace-timeline [data-status="failed"] :is(.process-icon, .trace-step-time) { color: var(--danger); }
 .trace-step-detail pre,
 .chat-approval code {
   display: block;
@@ -874,23 +869,55 @@ details[open].timeline-tasks > .timeline-link {
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
-.trace-dialog { width: min(540px, calc(100vw - 24px)); }
-.trace-dialog-meta {
+.run-process {
+  min-width: 0;
+  padding-inline-start: 1px;
+  margin-block-start: calc(14px - var(--chat-feed-gap));
+  color: var(--muted);
+  font-size: var(--chat-body-size, 14px);
+  line-height: var(--chat-body-leading);
+}
+.run-process > * + :is(.process-comment, .process-toggle, .trace-metrics) { margin-block-start: 14px; }
+.feed .run-process + .message-turn.assistant,
+:root[data-reply-background="off"] .feed .run-process + .message-turn.assistant { margin-block-start: calc(14px - var(--chat-feed-gap)); }
+.process-comment {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.run-process .process-toggle, .run-process .trace-step {
+  background: transparent;
+  /* Leave space for the rotating chevron at 45 degrees. */
+  padding: 2px 4px 2px 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 0 0 11px;
-  color: var(--muted);
+  gap: 6px;
+  max-width: 100%;
+  min-height: 26px;
+  text-align: start;
+  color: inherit;
 }
-.trace-dialog-meta code {
+.process-toggle span, .trace-step-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.trace-dialog[open] { display: flex; flex-direction: column; }
-.trace-dialog .trace-timeline { min-height: 0; max-height: min(56dvh, 420px); overscroll-behavior: contain; }
+.run-process .process-toggle:disabled { opacity: 1; cursor: default; }
+.run-process :is(pre, code) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-process .markdown-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+.run-process .markdown-table table { table-layout: fixed; width: 100%; }
+.process-toggle svg, .trace-step svg { flex: none; }
+.run-process .trace-step:disabled { opacity: 1; cursor: default; }
+.run-process .process-toggle:enabled:hover, .run-process .trace-step:enabled:hover { color: var(--text); background: var(--frame); }
+.run-process .process-toggle[data-status="failed"], .trace-error { color: var(--danger); }
+@media (pointer: coarse) {
+  .run-process .process-toggle, .run-process .trace-step { min-height: 36px; }
+}
+.run-process [aria-expanded="true"] > .trace-chevron { transform: rotate(90deg); }
+.trace-step { width: 100%; }
+.trace-step-time { flex: none; }
+.trace-error button { margin-inline-start: 8px; }
+.trace-step-detail pre { margin-inline-start: 21px; font-size: 12px; color: var(--text); }
 .trace-pages {
   display: flex;
   align-items: center;

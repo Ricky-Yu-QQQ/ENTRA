@@ -64,15 +64,15 @@ const remoteConnectionMessages = new Set([
   "The host did not respond",
 ]);
 
-export async function api<T = unknown>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
+export async function api<T = unknown>(resource: string, method = "GET", body?: unknown, raw = false, signal?: AbortSignal): Promise<T> {
   const route = routedRequest(resource, body);
-  return route.hostId ? apiAt<T>(route.hostId, route.resource, method, route.body, raw) : localApi<T>(resource, method, body, raw);
+  return route.hostId ? apiAt<T>(route.hostId, route.resource, method, route.body, raw, signal) : localApi<T>(resource, method, body, raw, signal);
 }
 
-export async function apiAt<T = unknown>(hostId: string, resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
-  if (isLocalWorkspaceHost(hostId)) return localApi<T>(resource, method, body, raw);
+export async function apiAt<T = unknown>(hostId: string, resource: string, method = "GET", body?: unknown, raw = false, signal?: AbortSignal): Promise<T> {
+  if (isLocalWorkspaceHost(hostId)) return localApi<T>(resource, method, body, raw, signal);
   try {
-    const value = await localApi<T>(`workspace/hosts/${hostId}/relay`, "POST", { method, resource, body });
+    const value = await localApi<T>(`workspace/hosts/${hostId}/relay`, "POST", { method, resource, body }, false, signal);
     return addressWorkspaceData(hostId, value);
   } catch (error) {
     if (error instanceof ApiError && error.status === 503 && remoteConnectionMessages.has(error.message)) {
@@ -82,14 +82,14 @@ export async function apiAt<T = unknown>(hostId: string, resource: string, metho
   }
 }
 
-async function localApi<T>(resource: string, method = "GET", body?: unknown, raw = false): Promise<T> {
+async function localApi<T>(resource: string, method = "GET", body?: unknown, raw = false, signal?: AbortSignal): Promise<T> {
   const path = `/api/${resource}`;
   let response: { status: number; body: string };
   if (native) response = await invoke("api_request", { method, path, body: body ?? null });
   else {
     const result = await fetch(path, {
       method,
-      cache: "no-store",
+      signal, cache: "no-store",
       credentials: "same-origin",
       redirect: "error",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
@@ -97,6 +97,7 @@ async function localApi<T>(resource: string, method = "GET", body?: unknown, raw
     });
     response = { status: result.status, body: await result.text() };
   }
+  signal?.throwIfAborted();
   if (response.status < 200 || response.status >= 300) {
     let message = `HTTP ${response.status}`;
     let code: string | undefined;
@@ -182,7 +183,7 @@ export function followJournal(handlers: JournalHandlers, initial: Cursor = { las
       };
       void invoke("stream_events", { id, cursor, frames }).then(retry, retry);
     } else {
-      const url = new URL("/ws", location.href);
+      const url = new URL("/ws?compact=1", location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       for (const [key, value] of Object.entries(cursor)) url.searchParams.set(key, String(value));
       const socket = new WebSocket(url);
