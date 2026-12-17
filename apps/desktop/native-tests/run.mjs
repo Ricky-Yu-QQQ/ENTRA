@@ -632,3 +632,28 @@ test("macOS busy upgrade keeps the daemon until an actual Stop click, then retai
   await win.exit("quit");
   await host.stopped();
 });
+
+test("macOS expands a workspace process without opening a trace dialog", async (t) => {
+  const host = await workspace(fixture, `${root}/process`, "Mac process fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "Process Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  const { conversation: side } = await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "Process workspace" } });
+  await prompt(host, side, "Fixture process pages", "COMPLETED");
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click("会话列表");
+  await win.click("Process workspace", { root: ".workspace-popover-panel" });
+  const toggle = ".run-process > .process-toggle";
+  await win.text(toggle, "用时");
+  await win.click(null, { selector: toggle });
+  await win.text(".process-comment", "正在核对构建结果。");
+  await win.click(null, { selector: ".process-group" });
+  await win.click(null, { selector: ".trace-timeline li:first-child .trace-step" });
+  await win.text(".trace-step-detail pre", "echo check-1");
+  await win.screenshot("native-process-expanded");
+  await win.click(null, { selector: toggle });
+  await waitFor("released process details", () => win.evaluate(() => !document.querySelector(".trace-step-detail, .trace-timeline")));
+});

@@ -116,8 +116,9 @@ try {
     const { conversation } = await (await request(local, "agents", {
       name, providerId: "codex-app-server", greetingLanguage: "zh-CN",
     })).json();
-    await request(local, `conversations/${conversation.id}/prompt`, { content: "Fixture reply: Ready" });
-    await runScreen("trace-load", local, name, conversation.id);
+    const { conversation: side } = await (await request(local, `conversations/${conversation.id}/side-threads`, { title: "Process workspace" })).json();
+    await request(local, `conversations/${side.id}/prompt`, { content: "Fixture reply: 保留这条验收决定。" });
+    await runScreen("trace-load", local, name, side.id);
   }
   if (!values.case || values.case === "local-stream-scroll") {
     const local = { url: await startFixture("server") };

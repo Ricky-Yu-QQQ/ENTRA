@@ -838,16 +838,10 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await openChatPicker(page);
   await main.click();
   await page.setViewportSize(size);
-  const result = (await history(conversation.id)).find((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
-    message.assistantInteraction?.workspaceActivity === "completed");
   await openWorkspace();
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
   await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
-  const delivered = feed.getByRole("button", { name: "已回复主聊天", exact: true }).first();
-  await expectCentered(delivered);
-  await delivered.click();
-  await expect(feed.locator(`[data-message-id="${result.id}"]`)).toBeFocused();
-  await openWorkspace();
+  await expect(feed.getByRole("button", { name: /已回复主聊天|完成任务/ })).toHaveCount(0);
   await restore.click();
   await editor.fill("Fixture reply: 这是工作区的后续回复。");
   await editor.press("Enter");
@@ -914,7 +908,7 @@ test("preserves live workspace message order after saving and quotes the task bo
   expect(Date.parse(streamedAt)).toBeGreaterThan(0);
   await streamed.getByRole("button", { name: "消息操作" }).click();
   const menu = page.getByRole("menu", { name: "消息操作" });
-  await expect(menu.getByRole("menuitem")).toHaveText(["查看 Trace", "复制消息", "复制运行 ID"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["复制消息", "复制运行 ID"]);
   await screenshot(page, info, "streamed-reply-actions");
   await page.keyboard.press("Escape");
   await openChatPicker(page);
@@ -2020,34 +2014,8 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await action("复制消息").click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("签名检查通过。");
 
-  const releaseTrace = Promise.withResolvers<void>();
-  const traceId = record.runId ?? record.assistantInteraction.traceRunId;
-  await page.route(`**/api/runs/${traceId}/trace`, async (route) => {
-    await releaseTrace.promise;
-    await route.fulfill({ status: 502, contentType: "text/plain", body: "upstream unavailable" });
-  }, { times: 1 });
   await menu();
-  await action("查看 Trace").click();
-  const trace = page.getByRole("dialog", { name: "运行轨迹" });
-  try { await expect(trace.getByRole("status")).toHaveText("正在加载轨迹…"); }
-  finally { releaseTrace.resolve(); }
-  await expect(trace.getByRole("alert")).toHaveText("HTTP 502");
-  await page.route(`**/api/runs/${traceId}/trace`, (route) => route.fulfill({ json: {
-    run: { id: traceId, startedAt: "2026-12-08T01:00:00Z", finishedAt: "2026-12-08T01:01:06Z" },
-    traceSteps: [], traceMetrics: null,
-  } }), { times: 1 });
-  await trace.getByRole("button", { name: "重试" }).click();
-  await expect(trace.getByText("此运行没有记录步骤。")).toBeVisible();
-  await expect(trace.getByText("1 分 6 秒", { exact: true })).toBeVisible();
-  await trace.getByRole("button", { name: "关闭" }).click();
-  await menu();
-  await action("查看 Trace").click();
-  await expect(trace.getByText("verify_signature")).toBeVisible();
-  await trace.getByText("verify_signature").click();
-  await expect(trace.getByText(/"verified":true/u)).toBeVisible();
-  await screenshot(page, info, "private-message-trace");
-  await trace.getByRole("button", { name: "关闭" }).click();
-  await menu();
+  await expect(action("查看 Trace")).toHaveCount(0);
   await expect(action("置顶消息")).toHaveCount(0);
   await action("标为未读").click();
   await expect(transcript.getByText("从这里未读")).toBeVisible();
@@ -2145,7 +2113,7 @@ test("reveals actions for only the hovered or tapped message in a legacy reply",
   const menu = (surface: Page) => surface.getByRole("menu", { name: "消息操作" });
   const action = (surface: Page, name: string) => menu(surface).getByRole("menuitem", { name, exact: true });
   async function openHistory(surface: Page) {
-    await surface.route(`**/api/conversations/${conversation.id}/messages?replyParts=1`, (route) => route.fulfill({
+    await surface.route(`**/api/conversations/${conversation.id}/messages?replyParts=1*`, (route) => route.fulfill({
       json: {
         messages: [{
           id: messageId, conversationId: conversation.id, seq: 1, role: "assistant",
@@ -2495,7 +2463,7 @@ test("keeps live approvals and stop controls available in the transcript", async
   expect(await transcript.evaluate((node) => node.scrollTop)).toBe(readingOffset);
 });
 
-test("branches a conversation and manages a channel with directed messages from its title", async ({ page, request }, info) => {
+test("branches a conversation and manages a channel with directed messages from its title", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   const post = async (path: string, data: object) => {
     const response = await request.post(`/api/${path}`, { data });
     await expect(response).toBeOK();
@@ -2519,16 +2487,11 @@ test("branches a conversation and manages a channel with directed messages from 
   const editor = composer(page).getByRole("textbox");
   await editor.fill("Fixture reply: 保留这条验收决定。");
   await editor.press("Enter");
-  const source = page.locator(".turn.assistant").filter({ hasText: "保留这条验收决定。" });
+  const source = page.locator("article.turn.assistant").filter({ hasText: "保留这条验收决定。" });
   await expect(source).toBeVisible();
   await expect(page.locator(".transcript .run-process")).toHaveCount(0);
   await source.getByRole("button", { name: "消息操作" }).click();
-  await page.getByRole("menuitem", { name: "查看 Trace" }).click();
-  const traceDialog = page.getByRole("dialog", { name: "运行轨迹" });
-  await expect(traceDialog.getByText("review_decision", { exact: true })).toBeVisible();
-  await screenshot(page, info, "expanded-run-activity");
-  await traceDialog.getByRole("button", { name: "关闭" }).click();
-  await source.getByRole("button", { name: "消息操作" }).click();
+  await expect(page.getByRole("menuitem", { name: "查看 Trace" })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "从这条消息创建工作区" }).click();
   const branch = page.getByRole("dialog", { name: "从这条消息创建工作区" });
   await branch.getByRole("textbox", { name: "名称" }).fill("备选发布");

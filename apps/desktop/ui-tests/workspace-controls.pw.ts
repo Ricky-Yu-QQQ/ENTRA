@@ -92,7 +92,7 @@ test("opens transcript media in the preview and keeps large videos out of the in
     { id: "audio", name: "录音.wav", mimeType: "audio/wav", sizeBytes: 2048 },
     { id: "missing-image", name: "失效附件.png", mimeType: "image/png", sizeBytes: 2048 },
   ];
-  await page.route(`**/api/conversations/${conversation.id}/messages?replyParts=1`, (route) => route.fulfill({
+  await page.route(`**/api/conversations/${conversation.id}/messages?replyParts=1*`, (route) => route.fulfill({
     json: { messages: [{
       id: "media-reply", conversationId: conversation.id, seq: 1, role: "assistant", content: "回归测试媒体附件",
       createdAt: "2026-12-10T08:00:00.000Z", traceSteps: [], a2uiSurfaces: [], artifacts,

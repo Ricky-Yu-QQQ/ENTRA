@@ -436,22 +436,28 @@ def trace_load(desktop, bot, conversation_id):
         return next((node for node in descendants(desktop.window)
                      if node.get_name() == label and visible(node)), None)
 
-    def actions():
-        return [node for node in descendants(desktop.window)
-                if node.get_name() == "消息操作" and visible(node)
-                and node.get_role() not in (Atspi.Role.MENU, Atspi.Role.TOOL_TIP)]
+    def process_button():
+        return next((node for node in reversed(list(descendants(desktop.window)))
+                     if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
+                     and (node.get_name() or "").startswith(("用时 ", "执行过程"))), None)
+
+    def live_group():
+        return next((node for node in descendants(desktop.window)
+                     if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
+                     and "Load 149" in (node.get_name() or "")), None)
 
     def finished():
         with urlopen(chat + "/messages", timeout=3) as response:
             return any("Load finished" in row["content"] for row in json.load(response)["messages"])
 
-    desktop.wait_for("initial reply", lambda: len(actions()) >= 2)
+    desktop.click(desktop.control("会话列表"))
+    desktop.click(desktop.wait_for("workspace tab", lambda: named("Process workspace")))
+    desktop.wait_for("initial reply", process_button)
     for phase in ("idle", "stream", "completed"):
         if phase == "stream":
-            previous = len(actions())
             prompt(content="Fixture trace load")
             desktop.control("停止生成")
-            desktop.wait_for("stream action", lambda: len(actions()) >= previous + 2)
+            desktop.wait_for("stream action", live_group, timeout=20)
         durations = []
         for index in range(20):
             if index % 5 == 0:
@@ -462,24 +468,18 @@ def trace_load(desktop, bot, conversation_id):
             desktop.wait_for("full chat picker", lambda: named("搜索工作区"))
             command("xdotool", "key", "Escape")
             desktop.wait_for("picker dismissed", lambda: not has_state(picker, Atspi.StateType.EXPANDED) and not named("搜索工作区"))
-            # The last visible reply has live steps during the burst and saved steps afterwards.
-            trigger = desktop.wait_for("message controls", actions)[-1]
+            trigger = desktop.wait_for("process summary", live_group if phase == "stream" else process_button)
             desktop.click(trigger)
-            desktop.click(desktop.wait_for("Trace menu item", lambda: named("查看 Trace")))
-            dialog = desktop.control("运行轨迹", Atspi.Role.DIALOG)
-            close = desktop.control("关闭", root=dialog)
-            desktop.wait_for("Trace content", lambda: any(re.search(r"共\s*\d+\s*步", node.get_name() or read_text(node))
-                             for node in descendants(dialog)))
+            desktop.wait_for("process expanded", lambda: has_state(trigger, Atspi.StateType.EXPANDED))
             if index == 0:
                 desktop.frame().image.save(desktop.output / (phase + ".png"))
             if phase == "stream" and index == 19:
                 assert prompt(content="Finish", allowFollowUp=True)["delivery"] == "steered"
-                desktop.wait_for("turn completed with Trace open", finished, timeout=20)
-            if index % 2:
-                command("xdotool", "key", "Escape")
+                desktop.wait_for("completed turn", finished, timeout=20)
+                desktop.wait_for("process collapsed", lambda: not live_group() and process_button())
             else:
-                desktop.click(close)
-            desktop.wait_for("Trace dismissed", lambda: not desktop.find("运行轨迹", Atspi.Role.DIALOG))
+                desktop.click(trigger)
+                desktop.wait_for("released steps", lambda: not has_state(trigger, Atspi.StateType.EXPANDED))
             durations.append(time.monotonic() - start)
         print(f"Trace {phase}: {len(durations)} cycles, slowest {max(durations):.2f}s", flush=True)
     editor = desktop.control("消息", Atspi.Role.ENTRY)
