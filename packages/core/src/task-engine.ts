@@ -256,7 +256,7 @@ export class TaskEngine {
     });
   }
 
-  async cancelTask(id: string): Promise<Task> {
+  async cancelTask(id: string, options?: { acceptFinishedAttempt?: boolean }): Promise<Task> {
     const task = this.getTask(id);
     this.checkCancellable(task);
     const run = this.currentRun(task);
@@ -268,6 +268,11 @@ export class TaskEngine {
     }
     return this.journal.commit((append) => {
       const current = this.getTask(id);
+      // A group stop only needs this attempt to end. Never overwrite a result
+      // that arrived while the provider was acknowledging cancellation.
+      if (options?.acceptFinishedAttempt && current.attemptCount === task.attemptCount && terminal.has(current.status)) {
+        return current;
+      }
       this.checkCancellable(current);
       if (current.status === "CANCELLED") return current;
       if (current.attemptCount !== task.attemptCount || current.leaseOwner !== task.leaseOwner) {

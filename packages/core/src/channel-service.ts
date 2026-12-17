@@ -299,7 +299,7 @@ export class ChannelService {
     });
     for (const row of tasks) {
       const task = this.database.getTask(String(row.active));
-      if (task && open.has(task.status)) await this.scheduler().cancelTask(task.id);
+      if (task && open.has(task.status)) await this.scheduler().cancelTask(task.id, { acceptFinishedAttempt: true });
     }
     this.recoverQueued(id);
   }

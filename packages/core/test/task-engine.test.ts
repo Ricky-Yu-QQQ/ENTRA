@@ -7,7 +7,7 @@ import { ProviderRegistry, SimulatedProviderDriver } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AgentService, ConversationService, EventJournal, ExecutionCoordinator, TaskEngine, type TaskRunner, type TaskRunResult,
+  AgentService, ChannelService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, TaskEngine, type TaskRunner, type TaskRunResult,
 } from "../src/index.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -271,6 +271,29 @@ describe("TaskEngine", () => {
     engine.retryTask(id);
     await waitForStatus(engine, id, "COMPLETED");
     expect(db.listTaskRuns(id)).toMatchObject([{ status: "FAILED", attempt: 1 }, { status: "COMPLETED", attempt: 2 }]);
+  });
+
+  it("stops a channel when a member finishes during provider cancellation", async () => {
+    const { db, journal, engine, files, agent, conversations, driver } = await setupConversation();
+    const channels = new ChannelService(db, journal, () => engine, new RunArtifacts(files));
+    const channel = channels.create({ title: "Review", instructions: "", memberIds: [agent.id] }, conversations);
+    const release = Promise.withResolvers<void>();
+    const prompt = vi.spyOn(driver, "prompt").mockImplementationOnce(async (session, input) => {
+      await release.promise;
+      return SimulatedProviderDriver.prototype.prompt.call(driver, session, input);
+    });
+    const { taskIds: [id] } = channels.send(channel.id, { content: "Review this", broadcast: true });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    const cancellation = vi.spyOn(conversations, "cancelTaskRun").mockImplementationOnce(async () => {
+      release.resolve();
+      await waitForStatus(engine, id, "COMPLETED");
+      return false;
+    });
+    await channels.cancel(channel.id);
+    expect(cancellation).toHaveBeenCalledOnce();
+    expect(engine.getTask(id).status).toBe("COMPLETED");
+    expect(channels.read(channel.id).pending).toBe(0);
+    await expect(engine.cancelTask(id)).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it("aborts cancellation and fences off results from cancelled or superseded workers", async () => {
