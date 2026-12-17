@@ -731,6 +731,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(clarification).toMatchObject({ trackedTaskId: first.taskId, threadId: manual.id });
       expect(await callTool(maintenance, "message_workspace", { threadId: manual.id, taskId: kept.taskId, message: "Wrong workspace" }))
         .toMatchObject({ isError: true });
+      // The first execution is already complete, but the two supplements run serially
+      // behind the second task. Wait for the final execution before checking the aggregate.
+      await vi.waitFor(async () => expect(await state(clarification.taskId)).toBe("COMPLETED"), { timeout: 5000 });
       await vi.waitFor(async () => {
         const { tasks } = await api("GET", `/api/tasks?agentId=${agent.id}&conversationId=${manual.id}`);
         expect(tasks).toHaveLength(2);
