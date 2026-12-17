@@ -1,4 +1,4 @@
-import { For, Show, createResource } from "solid-js";
+import { For, Show, createResource, createSignal } from "solid-js";
 import type { TaskRun, TraceMetrics, TraceStep } from "@entra/contracts";
 import { cacheHitLabel } from "./cache-hit";
 import { api } from "./api";
@@ -39,9 +39,29 @@ function statusLabel(status: TraceStep["status"]) {
 }
 
 function TraceSteps(p: { steps: TraceStep[] }) {
-  return (
-    <ol class="trace-timeline">
-      <For each={p.steps}>{(step) => {
+  // Hidden <details> still allocates the entire text and accessibility tree in WebKit.
+  const pageSize = 50;
+  const [requested, setRequested] = createSignal(0);
+  const last = () => Math.max(0, Math.ceil(p.steps.length / pageSize) - 1);
+  const page = () => Math.min(requested(), last());
+  let list!: HTMLOListElement;
+  function go(index: number) {
+    setRequested(index);
+    list.scrollTop = 0;
+  }
+  return <>
+    <Show when={last() > 0}>
+      <nav class="trace-pages" aria-label={t("轨迹分页", "Trace pages")}>
+        <button type="button" disabled={!page()} onClick={() => go(0)}>{t("首页", "First")}</button>
+        <button type="button" disabled={!page()} onClick={() => go(page() - 1)}>{t("上一页", "Previous")}</button>
+        <span>{page() + 1} / {last() + 1}</span>
+        <button type="button" disabled={page() === last()} onClick={() => go(page() + 1)}>{t("下一页", "Next")}</button>
+        <button type="button" disabled={page() === last()} onClick={() => go(last())}>{t("最后一页", "Last")}</button>
+      </nav>
+    </Show>
+    <ol ref={list} class="trace-timeline" start={page() * pageSize + 1}>
+      <For each={p.steps.slice(page() * pageSize, (page() + 1) * pageSize)}>{(step) => {
+        const [expanded, setExpanded] = createSignal(false);
         const line = () => <>
           <span class="trace-step-state" title={statusLabel(step.status)}><StepStatus status={step.status} /></span>
           <span class="trace-step-label">{step.kind === "commentary" ? t("过程说明","Commentary") : step.label}</span>
@@ -51,16 +71,16 @@ function TraceSteps(p: { steps: TraceStep[] }) {
         return (
           <li data-status={step.status}>
             <Show when={step.detail} fallback={<div class="trace-step">{line()}</div>}>
-              {(detail) => <details class="trace-step-detail">
+              {(detail) => <details class="trace-step-detail" onToggle={event => setExpanded(event.currentTarget.open)}>
                 <summary class="trace-step">{line()}<ChevronRight class="trace-chevron" size={14} aria-hidden={true} /></summary>
-                <pre>{detail()}</pre>
+                <Show when={expanded()}><pre>{detail()}</pre></Show>
               </details>}
             </Show>
           </li>
         );
       }}</For>
     </ol>
-  );
+  </>;
 }
 
 function TraceMetricsList(p: { metrics: TraceMetrics }) {
@@ -85,11 +105,12 @@ export type ReplyTrace = { resource?: string; steps: TraceStep[]; durationMs?: n
 
 export function TraceDialog(p: { runId: string; reply?: ReplyTrace; close(): void; revision?: number }) {
   const [trace, { refetch }] = createResource(
-    () => p.reply ? !!p.reply.resource && { resource: p.reply.resource } :
+    () => p.reply ? p.reply.resource :
       { resource: `runs/${encodeURIComponent(p.runId)}/trace`, revision: p.revision },
-    async ({ resource }) => {
+    async source => {
+      const resource = typeof source === "string" ? source : source.resource;
       try {
-        if (p.reply) return { data: await api<{ traceSteps: TraceStep[]; run?: never; traceMetrics?: never }>(resource) };
+        if (typeof source === "string") return { data: await api<{ traceSteps: TraceStep[]; run?: never; traceMetrics?: never }>(resource) };
         return { data: await api<{ run: TaskRun; traceSteps: TraceStep[]; traceMetrics: TraceMetrics | null }>(
           resource,
         ) };

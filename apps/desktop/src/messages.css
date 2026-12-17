@@ -882,7 +882,19 @@ details[open].timeline-tasks > .timeline-link {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.trace-dialog .trace-timeline { max-height: min(56dvh, 420px); }
+.trace-dialog[open] { display: flex; flex-direction: column; }
+.trace-dialog .trace-timeline { min-height: 0; max-height: min(56dvh, 420px); overscroll-behavior: contain; }
+.trace-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.trace-pages button { padding: 4px 7px; border-radius: 8px; background: var(--bg-pill); }
+.trace-pages button:disabled { opacity: .45; }
 
 .structured-message {
   display: grid;

@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import gi
 from PIL import Image, ImageOps, ImageStat
@@ -422,6 +422,69 @@ def usage_selection(desktop):
     desktop.wait_for("window responds after selection", lambda: not desktop.find("设置", Atspi.Role.DIALOG))
 
 
+def trace_load(desktop, bot, conversation_id):
+    desktop.click(desktop.control(bot))
+    base = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/"
+    chat = base + "conversations/" + conversation_id
+
+    def prompt(**body):
+        with urlopen(Request(chat + "/prompt", json.dumps(body).encode(),
+                             {"Content-Type": "application/json"}), timeout=5) as response:
+            return json.load(response)
+
+    def named(label):
+        return next((node for node in descendants(desktop.window)
+                     if node.get_name() == label and visible(node)), None)
+
+    def actions():
+        return [node for node in descendants(desktop.window)
+                if node.get_name() == "消息操作" and visible(node)
+                and node.get_role() not in (Atspi.Role.MENU, Atspi.Role.TOOL_TIP)]
+
+    def finished():
+        with urlopen(chat + "/messages", timeout=3) as response:
+            return any("Load finished" in row["content"] for row in json.load(response)["messages"])
+
+    desktop.wait_for("initial reply", lambda: len(actions()) >= 2)
+    for phase in ("idle", "stream", "completed"):
+        if phase == "stream":
+            prompt(content="Fixture trace load")
+            desktop.control("停止生成")
+            desktop.wait_for("stream action", lambda: len(actions()) >= 4)
+        durations = []
+        for index in range(20):
+            start = time.monotonic()
+            picker = desktop.wait_for("chat picker", lambda: named("会话列表"))
+            desktop.click(picker)
+            desktop.wait_for("full chat picker", lambda: named("搜索工作区"))
+            command("xdotool", "key", "Escape")
+            desktop.wait_for("picker dismissed", lambda: not has_state(picker, Atspi.StateType.EXPANDED))
+            # The last visible reply has live steps during the burst and saved steps afterwards.
+            trigger = desktop.wait_for("message controls", actions)[-1]
+            desktop.click(trigger)
+            desktop.click(desktop.wait_for("Trace menu item", lambda: named("查看 Trace")))
+            dialog = desktop.control("运行轨迹", Atspi.Role.DIALOG)
+            close = desktop.control("关闭", root=dialog)
+            desktop.wait_for("Trace content", lambda: any(re.search(r"共\s*\d+\s*步", node.get_name() or read_text(node))
+                             for node in descendants(dialog)))
+            if index == 0:
+                desktop.frame().image.save(desktop.output / (phase + ".png"))
+            if phase == "stream" and index == 19:
+                assert prompt(content="Finish", allowFollowUp=True)["delivery"] == "steered"
+                desktop.wait_for("turn completed with Trace open", finished, timeout=20)
+            if index % 2:
+                command("xdotool", "key", "Escape")
+            else:
+                desktop.click(close)
+            desktop.wait_for("Trace dismissed", lambda: not desktop.find("运行轨迹", Atspi.Role.DIALOG))
+            durations.append(time.monotonic() - start)
+        print(f"Trace {phase}: {len(durations)} cycles, slowest {max(durations):.2f}s", flush=True)
+    editor = desktop.control("消息", Atspi.Role.ENTRY)
+    desktop.click(editor)
+    command("xdotool", "type", "--clearmodifiers", "responsive")
+    desktop.wait_for("editor accepts typing", lambda: "responsive" in read_text(editor))
+
+
 def local_stream_scroll(desktop, bot, conversation_id):
     desktop.click(desktop.control(bot))
     editor = desktop.control("消息", Atspi.Role.ENTRY)
@@ -493,7 +556,7 @@ def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):
 def main():
     case, binary, directory, *args = sys.argv[1:]
     test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat,
-            "local-stream-scroll": local_stream_scroll, "usage-selection": usage_selection}[case]
+            "trace-load": trace_load, "local-stream-scroll": local_stream_scroll, "usage-selection": usage_selection}[case]
     output = Path(directory)
     Gdk.init([])
     Atspi.init()

@@ -188,7 +188,25 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const setHistory = ({
     messages, pageStart, traceRefs, promptFailures = {}, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
   }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
-  const [live, setLive] = createSignal<Record<string, LiveRun>>({});
+  // Consume the journal synchronously, but render at most one stream snapshot per frame.
+  // Start, finish, removal and reset publish immediately, even in a hidden window.
+  type LiveIndex = Record<string, LiveRun>;
+  let currentRuns: LiveIndex = {};
+  const [live, publishRuns] = createSignal<LiveIndex>(currentRuns);
+  let streamFrame: number | undefined;
+  function setLive(change: LiveIndex | ((previous: LiveIndex) => LiveIndex), defer = false) {
+    currentRuns = typeof change === "function" ? change(currentRuns) : change;
+    if (defer) {
+      streamFrame ??= requestAnimationFrame(() => {
+        streamFrame = undefined;
+        publishRuns(currentRuns);
+      });
+    } else {
+      if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
+      streamFrame = undefined;
+      publishRuns(currentRuns);
+    }
+  }
   const [approvals, setApprovals] = createSignal<Record<string, Approval>>({});
   const [inputRequests, setInputRequests] = createSignal(new Set<string>());
   const waitingChats = createMemo(() => new Set([
@@ -230,9 +248,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     return thread?.archivedAt && (thread.kind === "main" || thread.kind === "side");
   }));
   const run = createMemo(() => live()[id()]);
+  // Keep the conversation picker independent of tool details and text deltas.
+  const liveStatus = createMemo(() => new Map(Object.entries(live()).map(([key, run]) =>
+    [key, run.finished ? "done" : run.parts.size || run.steps.length || run.surfaces.length ? "working" : "thinking"] as const
+  )), undefined, { equals: (a, b) => !!a && a.size === b.size && [...b].every(([key, value]) => a.get(key) === value) });
   const isRunning = (chat: Conversation) => {
-    const current = live()[chat.id];
-    return current ? !current.finished : Boolean(chat.activeRunId);
+    const status = liveStatus().get(chat.id);
+    return status ? status !== "done" : Boolean(chat.activeRunId);
   };
   const [reactions, setReactions] = createSignal<Record<string, "success" | "error">>({});
   const reactionTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -258,8 +280,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const outcome = reactions();
     const active = items.find((item) => isRunning(item) && !outcome[item.id]);
     if (active) {
-      const current = live()[active.id];
-      return current?.parts.size || current?.steps.length || current?.surfaces.length ? "working" : "thinking";
+      return liveStatus().get(active.id) === "working" ? "working" : "thinking";
     }
     for (const item of items) if (outcome[item.id]) return outcome[item.id];
     return "idle";
@@ -862,7 +883,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     if (!conversationId || !runId) return;
     if (type === "run_finished" || type === "run_failed" || type === "run_cancelled") {
       for (const approval of Object.values(approvals())) if (approval.runId === runId) removeApproval(approval.id);
-      const current = live()[conversationId];
+      const current = currentRuns[conversationId];
       if (!replay && (!current || current.id === runId)) {
         reactToRun(conversationId, type === "run_failed" ? "error" : type === "run_finished" ? "success" : undefined);
       }
@@ -875,7 +896,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       return;
     }
     if (type === "run_started" && !replay) queueRefresh();
-    const current = live()[conversationId];
+    const current = currentRuns[conversationId];
     if (type !== "run_started" && current?.id !== runId) return;
     const next: LiveRun =
       current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), steps: [], surfaces: [] };
@@ -925,7 +946,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       default:
         return;
     }
-    setLive((previous) => ({ ...previous, [conversationId]: next }));
+    setLive((previous) => ({ ...previous, [conversationId]: next }),
+      !replay && (type === "message_delta" || type === "tool_call" || type === "tool_update" || type === "trace_metrics"));
   }
   async function start() {
     const selectionAtStart = selectionVersion;
@@ -1194,6 +1216,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   onMount(() => window.addEventListener("storage", syncReadReplies));
   onCleanup(() => {
     disposed = true;
+    if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
     stopJournal?.();
     clearTimeout(refreshTimer);
     for (const timer of reactionTimers.values()) clearTimeout(timer);

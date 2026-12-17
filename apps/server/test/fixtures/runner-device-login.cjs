@@ -385,6 +385,30 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete };
           break;
         }
+        if (lines.includes("Fixture trace load")) {
+          // A real app-server stream. Hold the turn open until the test steers it so
+          // slow builders cannot accidentally exercise only the completed state.
+          let index = 0;
+          let finishRequested = false;
+          const tick = () => {
+            if (index < 150) {
+              const item = { id: "load-" + index, type: "mcpToolCall", tool: "Load " + index };
+              notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+              notify("item/completed", { ...scope, item: { ...item, status: "completed", result: "ok" } });
+            }
+            if (index < 244) emitDelta(index ? "." : "Trace workload", "load");
+            else if (finishRequested) {
+              streamTimer = undefined;
+              complete(" Load finished", "load");
+              return;
+            } else emitDelta(" ", "load");
+            index++;
+            streamTimer = setTimeout(tick, index < 244 ? 22 : 150);
+          };
+          heldForSteer = { ...scope, complete: () => { finishRequested = true; } };
+          tick();
+          break;
+        }
         if (lines.includes("Fixture independent traces")) {
           emitDelta("准备检查。", "intro");
           const labels = ["检查提交", "查看构建", "合入主线"];

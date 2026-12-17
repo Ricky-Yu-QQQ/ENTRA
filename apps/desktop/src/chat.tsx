@@ -189,6 +189,13 @@ export function Chat(p: {
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
   const [trace, setTrace] = createSignal<{ runId: string; reply?: () => ReplyTrace }>();
+  function closeTrace() {
+    setTrace(undefined);
+    // A finished turn can replace the streaming message and its menu trigger.
+    queueMicrotask(() => {
+      if (p.active && document.activeElement === document.body) surface()?.focus({ preventScroll: true });
+    });
+  }
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement;
   }>();
@@ -1139,7 +1146,7 @@ export function Chat(p: {
         {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
       </Show>
       <Show when={trace()} keyed>
-        {target => <TraceDialog runId={target.runId} reply={target.reply?.()} revision={w.revision()} close={() => setTrace(undefined)} />}
+        {target => <TraceDialog runId={target.runId} reply={target.reply?.()} revision={w.revision()} close={closeTrace} />}
       </Show>
       <Show when={editing()} keyed>{(message) =>
         <ReprocessMessage message={message} close={() => setEditing(undefined)} submit={w.reprocess} />

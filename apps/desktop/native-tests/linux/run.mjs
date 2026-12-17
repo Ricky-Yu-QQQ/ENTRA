@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
 assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
 assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
-assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "usage-selection"].includes(values.case),
+assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "trace-load", "usage-selection"].includes(values.case),
   "Unknown Linux window case");
 
 const desktop = resolve(import.meta.dirname, "../..");
@@ -109,6 +109,15 @@ try {
       }),
     });
     await runScreen("usage-selection", local);
+  }
+  if (!values.case || values.case === "trace-load") {
+    const local = { url: await startFixture("server") };
+    const name = "Linux Trace Bot";
+    const { conversation } = await (await request(local, "agents", {
+      name, providerId: "codex-app-server", greetingLanguage: "zh-CN",
+    })).json();
+    await request(local, `conversations/${conversation.id}/prompt`, { content: "Fixture reply: Ready" });
+    await runScreen("trace-load", local, name, conversation.id);
   }
   if (!values.case || values.case === "local-stream-scroll") {
     const local = { url: await startFixture("server") };
