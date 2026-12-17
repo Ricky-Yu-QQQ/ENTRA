@@ -88,8 +88,10 @@ async function reportCoverage() {
     const { covered, total } = istanbul.total[metric];
     const percent = total > 0 ? covered / total * 100 : 0;
     const label = metric === "lines" ? "executable lines" : metric;
-    console.log(`Chromium UI ${label}: ${percent.toFixed(2)}% (${covered}/${total}), minimum ${minimum}%`);
-    passed = passed && total > 0 && covered * 100 >= total * minimum;
+    console.log(`Chromium UI ${label}: ${percent.toFixed(4)}% (${covered}/${total}), minimum ${minimum}%`);
+    const required = Math.ceil(total * minimum / 100);
+    if (covered < required) console.error(`Need ${required - covered} more covered ${metric} (minimum count: ${required}).`);
+    passed = passed && total > 0 && covered >= required;
   }
   const strict = results.summary.lines;
   console.log(`Chromium UI V8 fully covered source lines: ${strict.pct}% (${strict.covered}/${strict.total})`);

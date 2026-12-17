@@ -311,8 +311,11 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   await form.getByRole("option",{name:"所有人"}).click();
   await expect(form.locator(".channel-tag")).toHaveText("@所有人");
   await expect(form.locator(".channel-tag .avatar")).toHaveCount(0);
+  const sentAll = page.waitForResponse("**/api/channels/" + channel.id + "/messages");
   await input.pressSequentially("Silent group");
   await input.press("Enter");
+  expect((await sentAll).ok()).toBe(true);
+  await expect(input.locator(".channel-tag")).toHaveCount(0);
   await expect(page.locator(".channel-bubble .channel-tag").last()).toHaveText("@所有人");
   await expect(page.locator(".channel-bubble .channel-tag").last()).not.toHaveCSS("color", botColor);
   await input.focus();
@@ -322,6 +325,7 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
     field.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
   });
   await expect(input.locator(".channel-tag")).toHaveCount(2);
+  await expect(form.locator(".send")).toBeEnabled();
   await input.press("Enter");
   const pasted = page.locator(".channel-bubble").filter({hasText:"一起确认"}).first();
   await expect(pasted.locator(".channel-tag")).toHaveCount(2);
@@ -346,6 +350,49 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   await expect(page.locator(".channel-bubble").last()).toContainText("谢谢");
 });
 
+test("edits duplicate mentions and blocks invalid or stale recipients", async ({page, request}) => {
+  const {agent} = await (await request.post("/api/agents", {data: {name: "点名丙", providerId: "codex-app-server"}})).json();
+  const {channel} = await (await request.post("/api/channels", {data: {title: "草稿验证", memberIds: [agent.id]}})).json();
+  await page.goto("/#channels/" + channel.id);
+  const input = page.getByRole("textbox", {name: "群聊消息"});
+  const form = page.locator(".channel-compose");
+  await input.click();
+  await input.pressSequentially("@");
+  await expect(form.getByRole("option", {name: "点名丙"})).toBeVisible();
+  await form.getByRole("option", {name: "点名丙"}).click();
+  await expect(input.locator(".channel-tag")).toHaveCount(1);
+  await input.pressSequentially("@");
+  await input.press("ArrowDown");
+  await expect(form.locator("button[aria-selected=true]")).toHaveText("点名丙");
+  await input.press("Enter");
+  await expect(input.locator(".channel-tag")).toHaveCount(1);
+  await input.press("ArrowLeft");
+  await input.press("Delete");
+  await expect(input.locator(".channel-tag")).toHaveCount(0);
+  await input.fill("请 ");
+  await input.press("End");
+  await input.pressSequentially("@所有人");
+  await input.press("Enter");
+  await input.pressSequentially(" Silent group");
+  const broadcast = page.waitForRequest("**/api/channels/" + channel.id + "/messages");
+  await input.press("Enter");
+  expect((await broadcast).postDataJSON()).toMatchObject({broadcast: true, content: "请 @所有人 Silent group"});
+  await expect(input).toBeEmpty();
+  await input.evaluate(field => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "@不存在 请确认");
+    field.dispatchEvent(new ClipboardEvent("paste", {bubbles: true, cancelable: true, clipboardData: data}));
+  });
+  await expect(form.getByRole("alert")).toBeVisible();
+  await expect(form.locator(".send")).toBeDisabled();
+  await page.evaluate(id => sessionStorage.setItem("entra.channelDraft." + id, "\uE000departed\uE001 请确认"), channel.id);
+  await page.reload();
+  await expect(input.locator(".channel-tag")).toHaveText("已离群");
+  await expect(form.locator(".send")).toBeDisabled();
+  await input.locator(".channel-tag").click();
+  await expect(form.locator(".send")).toBeEnabled();
+});
+
 test("shows unavailable remote members and retries only their delivery", async ({page,request})=>{
   const post=async (resource:string,data:object)=>(await request.post("/api/"+resource,{data})).json();
   const {agent}=await post("agents",{name:"本机验收",providerId:"codex-app-server"});
@@ -353,22 +400,32 @@ test("shows unavailable remote members and retries only their delivery", async (
   const path="channels/"+channel.id;
   const {message}=await post(path+"/messages",{content:"Silent group"});
   await post("agents",{name:"备用验收",providerId:"codex-app-server"}); const remoteId="a".repeat(64)+"~remote";
+  let attempts = 0;
   await page.route("**/api/"+path,async route=>{
     const response=await route.fetch();
     const room=await response.json();
     room.channel.memberIds.push(remoteId);
     room.members.push({agentId:remoteId,threadId:"remote-thread"});
-    room.failed=[{prompt:message.id,agentId:remoteId,attempts:3}];
+    const delivery = {prompt: message.id, agentId: remoteId};
+    room.failed = attempts < 2 ? [{...delivery, attempts: 3}] : [];
+    room.retryStates = attempts < 2 ? [] : [{...delivery, state: "done"}];
     room.stats[message.id]={started:1,replies:0,tokens:null,partial:true};
     await route.fulfill({response,json:room});
   });
-  await page.route("**/api/"+path+"/retry",route=>route.fulfill({status:204}));
+  await page.route("**/api/"+path+"/retry", route => ++attempts === 1
+    ? route.fulfill({status: 503, json: {message: "Host unavailable"}})
+    : route.fulfill({status: 204}));
   await page.goto("/#"+path);
   await expect(page.locator(".delivery-note")).toBeVisible();
   await expect(page.locator(".channel-usage")).toHaveCount(0);
   const retry=page.waitForRequest("**/api/"+path+"/retry");
   await page.getByRole("alert").getByRole("button",{name:"重试"}).click();
   expect((await retry).postDataJSON()).toEqual({agentId:remoteId,prompt:message.id});
+  await expect(page.locator(".delivery-note .error")).toBeVisible();
+  await page.getByRole("alert").getByRole("button", {name: "重试"}).click();
+  await expect(page.locator(".delivery-note")).toContainText("已送达");
+  await expect(page.locator(".delivery-note")).toHaveCount(0);
+  expect(attempts).toBe(2);
   await page.getByRole("button",{name:"查看群聊资料：跨主机验收"}).click();
   const panel=page.getByRole("complementary",{name:"群聊资料"});
   await panel.getByRole("button",{name:"成员",exact:true}).click();
