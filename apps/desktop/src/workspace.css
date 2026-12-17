@@ -2392,6 +2392,8 @@ dialog::backdrop {
 }
 
 #root:has(> .linux-titlebar) { padding-top: 36px; }
+/* A flush right edge can exhaust WebKitGTK sync_file FDs while streaming on NVIDIA/X11 (#208). */
+.linux-titlebar ~ .shell { padding-right: 4px; }
 .linux-titlebar {
   position: fixed;
   inset: 0 0 auto;
