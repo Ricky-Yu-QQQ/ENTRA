@@ -146,7 +146,20 @@ Bot 侧栏和资料会显示它所在的主机。在「设置 → 设备与配�
 
 ## 界面回归
 
-首次运行执行 `npx playwright install chromium`，然后在根目录运行 `npm run test:desktop-ui`。也可设置 `ENTRA_UI_CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试使用临时工作区和本地协议样本，覆盖表单恢复、模型档位、聊天草稿、浅色和深色下拉，以及渐变边框。截图保存在 `apps/desktop/build/ui-review/browser-regression`。
+### 提 PR 前在本机预检
+
+在仓库根目录使用 `.nvmrc` 指定的 Node 版本。首次检出或锁文件变化后运行 `npm ci`，首次运行界面测试时安装 Chromium。桌面改动可以在推送前按 [Desktop tests](../../.github/workflows/desktop-tests.yml) 的顺序检查。
+
+```sh
+npx playwright install chromium
+npm test -- --maxWorkers=1 && npm run test:desktop-ui:coverage
+```
+
+在 macOS 上继续运行下文的 `npm run test:desktop-native:coverage`，覆盖 AppKit 点击、Rust 单元测试和事件订阅参数。只跑 Chromium 不能验证原生窗口。Linux WebKitGTK 和 Windows 便携包需在对应系统验证。PR 会自动运行完整工作流，通常无需先在同一分支手动触发一遍。
+
+### Chromium
+
+只跑界面用例时，在根目录运行 `npm run test:desktop-ui`。也可设置 `ENTRA_UI_CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试使用临时工作区和本地协议样本，覆盖表单恢复、模型档位、聊天草稿、浅色和深色下拉，以及渐变边框。截图保存在 `apps/desktop/build/ui-review/browser-regression`。
 
 在仓库根目录运行 `npm run test:desktop-ui:coverage`，用 Chromium 的执行记录统计 `apps/desktop/src` 下的运行时代码。门槛按 Istanbul 的可执行行和分支计算，明细写入 `coverage/entra-desktop-ui/coverage-summary.json` 和 `lcov.info`。同目录的 `index.html` 展示 V8 源码覆盖情况，把部分执行的源码行单独标出。
 
