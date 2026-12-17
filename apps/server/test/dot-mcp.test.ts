@@ -1,9 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EntraDatabase } from "@entra/storage";
 import { expect, it, vi } from "vitest";
+import { nativeRunnerFixture } from "./native-runner-fixture.js";
 import { createEntraServer } from "../src/app.js";
 import { download } from "../src/dot-mcp/files.js";
 import { DotBridge } from "../src/dot-mcp/bridge.js";
@@ -286,13 +287,16 @@ it("keeps notifications private, and routes group replies and a single handoff",
     expect(last[2]).toMatchObject({ authorAgentId: agent.id, replyToMessageId: last[1].id });
     const { message: firstQueued } = await api(room + "/messages", { content: "@OpenAI Dot one" });
     const { message: secondQueued } = await api(room + "/messages", { content: "@OpenAI Dot two" });
-    expect(events.at(-1)!.messageId).toBe(firstQueued.id);
+    expect(events.slice(-2).map(e => e.messageId)).toEqual([firstQueued.id, secondQueued.id]);
     expect((await api(room)).pending).toBe(2);
     expect((await api("/api/dot/activities")).entries).toContainEqual(expect.objectContaining({
-      id: secondQueued.id, target: channel.id, status: "PENDING_DELIVERY", retryable: false,
+      id: secondQueued.id, target: channel.id, status: "DELIVERED", retryable: false,
     }));
     expect((await silent(firstQueued.id)).result).toBeTruthy();
-    expect(events.at(-1)).toMatchObject({ messageId: secondQueued.id, channel: { recent: [] } });
+    expect(events.at(-1)).toMatchObject({
+      messageId: secondQueued.id,
+      channel: { recent: expect.arrayContaining([expect.objectContaining({ seq: firstQueued.seq })]) },
+    });
     expect((await api(room)).pending).toBe(1);
     expect((await silent(firstQueued.id)).result).toBeTruthy();
     expect(events.filter(e => e.messageId === secondQueued.id)).toHaveLength(1);
@@ -336,9 +340,8 @@ it("keeps notifications private, and routes group replies and a single handoff",
     const {message: next}=await api(room+"/messages",{content:"@OpenAI Dot resume"});
     const store = new EntraDatabase(join(dataDir,"entra.sqlite"));
     try {
-      store.sqlite.prepare("UPDATE dot_activity SET updated=? WHERE id=?").run(new Date(0).toISOString(),future.id);
-      await vi.waitFor(()=>expect(events.at(-1)!.messageId).toBe(next.id),{timeout:4000});
-      expect((await answer(future.id)).error).toBeTruthy();
+      expect(events.at(-1)!.messageId).toBe(next.id);
+      expect((await silent(future.id)).result).toBeTruthy();
       expect((await silent(next.id)).result).toBeTruthy();
       expect(store.sqlite.prepare("SELECT dispatched,settled FROM channel_wakes WHERE prompt=?").get(next.id))
         .toMatchObject({dispatched:expect.any(Number),settled:expect.any(Number)});
@@ -372,6 +375,25 @@ it("keeps notifications private, and routes group replies and a single handoff",
     } finally {store.close();}
     await rpc("events/unsubscribe", params);
     expect((await notify("ping")).error).toBeTruthy();
+    // Without a subscription no Dot delivery exists yet. Retry via the channel member action.
+    const postAction = (action: string, payload: object) => app.inject({
+      method: "POST", url: room + action, payload, headers: { authorization: "Bearer " + app.authToken },
+    });
+    const { message: offline } = await api(room + "/messages", { content: "@OpenAI Dot offline" });
+    const retry = { prompt: offline.id, agentId: thread.agentId };
+    for (let attempts = 1; attempts <= 2; attempts++) {
+      expect((await api(room)).failed).toContainEqual({ ...retry, attempts });
+      expect((await postAction("/retry", retry)).statusCode).toBe(204);
+    }
+    const { message: cancel } = await api(room + "/messages", { content: "@OpenAI Dot cancel" });
+    expect((await rpc("events/subscribe", params)).result).toBeTruthy();
+    expect((await postAction("/retry", retry)).statusCode).toBe(204);
+    expect((await postAction("/retry", retry)).statusCode).toBe(409);
+    expect(events.filter(e => e.messageId === offline.id)).toHaveLength(1);
+    expect((await api(room)).retryStates).not.toContainEqual(expect.objectContaining(retry));
+    expect((await silent(offline.id)).result).toBeTruthy();
+    expect((await postAction("/stop", {})).statusCode).toBe(204);
+    expect((await postAction("/retry", { ...retry, prompt: cancel.id })).statusCode).toBe(409);
   } finally {
     await bridge.mcp.close();
     await app.close();
@@ -448,3 +470,118 @@ it("tracks external progress and restricts file exchange to the current request"
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+it.each([200, 503])(
+  "delivers a peer post after webhook HTTP %i and accepts the original reply after two minutes",
+  async (status) => {
+    const root = mkdtempSync(join(tmpdir(), "entra-dot-overlap-"));
+    const fixture = await nativeRunnerFixture(root);
+    const events: { messageId: string; text: string; channel: { discussionKey: string; author: string } }[] = [];
+    const accept = Promise.withResolvers<void>();
+    const bridge = new DotBridge(key, async (_sub, _id, body) => {
+      const event = JSON.parse(body);
+      if (event.data) {
+        events.push(event.data);
+        if (events.length === 1) await accept.promise;
+        if (event.data.messageId === events[0].messageId && events.length <= 5) return { status, body: "" };
+      }
+      return { status: 200, body: JSON.stringify({ challenge: event.challenge }) };
+    });
+    const app = createEntraServer({ ...fixture.options, externalChat: bridge });
+    const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+    const rpc = async (method: string, params: object) =>
+      (
+        await bridge.mcp.inject({
+          method: "POST",
+          url: "/mcp",
+          headers: { authorization: "Bearer " + key },
+          payload: { jsonrpc: "2.0", id: 1, method, params },
+        })
+      ).json();
+    const api = async (url: string, payload?: object) => {
+      const response = await app.inject({
+        method: payload ? "POST" : "GET",
+        url,
+        headers: { authorization: "Bearer " + app.authToken },
+        payload,
+      });
+      expect(response.statusCode, response.body).toBeLessThan(300);
+      return response.json();
+    };
+    try {
+      await fixture.install("codex");
+      const home = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+      await app.ready();
+      expect((await rpc("events/subscribe", params)).result).toBeTruthy();
+      const { agent } = await api("/api/agents", { name: "Peer", providerId: "codex-app-server" });
+      const { agentId } = await api("/api/dot/activities");
+      const { channel } = await api("/api/channels", { title: "Overlap", memberIds: [agentId, agent.id] });
+      const room = "/api/channels/" + channel.id;
+      const { message } = await api(room + "/messages", { content: "Please each confirm." });
+      await vi.waitFor(async () => expect((await api(room)).messages).toHaveLength(2), { timeout: 6000 });
+      const peer = (await api(room)).messages[1];
+      expect(peer).toMatchObject({ authorAgentId: agent.id, replyToMessageId: message.id });
+      expect(events.map((e) => e.messageId)).toEqual([message.id]);
+      expect((await api("/api/dot/activities")).entries).toContainEqual(
+        expect.objectContaining({
+          id: peer.id,
+          status: "PENDING_DELIVERY",
+        }),
+      );
+      accept.resolve();
+      const initial = Array(status === 503 ? 3 : 1).fill(message.id);
+      await vi.waitFor(() => expect(events.map((e) => e.messageId)).toEqual([...initial, peer.id]), { timeout: 5000 });
+      expect(events.at(-1)).toMatchObject({
+        text: peer.content,
+        channel: { author: "Peer", discussionKey: events[0].channel.discussionKey },
+      });
+      if (status === 503) {
+        const url = "/api/dot/activities/" + message.id + "/retry";
+        db.sqlite.prepare("UPDATE dot_activity SET updated=? WHERE id=?").run(new Date(0).toISOString(), message.id);
+        const tick = vi.spyOn(bridge.receipts, "tick");
+        await vi.waitFor(() => expect(tick).toHaveBeenCalled(), { timeout: 4000 });
+        tick.mockRestore();
+        const retry = await app.inject({ method: "POST", url, headers: { authorization: "Bearer " + app.authToken } });
+        expect(retry.statusCode).toBe(503);
+        expect((await api("/api/dot/activities")).entries).toContainEqual(
+          expect.objectContaining({
+            id: message.id,
+            status: "FAILED",
+            retryable: true,
+          }),
+        );
+        await api(url, {});
+        await api(url, {});
+        expect(events.map((e) => e.messageId)).toEqual([...initial, peer.id, message.id, message.id]);
+        expect((await api("/api/dot/activities")).entries).toContainEqual(
+          expect.objectContaining({ id: message.id, status: "DELIVERED", retryable: false }),
+        );
+      }
+      const reply = (messageId: string, text: string) =>
+        rpc("tools/call", { name: "entra_reply", arguments: { messageId, text, silent: !text } });
+      expect((await reply(peer.id, "")).result).toBeTruthy();
+      expect((await reply(peer.id, "")).result.structuredContent.status).toBe("duplicate");
+      expect((await api(room)).messages).toHaveLength(2);
+      db.sqlite.prepare("UPDATE dot_activity SET updated=? WHERE id=?").run(new Date(Date.now() - 180000).toISOString(), message.id);
+      const tick = vi.spyOn(bridge.receipts, "tick");
+      await vi.waitFor(() => expect(tick).toHaveBeenCalled(), { timeout: 4000 });
+      tick.mockRestore();
+      expect((await reply(message.id, "ok")).result.structuredContent.status).toBe("delivered");
+      expect((await reply(message.id, "ok")).result.structuredContent.status).toBe("duplicate");
+      await vi.waitFor(async () => expect((await api(room)).pending).toBe(0), { timeout: 6000 });
+      const messages = (await api(room)).messages;
+      expect(messages).toHaveLength(3);
+      expect(messages[2]).toMatchObject({ authorAgentId: agentId, replyToMessageId: message.id, content: "ok" });
+    } finally {
+      accept.resolve();
+      await app.close();
+      await bridge.mcp.close();
+      db.close();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  20000,
+);
