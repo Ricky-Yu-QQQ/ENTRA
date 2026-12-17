@@ -16,6 +16,7 @@ button.entra-launch {
   -webkit-tap-highlight-color: transparent;
 }
 
+button.entra-launch:disabled { opacity: 1; cursor: default; }
 .entra-launch:focus-visible { outline: 2px solid #1d8cff; outline-offset: -3px; }
 .entra-launch canvas { display: block; width: 100%; height: 100%; }
 .entra-launch svg {

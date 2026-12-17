@@ -3,7 +3,7 @@ import markSvg from "./mark.svg?raw";
 import { createScene, duration } from "./scene";
 
 // Both clients run the same local animation. Neither waits for it to start restoring data.
-export function playLaunch(skipLabel: string, onEnd: () => void) {
+export function playLaunch(skipLabel: string, onEnd: () => void, options?: { still: boolean; loadingLabel: string }) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const stage = document.createElement("button");
   const canvas = document.createElement("canvas");
@@ -12,7 +12,27 @@ export function playLaunch(skipLabel: string, onEnd: () => void) {
   const listeners = new AbortController();
   const { signal } = listeners;
   const end = listeners.abort.bind(listeners, undefined);
-  const timeout = window.setTimeout(end, duration + 900);
+  let ready = !options;
+  let settled = false;
+  let scene: ReturnType<typeof createScene> | undefined;
+  const timeout = window.setTimeout(finish, duration + 900);
+  function finish() {
+    if (settled || signal.aborted) return;
+    settled = true;
+    clearTimeout(timeout);
+    cancelAnimationFrame(frame);
+    if (ready || !scene) return end();
+    scene.draw(duration / 1000);
+    stage.disabled = true;
+    stage.dataset.settled = "true";
+    stage.setAttribute("aria-label", options!.loadingLabel);
+  }
+  const controller = Object.assign(end, {
+    ready() {
+      ready = true;
+      if (settled || options?.still || reduced.matches) end();
+    },
+  });
 
   signal.addEventListener(
     "abort",
@@ -26,9 +46,9 @@ export function playLaunch(skipLabel: string, onEnd: () => void) {
     { once: true },
   );
 
-  if (reduced.matches || document.hidden) {
+  if ((!options && reduced.matches) || document.hidden) {
     end();
-    return end;
+    return controller;
   }
   stage.type = "button";
   stage.className = "entra-launch";
@@ -39,33 +59,37 @@ export function playLaunch(skipLabel: string, onEnd: () => void) {
   mark.querySelector("path")!.setAttribute("d", wordmarkPath);
   stage.prepend(canvas);
   document.body.append(stage);
-  stage.addEventListener("click", end, { signal });
+  stage.addEventListener("click", finish, { signal });
   document.addEventListener(
     "keydown",
     (event) => {
-      if (event.key !== "Escape") return;
+      if (settled || event.key !== "Escape") return;
       event.stopImmediatePropagation();
       event.preventDefault();
-      end();
+      finish();
     },
     { capture: true, signal },
   );
   document.addEventListener("visibilitychange", end, { signal });
-  reduced.addEventListener("change", end, { signal });
+  reduced.addEventListener("change", finish, { signal });
   canvas.addEventListener("webglcontextlost", end, { signal });
 
   frame = requestAnimationFrame(() => {
     try {
       gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
       if (!gl) return end();
-      const scene = createScene(gl, canvas, mark);
-      scene.resize();
-      window.addEventListener("resize", scene.resize, { signal });
+      const renderer = scene = createScene(gl, canvas, mark);
+      renderer.resize();
+      window.addEventListener("resize", () => {
+        renderer.resize();
+        if (settled) renderer.draw(duration / 1000);
+      }, { signal });
+      if (options?.still || reduced.matches) return finish();
       const start = performance.now();
       const tick = () => {
         const elapsed = performance.now() - start;
-        if (elapsed >= duration) return end();
-        scene.draw(elapsed / 1000);
+        if (elapsed >= duration) return finish();
+        renderer.draw(elapsed / 1000);
         frame = requestAnimationFrame(tick);
       };
       tick();
@@ -74,5 +98,5 @@ export function playLaunch(skipLabel: string, onEnd: () => void) {
       end();
     }
   });
-  return end;
+  return controller;
 }

@@ -958,7 +958,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
 }
 export default function App() {
   const desktopUpdates = createDesktopUpdates();
-  let dismissLaunch: (() => void) | undefined;
+  let dismissLaunch: ReturnType<typeof launchWorkspace>;
   const [scope, setScope] = createSignal(""),
     [ready, setReady] = createSignal(false),
     [busy, setBusy] = createSignal(false),
@@ -1017,6 +1017,7 @@ export default function App() {
       setReady(true);
     } finally {
       if (!scope()) dismissLaunch?.();
+      else dismissLaunch?.ready();
     }
   });
   // Start the connection first. The overlay only blocks input, never workspace initialization.
@@ -1038,8 +1039,7 @@ export default function App() {
         <Show when={ready()} fallback={
           <main class="workspace-startup" role="status" aria-label={t("正在连接…", "Connecting…")}>
             <div data-tauri-drag-region />
-            <div class="workspace-startup-center"><WorkspaceBrandIcon alt="ENTRA" /></div>
-            <footer><WorkspaceWordmark /></footer>
+            <span>{t("正在连接…", "Connecting…")}</span>
           </main>
         }>
           <div class="login">

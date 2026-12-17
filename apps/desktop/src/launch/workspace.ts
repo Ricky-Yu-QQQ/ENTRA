@@ -3,9 +3,9 @@ import { playLaunch } from "./player";
 import "./launch.css";
 
 export function launchWorkspace() {
-  if (reduceMotion()) return;
+  let still = reduceMotion();
   try {
-    if (sessionStorage.getItem("entra.launched")) return;
+    still ||= !!sessionStorage.getItem("entra.launched");
     sessionStorage.setItem("entra.launched", "1");
   } catch {
     // Storage is optional in private browsing.
@@ -14,5 +14,5 @@ export function launchWorkspace() {
   root.inert = true;
   return playLaunch(t("跳过开屏动画", "Skip opening animation"), () => {
     root.inert = false;
-  });
+  }, { still, loadingLabel: t("正在连接…", "Connecting…") });
 }

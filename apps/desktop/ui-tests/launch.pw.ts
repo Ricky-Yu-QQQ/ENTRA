@@ -61,3 +61,27 @@ test.describe("开屏", { tag: "@launch" }, () => {
     await interactive(page);
   });
 });
+
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test("慢连接保留末帧并在窗口变化后重绘 " + reducedMotion, { tag: "@launch" }, async ({ page }, info) => {
+    await page.setViewportSize({ width: 680, height: 480 });
+    await page.emulateMedia({ reducedMotion });
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/api/agents", async route => { await gate; await route.continue(); }, { times: 1 });
+    await page.goto("/");
+    const still = page.locator(".entra-launch[data-settled=true]");
+    try {
+      await expect(still).toBeVisible({ timeout: 9000 });
+      await expect(still.locator("svg")).toHaveCSS("opacity", "1");
+      await expect(page.locator(".workspace-startup img, .workspace-startup svg")).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath("launch-still.png") });
+      await page.setViewportSize({ width: 520, height: 540 });
+      await expect(still.locator("canvas")).toHaveJSProperty("width", 520);
+      await expect(still).toBeVisible();
+    } finally {
+      resume();
+    }
+    await interactive(page);
+  });
+}

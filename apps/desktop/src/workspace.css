@@ -2093,8 +2093,7 @@ dialog::backdrop {
   gap: 8px;
   text-align: center;
 }
-.workspace-entry-brand .workspace-brand-icon,
-.workspace-startup .workspace-brand-icon {
+.workspace-entry-brand .workspace-brand-icon {
   width: 80px;
   height: 80px;
   border-radius: 24px;
@@ -2166,15 +2165,12 @@ dialog::backdrop {
 }
 .workspace-startup {
   display: grid;
-  grid-template-rows: 38px minmax(0, 1fr) auto;
-  width: 100%;
+  place-items: center;
   height: 100%;
-  background: var(--bg-canvas);
+  background: #0b0b0c;
+  color: #f8f9fc;
 }
-.workspace-startup-center { display: grid; place-items: center; }
-.workspace-startup .workspace-brand-icon { width: 96px; height: 96px; }
-.workspace-startup footer { display: grid; justify-items: center; padding-bottom: 48px; }
-.workspace-startup .workspace-wordmark { width: 144px; height: 36px; }
+.workspace-startup [data-tauri-drag-region] { position: absolute; inset: 0 0 auto; height: 38px; }
 .login .primary {
   display: block;
   margin-top: 20px;
