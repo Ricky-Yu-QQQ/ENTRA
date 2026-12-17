@@ -15,13 +15,13 @@ import { nativeRunnerFixture } from "./native-runner-fixture.js";
 const issuer = process.env.ENTRA_DOT_PEER_TEST_ORIGIN;
 
 it(
-  "routes a Bot send_message to Dot and wakes the sender exactly once",
+  "routes a Bot send_to_agent to Dot and wakes the sender exactly once",
   async () => {
     const root = await mkdtemp(join(tmpdir(), "entra-dot-peer-"));
     const fixture = await nativeRunnerFixture(root);
     const key = randomBytes(32).toString("hex");
     const receipts: { deliveryId: string; status: string }[] = [];
-    const received: { scope: string; messageId: string; text: string }[] = [];
+    const received: { scope: string; messageId: string; text: string; botId:string }[] = [];
     const pin = randomBytes(24).toString("hex");
     const deadline = Date.now() + 12 * 60_000;
     const makeBridge = () =>
@@ -96,6 +96,12 @@ it(
           interval: 500,
         });
       } else expect((await rpc("events/subscribe", subscription)).result).toBeTruthy();
+      if (!issuer) {
+        await api(path + "/prompt", {content:"请让「OpenAI Dot」Fixture private note"});
+        await vi.waitFor(()=>expect(db.sqlite.prepare("SELECT count(*) n FROM dot_notes").get()?.n).toBe(1),{timeout:5000});
+        await vi.waitFor(()=>expect(db.getConversation(conversation.id)?.activeRunId).toBeNull());
+        expect(received).toHaveLength(0);
+      }
       await api(path + "/prompt", { content: "请让「OpenAI Dot」" + question });
       await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 8000 });
       const requestId = received[0].messageId;
@@ -106,12 +112,13 @@ it(
         text: question,
         messageId: requestId,
       });
+      if (!issuer) expect(received[0]).toMatchObject({notes:[{from:"Peer",text:"Fixture private note"}]});
       const taskId = db.getAssistantMessage(requestId)!.taskId!;
       expect(db.getTask(taskId)?.status).toBe("WAITING_EXTERNAL");
       await vi.waitFor(() => expect(db.getTask(taskId)?.leaseExpiresAt).toBeNull());
       const respond = (text: string) => rpc("tools/call", { name: "entra_reply", arguments: { messageId: requestId, text } });
       if (issuer) {
-        console.log("send_message accepted", new Date().toISOString());
+        console.log("send_to_agent accepted", new Date().toISOString());
         await vi.waitFor(() => expect(db.getTask(taskId)?.status).toBe("COMPLETED"), { timeout: 160000, interval: 500 });
         console.log("External reply received", new Date().toISOString());
       } else {
@@ -177,6 +184,7 @@ it(
       }
       const chat = AssistantChatSchema.parse(await api(path + "/messages/" + replies[0].id + "/assistant-chat"));
       expect(chat.messages.map((m) => [m.kind, m.requestId, m.content])).toEqual([
+        ...(!issuer ? [["sent",expect.any(String),"Fixture private note"]] : []),
         ["sent", requestId, question],
         ["reply", requestId, "P731=851"],
       ]);
@@ -190,10 +198,16 @@ it(
         return;
       }
       await vi.waitFor(() => expect(db.getConversation(conversation.id)?.activeRunId).toBeNull(), { timeout: 5000 });
+      const note = {botId:received[0].botId,requestId:crypto.randomUUID(),priority:false,text:"preview-note-371"};
+      const leaveNote = () => rpc("tools/call",{name:"entra_send_message",arguments:note});
+      expect((await leaveNote()).result.structuredContent.status).toBe("delivered");
+      expect((await leaveNote()).result.structuredContent.status).toBe("duplicate");
+      expect(db.getConversation(conversation.id)?.activeRunId).toBeNull();
       const artifactId = replies[0].artifacts[0].id;
-      expect(chat.messages[1].artifacts[0].id).toBe(artifactId);
+      expect(chat.messages.at(-1)!.artifacts[0].id).toBe(artifactId);
       await api(path + "/prompt", { content: "请让「OpenAI Dot」取消测试\nFixture peer artifact: " + artifactId });
       await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 5000 });
+      expect(prompts.mock.calls.some(([,input])=>input.text.includes("preview-note-371"))).toBe(true);
       const cancelled = received[1].messageId;
       expect(received[1]).toMatchObject({ attachments: [{ name: "answer.txt", artifactId }] });
       const getFile = () => rpc("tools/call", { name: "entra_read_attachment", arguments: { messageId: cancelled, artifactId } });

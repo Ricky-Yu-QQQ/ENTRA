@@ -13,7 +13,7 @@ export type ChatHistory = {
   approvals?: ConversationApproval[];
   queuedPrompts?: QueuedChatPrompt[];
   editableMessageId?: string;
-  promptFailures?: Record<string, "routing" | "failed" | "internal" | "grok_quota">;
+  promptFailures?: Record<string, "routing" | "failed" | "internal" | "grok_quota" | "agy_config" | "agy_missing">;
   replyParts?: Record<string, string[]>;
   replyPositions?: Record<string, ReplyPosition>;
   canReplyToParts?: boolean;
@@ -45,7 +45,7 @@ function load(key: string, workspaceId: string): CachedChat[] {
         thread: thread.success && thread.data.id === conversation.data.id ? thread.data : undefined,
         history: {
           promptFailures: Object.fromEntries(Object.entries(item?.history?.promptFailures ?? {})
-            .filter(([, value]) => value === "routing" || value === "failed" || value === "internal" || value === "grok_quota")),
+            .filter(([, value]) => value === "routing" || value === "failed" || value === "internal" || value === "grok_quota" || value === "agy_config" || value === "agy_missing")),
           historyVersion: item?.history?.historyVersion, messages: history.data,
           pageStart: item?.history?.pageStart, traceRefs: item?.history?.traceRefs,
           replyParts: Object.fromEntries(parts), replyPositions: Object.fromEntries(positions),

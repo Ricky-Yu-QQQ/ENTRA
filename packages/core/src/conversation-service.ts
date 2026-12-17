@@ -64,6 +64,8 @@ export interface RunMcpContext {
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
+  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm"): {messageId:string};
+  publishChannel?(id:string,content:string): {messageId:string};
   fromAssistant?: boolean;
   readThreadHistory?: (threadId: string) => number;
   historyThreads?: () => { id: string; title: string; kind: ConversationThread["kind"]; archived: boolean }[];
@@ -87,7 +89,7 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
-  antigravityAuto?: () => boolean;
+  permissionMode?: (id: string) => SessionConfig["permissionMode"];
   runtimeConnectorsAsk?: (providerId: string) => boolean;
   runtimeConnectorsDisabled?: (providerId: string) => boolean;
   workspaceInbox?: (run: TaskRun, historyAfterSeq: number) => { request?: AssistantInboxItem; replies: AssistantInboxItem[] };
@@ -97,6 +99,11 @@ export interface ExecutionCoordinatorOptions {
   enqueueChatPrompt?: (conversation: Conversation, content: string, options: {
     id: string; checkpointJson: string; createdAt: string;
   }) => Task;
+}
+
+function agyModelFailure(providerId: string, error?: string | null) {
+  return providerId === "antigravity-acp" && !!error &&
+    /Antigravity model (configuration unavailable|not listed)|failed to get model config|loadCodeAssist.*EOF|unknown model key MODEL_PLACEHOLDER_|^EOF$/iu.test(error);
 }
 
 type TerminalEvent = Extract<ProviderEvent, { type: "run_finished" | "run_failed" | "run_cancelled" }>;
@@ -186,6 +193,12 @@ interface Execution {
   approvalDelivery?: { id: string; events: ProviderEvent[]; promise: Promise<Approval> };
   assistantRequest?: AssistantMessageRecord;
   channelDelivery?: ChannelDelivery;
+  explicitChannel?: boolean;
+  sent?: Map<string,string>;
+  formal?: {id:string;final:boolean};
+  reminded?: boolean;
+  hasCommentary?: boolean;
+  commentary?: Map<string,string>;
   disposeAssistantInbox?: () => void;
 }
 
@@ -564,7 +577,10 @@ export class ExecutionCoordinator {
       if (replacement) {
         this.editableMessage(current.id, replacement.id, replacement.runId!);
         message = this.database.upsertMessage({ ...replacement, content, runId: run.id });
-        this.database.sqlite.prepare("UPDATE cognition_prompt_baselines SET session_id = NULL WHERE conversation_id = ?").run(current.id);
+        const previous = this.database.getTaskRun(replacement.runId!);
+        const retryModel = previous?.status === "FAILED" && replacement.content === content &&
+          agyModelFailure(previous.providerId, this.database.getTask(previous.taskId)?.errorMessage);
+        if (!retryModel) this.database.sqlite.prepare("UPDATE cognition_prompt_baselines SET session_id = NULL WHERE conversation_id = ?").run(current.id);
       } else {
         message = this.savePrompt(run, content, { replyTo, artifacts: execution.attachments });
       }
@@ -1140,7 +1156,7 @@ export class ExecutionCoordinator {
       const config: SessionConfig = {
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
-        antigravityAuto: provider.id === "antigravity-acp" && !!this.options.antigravityAuto?.(),
+        permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
         askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
         disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
       };
@@ -1148,6 +1164,8 @@ export class ExecutionCoordinator {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
+          publishUser: (content,kind,to)=>this.publishUser(execution,content,kind,to),
+          publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
           fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
           ...(!execution.channelDelivery && !execution.assistantRequest && {
             readThreadHistory: (id: string) => this.checkHistoryThread(agent, conversation, id),
@@ -1186,7 +1204,9 @@ export class ExecutionCoordinator {
         try {
           const id = this.openedSessions.has(saved.id) ? saved.id : saved.externalSessionId;
           handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: mountMcp() });
-        } catch {
+        } catch (error) {
+          // A failed catalog lookup says nothing about the lifetime of the native session.
+          if (error instanceof Error && agyModelFailure(provider.id, error.message)) throw error;
           this.invalidateSession(saved);
         }
       }
@@ -1238,6 +1258,7 @@ export class ExecutionCoordinator {
       const previousMemories = priorRecall ? JSON.parse(priorRecall) as PromptMemory[] : [];
       const included = new Set([...stable, ...memories].map(({ id }) => id));
       const relatedMemories = recallPromptMemories(content, authorized.filter(({ id }) => !included.has(id)));
+      execution.explicitChannel = !!execution.channelDelivery && skillDelivery === "mcp";
       const channelPrompt = execution.channelDelivery && this.options.channels?.prompt(execution.channelDelivery, run);
       const input = channelPrompt || withReplyContext(content, execution.replyTo);
       const runnerHome = profile?.isolationMode === "l3-docker" ? dockerIsolatedHome : home;
@@ -1324,6 +1345,34 @@ export class ExecutionCoordinator {
     }
   }
 
+  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm") {
+    const {run,channelDelivery} = execution;
+    if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
+    if (channelDelivery && !to) {
+      const tools = this.options.channels?.tools(run);
+      if (!tools) throw new ServiceError(403,"This action cannot publish");
+      return {messageId:tools.post(content).id};
+    }
+    if (to && !channelDelivery) throw new ServiceError(403,"DM requires a channel identity");
+    const target = to ? this.database.defaultConversation(run.agentId) : this.database.getConversation(run.conversationId);
+    if (!target || target.agentId !== run.agentId || this.database.getThread(target.id)?.archivedAt)
+      throw new ServiceError(403,"No authorized destination");
+    const key=JSON.stringify([target.id,kind,content]);
+    const prior=execution.sent?.get(key);
+    if (prior) return {messageId:prior};
+    if (!to && execution.formal?.final) throw new ServiceError(409,"Final result already sent");
+    const now = new Date().toISOString();
+    const message = this.journal.commit(append=>{
+      const message=this.database.upsertMessage({id:randomUUID(),conversationId:target.id,runId:to?null:run.id,
+        role:"assistant",content,createdAt:now});
+      append({id:randomUUID(),type:"message_added",conversationId:target.id,createdAt:now,payload:{message}});
+      return message;
+    });
+    (execution.sent ??= new Map()).set(key,message.id);
+    if(!to) execution.formal={id:message.id,final:kind==="final"};
+    return {messageId:message.id};
+  }
+
   private onProviderEvent(execution: Execution, event: ProviderEvent): void {
     const { runId: _runId, sessionId: _sessionId, ...payload } = event;
     const now = new Date().toISOString();
@@ -1335,6 +1384,23 @@ export class ExecutionCoordinator {
 
     switch (event.type) {
       case "run_finished":
+        if (!execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+            !execution.formal?.final && !execution.replies.size && !execution.surfaces.size && !event.artifacts?.length) {
+          if (!execution.reminded && execution.handle && execution.mcp) {
+            execution.reminded=true;
+            const session=execution.handle.id;
+            queueMicrotask(()=>{
+              if(this.isActive(execution) && !execution.completion && !execution.cancellation)
+                void execution.provider.prompt(session,{runId:run.id,text:"The user has no result yet. Call send_to_user with kind final now, including any blocker. Do not repeat delivered answers."})
+                  .catch(error=>this.fail(execution,error));
+            });
+            return;
+          }
+          this.complete(execution,{type:"run_failed",error:"未收到最终结果，请重试。No final result was delivered."});
+          return;
+        }
+        this.complete(execution,event);
+        return;
       case "run_failed":
       case "run_cancelled":
         this.complete(execution, event);
@@ -1353,6 +1419,23 @@ export class ExecutionCoordinator {
       }
       case "message_delta": {
         if (!event.delta) return;
+        if (event.phase === "commentary" || execution.explicitChannel || execution.formal?.final ||
+            (execution.formal && event.phase !== "final_answer")) {
+          execution.hasCommentary=true;
+          const id="commentary:"+ (event.itemId ?? execution.formal?.id ?? "text");
+          const buffer = execution.commentary ??= new Map();
+          const raw = ((buffer.get(id) ?? "") + event.delta).slice(0,8000);
+          buffer.set(id,raw);
+          const detail=raw
+            .replace(/(Bearer |(?:token|password|api[_-]?key)\s*[:=]\s*)[^\s,]+/giu,"$1[redacted]")
+            .replace(/(?:sk-|gh[pousr]_)[\w-]+/gu,"[redacted]");
+          const traceSteps=replaceSteps(run.traceSteps,[{id,kind:"commentary",label:"Commentary",detail,status:"completed"}],now);
+          this.journal.commit(append=>{
+            execution.run=this.database.upsertTaskRun({...run,traceSteps});
+            append(runEvent(run,"tool_update",{step:traceSteps.find(step=>step.id===id)},now));
+          });
+          return;
+        }
         const boundary = execution.replyBoundary;
         const itemId = boundary ? JSON.stringify([boundary, event.itemId ?? ""]) : event.itemId ?? "";
         if (boundary && payload.type === "message_delta") payload.itemId = itemId;
@@ -1536,7 +1619,8 @@ export class ExecutionCoordinator {
       ({ ...reply, content: chunks.join("") }));
     const content = replies.map((reply) => reply.content).join("\n\n");
     const last = replies.pop();
-    const finalContent = last?.content ?? "";
+    const delivered = execution.formal && !last ? this.database.getMessage(execution.formal.id) : undefined;
+    const finalContent = delivered?.content ?? last?.content ?? "";
     const replyPosition = last?.position;
     const a2uiSurfaces = [...execution.surfaces.values()];
 
@@ -1563,11 +1647,11 @@ export class ExecutionCoordinator {
         append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
       }
       const message = this.database.upsertMessage({
-        id: last?.messageId ?? randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
+        id: delivered?.id ?? last?.messageId ?? randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
         replyToMessageId: workspaceNotice?.id,
         // Usage accounting reads one metrics sample per turn, on its final reply.
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
-        artifacts, a2uiSurfaces, createdAt: now,
+        artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
       });
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;
@@ -1579,7 +1663,7 @@ export class ExecutionCoordinator {
         });
       }
       this.options.assistantMessaging?.settle(savedTask, append);
-      this.options.channels?.settle(savedTask, append, content);
+      this.options.channels?.settle(savedTask, append, execution.explicitChannel ? undefined : content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;
       const compact = status === "COMPLETED" && execution.contextFull;
@@ -1591,11 +1675,12 @@ export class ExecutionCoordinator {
       archiveCompletedThread(this.database, savedTask, append);
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = !!session && session.supportsResume && !compact &&
-        (status === "COMPLETED" || (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
+        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
+          (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
       if (session) {
         const sessionStatus = keepSession ? "idle" : status === "COMPLETED" ? "closed" : "invalid";
         this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now });
-        if (keepSession) {
+        if (keepSession && !agyModelFailure(run.providerId, error)) {
           this.database.sqlite.prepare(`
             UPDATE cognition_prompt_baselines SET session_id = ?, recall = ?
             WHERE conversation_id = ? AND epoch = ?
@@ -1606,7 +1691,7 @@ export class ExecutionCoordinator {
         const approval = this.database.resolveApproval(item.id, "rejected", "The run ended", now)!;
         append(runEvent(run, "approval_resolved", { approvalId: approval.id, approval }, now));
       }
-      append(runEvent(run, type, { message, content, artifacts, error, stopReason, ...(replyPosition && { replyPosition }) }, now));
+      append(runEvent(run, type, { message, content: delivered?.content ?? content, artifacts, error, stopReason, ...(replyPosition && { replyPosition }) }, now));
       this.database.afterCommit(() => {
         this.active.delete(run.id);
         for (const request of execution.localApprovals?.values() ?? []) request.resolve(false);

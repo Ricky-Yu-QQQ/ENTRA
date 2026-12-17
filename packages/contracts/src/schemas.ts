@@ -58,6 +58,8 @@ export const ProviderProfileSchema = z.object({
 });
 export type ProviderProfile = z.infer<typeof ProviderProfileSchema>;
 
+export const RunnerPermissionModeSchema = z.enum(["auto", "ask", "workspace", "read-only", "sandbox", "allow", "full"]);
+export type RunnerPermissionMode = z.infer<typeof RunnerPermissionModeSchema>;
 export const ManagedRunnerIdSchema = z.enum(["codex-app-server", "grok-acp", "opencode-acp", "antigravity-acp"]);
 export type ManagedRunnerId = z.infer<typeof ManagedRunnerIdSchema>;
 
@@ -191,7 +193,7 @@ export type DailyTokenUsage = z.infer<typeof DailyTokenUsageSchema>;
 
 export const TraceStepSchema = z.object({
   id: z.string(),
-  kind: z.enum(["thinking", "tool", "command", "approval", "memory", "skill", "output"]),
+  kind: z.enum(["thinking", "tool", "command", "approval", "memory", "skill", "output", "commentary"]),
   label: z.string(),
   status: z.enum(["running", "completed", "failed", "waiting"]),
   startedAt: z.string(),
@@ -238,6 +240,7 @@ export const ChannelSchema = z.object({
   spaceId: z.string(),
   title: z.string(),
   instructions: z.string(),
+  filterOpen: z.boolean().optional(),
   leadAgentId: z.string(),
   memberIds: z.array(z.string()),
   archivedAt: z.string().nullable(),
@@ -247,6 +250,11 @@ export const ChannelSchema = z.object({
 export type Channel = z.infer<typeof ChannelSchema>;
 
 export const ChannelMessageSchema = z.object({
+  audience: z.object({
+    kind: z.enum(["broadcast", "direct", "open"]),
+    targets: z.array(z.object({ id: z.string(), name: z.string() })),
+    root: z.string(), depth: z.number().int(),
+  }).nullish(),
   artifacts: z.array(ArtifactRefSchema).default([]),
   id: z.string(),
   channelId: z.string(),

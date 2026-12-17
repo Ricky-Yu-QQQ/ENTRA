@@ -220,6 +220,14 @@ class _ChannelsViewState extends State<ChannelsView> {
                         style: theme.meta,
                       ),
                     ),
+                  if (message.audience?['kind'] == 'direct')
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final target in (message.audience?['targets'] as List? ?? const []).whereType<Map>())
+                          Text('@${target["name"]}', style: theme.meta),
+                      ],
+                    ),
                   ChatBubble(
                     maxWidth: chatBubbleWidth(bounds.maxWidth),
                     continues: continues,
@@ -453,7 +461,6 @@ class _ChannelEditorState extends State<_ChannelEditor> {
     text: widget.channel?.instructions,
   );
   late final _members = <String>{...?widget.channel?.memberIds};
-  late String? _lead = widget.channel?.leadAgentId;
   String? _error;
   bool _busy = false;
 
@@ -467,7 +474,7 @@ class _ChannelEditorState extends State<_ChannelEditor> {
   Future<void> _save({bool? archived}) async {
     if (_busy ||
         (archived == null &&
-            (_name.text.trim().isEmpty || !_members.contains(_lead)))) {
+            (_name.text.trim().isEmpty || _members.isEmpty))) {
       return;
     }
     setState(() => _busy = true);
@@ -478,7 +485,6 @@ class _ChannelEditorState extends State<_ChannelEditor> {
             ? {
                 'title': _name.text.trim(),
                 'instructions': _instructions.text,
-                'leadAgentId': _lead,
                 'memberIds': _members.toList(),
               }
             : {'archived': archived},
@@ -516,12 +522,11 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                   labelText: context.l10n(UiText.name),
                 ),
               ),
-              TextField(
-                controller: _instructions,
-                maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: context.l10n(UiText.channelInstructions),
-                ),
+              ExpansionTile(
+                title: Text(context.l10n(UiText.channelInstructions)),
+                children: [
+                  TextField(controller: _instructions, maxLines: 2),
+                ],
               ),
               Text(context.l10n(UiText.members)),
               for (final agent in widget.controller.agents)
@@ -537,24 +542,8 @@ class _ChannelEditorState extends State<_ChannelEditor> {
                           } else {
                             _members.remove(agent.id);
                           }
-                          if (!_members.contains(_lead)) {
-                            _lead = _members.firstOrNull;
-                          }
                         }),
                 ),
-              DropdownButton<String>(
-                value: _lead,
-                hint: Text(context.l10n(UiText.channelLead)),
-                items: [
-                  for (final agent in widget.controller.agents)
-                    if (_members.contains(agent.id))
-                      DropdownMenuItem(
-                        value: agent.id,
-                        child: Text(agent.name),
-                      ),
-                ],
-                onChanged: _busy ? null : (id) => setState(() => _lead = id),
-              ),
               if (_error case final String error) Text(error),
             ],
           ),

@@ -3,7 +3,6 @@ import type { Agent, Channel } from "@entra/contracts";
 import { api } from "./api";
 import { Check, Search, X } from "./icons";
 import { t } from "./preferences";
-import { Select } from "./select";
 import { Avatar, IconButton } from "./ui";
 import { find } from "./workbench";
 
@@ -15,13 +14,22 @@ export function ChannelAvatar(p: { channel: Pick<Channel, "memberIds">; agents: 
   </span>;
 }
 
+export function ChannelCostHint() {
+  const key = "entra.channel.cost.dismissed";
+  const [hidden, hide] = createSignal(localStorage.getItem(key) === "1");
+  return <Show when={!hidden()}><div class="channel-cost">
+    {t("普通消息会让多个 Bot 阅读，即使不回复也可能消耗 Token。只想问某位成员时可 @ 它。",
+      "Several bots may use tokens even when silent. @mention a member to narrow the audience.")}
+    <button type="button" onClick={() => {localStorage.setItem(key,"1");hide(true);}}>{t("知道了","Got it")}</button>
+  </div></Show>;
+}
+
 export function ChannelEditor(p: {
   agents: Agent[];
   close(): void;
   saved(channel: Channel): void;
 }) {
   const [members, setMembers] = createSignal<string[]>([]);
-  const [lead, setLead] = createSignal("");
   const [title, setTitle] = createSignal<string>();
   const [query, setQuery] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -36,21 +44,20 @@ export function ChannelEditor(p: {
     const next = selected ? members().filter((member) => member !== id) : [...members(), id];
     setMembers(next);
     if (!selected) setQuery("");
-    if (!next.includes(lead())) setLead(next[0] ?? "");
   }
   function close() {
     if (!busy()) p.close();
   }
   async function create(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
-    if (busy() || !members().includes(lead())) return;
+    if (busy() || !members().length) return;
     const data = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
     try {
       const { channel } = await api<{ channel: Channel }>("channels", "POST", {
         title: title()?.trim() || suggestedTitle(), instructions: String(data.get("instructions") || ""),
-        leadAgentId: lead(), memberIds: members(),
+        filterOpen: data.has("filterOpen"), memberIds: members(),
       });
       p.saved(channel);
     } catch (cause) {
@@ -102,16 +109,13 @@ export function ChannelEditor(p: {
         <label class="field">{t("群聊说明", "Channel instructions")}
           <textarea name="instructions" maxLength={4000} rows={2} />
         </label>
-        <div class="field">
-          <span>{t("负责人", "Lead")}</span>
-          <Select label={t("负责人", "Lead")} value={lead()} change={setLead}
-            options={members().map((id) => ({ value: id, label: byId().get(id)?.name ?? id }))} />
-        </div>
+        <label><input type="checkbox" name="filterOpen" />{t("纯致谢或确认不唤醒 Bot","Skip simple thanks and acknowledgements")}</label>
       </details>
+      <Show when={members().length > 1}><ChannelCostHint /></Show>
       <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
       <div class="form-footer">
         <button type="button" onClick={close} disabled={busy()}>{t("取消", "Cancel")}</button>
-        <button class="primary" disabled={busy() || !lead()}>{t("创建", "Create")}</button>
+        <button class="primary" disabled={busy() || !members().length}>{t("创建", "Create")}</button>
       </div>
     </form>
   </section>;

@@ -97,15 +97,9 @@ test("keeps channel creation and edits after errors, including the lead and memb
   await recipient.fill(second);
   await form.getByRole("button", { name: second, exact: true }).click();
   await form.getByText("群聊选项", { exact: true }).click();
-  const selectLead = async (name: string) => {
-    await page.getByRole("combobox", { name: "负责人", exact: true }).click();
-    await page.getByRole("listbox", { name: "负责人", exact: true }).getByRole("option", { name, exact: true }).click();
-  };
-  await selectLead(second);
+  await expect(form.getByRole("combobox",{name:"负责人"})).toHaveCount(0);
   await form.getByRole("button", { name: `移除 ${second}`, exact: true }).click();
-  await expect(form.getByRole("combobox", { name: "负责人", exact: true })).toHaveText(first);
   await form.getByRole("button", { name: second, exact: true }).click();
-  await selectLead(second);
   const title = `${first}、${second}`;
   await form.getByRole("textbox", { name: "群聊名称", exact: true }).fill("  ");
   await form.getByRole("textbox", { name: "群聊说明", exact: true }).fill("保留发布条件。");
@@ -113,7 +107,6 @@ test("keeps channel creation and edits after errors, including the lead and memb
     ? route.fulfill({ status: 503, json: { message: "群聊暂时无法创建" } }) : route.continue(), { times: 1 });
   await create.click();
   await expect(form.getByRole("alert")).toContainText("群聊暂时无法创建");
-  await expect(form.getByRole("combobox", { name: "负责人", exact: true })).toHaveText(second);
   const pending = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/channels");
   await create.click();
   const { channel } = await (await pending).json() as { channel: Channel };
@@ -121,25 +114,23 @@ test("keeps channel creation and edits after errors, including the lead and memb
   const panel = page.getByRole("complementary", { name: "群聊资料", exact: true });
   await expect(panel.getByRole("button", { name: "资料库" })).toHaveCount(0);
   await panel.getByRole("button", { name: "详情", exact: true }).click();
+  await panel.getByText("群聊选项",{exact:true}).click();
   await expect(panel.getByRole("textbox", { name: "群聊说明", exact: true })).toHaveValue("保留发布条件。");
   await panel.getByRole("textbox", { name: "群聊名称", exact: true }).fill("  ");
   const save = panel.getByRole("button", { name: "保存", exact: true });
   await expect(save).toBeDisabled();
   await panel.getByRole("textbox", { name: "群聊名称", exact: true }).fill("  群聊更新已复核  ");
   await panel.getByRole("textbox", { name: "群聊说明", exact: true }).fill("核对新的验收条件。");
-  await selectLead(first);
   await page.route(`**/api/channels/${channel.id}`, (route) => route.request().method() === "PATCH"
     ? route.fulfill({ status: 409, json: { message: "群聊正在处理变更" } }) : route.continue(), { times: 1 });
   await save.click();
   await expect(panel.getByRole("alert")).toContainText("群聊正在处理变更");
-  await expect(panel.getByRole("combobox", { name: "负责人", exact: true })).toHaveText(first);
   await save.click();
   await expect(panel.getByRole("heading", { name: "群聊更新已复核", exact: true })).toBeVisible();
   await panel.getByRole("button", { name: "成员", exact: true }).click();
   await panel.getByRole("button", { name: `移除 ${first}`, exact: true }).click();
   await expect(panel.getByRole("link", { name: first, exact: true })).toHaveCount(0);
   await panel.getByRole("button", { name: "详情", exact: true }).click();
-  await expect(panel.getByRole("combobox", { name: "负责人", exact: true })).toHaveText(second);
   await panel.getByRole("button", { name: "成员", exact: true }).click();
   await panel.getByRole("link", { name: second, exact: true }).click();
   await expect(page.getByText("在群聊页面发送消息。", { exact: true })).toBeVisible();
@@ -221,29 +212,144 @@ test("shows Dot activity for this channel independently of subscription state", 
     Object.assign(data.agents.find((item: { id: string }) => item.id === agent.id), { providerId: "external-dot-mcp" });
     await route.fulfill({ response, json: data });
   });
-  let done = false;
+  const { message } = await (await request.post("/api/channels/" + channel.id + "/messages", {
+    data: { content: "请核对附件" },
+  })).json();
+  let status = "IN_PROGRESS";
+  let subscribed = true;
   await page.route("**/api/dot/activities", route => route.fulfill({ json: {
-    agentId: agent.id, connected: true, subscribed: !done, entries: [
-      { id: "one", scope: "group", target: channel.id, updated: new Date().toISOString(),
-        status: done ? "COMPLETED" : "IN_PROGRESS", replica: true, backedUp: true, returned: !done, reply: done ? "文件内容已确认" : undefined, summary: "请核对附件", progress: "已核对附件",
-        fileTools: done ? ["entra_read_attachment", "entra_reply_files"] : ["entra_read_attachment"] },
-      { id: "two", scope: "direct", target: "other", status: "DELIVERED", summary: "其他会话" },
+    agentId: agent.id, connected: true, subscribed, entries: [
+      { id: message.id, scope: "group", target: channel.id, status, retryable: true },
+      { id: "two", scope: "direct", target: "other", status: "DELIVERED" },
     ],
   } }));
+  let attempts=0;
+  await page.route("**/api/dot/activities/" + message.id + "/retry", route => {
+    if(++attempts===1) return route.fulfill({status:503,json:{message:"连接中断"}});
+    status = "DELIVERED";
+    return route.fulfill({ json: { ok: true } });
+  });
   await page.goto(`/#channels/${channel.id}`);
-  await expect(page.locator(".sidebar-agent-summary").filter({ hasText: "文件测试助手" }).locator(".sidebar-agent-host")).toHaveText("云端");
-  await page.getByRole("button", { name: /Dot 活动.*处理中/ }).click();
-  const dialog = page.locator(".dot-activity-dialog");
-  await expect(dialog).toContainText("已读取附件");
-  await expect(dialog).toContainText("其他主机已备份");
-  await expect(dialog).not.toContainText("其他会话");
-  done = true;
-  await expect(dialog).toContainText("待订阅", { timeout: 10000 });
-  await expect(dialog).toContainText("已回复");
-  await expect(dialog).toContainText("已回传文件");
-  await expect(dialog).toContainText("待原主机同步");
-  await expect(dialog).not.toContainText("其他主机已备份");
-  await expect(dialog).toContainText("来自其他主机");
-  await expect(dialog).toContainText("文件内容已确认");
+  const receipt = page.locator(`article[data-message-id="${message.id}"] .dot-receipt`);
+  await expect(receipt).toHaveText("Dot · 处理中");
+  await expect(page.locator(".dot-activity-toggle, .dot-activity-dialog")).toHaveCount(0);
+  await expect(page.locator(".sidebar-channel.chosen .channel-avatar")).toHaveCSS("outline-style", "none");
+  status = "FAILED";
+  await receipt.getByRole("button", { name: "重试" }).click();
+  await expect(receipt).toContainText("连接中断");
+  await receipt.getByRole("button", { name: "重试" }).click();
+  await expect(receipt).toContainText("已送达");
+  status = "COMPLETED";
+  subscribed = false;
+  await expect(page.locator(".dot-receipt.error")).toContainText("尚未订阅", { timeout: 10000 });
+  await expect(receipt).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("dot-activity.png"), animations: "disabled" });
+  subscribed = true;
+  await expect(page.locator(".dot-receipt")).toHaveCount(0, { timeout: 10000 });
+});
+
+test("selects recipients by ID and preserves them on reload", async ({page,request},info)=>{
+  const post = async (path:string,data:object) => (await request.post("/api/"+path,{data})).json();
+  const members = await Promise.all(["前端甲","前端乙"].map(async name=>
+    (await post("agents",{name,providerId:"codex-app-server"})).agent));
+  const {channel}=await post("channels",{title:"点名验证",memberIds:members.map(m=>m.id)});
+  await page.goto("/#channels/"+channel.id);
+  const input=page.getByRole("textbox",{name:"群聊消息"});
+  const form=page.locator(".channel-compose");
+  await form.getByText("知道了").click();
+  await input.fill("@");
+  await input.press("ArrowDown");
+  await input.press("ArrowUp");
+  await input.press("Escape");
+  await expect(form.getByRole("listbox")).toHaveCount(0);
+  await input.fill("@前端");
+  await page.screenshot({path:info.outputPath("channel-picker.png")});
+  await input.press("Enter");
+  await input.press("Backspace");
+  await expect(form.locator(".channel-tag")).toHaveCount(0);
+  await input.fill("@");
+  await form.getByRole("option",{name:"前端乙"}).click();
+  await input.pressSequentially("@前端甲");
+  await input.press("Enter");
+  await expect(input.locator(".channel-tag")).toHaveCount(2);
+  await page.reload();
+  await expect(input.locator(".channel-tag")).toHaveCount(2);
+  await page.screenshot({path:info.outputPath("channel-inline.png")});
+  await form.locator(".channel-tag").filter({hasText:"前端乙"}).click();
+  await input.pressSequentially("Silent group");
+  const sent = page.waitForResponse(r=>r.url().endsWith(channel.id+"/messages") && r.request().method()==="POST");
+  await input.press("Enter");
+  expect((await (await sent).json()).message.audience.targets.map((m:{id:string})=>m.id)).toEqual([members[0].id]);
+  await page.reload();
+  await expect(page.locator(".channel-bubble .channel-tag")).toHaveText("@前端甲");
+  await input.fill("@不存在");
+  await expect(form.getByRole("alert")).toBeVisible();
+  await input.fill("@");
+  await form.getByRole("option",{name:"所有人"}).click();
+  await input.pressSequentially("Silent group");
+  await input.press("Enter");
+  await expect(page.locator(".channel-bubble .channel-tag").last()).toHaveText("@所有人");
+  await input.focus();
+  await input.evaluate(field=>{
+    const data=new DataTransfer();
+    data.setData("text/plain","请 @前端甲@前端乙 一起确认");
+    field.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
+  });
+  await expect(input.locator(".channel-tag")).toHaveCount(2);
+  await input.press("Enter");
+  const pasted = page.locator(".channel-bubble").filter({hasText:"一起确认"}).first();
+  await expect(pasted.locator(".channel-tag")).toHaveCount(2);
+  await expect(pasted).toContainText("请 @前端甲@前端乙 一起确认");
+  await input.fill("Stop this discussion");
+  await input.press("Enter");
+  await page.getByRole("button",{name:"停止讨论"}).click();
+  await expect(page.getByRole("button",{name:"停止讨论"})).toHaveCount(0);
+  await page.getByRole("button",{name:"查看群聊资料：点名验证"}).click();
+  const panel=page.getByRole("complementary",{name:"群聊资料"});
+  await panel.getByText("群聊选项",{exact:true}).click();
+  await panel.getByRole("checkbox").check();
+  await panel.getByRole("button",{name:"保存",exact:true}).click();
+  await expect.poll(async()=> (await (await request.get("/api/channels/"+channel.id)).json()).channel.filterOpen).toBe(true);
+  await panel.getByRole("button",{name:"收起群聊资料"}).click();
+  await input.fill("谢谢");
+  await expect(form).toContainText("已启用筛选");
+  await input.press("Enter");
+  await expect(page.locator(".channel-bubble").last()).toContainText("谢谢");
+});
+
+test("shows unavailable remote members and retries only their delivery", async ({page,request})=>{
+  const post=async (resource:string,data:object)=>(await request.post("/api/"+resource,{data})).json();
+  const {agent}=await post("agents",{name:"本机验收",providerId:"codex-app-server"});
+  const {channel}=await post("channels",{title:"跨主机验收",memberIds:[agent.id]});
+  const path="channels/"+channel.id;
+  const {message}=await post(path+"/messages",{content:"Silent group"});
+  await post("agents",{name:"备用验收",providerId:"codex-app-server"}); const remoteId="a".repeat(64)+"~remote";
+  await page.route("**/api/"+path,async route=>{
+    const response=await route.fetch();
+    const room=await response.json();
+    room.channel.memberIds.push(remoteId);
+    room.members.push({agentId:remoteId,threadId:"remote-thread"});
+    room.failed=[{prompt:message.id,agentId:remoteId,attempts:1}];
+    room.stats[message.id]={started:1,replies:0,tokens:null,partial:true};
+    await route.fulfill({response,json:room});
+  });
+  await page.route("**/api/"+path+"/retry",route=>route.fulfill({status:204}));
+  await page.goto("/#"+path);
+  await expect(page.locator(".channel-usage")).toContainText("用量不完整");
+  await expect(page.locator(".channel-usage")).toBeVisible();
+  const retry=page.waitForRequest("**/api/"+path+"/retry");
+  await page.getByRole("alert").getByRole("button",{name:"重试"}).click();
+  expect((await retry).postDataJSON()).toEqual({agentId:remoteId,prompt:message.id});
+  await page.getByRole("button",{name:"查看群聊资料：跨主机验收"}).click();
+  const panel=page.getByRole("complementary",{name:"群聊资料"});
+  await panel.getByRole("button",{name:"成员",exact:true}).click();
+  await expect(panel.getByRole("link",{name:remoteId})).toHaveCount(0);
+  await expect(panel.getByRole("button",{name:"移除 "+remoteId})).toBeVisible();
+  await panel.getByRole("button",{name:"添加成员"}).click();
+  const search=panel.getByRole("searchbox");
+  await search.fill("no such member 123");
+  await search.press("Enter");
+  await expect(panel.getByText("没有匹配的 Bot")).toBeVisible();
+  await search.press("Escape");
+  await expect(panel).toBeVisible();
 });

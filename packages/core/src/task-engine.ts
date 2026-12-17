@@ -104,12 +104,21 @@ export class TaskEngine {
     });
   }
 
-  respondToAssistantReply(reply: Message): void {
+  respondToAssistantReply(reply: Message, sourceRunId?: string): void {
     const conversation = this.database.getConversation(reply.conversationId);
     const thread = this.database.getThread(reply.conversationId);
     const agent = conversation && this.database.getAgent(conversation.agentId);
-    if (!conversation || !agent || agent.status === "paused" || thread?.archivedAt || thread?.kind === "channel" ||
+    if (!conversation || !agent || agent.status === "paused" || thread?.archivedAt ||
         this.database.getTask(reply.id)) return;
+    if (thread?.kind === "channel") {
+      const request = reply.assistantInteraction?.requestId;
+      const sent = request ? this.database.getAssistantMessage(request) : undefined;
+      // Tracked legacy delegations are collected on the next user turn.
+      const runId = sourceRunId ?? (sent?.route === "message" ? sent.senderRunId : undefined);
+      const source = runId && this.database.getTaskRun(runId);
+      if (source && source.conversationId === conversation.id && source.agentId === agent.id) this.channels?.resumeForReply(source);
+      return;
+    }
     this.createTask({ agentId: agent.id, conversationId: conversation.id, autoStart: true,
       title: "Respond to a Bot reply", description: "Review the Bot's result and update the user in this conversation." },
     { id: reply.id });

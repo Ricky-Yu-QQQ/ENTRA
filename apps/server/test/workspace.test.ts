@@ -284,6 +284,21 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 回归机" }));
     expect((await api(first, "workspace")).hosts.flatMap((host: { agents: { id: string }[] }) => host.agents.map(({ id }) => id)))
       .toEqual(expect.arrayContaining([a.agent.id, b.agent.id]));
+    const remoteId = secondId + "~" + b.agent.id;
+    const {channel} = await api(first,"channels","POST",{title:"Across hosts",memberIds:[a.agent.id,remoteId]},201);
+    const room = "channels/"+channel.id;
+    const sent = {content:"@Linux Bot hello", requestId:randomUUID()};
+    const delivery = await api(first,room+"/messages","POST",sent,202);
+    expect(delivery.taskIds).toHaveLength(0);
+    await api(first,room+"/messages","POST",sent,202);
+    await vi.waitFor(async()=>{
+      const view = await api(first,room);
+      expect(view.pending).toBe(0);
+      expect(view.messages[1]).toMatchObject({authorAgentId:remoteId,replyToMessageId:sent.requestId});
+      expect(view.messages).toHaveLength(3);
+    },{timeout:8000});
+    await api(first,room,"PATCH",{memberIds:[a.agent.id]});
+    expect((await api(first,room,"PATCH",{memberIds:[remoteId,a.agent.id]})).channel.memberIds).toContain(remoteId);
     const rpcStarted = Promise.withResolvers<void>();
     const releaseRpc = Promise.withResolvers<void>();
     const call = WorkspaceWire.prototype.call;
@@ -372,6 +387,11 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       .toEqual([expect.objectContaining({ id: secondId, name: "Linux 测试台" })]), { timeout: 6_000 });
     await api(first, relay, "POST", { method: "GET", resource: "conversations" }, 404);
     await api(first, secondHost, "PATCH", { name: "Revoked" }, 404);
+    const lost=await api(first,room+"/messages","POST",{content:"After revocation",targetAgentIds:[remoteId]},202);
+    await vi.waitFor(async()=>expect((await api(first,room)).failed).toContainEqual(
+      {agentId:remoteId,prompt:lost.message.id,attempts:3}),{timeout:7000});
+    await api(first,room,"PATCH",{memberIds:[a.agent.id]});
+    await api(first,room,"PATCH",{memberIds:[a.agent.id,remoteId]},404);
     await api(second, "workspace/join", "POST", invite, 400);
     expect((await api(second, "agents")).agents[0].id).toBe(b.agent.id);
   } finally {
@@ -537,7 +557,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
           ALTER TABLE routines DROP COLUMN schedule;
           ALTER TABLE conversations DROP COLUMN runtime_override;
           DROP TABLE task_plans;
-          ALTER TABLE channel_messages DROP COLUMN artifacts;
+          DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts;
           ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
           PRAGMA user_version = 16;
         `);

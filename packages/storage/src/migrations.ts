@@ -759,6 +759,113 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS bot_receipts_due ON bot_receipts(kind,notify,deadline);
     `,
   },
+  {
+    version: 32,
+    // A paired host owns its agent and thread. Keep their qualified IDs without local foreign keys.
+    sql: `
+      DROP INDEX channel_deliveries_channel_idx;
+      ALTER TABLE channel_deliveries RENAME TO old_deliveries;
+      ALTER TABLE channel_members RENAME TO old_members;
+      ALTER TABLE channel_messages RENAME TO old_messages;
+      ALTER TABLE channels RENAME TO old_channels;
+      CREATE TABLE channels (
+        id TEXT PRIMARY KEY NOT NULL,
+        space_id TEXT NOT NULL UNIQUE REFERENCES conversation_spaces(id),
+        title TEXT NOT NULL,
+        instructions TEXT NOT NULL,
+        lead_agent_id TEXT NOT NULL,
+        filter_open INTEGER NOT NULL DEFAULT 0,
+        archived_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE channel_members (
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL UNIQUE,
+        PRIMARY KEY (channel_id, agent_id)
+      );
+      CREATE TABLE channel_messages (
+        id TEXT PRIMARY KEY NOT NULL,
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        author_agent_id TEXT,
+        content TEXT NOT NULL,
+        reply_to_message_id TEXT REFERENCES channel_messages(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        run_id TEXT REFERENCES task_runs(id) ON DELETE SET NULL,
+        artifacts TEXT NOT NULL DEFAULT '[]',
+        audience TEXT,
+        UNIQUE (channel_id, seq)
+      );
+      CREATE TABLE channel_deliveries (
+        task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        root_message_id TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+        prompt_message_id TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+        public_message_id TEXT REFERENCES channel_messages(id) ON DELETE SET NULL,
+        depth INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX channel_deliveries_channel_idx ON channel_deliveries(channel_id, root_message_id);
+
+      INSERT INTO channels (id, space_id, title, instructions, lead_agent_id, archived_at, created_at, updated_at) SELECT id, space_id, title, instructions, lead_agent_id, archived_at, created_at, updated_at FROM old_channels;
+      INSERT INTO channel_members SELECT * FROM old_members;
+      INSERT INTO channel_messages SELECT id,channel_id,seq,author_agent_id,content,reply_to_message_id,created_at,run_id,artifacts,NULL FROM old_messages;
+      INSERT INTO channel_deliveries SELECT * FROM old_deliveries;
+      DROP TABLE old_deliveries;
+      DROP TABLE old_members;
+      DROP TABLE old_messages;
+      DROP TABLE old_channels;
+      CREATE TABLE channel_progress (
+        thread TEXT PRIMARY KEY REFERENCES channel_members(thread_id) ON DELETE CASCADE,
+        shown INTEGER NOT NULL DEFAULT 0, woken INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO channel_progress(thread) SELECT thread_id FROM channel_members;
+      CREATE TABLE channel_wakes (
+        ticket INTEGER PRIMARY KEY, thread TEXT NOT NULL REFERENCES channel_progress(thread) ON DELETE CASCADE,
+        root TEXT NOT NULL REFERENCES channel_messages(id), prompt TEXT NOT NULL REFERENCES channel_messages(id),
+        bound INTEGER NOT NULL, depth INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+        active TEXT UNIQUE, state TEXT NOT NULL DEFAULT 'queued', UNIQUE(thread,prompt)
+      );
+      CREATE TABLE IF NOT EXISTS channel_requests (id TEXT PRIMARY KEY, scope TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_notes(
+        host TEXT, id TEXT, recipient TEXT, sender TEXT, name TEXT, body TEXT, artifacts TEXT, delivered TEXT,
+        workspace_path TEXT NOT NULL, project_id TEXT,
+        PRIMARY KEY(host,id)
+      );
+      CREATE TABLE IF NOT EXISTS manual_messages(id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS channel_mirrors (origin TEXT,thread TEXT,agent TEXT,channel TEXT UNIQUE, PRIMARY KEY(origin,thread,agent));
+      CREATE TABLE IF NOT EXISTS channel_receipts(channel TEXT,prompt TEXT,local_id TEXT UNIQUE,context TEXT NOT NULL,PRIMARY KEY(channel,prompt));
+      CREATE TABLE IF NOT EXISTS channel_peers(id TEXT PRIMARY KEY,name TEXT);
+      CREATE INDEX channel_message_root ON channel_messages(json_extract(audience,'$.root'));
+      CREATE INDEX channel_message_parent ON channel_messages(reply_to_message_id);
+      CREATE INDEX channel_wake_root ON channel_wakes(root);
+      CREATE INDEX channel_wake_thread ON channel_wakes(thread,state);
+    `,
+  },
+  {
+    version: 33,
+    sql: `
+      CREATE TABLE IF NOT EXISTS publication_receipts (
+        conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        request TEXT NOT NULL, fingerprint TEXT NOT NULL, message TEXT NOT NULL,
+        PRIMARY KEY(conversation,request)
+      );
+      ALTER TABLE channel_wakes ADD COLUMN owed INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE channel_wakes ADD COLUMN dispatched INTEGER;
+      ALTER TABLE channel_wakes ADD COLUMN settled INTEGER;
+      CREATE TABLE IF NOT EXISTS channel_clock (id INTEGER PRIMARY KEY CHECK(id=1), tick INTEGER NOT NULL);
+      INSERT OR IGNORE INTO channel_clock VALUES(1,0);
+      CREATE TRIGGER channel_wake_timing AFTER UPDATE OF state ON channel_wakes
+      WHEN NEW.state != OLD.state BEGIN
+        UPDATE channel_clock SET tick=tick+1 WHERE id=1;
+        UPDATE channel_wakes SET
+          dispatched=CASE WHEN NEW.state IN ('running','sent','remote') THEN (SELECT tick FROM channel_clock) ELSE dispatched END,
+          settled=CASE WHEN NEW.state IN ('running','sent','remote','queued') THEN NULL ELSE (SELECT tick FROM channel_clock) END
+        WHERE ticket=NEW.ticket;
+      END;
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

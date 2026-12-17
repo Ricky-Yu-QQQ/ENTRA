@@ -2289,6 +2289,8 @@ test("automates native GitHub writes and restores review on resume", { tag: "@fr
   const approval = page.locator(".chat-approval");
   const transcript = page.locator(".transcript");
   const githubWrites = [
+    ["Fixture create GitHub PR\nFixture item metadata", "测试 PR 已创建。"],
+    ["Fixture edit GitHub comment", "测试评论已编辑。"],
     ["Fixture merge GitHub PR", "测试 PR 已合并。"],
     ["Fixture create GitHub issue", "测试 Issue 已创建。"],
     ["Fixture comment on GitHub issue", "测试 Issue 已评论。"],
@@ -2618,7 +2620,7 @@ test("branches a conversation and manages a channel with directed messages from 
   const verdict = feed.locator("article").filter({ hasText: "签名检查通过。验收结果已记入发布清单。" });
   await expect(handoff).toHaveClass(/\bchannel-followed\b/u);
   await expect(handoff.locator(".channel-author")).toHaveText("群聊验收");
-  await expect(handoff.locator(".avatar")).toHaveCount(0);
+  await expect(handoff.locator(".channel-tag")).toContainText("@分支策划");
   await expect(handoff.locator(".channel-bubble")).toHaveCSS("border-bottom-left-radius", "6px");
   await expect(verdict).toHaveClass(/\bchannel-continuation\b/u);
   await expect(verdict.locator(".channel-author")).toHaveCount(0);
@@ -2660,7 +2662,9 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(added).toHaveCount(0);
   await filter.fill("协作校对");
   await panel.getByRole("button", { name: "协作校对", exact: true }).click();
-  await expect(added).toHaveAttribute("href", thread!);
+  // A new membership must not resume the former member's native session.
+  await expect(added).toHaveAttribute("href", /#chat\//u);
+  await expect(added).not.toHaveAttribute("href", thread!);
   await filter.press("Escape");
   await expect(filter).toHaveCount(0);
   await expect(panel).toBeVisible();

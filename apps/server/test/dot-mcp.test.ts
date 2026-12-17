@@ -22,7 +22,7 @@ it("binds a single ENTRA chat, retries delivery, restores it and stops on unsubs
     if (event.type === "verification") return { status: 200, body: JSON.stringify({ challenge: verify ? event.challenge : "-" }) };
     expect(id).toBe(event.data.messageId);
     events.push(body);
-    return { status: events.length === 1 ? 503 : 204, body: "" };
+    return { status: events.length === 1 ? 503 : events.length === 6 ? 400 : 204, body: "" };
   };
   const deadline = Date.now() + 600000;
   let bridge = new DotBridge(key, post, undefined, deadline);
@@ -85,6 +85,14 @@ it("binds a single ENTRA chat, retries delivery, restores it and stops on unsubs
     await app.ready();
     await vi.waitFor(() => expect(events).toHaveLength(5));
     expect(events[4]).toBe(events[3]);
+    const retryId = randomUUID();
+    expect((await api(path + "/prompt", { runId: retryId, content: "retry" })).statusCode).toBe(503);
+    const retry = "/api/dot/activities/" + retryId + "/retry";
+    expect((await api("/api/dot/activities")).json().entries[0]).toMatchObject({ id: retryId, status: "FAILED", retryable: true });
+    expect((await api(retry, {})).statusCode).toBe(200);
+    expect((await api(retry, {})).statusCode).toBe(200);
+    expect(events).toHaveLength(7);
+    expect(events[6]).toEqual(events[5]);
     expect((await rpc("events/unsubscribe", params)).result).toEqual({});
     expect((await api(path + "/prompt", { content: "after" })).statusCode).toBe(409);
   } finally {
@@ -135,7 +143,7 @@ it("signs exact bytes and refuses local callback targets", async () => {
 
 it("keeps notifications private, and routes group replies and a single handoff", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "entra-dot-room-"));
-  const events: { messageId: string; text: string; scope: string }[] = [];
+  const events: { messageId: string; text: string; scope: string; threadKey: string; channel?: { recipients: {key:string}[] } }[] = [];
   const binary = Buffer.from([0, 255, 16, 128]);
   const read = vi.fn(async () => binary);
   const bridge = new DotBridge(key, async (_sub, _id, body) => {
@@ -182,10 +190,12 @@ it("keeps notifications private, and routes group replies and a single handoff",
     }
     await vi.waitFor(async () => {
       const { messages } = await api(room);
-      expect(messages).toHaveLength(5);
+      expect(messages).toHaveLength(6);
       expect(messages[1]).toMatchObject({ authorAgentId: thread.agentId, replyToMessageId: messages[0].id });
-      expect(messages[4]).toMatchObject({ authorAgentId: agent.id, replyToMessageId: messages[3].id });
-    });
+      for (const turn of messages.filter((m: {authorAgentId:string}) => m.authorAgentId === thread.agentId)) {
+        expect(messages).toContainEqual(expect.objectContaining({ authorAgentId: agent.id, replyToMessageId: turn.id }));
+      }
+    }, {timeout:5000});
     expect((await api(path + "/messages")).messages).toHaveLength(4);
     const send = { content: "@OpenAI Dot file", requestId: randomUUID(),
       attachments: [{ name: "sample.txt", mimeType: "text/plain", bytes: Buffer.from("group-file").toString("base64") }] };
@@ -217,15 +227,142 @@ it("keeps notifications private, and routes group replies and a single handoff",
     const artifact = uploaded[0].artifacts[0];
     expect(artifact.name).toBe("sample.bin");
     expect((await api("/api/artifacts/" + artifact.id + "?encoding=base64")).content).toBe(binary.toString("base64"));
+    const silent = (messageId:string)=>rpc("tools/call",{name:"entra_reply",arguments:{messageId,text:"",silent:true}});
+    expect((await silent(events[0].messageId)).error).toBeTruthy();
+    const {message: open}=await api(room+"/messages",{content:"普通问题"});
+    expect(events.at(-1)).toMatchObject({messageId:open.id,channel:{title:"Test",audience:"open",author:"User",
+      members:["OpenAI Dot","Checker"],round:1,closing:false}});
+    expect(JSON.stringify(events.at(-1))).not.toContain(thread.agentId);
+    expect(JSON.stringify(events.at(-1))).not.toContain("notice-2");
+    expect((await silent(open.id)).result).toBeTruthy();
+    expect((await silent(open.id)).result).toBeTruthy();
+    expect((await answer(open.id)).error).toBeTruthy();
+    await vi.waitFor(async()=>expect((await api(room)).pending).toBe(0),{timeout:5000});
+    const after=(await api(room)).messages;
+    expect(after.filter((m:{replyToMessageId:string})=>m.replyToMessageId===open.id)).toHaveLength(1);
+    const {message: quoted}=await api(room+"/messages",{content:"@OpenAI Dot 请复核",replyToMessageId:open.id});
+    expect(events.at(-1)).toMatchObject({quote:"User: 普通问题",channel:{audience:"direct",recent:expect.arrayContaining([
+      expect.objectContaining({author:"Checker"})])}});
+    await rpc("tools/call",{name:"entra_progress",arguments:{messageId:quoted.id,text:"private progress"}});
+    expect(JSON.stringify((await api(room)).messages)).not.toContain("private progress");
+    expect((await api(room)).pending).toBeGreaterThan(0);
+    const stopped=await app.inject({method:"POST",url:room+"/stop",headers:{authorization:"Bearer "+app.authToken},payload:{}});
+    expect(stopped.statusCode).toBe(204);
+    expect((await answer(quoted.id)).error).toBeTruthy();
+    expect((await silent(quoted.id)).error).toBeTruthy();
     const { message } = await api(room + "/messages", { content: "@OpenAI Dot pending" });
+    const oldKey = events.at(-1)!.threadKey;
     await api(room, { memberIds: [agent.id] }, "PATCH");
     expect((await answer(message.id)).error).toBeTruthy();
+    await api(room, { memberIds: [agent.id, thread.agentId] }, "PATCH");
+    expect((await answer(message.id)).error).toBeTruthy();
+    expect(bridge.activities().entries).toContainEqual(expect.objectContaining({ id: message.id, status: "CANCELLED" }));
+    const { message: fresh } = await api(room + "/messages", { content: "@OpenAI Dot new turn" });
+    expect(events.at(-1)!.threadKey).not.toBe(oldKey);
+    expect((await notify("@Checker private", "notice-3")).result).toBeTruthy();
+    const mention = () => rpc("tools/call", {
+      name: "entra_reply", arguments: { messageId: fresh.id, text: "@Checker please verify" },
+    });
+    expect((await mention()).result).toBeTruthy();
+    expect((await mention()).result).toBeTruthy();
+    await vi.waitFor(async () => expect((await api(room)).pending).toBe(0), { timeout: 5000 });
+    const history = (await api(room)).messages;
+    expect(JSON.stringify(history)).not.toContain("@Checker private");
+    const last = history.slice(history.findIndex((m: { id: string }) => m.id === fresh.id));
+    expect(last).toHaveLength(3);
+    expect(last[2]).toMatchObject({ authorAgentId: agent.id, replyToMessageId: last[1].id });
+    const { message: firstQueued } = await api(room + "/messages", { content: "@OpenAI Dot one" });
+    const { message: secondQueued } = await api(room + "/messages", { content: "@OpenAI Dot two" });
+    expect(events.at(-1)!.messageId).toBe(firstQueued.id);
+    expect((await api(room)).pending).toBe(2);
+    expect((await api("/api/dot/activities")).entries).toContainEqual(expect.objectContaining({
+      id: secondQueued.id, target: channel.id, status: "PENDING_DELIVERY", retryable: false,
+    }));
+    expect((await silent(firstQueued.id)).result).toBeTruthy();
+    expect(events.at(-1)).toMatchObject({ messageId: secondQueued.id, channel: { recent: [] } });
+    expect((await api(room)).pending).toBe(1);
+    expect((await silent(firstQueued.id)).result).toBeTruthy();
+    expect(events.filter(e => e.messageId === secondQueued.id)).toHaveLength(1);
+    expect((await silent(secondQueued.id)).result).toBeTruthy();
+    expect((await api(room)).pending).toBe(0);
+    const post = (args: object) => rpc("tools/call",{name:"entra_send_to_user",arguments:args});
+    const page = (messageId: string, beforeSeq?: number) => rpc("tools/call",{
+      name:"entra_channel_history",arguments:{messageId,beforeSeq,limit:2}
+    });
+    const dm = { messageId:events[0].messageId,kind:"progress",content:"private update",requestId:randomUUID() };
+    expect((await page(dm.messageId)).error).toBeTruthy();
+    expect((await post(dm)).result).toBeTruthy();
+    expect((await post(dm)).result.structuredContent.status).toBe("duplicate");
+    expect((await post({...dm,content:"conflict"})).error).toBeTruthy();
+    expect((await post({...dm,kind:"final",content:"private result",requestId:randomUUID()})).result).toBeTruthy();
+    expect((await api(path+"/messages")).messages.slice(-2).map((m:{content:string})=>m.content))
+      .toEqual(["private update","private result"]);
+    const {message: turn}=await api(room+"/messages",{content:"@OpenAI Dot update"});
+    const targets=events.at(-1)!.channel!.recipients.map(m=>m.key);
+    expect(targets).toHaveLength(1);
+    const {message: future}=await api(room+"/messages",{content:"@OpenAI Dot future"});
+    const lastPage=(await page(turn.id)).result.structuredContent;
+    expect(lastPage.messages.at(-1).seq).toBe(turn.seq);
+    expect(JSON.stringify(lastPage)).not.toMatch(/future|private update|private result/);
+    const previous=(await page(turn.id,lastPage.beforeSeq)).result.structuredContent;
+    expect(previous.messages.at(-1).seq).toBeLessThan(lastPage.messages[0].seq);
+    const update={messageId:turn.id,kind:"progress",content:"shared update",requestId:randomUUID()};
+    expect((await post({...update,targets:["0".repeat(64)]})).error).toBeTruthy();
+    expect((await post({...update,targets})).result).toBeTruthy();
+    expect((await post({...update,targets})).result.structuredContent.status).toBe("duplicate");
+    expect((await post({...update,to:"dm",content:"owner only",requestId:randomUUID()})).result).toBeTruthy();
+    expect((await post({...update,content:"one too many",requestId:randomUUID()})).error).toBeTruthy();
+    expect((await post({...update,kind:"final",content:"shared result",requestId:randomUUID()})).result).toBeTruthy();
+    expect((await page(turn.id)).error).toBeTruthy();
+    expect((await api(path+"/messages")).messages.at(-1).content).toBe("owner only");
+    const publicRows=(await api(room)).messages;
+    expect(JSON.stringify(publicRows)).not.toContain("owner only");
+    expect(publicRows.filter((m:{replyToMessageId:string})=>m.replyToMessageId===turn.id)
+      .map((m:{content:string})=>m.content)).toEqual(["shared update","shared result"]);
+    expect(events.at(-1)!.messageId).toBe(future.id);
+    const {message: next}=await api(room+"/messages",{content:"@OpenAI Dot resume"});
+    const store = new EntraDatabase(join(dataDir,"entra.sqlite"));
+    try {
+      store.sqlite.prepare("UPDATE dot_activity SET updated=? WHERE id=?").run(new Date(0).toISOString(),future.id);
+      await vi.waitFor(()=>expect(events.at(-1)!.messageId).toBe(next.id),{timeout:4000});
+      expect((await answer(future.id)).error).toBeTruthy();
+      expect((await silent(next.id)).result).toBeTruthy();
+      expect(store.sqlite.prepare("SELECT dispatched,settled FROM channel_wakes WHERE prompt=?").get(next.id))
+        .toMatchObject({dispatched:expect.any(Number),settled:expect.any(Number)});
+      const backlog = (await api("/api/channels",{title:"Backlog",memberIds:[thread.agentId]})).channel;
+      const first = randomUUID();
+      store.transaction(()=>{
+        for (let n=1;n<=100;n++) store.appendChannelMessage({
+          id:n===1 ? first : randomUUID(),channelId:backlog.id,authorAgentId:null,artifacts:[],
+          content:n===98 ? "中".repeat(9000) : "item "+n,replyToMessageId:n===100 ? first : null,
+          createdAt:new Date().toISOString(),
+        });
+      });
+      const {message: catchup}=await api("/api/channels/"+backlog.id+"/messages",
+        {content:"read gap",replyToMessageId:first});
+      expect(events.at(-1)).toMatchObject({quote:"User: item 1",channel:{gap:[1,77],truncated:true,seq:101}});
+      let cursor:number|undefined;
+      const collected:number[]=[];
+      do {
+        const data=(await rpc("tools/call",{name:"entra_channel_history",arguments:{
+          messageId:catchup.id,beforeSeq:cursor,limit:24,
+        }})).result.structuredContent;
+        for(const entry of data.messages) {
+          collected.push(entry.seq);
+          if(entry.seq===98) expect(entry).toMatchObject({text:"中".repeat(8000),truncated:true});
+          if(entry.seq===100) expect(entry.quote).toMatchObject({seq:1,text:"item 1"});
+        }
+        cursor=data.beforeSeq;
+      } while(cursor && collected.length<110);
+      expect(collected.sort((a,b)=>a-b)).toEqual(Array.from({length:101},(_,i)=>i+1));
+      expect((await silent(catchup.id)).result).toBeTruthy();
+    } finally {store.close();}
     await rpc("events/unsubscribe", params);
     expect((await notify("ping")).error).toBeTruthy();
   } finally {
     await bridge.mcp.close();
     await app.close();
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true }, 20000);
   }
 });
 

@@ -183,6 +183,10 @@ test("clears the Dot draft before acknowledgement, preserves new input and locks
   await page.getByRole("button", {name:/^查看助手资料：/u}).click();
   const panel = page.getByRole("complementary", {name:"助手资料"});
   await expect(panel).toContainText("OpenAI Dot · 云端");
+  await expect(page.locator(".conversation-switcher, .dot-activity-toggle")).toHaveCount(0);
+  await expect(panel.locator(".context-workbench-links")).toHaveCount(0);
+  await page.keyboard.press("Control+n");
+  await expect(page.getByRole("dialog", { name:"新建工作区" })).toHaveCount(0);
   await expect(panel.getByRole("button", {name:"切换运行时与模型"})).toHaveCount(0);
   await page.screenshot({path:info.outputPath("dot-light.png")});
   await page.route(prompt, route => route.fulfill({status:503,json:{message:"Offline"}}), {times:1});

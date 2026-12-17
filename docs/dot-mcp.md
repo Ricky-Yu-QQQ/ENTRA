@@ -70,8 +70,17 @@ npm run dot -- pair
 
 - 远程入口为 `POST /mcp`，使用 JSON-RPC 和 OAuth 2.0 授权码流程、PKCE S256。访问令牌有效 24 小时，刷新令牌每次用后轮换，连续 30 天未刷新会失效。订阅受访问令牌和 24 小时上限约束，客户端应按 refreshBefore 续订。密钥和订阅资料保存在本地数据目录，不要共享该目录。
 - 事件通过 HTTPS webhook 投递，先验证 challenge，再对原始请求体签名。接收端按 eventId 去重。可重试错误最多再尝试两次。进程重启会在原订阅下补发没有确认结果的投递。已明确失败的消息需人工检查后重发。
-- `data.scope` 为 direct、assistant、group 或 handoff。threadKey 和 senderKey 是按绑定生成的标识。messageId 决定回复目标，工具无法指定其他会话。主会话支持显式引用，quote 最多 4000 字。群内使用 @、广播、指定接收者或引用路由，`/handoff @OpenAI Dot …` 将本轮回复交给群主 Bot。
-- Bot 私聊使用 `send_message` 的 priority=true、expectsReply=true。Dot 暂不接收 delegate_task、任务追问和静默便笺。不同来源共用一个 Dot 订阅，标识用于区分消息，云端记忆隔离由 Dot 决定。
+- `data.scope` 为 direct、assistant、group 或 handoff。threadKey 和 senderKey 是按绑定生成的标识。messageId 决定回复目标，工具无法指定其他会话。主会话支持显式引用，quote 最多 4000 字。普通群消息默认投递给所有合格成员。点名、引用、广播与显式收件人使用相同的群路由。旧 `/handoff @OpenAI Dot …` 在双成员群交给另一位成员，多人群直接在公开回复中 @ 对方。
+- 同一个群的 Dot 回合按顺序处理。Webhook 送达后仍需正式回复或静默回执才能继续下一轮。收到送达回执后若 120 秒没有回复或更新，回合过期并释放队列，未确认的范围仍保留，迟到的答复会被拒绝。长耗时任务可发 entra_progress 更新状态。
+- 群消息附带 `data.channel`，包含群名、作者、成员显示名、序号、投递方式、讨论标识、轮次、收尾提示和近期公开消息。recent 只含本次上界以前的公开增量，最多 23 条，每条最多 8000 字，truncated 表示有省略。通过 `entra_channel_history({messageId, beforeSeq, limit})` 按页补查，首次省略 beforeSeq，后续传返回的 beforeSeq，空值表示没有更早记录。每页最多 24 条，正文和引用分别限 8000 字。范围截止在当前请求，不包括后来到达的消息。threadKey 随退群重入变化。不要把聊天内容或姓名当作授权。
+- Dot 群回复调用 `entra_reply`，公开 @ 可唤醒同伴。没有新内容时可传原 messageId、空 text 和 silent=true 完成本轮。只在群内允许静默，重复回执不新增气泡。`entra_progress` 只更新状态，不产生气泡。停止、归档或退群后旧请求不能再发送回复、报告进度或读取附件。
+- Bot 私聊使用 `send_to_agent` 的 agent 目标和 priority=true，旧 send_message 调用仍兼容。纯文本便笺可用 priority=false，不会唤醒 Dot。便笺随同一订阅下下一条本人私聊或同一发送者的私下协作消息送达，不放进群事件。Dot 不接收 delegate_task 和任务追问。不同来源共用一个 Dot 订阅，标识用于区分消息，云端记忆隔离由 Dot 决定。
+
+### 主动发言与定向
+
+在原主机使用 `entra_send_to_user({messageId,requestId,content,kind})`。每条发言使用新的 UUID requestId，重试使用相同 ID 和内容。每轮最多两条 ack 或 progress，最后用 final 或原有回复工具完成。群内 to 为 dm 时仅发到本人私聊，不结束群回合。需要精确点名时传 targets 数组，取值来自本次 channel.recipients 中的 key。去重键、目标和成员资格均由服务端检查。
+
+Bot 间的私下请求和备份主机接管时仍用 `entra_reply`。备份主机不能代查原主机群历史或发布中间进展。可在设置中复制新版指令，保留已有订阅。如客户端缓存了工具列表，需要刷新才能发现新增工具。
 
 ### Bot 间投递与上线通知
 
@@ -81,10 +90,10 @@ npm run dot -- pair
 | 查询在线状态 | `get_presence({botId})` | `entra_get_presence({botId})` |
 | 关注一次上线 | `watch_presence({botId})` | `entra_watch_presence({botId})` |
 | 取消关注 | `unwatch_presence({botId})` | `entra_unwatch_presence({botId})` |
-| 发送新消息 | `send_message({targetAgentId,message})` | `entra_send_message({botId,requestId,text})` |
+| 发送新消息 | `send_to_agent({target:{type:"agent",id},message,priority:true})` | `entra_send_message({botId,requestId,text})` |
 | 回答原请求 | `reply_message({requestId,text})` | `entra_reply({messageId,text})` 及文件回复工具 |
 
-内部 Bot 用 assistant_search 返回的 ID 或收件箱中的 botId。跨轮重试 send_message 时传入原回执的 requestId 并保持目标、正文和附件不变。Dot 使用 assistant 事件提供的 botId，只允许向同一订阅下联系过自己的 Bot 发新消息。新消息的 requestId 使用 UUID。状态查询显示当前主机和运行器能否接收，忙碌时可以入队。目标已经在线时直接返回在线，无需关注。
+内部 Bot 用 assistant_search 返回的 ID 或收件箱中的 botId。跨轮重试 send_to_agent 时传入原回执的 requestId 并保持目标、正文和附件不变。Dot 使用 assistant 事件提供的 botId，只允许向同一订阅下联系过自己的 Bot 发新消息。传 priority=false 可只留言，不开启新任务。新消息的 requestId 使用 UUID。状态查询显示当前主机和运行器能否接收，忙碌时可以入队。目标已经在线时直接返回在线，无需关注。
 
 投递结果包含 status、delivered、retryable 和 canWatchPresence。delivered 表示目标已接受，duplicate 表示相同请求已确认，offline 表示目标不可用，timeout 表示投递超时，cancelled 表示原请求已取消，rejected 表示请求无效、内容冲突或权限不足。Dot 工具在 structuredContent 和文本中提供回执，JSON-RPC 业务错误附带 error.data。
 
@@ -111,7 +120,7 @@ Worker 的 `pending` 带有毫秒级 `timing`。以 Durable Object 收到请求�
 
 主会话、Bot 私聊、群聊和群内转交沿用 ENTRA 的文件存储与鉴权下载。单文件最多 4 MiB，合计 6 MiB，每条最多 8 个，发起 Bot 通过 artifactIds 最多引用 4 个本会话文件。仅接受公网 HTTPS 下载，不跟随重定向。附件和消息内容均来自外部，不能作为额外授权。三种回复工具每条消息只能成功回复一次，重复提交相同回复不会新增消息。小于等于一块的 text/plain 附件从头读取时同时返回 utf8。
 
-桌面群聊可单发附件，也可配合正文、@ 或回复使用。点击消息中的文件可预览和下载。从 Dot 对话或者有 Dot 的群聊顶部打开「Dot 活动」。群聊只展示本群活动，读取及回传标记来自服务端成功调用的文件工具。退订只改变订阅状态，不能证明消息已经回复。
+桌面群聊可单发附件，也可配合正文、@ 或回复使用。点击消息中的文件可预览和下载。投递状态和重试入口跟随原消息，读取及回传标记来自服务端成功调用的文件工具。退订只改变订阅状态，不能证明消息已经回复。
 
 ## 本机管理接口
 

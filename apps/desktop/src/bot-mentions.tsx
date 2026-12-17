@@ -52,7 +52,8 @@ function source(node: Node): string {
 
 // Keep the canonical draft (including duplicate-name IDs) and selection in the textarea.
 // Only switch editing surfaces for drafts containing atomic mentions.
-export function inlineDraft(field: HTMLTextAreaElement, view: HTMLDivElement, draft: () => string, agents: () => Agent[]) {
+export function inlineDraft(field: HTMLTextAreaElement, view: HTMLDivElement, draft: () => string, agents: () => Agent[],
+  channel?: (text: string) => {text: string; chip?: () => HTMLElement}[]) {
   let dispose: (() => void) | undefined;
   onCleanup(() => dispose?.());
   function sync() {
@@ -81,11 +82,13 @@ export function inlineDraft(field: HTMLTextAreaElement, view: HTMLDivElement, dr
   }
   createEffect(() => {
     const text = draft();
-    const parts = mentionParts(text, agents());
-    const rich = parts.some(part => part.agent);
+    const parts = channel ? channel(text) : mentionParts(text, agents()).map(({text, agent}) => ({
+      text, chip: agent ? () => <Mention agent={agent} source={text} /> as HTMLElement : undefined
+    }));
+    const rich = parts.some(part => part.chip);
     if (!rich && view.hidden) return;
     const chips = view.querySelectorAll<HTMLElement>(".message-bot-mention");
-    const tokens = parts.filter(part => part.agent);
+    const tokens = parts.filter(part => part.chip);
     if (rich && !view.hidden && source(view) === text && tokens.length === chips.length &&
         tokens.every((part, i) => chips[i].dataset.source === part.text)) return;
     const focused = document.activeElement === field || document.activeElement === view;
@@ -96,8 +99,7 @@ export function inlineDraft(field: HTMLTextAreaElement, view: HTMLDivElement, dr
     view.hidden = !rich;
     field.hidden = rich;
     if (rich) {
-      dispose = render(() => parts.map(part => part.agent
-        ? <Mention agent={part.agent} source={part.text} /> : document.createTextNode(part.text)), view);
+      dispose = render(() => parts.map(part => part.chip ? part.chip() : document.createTextNode(part.text)), view);
     }
     if (!focused) return;
     (rich ? view : field).focus({ preventScroll: true });

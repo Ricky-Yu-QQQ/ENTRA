@@ -5,3 +5,4 @@ export * from "./approval.js";
 export * from "./workspace.js";
 export * from "./connectors.js";
 export * from "./quota.js";
+export * from "./channel-routing.js";

@@ -8,7 +8,7 @@ const pageSchema = z.object({
   pageStart: z.number().int().nonnegative(), from: z.number().int().nonnegative(),
   replyParts: z.record(z.string().array()), replyPositions: z.record(ReplyPositionSchema),
   traceRefs: z.record(z.object({ version: z.string().regex(/^[a-f0-9]{64}$/u), count: z.number().int().positive() })),
-  promptFailures: z.record(z.enum(["failed", "routing", "internal", "grok_quota"])),
+  promptFailures: z.record(z.enum(["failed", "routing", "internal", "grok_quota", "agy_config", "agy_missing"])),
 });
 const tracePath = /^conversations\/([\w.-]+)\/messages\/([\w.-]+)\/trace\?version=([\da-f]{64})$/u;
 

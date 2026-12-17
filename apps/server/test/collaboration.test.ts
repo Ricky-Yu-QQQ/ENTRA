@@ -95,7 +95,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
   async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
     const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
     expect(response.statusCode, response.body).toBe(status);
-    return response.json();
+    return response.body ? response.json() : undefined;
   }
   try {
     await app.ready();
@@ -137,15 +137,22 @@ it("routes a channel mention and broadcast through separate reusable member thre
       const room = await api("GET", path);
       expect(room.pending).toBe(0);
       const replies = room.messages.filter((message: ChannelMessage) => message.replyToMessageId === request.message.id);
-      expect(replies.map(({ authorAgentId }: ChannelMessage) => authorAgentId).sort()).toEqual([lead.id, lead.id, checker.id].sort());
+      expect(replies.map(({ authorAgentId }: ChannelMessage) => authorAgentId).sort()).toEqual([lead.id, checker.id].sort());
       expect(room.members.map(({ threadId }: { threadId: string }) => threadId)).toEqual(memberIds);
     }, { timeout: 6000 });
     const summary = prompts.mock.lastCall?.[1].text;
     const context = JSON.parse(/<channel_context>\n([^\n]+)\n<\/channel_context>/u.exec(summary ?? "")![1]);
-    expect(context).toMatchObject({ request: { id: request.message.id }, agentId: lead.id });
-    expect(context.contributions).toHaveLength(2);
-    expect(context.contributions).toEqual(expect.arrayContaining([lead, checker].map(({ id }) =>
-      expect.objectContaining({ agentId: id, status: "COMPLETED", messageId: expect.any(String) }))));
+    expect(context.request.id).toBe(request.message.id);
+    expect(context).not.toHaveProperty("leadAgentId");
+    expect(context).not.toHaveProperty("contributions");
+    await api("POST", path + "/messages", { content: "@不存在 不应广播" }, 400);
+    const ordinary = await api("POST", path + "/messages", { content: "普通问题" }, 202);
+    expect(ordinary.taskIds).toHaveLength(2);
+    await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
+    const quote = (await api("GET",path)).messages[1];
+    const both = await api("POST", path + "/messages", { content: "@"+lead.name+"帮忙", replyToMessageId:quote.id }, 202);
+    expect(both.taskIds).toHaveLength(2);
+    await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
 
     const checkerThread = initial.members.find(({ agentId }: { agentId: string }) => agentId === checker.id).threadId;
     const execution = `/api/conversations/${checkerThread}`;
@@ -168,6 +175,15 @@ it("routes a channel mention and broadcast through separate reusable member thre
     expect(prompts.mock.lastCall?.[1].text).toContain("Internal form response");
     expect((await api("GET", path)).messages).toEqual(publicBefore);
 
+    await api("PATCH",path,{filterOpen:true});
+    expect((await api("POST",path+"/messages",{content:"谢谢"},202)).taskIds).toEqual([]);
+    const check=await api("POST",path+"/messages",{content:"谢谢",broadcast:true},202);
+    expect(check.taskIds).toHaveLength(2);
+    await api("POST",path+"/stop",{},204);
+    await vi.waitFor(async()=>expect((await api("GET",path)).pending).toBe(0));
+    await api("PATCH",path,{memberIds:[checker.id]});
+    const restored=await api("PATCH",path,{memberIds:[lead.id,checker.id]});
+    expect(restored.channel.memberIds).toContain(lead.id);
     expect(await api("PATCH", path, { archived: true })).toMatchObject({
       channel: { archivedAt: expect.any(String), instructions: "Keep replies short." },
     });

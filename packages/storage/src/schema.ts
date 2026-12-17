@@ -231,7 +231,8 @@ export const channels = sqliteTable("channels", {
   spaceId: text("space_id").notNull().unique().references(() => conversationSpaces.id),
   title: text("title").notNull(),
   instructions: text("instructions").notNull(),
-  leadAgentId: text("lead_agent_id").notNull().references(() => agents.id),
+  leadAgentId: text("lead_agent_id").notNull(),
+  filterOpen: integer("filter_open", { mode: "boolean" }).notNull().default(false),
   archivedAt: text("archived_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
@@ -239,20 +240,21 @@ export const channels = sqliteTable("channels", {
 
 export const channelMembers = sqliteTable("channel_members", {
   channelId: text("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
-  agentId: text("agent_id").notNull().references(() => agents.id),
-  threadId: text("thread_id").notNull().unique().references(() => conversations.id),
+  agentId: text("agent_id").notNull(),
+  threadId: text("thread_id").notNull().unique(),
 }, (t) => [primaryKey({ columns: [t.channelId, t.agentId] })]);
 
 export const channelMessages = sqliteTable("channel_messages", {
   id: text("id").primaryKey().notNull(),
   channelId: text("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
   seq: integer("seq").notNull(),
-  authorAgentId: text("author_agent_id").references(() => agents.id),
+  authorAgentId: text("author_agent_id"),
   content: text("content").notNull(),
   replyToMessageId: text("reply_to_message_id").references((): AnySQLiteColumn => channelMessages.id, { onDelete: "set null" }),
   createdAt: text("created_at").notNull(),
   runId: text("run_id").references(() => taskRuns.id, { onDelete: "set null" }),
   artifacts: text("artifacts", { mode: "json" }).$type<Message["artifacts"]>().notNull().default(sql`'[]'`),
+  audience: text("audience", { mode: "json" }).$type<NonNullable<import("@entra/contracts").ChannelMessage["audience"]>>(),
 }, (t) => [uniqueIndex("channel_messages_seq_idx").on(t.channelId, t.seq)]);
 
 export const channelDeliveries = sqliteTable("channel_deliveries", {
