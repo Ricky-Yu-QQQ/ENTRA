@@ -24,9 +24,11 @@ export class AntigravityAcpDriver extends AcpDriver {
   }
 
   protected override sessionLaunch(config: SessionConfig) {
-    if (!config.antigravityAuto) return {};
+    const flag = config.permissionMode === "allow" ? "--dangerously-skip-permissions"
+      : config.permissionMode === "sandbox" ? "--sandbox" : undefined;
+    if (!flag) return {};
     const args = this.options.args ?? AntigravityAcpDriver.defaults.args;
-    return { buildArgs: () => [...args, "--dangerously-skip-permissions"] };
+    return { buildArgs: () => [...args, flag] };
   }
 
   async readQuota() {

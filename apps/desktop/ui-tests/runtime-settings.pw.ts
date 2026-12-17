@@ -157,11 +157,14 @@ test("reports the daemon's runtime diagnostics after each check", async ({ page,
 test("checks Antigravity and completes Google authorization", { tag: "@fresh-daemon" }, async ({ page }, info) => {
   await page.goto("/#providers/antigravity-acp");
   const details = page.getByRole("dialog", { name: "Antigravity", exact: true });
-  const enable = details.getByRole("button", { name: "开启自动审批" });
-  await enable.click();
+  const permissions = details.getByRole("combobox", { name: "权限模式" });
+  await permissions.click();
+  await page.getByRole("option", { name: "--dangerously-skip-permissions" }).click();
   await details.getByRole("button", { name: "确认允许自动执行" }).click();
-  await details.getByRole("button", { name: "关闭自动审批" }).click();
-  await expect(enable).toBeVisible();
+  await expect(details.getByRole("button", { name: "确认允许自动执行" })).toHaveCount(0);
+  await permissions.click();
+  await page.getByRole("option", { name: "Auto · default" }).click();
+  await expect(permissions).toContainText("Auto · default");
   const connect = details.getByRole("button", { name: "连接 Antigravity" });
   await expect(connect).toBeVisible();
   await expect(details.getByRole("button", { name: "配置 CLI" })).toBeVisible();
@@ -253,4 +256,38 @@ test("fits runtime details and compact Bot links at laptop height", { tag: "@fre
   await expect(page.locator("#bot-details")).toContainText("发布助手");
   await expect(page.locator("#bot-details .context-portrait-button canvas[data-ready]")).toBeVisible();
   await page.screenshot({ path: info.outputPath("bot-sections.png"), animations: "disabled" });
+});
+
+test("keeps the effective permission on cancellation and recovery from an active turn", {tag:"@fresh-daemon"},async({page})=>{
+  await page.goto("/#providers/codex-app-server");
+  const mode=page.getByRole("combobox",{name:"权限模式"});
+  const pick=async (name:RegExp)=>{
+    await mode.click();
+    await page.getByRole("option",{name}).click();
+  };
+  await pick(/danger-full-access/);
+  await page.getByRole("button",{name:"取消",exact:true}).click();
+  await expect(mode).toContainText("on-request");
+  await page.route("**/codex-app-server/permissions",route=>route.fulfill({status:409,json:{message:"等待当前会话结束"}}),{times:1});
+  await pick(/read-only/);
+  await expect(page.getByRole("alert").filter({hasText:"等待当前会话结束"})).toBeVisible();
+  await pick(/workspace-write/);
+  await expect(mode).toContainText("workspace-write");
+  await pick(/read-only/);
+  await expect(mode).toContainText("read-only");
+  await pick(/on-request/);
+  await expect(mode).toContainText("on-request");
+  await page.goto("/#providers/grok-acp");
+  await expect(mode).toContainText("autoMode");
+  await pick(/^Ask$/);
+  await expect(mode).toContainText("Ask");
+  await pick(/yoloMode/);
+  await page.getByRole("button",{name:"取消",exact:true}).click();
+  await pick(/autoMode/);
+  await expect(mode).toContainText("autoMode");
+  await page.goto("/#providers/antigravity-acp");
+  await pick(/--sandbox/);
+  await expect(mode).toContainText("--sandbox");
+  await pick(/Auto · default/);
+  await expect(mode).toContainText("Auto · default");
 });

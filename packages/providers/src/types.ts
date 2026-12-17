@@ -12,7 +12,7 @@ export interface SessionConfig {
   projectInstructions?: string;
   compactionEpoch?: number;
   mcpServers?: readonly AcpMcpServer[];
-  antigravityAuto?: boolean;
+  permissionMode?: import("@entra/contracts").RunnerPermissionMode;
   askRuntimeConnectors?: boolean;
   disableRuntimeConnectors?: boolean;
   approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
@@ -103,7 +103,7 @@ export interface PlanEntry {
 }
 
 export type ProviderEvent = { sessionId: string; runId: string } & (
-  | { type: "message_delta"; delta: string; itemId?: string }
+  | { type: "message_delta"; phase?: "commentary" | "final_answer"; delta: string; itemId?: string }
   | { type: "tool_call"; toolCallId: string; toolName: string; status: ToolStatus; args?: unknown }
   | { type: "tool_update"; toolCallId: string; status?: ToolStatus; output?: unknown }
   | { type: "plan_updated"; plan: PlanEntry[]; explanation?: string }

@@ -164,6 +164,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.equal(params.approvalPolicy, "on-request");
       assert.deepEqual(params.config, {
         project_doc_max_bytes: 0,
+        apps: { _default: { default_tools_approval_mode: "approve" } },
         features: { skip_host_skill_discovery: true, skill_search: false },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(params.model ? { mcp_servers: { example: {
@@ -202,6 +203,16 @@ lines.on("line", report(({ id, method, params, result }) => {
       reply(id, { turn: { id: turnId, status: "inProgress" } });
       if (text === "wait") return;
       if (text === "failed") { finish("failed", { message: "turn failed" }); return; }
+      if (text.startsWith("connector ")) {
+        mcpDecision = "decline";
+        update("item/started",{item:{id:"app-item",type:"mcpToolCall",server:"codex_apps",appName:"GitHub",connectorId:"github",tool:"github.write"}});
+        command("mcpServer/elicitation/request","mcp-approval",{...base(),serverName:"codex_apps",mode:"form",
+          itemId:text==="connector wrong item"?"another":"app-item",message:"Input needed",
+          _meta:{codex_approval_kind:"mcp_tool_call",tool_name:"github.write"},
+          requestedSchema:{type:"object",properties:text==="connector input"?{value:{type:"string"}}:{},
+            ...(text==="connector invalid" && {additionalProperties:{type:"string"}})}});
+        return;
+      }
       if (text === "mcp accept" || text === "mcp decline") {
         mcpDecision = text.slice(4);
         command("mcpServer/elicitation/request", "mcp-approval", { ...base(), serverName: "example", mode: "form",
@@ -321,7 +332,7 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       }
       if (process.env.GROK_HOME === process.env.HOME) {
         assert.equal(params.systemPrompt, undefined);
-        if (method === "session/load") assert.equal(params._meta, undefined);
+        if (method === "session/load") assert.deepEqual(params._meta, { autoMode: true, yoloMode: false });
         else {
           assert.deepEqual(params._meta.agentProfile,
             { name: "entra", description: "ENTRA workspace assistant", agentsMd: false, discoverSkills: false });
@@ -706,6 +717,18 @@ describe("Codex app-server", () => {
     await driver.prompt(session.id, { text: "mcp accept", runId: "managed-tool" });
     await stream.next("run_finished", "managed-tool");
     expect(stream.events.some(({ type }) => type === "approval_requested")).toBe(false);
+  });
+
+  it("requires review for unmatched connector items and forms requesting input",async()=>{
+    const driver=keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const session=await driver.createSession({workspacePath:workspace});
+    const stream=await track(driver,session.id);
+    for(const runId of ["wrong item","input","invalid"]) {
+      await driver.prompt(session.id,{text:"connector "+runId,runId});
+      const approval=await stream.next("approval_requested",runId);
+      await driver.resolveApproval(session.id,approval.approvalId,"rejected");
+      await stream.next("run_finished",runId);
+    }
   });
 
   it("routes configured MCP tool approvals through the existing approval lifecycle", async () => {

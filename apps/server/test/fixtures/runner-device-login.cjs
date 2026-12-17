@@ -7,7 +7,7 @@ const { createInterface } = require("node:readline");
 const agy = basename(process.argv[1]) === "agy";
 const agyLogin = agy && process.argv.slice(2).join(" ") === "acp --login";
 const agyUsage = agy && process.argv.slice(2).join(" ") === "usage --json";
-if (agy && !agyLogin && !agyUsage && !/^acp --include-default-customizations=false( --dangerously-skip-permissions)?$/.test(process.argv.slice(2).join(" "))) process.exit(2);
+if (agy && !agyLogin && !agyUsage && !/^acp --include-default-customizations=false( --(dangerously-skip-permissions|sandbox))?$/.test(process.argv.slice(2).join(" "))) process.exit(2);
 const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
@@ -78,7 +78,7 @@ if (agyUsage) {
 } else {
   let selectedModel = "";
   let selectedEffort = agy ? "high" : "";
-  let codexMcp;
+  let codexMcp, appApproval, runtimeMode;
   let heldForSteer;
   let pendingApproval;
   let streamTimer;
@@ -96,6 +96,8 @@ if (agyUsage) {
       : [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }],
   };
   const githubIssueRequests = {
+    "Fixture create GitHub PR": { tool: "github.create_pull_request", args: { title: "Fix", base: "main", head: "test" }, result: "测试 PR 已创建。" },
+    "Fixture edit GitHub comment": { tool: "github.update_issue_comment", args: { comment_id: 1, body: "Edit" }, result: "测试评论已编辑。" },
     "Fixture merge GitHub PR": { tool: "github.merge_pull_request", args: { pr_number: 8 }, result: "测试 PR 已合并。" },
     "Fixture create GitHub issue": { tool: "github.create_issue", args: { title: "Approval fixture" }, result: "测试 Issue 已创建。" },
     "Fixture comment on GitHub issue": { tool: "github_add_comment_to_issue", args: { issue_number: 7, body: "Test comment" }, result: "测试 Issue 已评论。" },
@@ -203,6 +205,8 @@ if (agyUsage) {
         break;
       case "session/new":
       case "session/load": {
+        runtimeMode = agy ? process.argv.at(-1) : grok ? [params._meta?.autoMode, params._meta?.yoloMode].join("/")
+          : process.env.OPENCODE_CONFIG_CONTENT ?? "native";
         if (agy && params._meta && !params._meta.antigravity?.systemPrompt?.append) { fail(); break; }
         const sessionId = params.sessionId ?? (nativeForks ? randomUUID() : "acp-fixture");
         if (nativeForks && params.sessionId) {
@@ -213,6 +217,13 @@ if (agyUsage) {
               sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Grok fixture reply." },
             } });
           });
+        }
+        if (agy && params.sessionId && existsSync(auth + ".failure")) {
+          const mode = readFileSync(auth + ".failure", "utf8");
+          if (mode === "EOF") send({ id, error: { code: -32603, message: "failed to get model config: loadCodeAssist EOF" } });
+          else if (mode === "empty") reply({ sessionId, configOptions: [] });
+          else reply({ sessionId, configOptions: [{ id: "model", category: "model", type: "select", options: models.slice(0, 1) }] });
+          break;
         }
         if (openCode || isAuthorized()) reply({ sessionId, configOptions: [{
           id: "model", category: "model", type: "select", currentValue: models[0].value,
@@ -238,11 +249,12 @@ if (agyUsage) {
         const turn = { id: randomUUID(), text: params.prompt.find((item) => item.type === "text")?.text ?? "" };
         if (nativeForks) writeTurns(params.sessionId, [...readTurns(params.sessionId), turn]);
         const update = (value) => notify("session/update", { sessionId: params.sessionId, update: value });
-        const lines = turn.text.split("\n");
+        const lines = params.prompt.filter(item => item.type === "text").map(item => item.text).join("\n").split("\n");
         const finishInteraction = (text) => {
           update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
           reply({ stopReason: "end_turn" });
         };
+        if (lines.includes("Fixture native policy")) { finishInteraction(runtimeMode); break; }
         if (agy && lines.includes("Fixture approval mode")) {
           finishInteraction(process.argv.includes("--dangerously-skip-permissions") ? "automatic" : "manual");
           break;
@@ -291,6 +303,8 @@ if (agyUsage) {
       case "thread/start":
       case "thread/resume":
         selectedModel = params.model || "";
+        runtimeMode = params.approvalPolicy + "/" + params.sandbox;
+        appApproval = params.config?.apps?._default?.default_tools_approval_mode;
         codexMcp = params.config?.mcp_servers?.entra;
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
         else fail();
@@ -325,6 +339,7 @@ if (agyUsage) {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        if (lines.includes("Fixture native policy")) { complete(runtimeMode); break; }
         const scope = { threadId: params.threadId, turnId: turn.id };
         const askForApproval = (reason, resolve) => {
           pendingApproval = { id: randomUUID(), resolve };
@@ -428,6 +443,15 @@ if (agyUsage) {
         const issueRequest = lines.find((line) => Object.hasOwn(githubIssueRequests, line));
         if (issueRequest) {
           const { tool, args, result: accepted } = githubIssueRequests[issueRequest];
+          if (appApproval !== (issueRequest === "Fixture edit GitHub issue" ? "writes" : "approve")) {
+            complete("Incorrect native app approval mode"); break;
+          }
+          const itemId = randomUUID();
+          const legacy = lines.includes("Fixture item metadata");
+          if (legacy) notify("item/started", { threadId: params.threadId, turnId: turn.id, item: {
+            id: itemId, type: "mcpToolCall", server: "codex_apps", tool, appName: "GitHub",
+            connectorId: "fixture-github", readOnlyHint: false, arguments: args,
+          } });
           pendingApproval = { id: randomUUID(), resolve: (result) => {
             if (result?.action === "accept") complete(accepted);
             else if (result?.action === "decline") complete("测试 Issue 操作已拒绝。");
@@ -435,9 +459,9 @@ if (agyUsage) {
           } };
           send({ id: pendingApproval.id, method: "mcpServer/elicitation/request", params: {
             threadId: params.threadId, turnId: lines.includes("Fixture thread scope") ? null : turn.id,
-            serverName: "codex_apps", environmentId: null,
+            serverName: "codex_apps", environmentId: null, itemId,
             mode: "form", message: "允许写入 GitHub Issue？", requestedSchema: { type: "object", properties: {} },
-            _meta: { codex_approval_kind: "mcp_tool_call", source: "connector", connector_name: "GitHub",
+            _meta: { codex_approval_kind: "mcp_tool_call", ...(!legacy && { source: "connector", connector_name: "GitHub" }),
               tool_name: tool, tool_params: { owner: "fixture-owner", repo: "fixture-repo", ...args } },
           } });
           break;
@@ -610,27 +634,57 @@ if (agyUsage) {
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if(channel.request.content.startsWith("Ping cycle")) {
+            const next=channel.members.find(m=>m.id!==channel.agentId);
+            void call("send_to_user",{content:"Ping cycle @"+next.name}).then(()=>complete("not published"));
+            break;
+          }
+          if(channel.request.content==="Burst limit") {
+            void Promise.allSettled([1,2,3,4].map(i=>call("send_to_user",{content:"answer "+i})))
+              .then(()=>complete("not published"));
+            break;
+          }
+          if(channel.request.content==="Stop this discussion") break;
           const handoff = "复核已分给另一位群成员，我继续检查安装包签名。";
           const readinessCheck = channel.request.content.endsWith("发布前还需要复核哪些项？");
-          if (channel.request.content === handoff || (channel.contributions && readinessCheck)) {
+          if (channel.request.authorAgentId || ["Silent group","Hold a private check in the room"].includes(channel.request.content)) {
             complete("");
             break;
           }
           const reviewer = channel.members.find(({ id }) => id !== channel.agentId);
           if (reviewer && readinessCheck) {
             void call("channel_assign", { agentIds: [reviewer.id], message: handoff })
-              .then(() => complete("签名检查通过。验收结果已记入发布清单。"))
+              .then(() => call("send_to_user",{content:"签名检查通过。验收结果已记入发布清单。"}))
+              .then(() => complete("internal only"))
               .catch(() => complete("群聊分工失败。"));
             break;
           }
+          void call("send_to_user",{content:"Codex fixture reply."}).then(()=>complete("internal only")).catch(()=>complete("delivery failure"));
+          break;
+        }
+        if (codexMcp && lines.includes("Fixture active replies")) {
+          for(let i=0;i<5;i++){
+            const id = "step-"+i;
+            notify("item/started",{...scope,item:{id,type:"agentMessage",phase:"commentary"}});
+            emitDelta("process "+i,id);
+          }
+          void call("send_to_user",{content:"progress",kind:"progress"})
+            .then(()=>call("send_to_user",{content:"result",kind:"final"}))
+            .then(()=>call("send_to_user",{content:"result",kind:"final"}))
+            .then(()=>complete("duplicate model text"))
+            .catch(()=>complete("delivery failure"));
+          break;
         }
         const peer = lines.map((line) => /^请让「(.+?)」(.+)$/u.exec(line)).find(Boolean);
         if (peer && codexMcp) {
           const file = lines.map(line => /^Fixture peer artifact: ([0-9a-f-]{36})$/u.exec(line)).find(Boolean);
           void call("assistant_search", { query: peer[1] })
-            .then(({ agents }) => call("send_message", {
-              targetAgentId: agents[0].id, message: peer[2], priority: true, ...(file && { artifactIds: [file[1]] }),
-            })).then(() => complete(""))
+            .then(({ agents }) => {
+              const input = { message: peer[2], priority: peer[2]!=="Fixture private note", ...(file && { artifactIds: [file[1]] }) };
+              return peer[1] === "OpenAI Dot"
+                ? call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input })
+                : call("send_message", { targetAgentId: agents[0].id, ...input });
+            }).then(() => complete(""))
             .catch(() => complete("助手私聊发送失败。"));
           break;
         }

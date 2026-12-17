@@ -23,6 +23,11 @@ export interface LiveSession<Run extends ProviderRun, State> {
   closing?: boolean;
 }
 
+export interface SessionLaunch {
+    providerEnv?: StdioProviderOptions["providerEnv"];
+    buildArgs?: (home: string) => readonly string[];
+}
+
 export abstract class StdioProvider<Run extends ProviderRun, State> implements AgentProvider {
   readonly id: string;
   private readonly sessions = new Map<string, LiveSession<Run, State>>();
@@ -73,8 +78,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const mcpServers = config && "mcpServers" in config ? config.mcpServers : savedConfig.mcpServers;
     const disableRuntimeConnectors = config?.disableRuntimeConnectors ?? savedConfig.disableRuntimeConnectors;
     const askRuntimeConnectors = config?.askRuntimeConnectors ?? savedConfig.askRuntimeConnectors;
-    const antigravityAuto = config?.antigravityAuto ?? savedConfig.antigravityAuto;
-    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, antigravityAuto }, { externalId, existing })
+    const permissionMode = config?.permissionMode ?? savedConfig.permissionMode;
+    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, permissionMode }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;
@@ -141,10 +146,10 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     dispatch(session.handlers, session.handle.id, run, event);
   }
 
-  protected text(session: LiveSession<Run, State>, run: Run, delta: string, itemId?: string): void {
+  protected text(session: LiveSession<Run, State>, run: Run, delta: string, itemId?: string, phase?: "commentary"|"final_answer"): void {
     if (!delta) return;
     const first = run.markText();
-    this.emit(session, run, { type: "message_delta", delta, itemId });
+    this.emit(session, run, { type: "message_delta", delta, itemId, ...(phase && {phase}) });
     if (first) this.emit(session, run, { type: "trace_metrics", metrics: run.metrics() });
   }
 
@@ -215,10 +220,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     }
   }
 
-  protected sessionLaunch(_config: SessionConfig): {
-    providerEnv?: StdioProviderOptions["providerEnv"];
-    buildArgs?: (home: string) => readonly string[];
-  } { return {}; }
+  protected sessionLaunch(_config: SessionConfig): SessionLaunch { return {}; }
 
   protected async connect(workspace?: string, config?: SessionConfig, deadline?: AbortSignal) {
     const launch = config && this.sessionLaunch(config);

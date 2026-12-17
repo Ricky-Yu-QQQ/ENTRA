@@ -3,7 +3,7 @@ import { grokQuotaFailure, grokSpendingLimit } from "./grok-failure.js";
 import { A2uiTransport } from "./a2ui-transport.js";
 import { elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
-import { StdioProvider, type LiveSession } from "./stdio-provider.js";
+import { StdioProvider, type SessionLaunch, type LiveSession } from "./stdio-provider.js";
 import { asArray, asString, errorMessage, record, RpcError, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
 import type { AcpAuthMethod, AgentInput, ContextUsage, InitializeResult, NativeForkPoint, NativeTurnPosition,
   SessionConfig, StdioProviderOptions, ToolStatus } from "./types.js";
@@ -46,6 +46,12 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     this.name = options.name ?? "ACP";
     this.authMethodId = authMethodId;
     this.offersUnauthenticatedModels = offersUnauthenticatedModels;
+  }
+
+  protected override sessionLaunch(config: SessionConfig): SessionLaunch {
+    const permission = config.permissionMode;
+    if (this.id !== "opencode-acp" || (permission !== "allow" && permission !== "ask")) return {};
+    return { providerEnv: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission }) } };
   }
 
   private get agentName(): string {
@@ -145,9 +151,12 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const systemPrompt = this.systemPromptParams(caps, instructions);
     const starting = externalId === undefined && !fork;
     if (this.grokCompatibility) {
+      const permission = { autoMode: (config.permissionMode ?? "auto") === "auto", yoloMode: config.permissionMode === "allow" };
+      params._meta = permission;
       // Grok keeps its native rules with the session. Reopen it without injecting a second copy.
       if (starting) {
         params._meta = {
+          ...permission,
           ...(instructions ? { rules: instructions } : {}),
           agentProfile: { name: "entra", description: "ENTRA workspace assistant", agentsMd: false, discoverSkills: false },
         };
@@ -161,6 +170,13 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       : rpc.request("session/load", { ...params, sessionId: externalId })));
     const id = asString(response.sessionId) ?? externalId;
     if (!id) throw new Error(`${this.agentName} did not return a session ID`);
+    const models = acpModels(response);
+    if (this.id === "antigravity-acp" && config.modelName) {
+      if (!models.length) throw new Error("Antigravity model configuration unavailable: empty model list");
+      if (!models.some(model => model.id === config.modelName)) {
+        throw new Error("Antigravity model not listed: " + config.modelName);
+      }
+    }
     const updated = config.modelName && (starting || configOption(response, "model") || response.models)
       ? await this.setModel(rpc, id, response, config.modelName) : response;
     if (config.reasoningEffort) {
@@ -172,7 +188,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         throw new Error(`${this.agentName} did not advertise a reasoning setting for the model`);
       }
     }
-    return { externalId: id, models: acpModels(response), mcpServerNames: mcpServers.map(({ name }) => name), state: {
+    return { externalId: id, models, mcpServerNames: mcpServers.map(({ name }) => name), state: {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,
     } };
