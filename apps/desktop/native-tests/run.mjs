@@ -541,6 +541,8 @@ test("macOS idle upgrade replaces the real v1.1.0 daemon and Command+Q stops its
   await win.text(settings, "检查更新失败。");
   await win.click("运行时", { root: `${settings} nav` });
   await win.click(null, { root: settings, selector: ".provider-record[href$='codex-app-server']" });
+  // The centered dialog moves when the host returns the permission controls.
+  await win.text("dialog:not(.workspace-settings-dialog)", "权限模式");
   await win.click("配置 CLI", { root: "dialog:not(.workspace-settings-dialog)" });
   await win.click("浏览文件", { root: ".runner-executable-dialog" });
   await win.cancelFilePanel();
