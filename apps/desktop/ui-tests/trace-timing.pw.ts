@@ -106,6 +106,10 @@ test("Trace and the chat picker remain interactive through tool bursts and compl
   const panel = page.getByRole("dialog", {name:"运行轨迹"});
   const trigger = row.getByRole("button", {name:"消息操作"});
   await expect(row).toBeVisible();
+  const position = await trigger.boundingBox();
+  const length = (await row.innerText()).length;
+  await expect.poll(async () => (await row.innerText()).length).toBeGreaterThan(length + 5);
+  expect((await trigger.boundingBox())!.x).toBeCloseTo(position!.x, 0);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.evaluate(() => {

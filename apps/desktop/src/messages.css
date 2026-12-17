@@ -133,6 +133,13 @@
   white-space: nowrap;
   opacity: 0;
 }
+/* Keep a live reply's menu hit target still as each chunk changes the bubble width. */
+.live-message .message-actions {
+  margin-inline-start: auto;
+  align-self: flex-start;
+  position: sticky;
+  top: var(--chat-header-clearance);
+}
 .message-actions time { min-inline-size: var(--message-time-width); text-align: center; }
 .message-turn.user .message-actions,
 .channel-user .message-actions { flex-direction: row-reverse; }

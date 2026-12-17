@@ -448,9 +448,10 @@ def trace_load(desktop, bot, conversation_id):
     desktop.wait_for("initial reply", lambda: len(actions()) >= 2)
     for phase in ("idle", "stream", "completed"):
         if phase == "stream":
+            previous = len(actions())
             prompt(content="Fixture trace load")
             desktop.control("停止生成")
-            desktop.wait_for("stream action", lambda: len(actions()) >= 4)
+            desktop.wait_for("stream action", lambda: len(actions()) >= previous + 2)
         durations = []
         for index in range(20):
             if index % 5 == 0:

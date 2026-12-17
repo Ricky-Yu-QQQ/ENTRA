@@ -336,7 +336,7 @@ export function Chat(p: {
     const adjacentStream = (offset: number) => timeline().liveParts.has(timeline().ids[index() + offset]);
     return <Show when={livePart(id)}>{(part) => <>
       {dateDivider(index, part().createdAt)}
-      <div class="turn message-turn assistant" tabIndex={-1} data-message-id={id} classList={{
+      <div class="turn message-turn assistant live-message" tabIndex={-1} data-message-id={id} classList={{
         "message-joined-previous": adjacentStream(-1), "message-joined-next": adjacentStream(1),
       }}>
         <div class="message-line">
@@ -428,6 +428,8 @@ export function Chat(p: {
     lastOffset = scroll.scrollTop;
   }
   function scrollToEnd() {
+    // Do not dismiss an open message menu by scrolling the transcript underneath it.
+    if (scroll.querySelector('.message-menu-trigger[aria-expanded="true"]')) return;
     scrollToOffset(scroll.scrollHeight - scroll.clientHeight);
   }
   function allowReadingScroll(down = false) {
