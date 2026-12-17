@@ -443,6 +443,7 @@ async fn streams_text_frames_with_a_cursor_and_only_closes_the_active_stream() {
                 assert_eq!(
                     pairs,
                     vec![
+                        ("compact".into(), "1".into()),
                         ("lastSeq".into(), "52".into()),
                         ("journalGeneration".into(), "new/epoch".into()),
                         ("lastEventId".into(), "event + 52".into())
