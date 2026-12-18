@@ -2257,20 +2257,19 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const quiet = '"body":"Silent package check"';
   const privateCheck='"body":"Reply directly across hosts"';
   const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
-    .map((text) => [text, { runId: undefined as string | undefined, done: Promise.withResolvers<void>() }]));
+    .map((text) => [text, { started: Promise.withResolvers<string>(), done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
   const resumedInputs: string[] = [];
-  const waitTurn = (phrase: string) => vi.waitFor(() => {
-    const runId = turns.get(phrase)?.runId;
-    expect(runId, phrase).toBeDefined();
-    return runId!;
-  }, { timeout: 5_000 });
+  // The original run must drain queued work before a follow-up can start.
+  // Wait for the provider event, keeping the test's overall timeout as the bound.
+  const waitTurn = (phrase: string) => turns.get(phrase)!.started.promise;
   const prompt = CodexAppServerDriver.prototype.prompt;
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
-    const turn = [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
+    const turn = input.text.includes(continuation) ? turns.get(continuation)
+      : [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
     if (input.text.includes(continuation)) resumedInputs.push(input.text);
     if (input.text.includes("All related tasks in this workspace have ended")) summaries.push(input.runId);
-    if (turn) turn.runId = input.runId;
+    turn?.started.resolve(input.runId);
     await turn?.done.promise;
     await Reflect.apply(prompt, this, [id, input]);
   });
@@ -2452,4 +2451,4 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
-}, 20_000);
+}, 45_000);

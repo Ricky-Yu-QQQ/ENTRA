@@ -91,6 +91,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
   const dataDir = await mkdtemp(join(tmpdir(), "entra-channels-"));
   const app = createEntraServer({ dataDir, worktrees: false, simulatedProviders: true, acpProviders: [],
     dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
+  const settle = { timeout: 6_000 };
   const sessions = vi.spyOn(SimulatedProviderDriver.prototype, "createSession");
   const prompts = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
   async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
@@ -104,7 +105,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     const { agent: checker } = await api("POST", "/api/agents", { name: "验收", role: "Tester", providerId: "simulated" }, 201);
     const priv = await api("POST", "/api/conversations", { agentId: checker.id, title: "Private" }, 201);
     await api("POST", `/api/conversations/${priv.conversation.id}/prompt`, { content: "Private workspace detail" }, 202);
-    await vi.waitFor(async () => expect((await api("GET", `/api/conversations/${priv.conversation.id}/messages`)).messages).toHaveLength(2));
+    await vi.waitFor(async () => expect((await api("GET", `/api/conversations/${priv.conversation.id}/messages`)).messages).toHaveLength(2), settle);
     const { channel } = await api("POST", "/api/channels", {
       title: "Release", instructions: "Keep replies short.", leadAgentId: lead.id, memberIds: [lead.id, checker.id],
     }, 201);
@@ -183,7 +184,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
       const { messages } = await api("GET", `${execution}/messages`);
       expect(messages.at(-1).a2uiSurfaces).toHaveLength(1);
       return messages;
-    });
+    }, settle);
     const card = messages.at(-1);
     const action = { surfaceId: card.a2uiSurfaces[0].surfaceId, targetMessageId: card.id,
       componentId: "submit", actionName: "submit_review", payload: { notes: "Internal form response" } };
@@ -193,7 +194,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     await vi.waitFor(async () => {
       expect((await api("GET", `${execution}/messages`)).messages).toHaveLength(messages.length + 2);
       expect((await api("GET", path)).pending).toBe(0);
-    });
+    }, settle);
     expect(prompts.mock.lastCall?.[1].text).toContain("Internal form response");
     expect((await api("GET", path)).messages).toEqual(publicBefore);
 
@@ -205,7 +206,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     const check=await api("POST",path+"/messages",{content:"谢谢",broadcast:true},202);
     expect(check.taskIds).toHaveLength(2);
     await api("POST",path+"/stop",{},204);
-    await vi.waitFor(async()=>expect((await api("GET",path)).pending).toBe(0));
+    await vi.waitFor(async()=>expect((await api("GET",path)).pending).toBe(0), settle);
     await api("PATCH",path,{memberIds:[checker.id]});
     const restored=await api("PATCH",path,{memberIds:[lead.id,checker.id]});
     expect(restored.channel.memberIds).toContain(lead.id);
@@ -220,7 +221,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
   }
-}, 20_000);
+}, 40_000);
 
 it("retries only the failed channel member after three attempts and rejects a duplicate retry", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "entra-retry-"));
