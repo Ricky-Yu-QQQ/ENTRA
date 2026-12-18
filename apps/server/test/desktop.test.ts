@@ -131,6 +131,8 @@ it("edits the bot profile and its workspace instructions while preserving conver
       name: "Briefing bot", description: "Old profile", providerId: "simulated", avatarId: "jade",
     }, 201);
     const { conversation } = await request("POST", "/api/conversations", { agentId: agent.id, title: "Briefing" }, 201);
+    expect(await request("POST", "/api/conversations", {agentId:agent.id,title:agent.name,ensureMain:true},201))
+      .toMatchObject({conversation:{id:conversation.id},thread:{kind:"main"}});
     const profile = `/api/agents/${agent.id}`;
     const instructions = `${profile}/instructions`;
     const file = join(agent.workspacePath, "AGENTS.md");
@@ -1047,9 +1049,9 @@ it.each([
     }
     expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
     const brief = { targetAgentId: recipient.id, message: "Signature work" };
-    expect(await tool(sourceRunId, "delegate_task", { ...brief, targetAgentId: sender.id })).toMatchObject({ isError: true });
-    expect(await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
-    const request = await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [artifactId] });
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, targetAgentId: sender.id }, true))).toMatchObject({ isError: true });
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [randomUUID()] }, true))).toMatchObject({ isError: true });
+    const request = await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [artifactId] }, true));
     expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String), recipientConversationId: normalChat.id });
     expect(await task(request.taskId)).toMatchObject({ status: "QUEUED", conversationId: normalChat.id });
     expect(await messages(normalChat.id)).toContainEqual(expect.objectContaining({
@@ -1061,15 +1063,15 @@ it.each([
         kind: "sent", requestId: request.requestId, peerAgentId: recipient.id, traceRunId: sourceRunId,
       }),
     }));
-    expect(await tool(sourceRunId, "delegate_task", { ...brief, artifactIds: [artifactId] })).toEqual(request);
-    const cancel = await tool(sourceRunId, "send_message", {
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [artifactId] }, true))).toEqual(request);
+    const cancel = await tool(sourceRunId, "send_to_agent", botEnvelope({
       ...brief, message: "Cancel this queued check", expectsReply: false,
-    });
+    }));
     expect(cancel).toMatchObject({ recipientConversationId: normalChat.id });
     expect(await api("POST", `/api/tasks/${cancel.taskId}/cancel`, {})).toMatchObject({ task: { status: "CANCELLED" } });
-    const note = await tool(sourceRunId, "send_message", {
+    const note = await tool(sourceRunId, "send_to_agent", botEnvelope({
       ...brief, priority: false, expectsReply: false, message: "Background progress",
-    });
+    }));
     expect(note).toMatchObject({ accepted: true, requestId: expect.any(String), priority: false,status:"delivered" });
     expect(await tool(sourceRunId,"get_presence",{botId:recipient.id})).toMatchObject({online:true});
     expect(await tool(sourceRunId,"watch_presence",{botId:recipient.id})).toMatchObject({watching:false});
@@ -1095,7 +1097,7 @@ it.each([
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
-      "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
+      "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
       "list_tasks", "task_status",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
@@ -1162,7 +1164,7 @@ it.each([
     let queued;
     try {
       const run = await start(origin.id, "Queue restart request");
-      queued = await tool(run, "delegate_task", { ...brief, message: "Verify after restart" });
+      queued = await tool(run, "send_to_agent", botEnvelope({ ...brief, message: "Verify after restart" }, true));
       expect(await task(queued.taskId)).toMatchObject({ status: "QUEUED" });
       expect(await tool(run, "task_status", { taskId: queued.taskId })).toMatchObject({ task: { status: "QUEUED", attemptCount: 0 } });
       hold.get("Queue restart request")!.resolve();
@@ -1183,20 +1185,20 @@ it.each([
       task: { id: queued.taskId, status: "COMPLETED", attemptCount: 1 },
     });
     const toRecipient = { targetAgentId: recipient.id, message: "What model is in use?" };
-    const normal = await tool(routingRun, "send_message", toRecipient);
+    const normal = await tool(routingRun, "send_to_agent", botEnvelope(toRecipient));
     expect(normal).toMatchObject({ recipientConversationId: normalChat.id,status:"delivered" });
-    expect(await tool(routingRun,"send_message",toRecipient)).toMatchObject({status:"duplicate",requestId:normal.requestId});
+    expect(await tool(routingRun,"send_to_agent", botEnvelope(toRecipient))).toMatchObject({status:"duplicate",requestId:normal.requestId});
     await vi.waitFor(async () => expect(await messages(normalChat.id))
       .toContainEqual(expect.objectContaining({ content: expect.stringContaining(toRecipient.message), role: "system" })));
-    expect(await tool(routingRun,"send_message",{...toRecipient,requestId:normal.requestId})).toMatchObject({status:"duplicate"});
-    expect(await tool(routingRun,"send_message",{...toRecipient,requestId:normal.requestId,message:"different"})).toMatchObject({status:"rejected"});
+    expect(await tool(routingRun,"send_to_agent", botEnvelope({...toRecipient,requestId:normal.requestId}))).toMatchObject({status:"duplicate"});
+    expect(await tool(routingRun,"send_to_agent", botEnvelope({...toRecipient,requestId:normal.requestId,message:"different"}))).toMatchObject({status:"rejected"});
     const questionKey='"body":"What model is in use?"';
     const receiving=await vi.waitFor(()=>{
       const turn=[...inputs].find(([,text])=>text.includes(questionKey));
       expect(turn).toBeDefined();
       return turn![0];
     });
-    const respond=(text:string)=>tool(receiving,"reply_message",{requestId:normal.requestId,text});
+    const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true});
     expect(await respond("Model answer")).toMatchObject({status:"delivered"});
     expect(await respond("Model answer")).toMatchObject({status:"duplicate"});
     expect(await respond("Other answer")).toMatchObject({status:"rejected"});
@@ -1222,7 +1224,7 @@ it.each([
     });
     expect(await tool(routingRun, "task_status", { taskId: normal.taskId })).toMatchObject({ isError: true });
 
-    const delegation = await tool(routingRun, "delegate_task", { ...toRecipient, message: "Scoped delegation work" });
+    const delegation = await tool(routingRun, "send_to_agent", botEnvelope({ ...toRecipient, message: "Scoped delegation work" }, true));
     expect(delegation.recipientConversationId).toBe(normalChat.id);
     const intake = await vi.waitFor(() => {
       const runId = [...inputs].find(([, text]) => text.includes('"body":"Scoped delegation work"'))?.[0];
@@ -1236,9 +1238,9 @@ it.each([
     const steer = recipientProvider === "codex-app-server"
       ? vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValueOnce(undefined) : undefined;
     try {
-      const followUp = await tool(routingRun, "send_message", {
+      const followUp = await tool(routingRun, "send_to_agent", botEnvelope({
         ...toRecipient, taskId: delegation.taskId, message: "Keep the workspace unchanged.",
-      });
+      }));
       expect(followUp).toMatchObject({ taskId: delegation.taskId, recipientConversationId: delegation.recipientConversationId });
       if (steer) await vi.waitFor(() => expect(steer.mock.lastCall?.[1].text).toContain("Keep the workspace unchanged."));
       hold.get("Scoped delegation work")!.resolve();
@@ -1296,13 +1298,15 @@ it.each([
     expect(await tool(heldRun,"send_to_user",statusPost)).toEqual(dm);
     expect(await tool(heldRun,"send_to_user",{...statusPost,content:"Conflicting private status"})).toMatchObject({isError:true});
     expect((await api("GET",room)).messages).toHaveLength(1);
-    const privateTask = await tool(heldRun, "delegate_task", { ...toRecipient, message: "Internal signing detail" });
+    const privateTask = await tool(heldRun, "send_to_agent", botEnvelope({ ...toRecipient, message: "Internal signing detail" }, true));
     expect(privateTask).toMatchObject({ accepted: true });
     await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
       role: "system", content: expect.stringMatching(/^← 验收助手/u),
     })));
     const publicResult = await tool(heldRun,"send_to_user",{content:"The private check is complete."});
-    expect(await tool(heldRun, "channel_post", { content: "The private check is complete." })).toMatchObject({id:publicResult.messageId});
+    expect(publicResult.messageId).toBeTruthy();
+    for (const retired of ["channel_post","channel_assign","send_message","delegate_task"])
+      expect(await tool(heldRun,retired,{})).toMatchObject({isError:true});
     hold.get("Hold a private check in the room")!.resolve();
     await waitForIdle(threadId);
     expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
@@ -1849,7 +1853,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "reply_message", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
+        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });
@@ -2328,9 +2332,9 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
-    const receipt = await tool("delegate_task", args);
+    const receipt = await tool("send_to_agent", botEnvelope(args, true));
     expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { sourceTaskId: sourcePlan.taskId } });
-    expect(await tool("delegate_task", args)).toMatchObject({ taskId: receipt.taskId });
+    expect(await tool("send_to_agent", botEnvelope(args, true))).toMatchObject({ taskId: receipt.taskId });
     const incoming = turns.get('"body":"Perform the Linux regression"')!;
     const intake = await waitTurn('"body":"Perform the Linux regression"');
     const entryPath = `conversations/${destination.conversation.id}/messages`;
@@ -2347,7 +2351,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
         expect.objectContaining({ conversationId: work.threadId, status: "RUNNING" }),
       ]));
       expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { status: "RUNNING" } });
-    });
+    }, { timeout: 5_000 }); // The source polls every 1.2 s, longer than the default wait.
     worker.done.resolve();
     await vi.waitFor(async () => expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({
       task: { status: "COMPLETED", attemptCount: 1 },
@@ -2374,7 +2378,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
         role: "assistant", runId: summaries[0], content: expect.stringContaining("fixture reply."),
       }));
     }, { timeout: 5_000 });
-    const silent = await tool("send_message", { targetAgentId: agents[0].id, message: "Silent package check", expectsReply: false });
+    const silent = await tool("send_to_agent", botEnvelope({ targetAgentId: agents[0].id, message: "Silent package check", expectsReply: false }));
     expect(silent).toMatchObject({status:"delivered",delivered:true});
     const silentRun = await waitTurn(quiet);
     await tool("start_task", { title: "Silent child", description: "Quiet check", newWorkspace: "Quiet worker" }, silentRun);
@@ -2391,7 +2395,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     try {
       remoteDb.upsertAgent({...destinationBot,status:"paused"});
       expect(await tool("get_presence",{botId})).toMatchObject({status:"offline"});
-      expect(await tool("send_message",{targetAgentId:botId,message:"Not queued"})).toMatchObject({status:"offline",delivered:false});
+      expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Not queued"}))).toMatchObject({status:"offline",delivered:false});
       expect(await tool("watch_presence",{botId})).toMatchObject({watching:true});
       expect(await tool("unwatch_presence",{botId})).toMatchObject({watching:false});
       expect(await tool("watch_presence",{botId})).toMatchObject({watching:true});
@@ -2408,23 +2412,24 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const resumed = await waitTurn(continuation);
     expect(resumedInputs).toEqual([expect.stringContaining(result.id)]);
     expect((await api(mac, `runs/${resumed}/trace`)).run.conversationId).toBe(source.conversation.id);
-    const direct=await tool("send_message",{targetAgentId:botId,message:"Reply directly across hosts"},resumed);
+    const direct=await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts"}),resumed);
     expect(direct.status).toBe("delivered");
-    expect(await tool("send_message",{targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId},resumed)).toMatchObject({status:"duplicate"});
+    expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
-    const answer=(text:string)=>tool("reply_message",{requestId:direct.requestId,text},receiver);
+    const macId=(await api(mac,"workspace")).hostId;
+    const answer=(text:string)=>tool("send_to_agent",{target:{type:"agent",id:macId+"~"+source.agent.id},replyTo:direct.requestId,message:text,priority:true},receiver);
     expect(await answer("confirmed")).toMatchObject({status:"delivered"});
     expect(await answer("confirmed")).toMatchObject({status:"duplicate"});
     expect(await answer("other")).toMatchObject({status:"rejected"});
     turns.get(privateCheck)!.done.resolve();
     await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
     expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
-    // Hold one dispatch without breaking heartbeats. The sending run can query its
+    // Hold one mail envelope without breaking heartbeats. The sending run can query its
     // receipt before the other host has seen a message.
     const receive = WorkspaceWire.prototype.receive;
     let release: (() => void) | undefined;
     const gate = vi.spyOn(WorkspaceWire.prototype, "receive").mockImplementation(function (this: WorkspaceWire, raw) {
-      if ((raw as {call?: {action?: string}})?.call?.action === "dispatch") {
+      if ((raw as {call?: {action?: string}})?.call?.action === "mail" && JSON.stringify(raw).includes("Delayed note")) {
         release = () => receive.call(this, raw);
         return;
       }
@@ -2432,7 +2437,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     });
     try {
       const requestId = randomUUID();
-      const pending = await tool("send_message", { targetAgentId: botId, message: "Delayed note", requestId, expectsReply: false }, resumed);
+      const pending = await tool("send_to_agent", botEnvelope({ targetAgentId: botId, message: "Delayed note", requestId, expectsReply: false }), resumed);
       expect(pending).toMatchObject({ status: "pending", requestId, delivered: false, retryable: false });
       const lookup = () => tool("get_delivery", { deliveryId: pending.deliveryId }, resumed);
       expect(await lookup()).toMatchObject({status:"pending",requestId});
@@ -2452,3 +2457,11 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     await rm(root, { recursive: true, force: true });
   }
 }, 45_000);
+
+function botEnvelope({targetAgentId, priority=true, expectsReply=true, taskId, ...body}: {
+  targetAgentId:string; message:string; priority?:boolean; expectsReply?:boolean; taskId?:string;
+  sourceTaskId?:string; artifactIds?:string[]; requestId?:string;
+}, result=false) {
+  return {target:{type:"agent",id:targetAgentId},priority,...body,relatedRequestId:taskId,
+    response:result?"result":expectsReply?"explicit":"none"};
+}

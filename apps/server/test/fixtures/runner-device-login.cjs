@@ -341,6 +341,12 @@ if (agyUsage) {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        if (lines.some(line=>line.startsWith('Return only JSON {"summary":"updated history"'))) {
+          const input=JSON.parse(lines.find(line=>line.startsWith('{"previous":')));
+          complete(JSON.stringify({summary:"",requests:[...input.previous.requests,...input.messages.filter(row=>row.request)
+            .map(row=>({id:row.id,action:"act",summary:row.content}))]}));
+          break;
+        }
         if (lines.includes("Fixture native policy")) { complete(runtimeMode); break; }
         const scope = { threadId: params.threadId, turnId: turn.id };
         const askForApproval = (reason, resolve) => {
@@ -895,7 +901,7 @@ if (agyUsage) {
           }
           const reviewer = channel.members.find(({ id }) => id !== channel.agentId);
           if (reviewer && readinessCheck) {
-            void call("channel_assign", { agentIds: [reviewer.id], message: handoff })
+            void call("send_to_agent", {target:{type:"channel",id:channel.id}, priority:true, recipients:[reviewer.id], message: handoff })
               .then(() => call("send_to_user",{content:"签名检查通过。验收结果已记入发布清单。"}))
               .then(() => complete("internal only"))
               .catch(() => complete("群聊分工失败。"));
@@ -923,9 +929,7 @@ if (agyUsage) {
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => {
               const input = { message: peer[2], priority: peer[2]!=="Fixture private note", ...(file && { artifactIds: [file[1]] }) };
-              return peer[1] === "OpenAI Dot"
-                ? call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input })
-                : call("send_message", { targetAgentId: agents[0].id, ...input });
+              return call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input });
             }).then(() => complete(""))
             .catch(() => complete("助手私聊发送失败。"));
           break;

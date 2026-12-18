@@ -177,7 +177,7 @@ it("moves only safe reads to an authenticated replacement once and keeps the ori
     const pending = expect(old.call({ hostId, action: "directory", data: null })).rejects.toThrow("did not respond");
     const writes = [
       { ...request, data: { method: "POST", resource: "conversations/" + conversationId + "/prompt" } },
-      { hostId, action: "dispatch" as const, data: null },
+      { hostId, action: "mail" as const, data: null },
     ].map(call => expect(old.call(call)).rejects.toThrow("connection closed"));
     vi.advanceTimersByTime(7500);
     old.close(replacement);

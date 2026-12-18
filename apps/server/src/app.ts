@@ -8,6 +8,8 @@ import {
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
   type MemoryLocation,
 } from "@entra/cognition";
+import { PeerMail } from "./peer-mail.js";
+import { mailReader } from "./mail-reader.js";
 import { WorkspaceChannels } from "./workspace-channels.js";
 import { historyPage, traceVersion } from "./history-page.js";
 import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
@@ -116,7 +118,7 @@ const updateAgentInstructionsBody = z.object({
   content: z.string(),
   expectedVersion: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
 }).strict();
-const createConversationBody = z.object({ agentId: z.string().min(1), title: z.string() });
+const createConversationBody = z.object({ ensureMain: z.boolean().optional(), agentId: z.string().min(1), title: z.string() });
 const promptContent = z.string().max(1024 * 1024);
 const attachmentBody = z.object({
   name: z.string().trim().min(1).max(160).regex(/^[^\p{Cc}/\\]+$/u),
@@ -368,6 +370,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let assistantMessaging: AssistantMessaging;
   let channels: ChannelService;
   let peers: WorkspaceChannels;
+  let mail: PeerMail;
+  function receiveMail(origin:string,data:unknown){
+    if(!data || typeof data!=="object" || !("kind" in data))return mail.receive(origin,data);
+    const {kind,payload}=mail.receiveEvent(origin,data);
+    return kind==="channel_ack"?mail.acknowledgeRoom(origin,payload):workspaceDelegations.receiveEvent(origin,kind,payload);
+  }
   let tasks: TaskEngine;
   let skills: SkillEngine;
   let outcomes: OutcomeManager;
@@ -494,8 +502,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         pingTailnet: (host) => tailscale.ping(host),
         embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
         listAgents: listBots,
-        handle: (call, origin) => call.action === "channel_sync" ? peers.sync(origin, call.data) :
-          call.action === "channel_turn" ? peers.accept(origin, call.data) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
+        handle: (call, origin) => call.action === "mail" ? receiveMail(origin,call.data) :
+          call.action === "channel_sync" ? peers.sync(origin, call.data) :
+          call.action === "channel_status" ? peers.accept(origin, call.data,true) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
         diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
@@ -526,10 +535,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         }, { ...options, deferStart: true }),
       });
       conversations = new ConversationService(database, agents, execution, journal);
-      peers = new WorkspaceChannels(database,workspaceHosts,channels,conversations);
+      mail = new PeerMail(database,workspaceHosts,artifacts,mailReader(agents));
+      peers = new WorkspaceChannels(database,workspaceHosts,channels,conversations,mail,artifacts);
       channels.remote = peers;
       tasks = new TaskEngine(database, journal, conversations, outcomes, assistantMessaging, channels);
-      workspaceDelegations = new WorkspaceDelegations(database, journal, conversations, tasks, assistantMessaging, artifacts, workspaceHosts);
+      workspaceDelegations = new WorkspaceDelegations(database, journal, conversations, tasks, assistantMessaging, artifacts, workspaceHosts, mail);
+      mail.onReady=(route,body,bound,data)=>route.scope.startsWith("room:")
+        ? peers.accept(route.peer,{...data,bound,thread:route.scope.slice(5),agentId:route.target,prompt:body.id,content:body.content})
+        : workspaceDelegations.acceptMail(route.peer,route.scope.slice(5),route.target,body,bound,data);
       await mcp.listen();
       if (options.dotMcp) {
         if (localDebug || dot) throw Error("Dot MCP requires an authenticated daemon and a dedicated listener");
@@ -572,6 +585,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         integrations.attachWorkspace(workspaceHosts, () => agents.listAgents().map(({ id, name }) => ({ id, name })), dispatchGitHubTask,
           () => publishResource("workspace_updated", {}));
         workspaceHosts.start();
+        mail.start();
         workspaceDelegations.start();
 
       }
@@ -604,7 +618,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     } catch (error) {
       await agents?.stopStartupChecks();
       connectors?.close();
-      await workspaceHosts?.stop();
+      mail?.stop();
+    await workspaceHosts?.stop();
       await workspaceDelegations?.stop();
       tasks?.stop();
       skills?.stop();
@@ -624,6 +639,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     if (!localDebug) workspaceHosts.listening();
   });
   app.addHook("preClose", async () => {
+    mail?.stop();
     await workspaceHosts?.stop();
     await workspaceDelegations?.stop();
   });
@@ -1594,8 +1610,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       },
     );
     routes.post("/api/conversations", (request, reply) => {
-      const { agentId, title } = parseBody(createConversationBody, request.body);
-      const conversation = conversations.createConversation(agentId, title);
+      const { agentId, title, ensureMain } = parseBody(createConversationBody, request.body);
+      // The roster can reach a client before the conversation index.
+      const existing = ensureMain ? database!.defaultConversation(agentId) : undefined;
+      const conversation = existing ?? conversations.createConversation(agentId, title);
       return reply.code(201).send({ conversation, thread: database!.getThread(conversation.id) });
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", (request, reply) => {
@@ -1627,6 +1645,21 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { thread: conversations.setThreadArchive(request.params.id, changes) };
     });
 
+    routes.post<{Params:{task:string}}>("/api/workspace/deliveries/:task/verify", request=>{
+      requireAdmin(request);
+      const {params,body}=request;
+      const input=parseBody(z.object({outcome:z.enum(["completed","not_executed"]),evidence:z.string().trim().min(1).max(4000)}).strict(),body);
+      return {task:tasks.verifyDelivery(params.task,input.outcome,input.evidence)};
+    });
+    routes.post<{Params:{key:string}}>("/api/workspace/deliveries/:key/retry",(request,reply)=>{
+      requireAdmin(request);
+      mail.retry(request.params.key);
+      return reply.code(204).send();
+    });
+    routes.get("/api/workspace/deliveries", request=>{
+      requireAdmin(request);
+      return {deliveries: mail.status(),notices:mail.notices(),outbox:mail.outbox()};
+    });
     routes.get<{ Querystring: { previews?: string } }>("/api/channels", ({ query, headers }) =>
       peers.index(query.previews === "1", headers["x-entra-receipt"] === "1"));
     routes.post("/api/channels", async (request, reply) => {

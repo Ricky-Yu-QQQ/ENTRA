@@ -403,14 +403,14 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       await api(first, "workspace/delegations", "POST", draft, 202);
       await api(first, "workspace/delegations", "POST", draft, 202);
       await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("WAITING_APPROVAL"), { timeout: 6_000 });
-      const index = outbound.mock.calls.findIndex(([frame]) => frame.action === "dispatch" && frame.hostId === secondId);
+      const index = outbound.mock.calls.findIndex(([frame]) => frame.action === "mail" && frame.hostId === secondId && JSON.stringify(frame.data).includes(requestId));
       expect(index).toBeGreaterThanOrEqual(0);
       const [dispatch] = outbound.mock.calls[index];
       const link = outbound.mock.contexts[index] as WorkspaceWire;
-      await expect(call.call(link, dispatch)).resolves.toMatchObject({ status: "WAITING_APPROVAL" });
-      await expect(call.call(link, { ...dispatch, data: {
-        ...dispatch.data as object, message: "Changed body with the same ID", cancel: true,
-      } })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(call.call(link, dispatch)).resolves.toMatchObject({through:1});
+      const changed=structuredClone(dispatch.data) as {rows:{body:{content:string}}[]};
+      changed.rows[0].body.content="Changed body with the same ID";
+      await expect(call.call(link,{...dispatch,data:changed})).rejects.toMatchObject({statusCode:409});
     } finally {
       outbound.mockRestore();
     }
@@ -425,8 +425,8 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     const replies = (await api(first, `conversations/${original}/messages`)).messages.filter(({ assistantInteraction }: any) =>
       assistantInteraction?.requestId === requestId && assistantInteraction.kind === "reply");
     expect(replies).toHaveLength(1);
-    const assetId = replies[0].artifacts[0].id.split("~")[1];
-    expect(await api(first, `workspace/hosts/${secondId}/artifacts/${assetId}`)).toContain("diff --git");
+    const assetId = replies[0].artifacts[0].id;
+    expect(Buffer.from((await api(first, `artifacts/${assetId}?encoding=base64`)).content,"base64").toString()).toContain("diff --git");
     expect((await api(first, "tasks")).tasks).toHaveLength(0);
     const followUp = { requestId: randomUUID(), message: "Check the regression summary again" };
     await api(first, `workspace/delegations/${requestId}/follow-up`, "POST", followUp);
@@ -572,7 +572,7 @@ it("keeps direct phone chats and peer delegations working across outages and res
     let dropped = false;
     const lostAck = vi.spyOn(WorkspaceWire.prototype, "call").mockImplementation(async function (this: WorkspaceWire, input) {
       const result = await call.call(this, input);
-      if (input.action === "channel_turn" && !dropped) {
+      if (input.action === "channel_status" && !dropped) {
         dropped = true;
         throw new ServiceError(504, "Fixture lost peer acknowledgement");
       }
@@ -627,7 +627,7 @@ it("keeps direct phone chats and peer delegations working across outages and res
 
     // The machine that created the room is offline. Both surviving peers
     // have restarted since reading it. Each writes and targets the other.
-    const forward = { requestId:randomUUID(), content:"Please review on Linux", targetAgentIds:[recipient] };
+    const forward = { requestId:randomUUID(), content:"Please review on Linux", attachments:[{name:"check.txt",mimeType:"text/plain",bytes:Buffer.from("offline file").toString("base64")}], targetAgentIds:[recipient] };
     expect((await api(second, "channels")).channels.filter((c:{id:string})=>c.id===address)).toHaveLength(1);
     await api(second,thread+"/messages",ambiguous,503);
     await api(second,thread+"/messages",forward,202);
@@ -654,6 +654,8 @@ it("keeps direct phone chats and peer delegations working across outages and res
     await vi.waitFor(async()=>{
       expect(await answered(recovered,"channels/"+shared.id,forward.requestId)).toBe(quote);
       await answered(recovered,"channels/"+shared.id,reverse.requestId);
+      const asset=(await api(recovered,"channels/"+shared.id)).messages.find((m:{id:string})=>m.id===forward.requestId).artifacts[0];
+      expect(await api(recovered,"artifacts/"+asset.id+"?encoding=base64")).toEqual({content:forward.attachments[0].bytes});
       expect((await api(recovered,"channels/"+shared.id)).pending).toBe(0);
     },{timeout:8000});
     const fourth = await start("Spare");
@@ -902,7 +904,7 @@ it("bounds unacknowledged Bot delivery at five minutes",async()=>{
   vi.useFakeTimers();
   const wire=new WorkspaceWire(()=>{},()=>{});
   try {
-    const pending=wire.call({hostId:"a".repeat(64),action:"bot_reply",data:{}});
+    const pending=wire.call({hostId:"a".repeat(64),action:"mail",data:{kind:"bot_reply"}});
     const rejected=expect(pending).rejects.toMatchObject({statusCode:504});
     await vi.advanceTimersByTimeAsync(299999);
     expect(vi.getTimerCount()).toBeGreaterThan(0);

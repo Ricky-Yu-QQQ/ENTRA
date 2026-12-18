@@ -35,9 +35,7 @@ export class LocalRunMcp {
         if (!context) return reply.code(401).header("WWW-Authenticate", "Bearer").send();
         if (request.method !== "POST") return reply.code(405).header("Allow", "POST").send();
 
-        // Each stateless request has a fresh registry. Accept legacy calls without advertising them to new sessions.
-        const body=request.body as {method?:string;params?:{name?:string}} | null;
-        const server = createRunToolServer(context, database, memories, skills, connectors,body?.method==="tools/call"?body.params?.name:undefined);
+        const server = createRunToolServer(context, database, memories, skills, connectors);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         reply.hijack();
         try {

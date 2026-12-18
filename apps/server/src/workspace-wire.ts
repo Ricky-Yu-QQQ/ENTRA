@@ -58,7 +58,7 @@ const requestId = z.string().uuid();
 export const workspaceCall = z.object({
   hostId: WorkspaceHostIdSchema,
   originHostId: WorkspaceHostIdSchema.optional(),
-  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "dispatch", "channel_turn", "channel_sync", "bot_note", "bot_presence", "bot_reply", "status", "follow_up", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
+  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "channel_status", "channel_sync", "mail", "result_file", "bot_presence", "status", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
   data: z.unknown(),
 }).strict();
 export type WorkspaceCall = z.infer<typeof workspaceCall>;
@@ -146,8 +146,7 @@ export class WorkspaceWire {
     // A quota read can start a CLI and wait for the provider's network response.
     const quota = call.action === "api" && typeof call.data === "object" && call.data !== null &&
       "resource" in call.data && typeof call.data.resource === "string" && /^providers\/[\w-]+\/quota$/u.test(call.data.resource);
-    const botDelivery = call.action==="bot_reply" || (call.action==="dispatch" || call.action==="follow_up") &&
-      !!call.data && typeof call.data==="object" && "deliveryDeadline" in call.data;
+    const botDelivery = call.action==="mail" && !!call.data && typeof call.data==="object" && "kind" in call.data && call.data.kind==="bot_reply";
     const deadline=botDelivery && call.data && typeof call.data==="object" && "deliveryDeadline" in call.data && typeof call.data.deliveryDeadline==="number"
       ? Math.max(1,Math.min(botDeliveryTimeoutMs,call.data.deliveryDeadline-Date.now())) : botDeliveryTimeoutMs;
     const timeout = expires === undefined ? (botDelivery ? deadline : quota ? 45_000 : 8_000) : expires - started;

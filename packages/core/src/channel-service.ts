@@ -67,6 +67,8 @@ export class ChannelService {
   ) {}
 
   remote?: {
+    confirm?(thread:string,member:string,id:string):void;
+    record?(thread:string,member:string,message:ChannelMessage,request:boolean):void;
     deliver(
       id: string,
       thread: string,
@@ -707,6 +709,7 @@ export class ChannelService {
         members: context?.members ?? this.roster(channel),
         request: excerpt(message),
         recent: context?.recent ?? recent,
+        review: context?.review,
         gap,
         interfaceAction,
       }),
@@ -914,6 +917,7 @@ export class ChannelService {
       ? "done"
       : task.status === "CANCELLED"
         ? "cancelled"
+        : db.prepare("SELECT 1 FROM mail_execution WHERE task=? AND verification='unknown'").get(task.id) ? "failed"
         : Number(wake.attempts) < 3
           ? "queued"
           : "failed";
@@ -1118,6 +1122,7 @@ export class ChannelService {
           message.seq,
           thread,
         );
+        this.remote?.confirm?.(thread,agentId,message.id);
         for (const text of replies!) {
           if (this.postCount(message.audience!.root) >= publicLimit) break;
           this.contribute(append, current, agentId, message, text, undefined, undefined, [], "keep-text");
@@ -1201,6 +1206,10 @@ export class ChannelService {
       replyToMessageId,
       createdAt: now,
     });
+    if (this.remote?.record) for (const member of this.database.channelMemberThreads(channel.id)) {
+      if (parseWorkspaceItemId(member.agentId)) this.remote.record(member.threadId, member.agentId, message,
+        !!message.audience?.targets.some(t => t.id === member.agentId));
+    }
     this.database.sqlite.prepare(
       "INSERT INTO channel_copy_log(local,message) SELECT local,? FROM channel_copies WHERE local=?",
     ).run(message.id, channel.id);

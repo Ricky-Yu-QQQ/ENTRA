@@ -41,7 +41,7 @@ it("keeps a manual cross-host reply in its original chat and persists separate r
     };
     const call = vi.fn().mockResolvedValue("delivered");
     const service = new WorkspaceDelegations(db as never, {} as never, {} as never, {} as never,
-      assistants as never, {} as never, {call} as never);
+      assistants as never, {} as never, {call} as never, {queue:call} as never);
     const run = (id:string) => ({id:id+"-run",agentId:"bot",conversationId:id,taskId:id} as TaskRun);
     const reply = (id:string) => service.reply(run(id),"request","Checked",target);
     expect(await reply("child")).toMatchObject({delivered:false,retryable:false,reason:"reply_from_original_chat"});
