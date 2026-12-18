@@ -21,7 +21,7 @@ export function mailReader(agents: AgentService): MailReader {
     if (input.scope.startsWith("chat:") && !requests.length) return input.previous;
     const provider = agents.getProvider(agent.providerId);
     const workspacePath = await mkdtemp(join(tmpdir(), "entra-reading-"));
-    let sessionId = randomUUID();
+    let sessionId: string = randomUUID();
     let unsubscribe: (() => void) | undefined;
     let timer: NodeJS.Timeout | undefined;
     try {
