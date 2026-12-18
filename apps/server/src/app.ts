@@ -282,6 +282,7 @@ function isWebPath(url: string): boolean {
 
 export function createEntraServer(options: EntraServerOptions = {}): FastifyInstance {
   const app = Fastify({
+    routerOptions: { maxParamLength: 193 },
     logger: options.logger ? {
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
     } : false,
@@ -1624,10 +1625,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { thread: conversations.setThreadArchive(request.params.id, changes) };
     });
 
-    routes.get<{ Querystring: { previews?: string } }>("/api/channels", ({ query }) => ({
-      channels: channels.list(),
-      ...(query.previews === "1" ? { previews: database!.latestChannelPreviews() } : {}),
-    }));
+    routes.get<{ Querystring: { previews?: string } }>("/api/channels", ({ query, headers }) =>
+      peers.index(query.previews === "1", headers["x-entra-receipt"] === "1"));
     routes.post("/api/channels", async (request, reply) => {
       const input = parseBody(channelBody,request.body);
       await peers.resolve(input.memberIds);
@@ -1635,25 +1634,31 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get<{ Params: { id: string }; Querystring: { before?: string } }>("/api/channels/:id", ({ params, query }) => {
       const { before } = parseBody(z.object({ before: z.coerce.number().int().positive().optional() }).strict(), query);
-      return channels.read(params.id, before);
+      return peers.remote(params.id, "GET", before ? "?before=" + before : "") ?? channels.read(params.id, before);
     });
     routes.patch<{ Params: { id: string } }>("/api/channels/:id", async (request) => {
       const input = parseBody(channelUpdate,request.body);
+      const remote = peers.remote(request.params.id, "PATCH", "", input);
+      if (remote) return remote;
       const previous = database!.getChannel(request.params.id);
       await peers.resolve(input.memberIds?.filter(id=>!previous?.memberIds.includes(id)));
       return { channel: channels.update(request.params.id,input,conversations) };
     });
-    routes.post<{ Params: { id: string } }>("/api/channels/:id/retry",({params,body},reply)=>{
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/retry",async({params,body},reply)=>{
       const input=parseBody(z.object({agentId:z.string().min(1).max(193),prompt:z.string().uuid()}).strict(),body);
-      channels.retryMember(params.id,input.prompt,input.agentId);
+      const remote = peers.remote(params.id, "POST", "/retry", input);
+      if (remote) await remote;
+      else channels.retryMember(params.id,input.prompt,input.agentId);
       return reply.code(204).send();
     });
     routes.post<{ Params: { id: string } }>("/api/channels/:id/stop",async({params},reply)=>{
-      await channels.cancel(params.id);
+      await (peers.remote(params.id, "POST", "/stop") ?? channels.cancel(params.id));
       return reply.code(204).send();
     });
-    routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, (request, reply) =>
-      reply.code(202).send(channels.send(request.params.id, parseBody(channelMessageBody, request.body))));
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
+      const remote = peers.remote(request.params.id, "POST", "/messages", request.body);
+      return reply.code(202).send(remote ? await remote : channels.send(request.params.id, parseBody(channelMessageBody, request.body)));
+    });
     // Recover older Grok failures without changing saved conversations or replaying a prompt.
     const previousGrokFailures = new Map<string, boolean>();
     async function promptFailures(id: string, messages: { id: string; runId?: string | null }[]) {
@@ -1714,6 +1719,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { traceSteps } = MessageSchema.parse(row);
       if (traceVersion(traceSteps) !== version) throw new ServiceError(409, "Message trace changed");
       return processView(traceSteps, parseBody(processQuery, request.query));
+    });
+    routes.post("/api/conversations/:id/replies/:requestId/retry", (request) => {
+      const { id, requestId } = parseBody(z.object({ id: requiredText, requestId: z.string().uuid() }), request.params);
+      return workspaceDelegations.retryReply(id, requestId);
     });
     routes.get("/api/conversations/:id/messages/:messageId/assistant-chat", (request) => {
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);

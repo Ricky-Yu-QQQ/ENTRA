@@ -363,7 +363,7 @@ export function createRunToolServer(
     const title = z.string().trim().min(1).max(160);
     const message = z.string().trim().min(1).max(4000);
     if (startTask) mcp.registerTool("start_task", {
-      description: "Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+      description: "Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
       inputSchema: z.object({
         title: title.optional(), description: message.optional(), taskId: id.optional(), outcomeId: id.optional(),
         threadId: id.optional(), newWorkspace: title.optional(), sourceTaskId: id.optional(),

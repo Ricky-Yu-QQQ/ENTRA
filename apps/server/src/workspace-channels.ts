@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { parseWorkspaceItemId, workspaceItemId, WorkspaceItemIdSchema, type ChannelMessage } from "@entra/contracts";
+import { ChannelSchema, parseWorkspaceItemId, workspaceItemId, WorkspaceItemIdSchema, type ChannelMessage } from "@entra/contracts";
 import { dotProviderId, ServiceError, type ChannelService, type ConversationService } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import { z } from "zod";
@@ -37,6 +37,27 @@ const receipt = z
 
 // A remote task, native session and all tool output stay on the executing host.
 // Only committed public replies travel back. Polls use the same durable request key.
+// A channel has one authoritative log. Message UUIDs and page cursors are
+// scoped to it. Only references that leave the channel need host addresses.
+function channelView(value: unknown, from: string, to: string, parent = ""): unknown {
+  const address = (id: string) => {
+    const peer = parseWorkspaceItemId(id);
+    return peer ? peer.hostId === to ? peer.id : id : id ? workspaceItemId(from, id) : id;
+  };
+  if (Array.isArray(value)) return value.map(item => channelView(item, from, to, parent));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    if (parent === "runs") return [address(key), channelView(item, from, to)];
+    if (typeof item === "string" && (["agentId", "leadAgentId", "authorAgentId", "threadId", "workspaceId",
+      "taskId", "channelId", "spaceId", "conversationId", "runId"].includes(key) ||
+      key === "id" && ["channel", "channels", "targets", "artifacts", "approvalRefs"].includes(parent)))
+      return [key, address(item)];
+    if (["memberIds", "targetAgentIds", "taskIds"].includes(key) && Array.isArray(item))
+      return [key, item.map(id => typeof id === "string" ? address(id) : id)];
+    return [key, channelView(item, from, to, key)];
+  }));
+}
+
 export class WorkspaceChannels {
   private stopped = false;
   constructor(
@@ -45,6 +66,44 @@ export class WorkspaceChannels {
     private rooms: ChannelService,
     private conversations: ConversationService,
   ) {}
+
+  async index(previews: boolean, localOnly: boolean) {
+    const channels = this.rooms.list();
+    const latest = previews ? this.db.latestChannelPreviews() : {};
+    const visible: Record<string, string> = {};
+    for (const { id } of channels) if (latest[id] !== undefined) visible[id] = latest[id];
+    if (!localOnly) {
+      const peers = this.hosts.connectorDirectory().peers.filter(peer => peer.online);
+      const results = await Promise.allSettled(peers.map(async ({ id }) => {
+        const data = await this.hosts.relay(id, { method: "GET", resource: previews ? "channels?previews=1" : "channels", admin: false });
+        const page = z.object({ channels: z.array(ChannelSchema), previews: z.record(z.string(), z.string()).optional() }).parse(data);
+        return page.channels.map(channel => ({
+          channel: ChannelSchema.parse(channelView(channel, id, this.hosts.id, "channel")),
+          preview: page.previews?.[channel.id],
+        }));
+      }));
+      for (const result of results) if (result.status === "fulfilled") {
+        for (const { channel, preview } of result.value) {
+          channels.push(channel);
+          if (preview !== undefined) visible[channel.id] = preview;
+        }
+      }
+      channels.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    }
+    return { channels, ...(previews ? { previews: visible } : {}) };
+  }
+
+  remote(id: string, method: "GET" | "POST" | "PATCH", suffix = "", body?: unknown) {
+    const peer = parseWorkspaceItemId(id);
+    if (!peer) {
+      if (this.db.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?").get(id))
+        throw new ServiceError(404, "Channel not found");
+      return;
+    }
+    const input = { method, resource: "channels/" + peer.id + suffix, admin: false,
+      body: channelView(body, this.hosts.id, peer.hostId) };
+    return this.hosts.relay(peer.hostId, input).then(data => channelView(data, peer.hostId, this.hosts.id));
+  }
 
   async resolve(ids?: string[]) {
     if (!ids?.some((id) => parseWorkspaceItemId(id))) return;

@@ -1031,6 +1031,7 @@ class AssistantChatParticipant {
 }
 
 class AssistantChatMessage {
+  final String? deliveryStatus;
   final String id;
   final String requestId;
   final String authorAgentId;
@@ -1040,6 +1041,7 @@ class AssistantChatMessage {
   final List<ArtifactRef> artifacts;
 
   const AssistantChatMessage({
+    this.deliveryStatus,
     required this.id,
     required this.requestId,
     required this.authorAgentId,
@@ -1051,6 +1053,7 @@ class AssistantChatMessage {
 
   factory AssistantChatMessage.fromJson(Map<String, dynamic> json) {
     return AssistantChatMessage(
+      deliveryStatus: json['deliveryStatus'] as String?,
       id: (json['id'] as String?) ?? '',
       requestId: (json['requestId'] as String?) ?? '',
       authorAgentId: (json['authorAgentId'] as String?) ?? '',
@@ -1063,6 +1066,7 @@ class AssistantChatMessage {
 
   Map<String, dynamic> toJson() {
     return {
+      'deliveryStatus': deliveryStatus,
       'id': id,
       'requestId': requestId,
       'authorAgentId': authorAgentId,

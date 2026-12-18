@@ -670,6 +670,15 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
 
+      const investigation = await assign(maintenance, { title: "Inspect", description: "Find signature evidence" });
+      await vi.waitFor(async () => expect(await thread(investigation.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
+      const followBrief = { sourceTaskId: investigation.taskId, title: "File issue", description: "Include signature evidence", newWorkspace: "Issue" };
+      const follow = await callTool(maintenance, "start_task", followBrief);
+      expect(follow).toMatchObject({ threadId: investigation.threadId, taskId: expect.any(String) });
+      expect(await callTool(maintenance, "start_task", followBrief)).toMatchObject(follow);
+      await waitForIdle(investigation.threadId);
+      expect(await state(follow.taskId)).toBe("COMPLETED");
+
       const kept = await assign(maintenance, { title: "Checksum check", description: "Check the checksum" });
       await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("RUNNING"));
       expect(await api("PATCH", `/api/conversations/${kept.threadId}/archive`, { autoArchive: false })).toMatchObject({

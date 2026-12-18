@@ -866,6 +866,17 @@ export const migrations: readonly Migration[] = [
       END;
     `,
   },
+  {
+    version: 34,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspace_reply_log (
+        task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        body TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL, deadline INTEGER NOT NULL,
+        PRIMARY KEY (task, origin)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

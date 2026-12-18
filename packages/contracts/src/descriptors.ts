@@ -297,6 +297,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
     name: "AssistantChatMessage",
     fields: [
+      { name: "deliveryStatus", type: "String", nullable: true },
       { name: "id", type: "String" },
       { name: "requestId", type: "String" },
       { name: "authorAgentId", type: "String" },
