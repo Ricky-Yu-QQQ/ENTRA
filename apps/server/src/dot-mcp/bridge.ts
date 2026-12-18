@@ -28,7 +28,7 @@ import { BotReceipts, deliveryEvent } from "../bot-receipts.js";
 import { DotPresence, presenceTools, onlineEvent, watches, result as toolResult } from "./presence.js";
 import { DotReplica, type Entry, type Answer } from "./replica.js";
 import { installOAuth } from "./oauth.js";
-import { deliver, type Subscription } from "./webhook.js";
+import { deliver, deliveryFailure, type Subscription } from "./webhook.js";
 
 const name = "entra.message";
 type Quote = { message: Message; part?: ReplyPartQuote };
@@ -210,6 +210,9 @@ export class DotBridge {
       CREATE TABLE IF NOT EXISTS dot_notification (id TEXT PRIMARY KEY, body TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS dot_delivery (id TEXT PRIMARY KEY, sub TEXT, delivered INTEGER DEFAULT 0, answer TEXT);
     `);
+    if (!db.sqlite.prepare("PRAGMA table_info(dot_activity)").all().some(column => column.name === "failure")) {
+      db.sqlite.exec("ALTER TABLE dot_activity ADD COLUMN failure TEXT");
+    }
     if (!db.sqlite.prepare("PRAGMA table_info(dot_delivery)").all().some(column => column.name === "accepted_at")) {
       db.sqlite.exec("ALTER TABLE dot_delivery ADD COLUMN accepted_at TEXT");
     }
@@ -610,7 +613,7 @@ export class DotBridge {
     if (!message) throw new ServiceError(404, "Message unavailable");
     const active = this.deliveries.get(id);
     if (active) return active;
-    const claimed = this.db.sqlite.prepare("UPDATE dot_activity SET failed=0 WHERE id=? AND failed=1 AND revoked=0").run(id);
+    const claimed = this.db.sqlite.prepare("UPDATE dot_activity SET failed=0, failure=NULL WHERE id=? AND failed=1 AND revoked=0").run(id);
     if (!claimed.changes) throw new ServiceError(409, "Delivery already pending");
     try {
       // Match channel member retries. Each manual group retry grants one attempt.
@@ -642,7 +645,7 @@ export class DotBridge {
     `,
       )
       .all()
-      .map(({ sub: owner, answer, delivered, failed, revoked, accepted_at, ...a }) => {
+      .map(({ sub: owner, answer, delivered, failed, revoked, accepted_at, failure, ...a }) => {
         const task = a.scope === "assistant" ? this.db.getTask(String(a.target)) : undefined;
         const shadow = this.isReplica(String(a.id));
         const request = shadow ? this.replica?.get(String(a.id), "request") : undefined;
@@ -685,6 +688,7 @@ export class DotBridge {
         const end = Date.parse(String(a.updated));
         return {
           ...a,
+          ...(failure && !delivered && !answer ? { failure } : {}),
           retryable: status === "FAILED" && !shadow && !delivered && !revoked && owner === sub?.id && a.scope !== "assistant",
           ...(ack >= start && { deliveryMs: ack - start, ...(answer && end >= ack && { replyMs: end - ack }) }),
           summary: request?.event.kind === "request" ? request.event.text.slice(0, 100) : summary,
@@ -1408,6 +1412,7 @@ export class DotBridge {
       );
       await this.replica.flush();
     }
+    let failure = "unconfirmed";
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (attempt) await delay(250 * 2 ** attempt);
       const active = this.current();
@@ -1416,11 +1421,21 @@ export class DotBridge {
       const deadline = request?.taskId ? this.db.getTask(request.taskId)?.leaseExpiresAt : undefined;
       const timeout = deadline ? Math.max(1, Date.parse(deadline) - Date.now()) : undefined;
       const abort = new AbortController();
-      const { status } = await Promise.race([
-        this.post(active, id, body).catch(() => ({ status: 0 })),
-        ...(timeout ? [delay(timeout, { status: 504 }, { signal: abort.signal, ref: false })] : []),
+      const started = performance.now();
+      const response = await Promise.race([
+        this.post(active, id, body).catch(error => ({ status: 0, failure: deliveryFailure(error) })),
+        ...(timeout ? [delay(timeout, { status: 0, failure: "timeout" }, { signal: abort.signal, ref: false })] : []),
       ]).finally(() => abort.abort());
-      if (deadline && Date.now() >= Date.parse(deadline)) throw new ServiceError(504, "Bot delivery timeout");
+      const { status } = response;
+      failure = "failure" in response ? response.failure : status ? "http_" + status : "unconfirmed";
+      if (status < 200 || status >= 300) {
+        // No callback URLs, payloads, raw errors or request identifiers in diagnostics.
+        console.warn("Dot callback unconfirmed", { stage: failure, elapsedMs: Math.round(performance.now() - started) });
+      }
+      if (deadline && Date.now() >= Date.parse(deadline)) {
+        this.db.sqlite.prepare("UPDATE dot_activity SET failure='timeout' WHERE id=?").run(id);
+        throw new ServiceError(504, "Bot delivery timeout");
+      }
       if (this.current()?.id !== sub.id) break;
       if (status >= 200 && status < 300) {
         const accepted = new Date().toISOString();
@@ -1431,7 +1446,7 @@ export class DotBridge {
           } else this.replica?.save({ kind: "delivered", id, sub: sub.id, at: accepted });
           this.db.sqlite.prepare("UPDATE dot_delivery SET delivered=1, accepted_at=COALESCE(accepted_at,?) WHERE id=?").run(accepted, id);
         });
-        this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=0 WHERE id=? AND NOT EXISTS (SELECT 1 FROM dot_delivery WHERE id=? AND answer IS NOT NULL)").run(accepted, id, id);
+        this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=0, failure=NULL WHERE id=? AND NOT EXISTS (SELECT 1 FROM dot_delivery WHERE id=? AND answer IS NOT NULL)").run(accepted, id, id);
         return;
       }
       if (status === 410 && this.current()?.id === sub.id) this.save();
@@ -1439,7 +1454,7 @@ export class DotBridge {
     }
     if (this.db.sqlite.prepare("SELECT 1 FROM dot_delivery WHERE id=? AND answer IS NOT NULL").get(id)) return;
     this.db.sqlite.prepare("UPDATE dot_notes SET assigned=NULL WHERE assigned=?").run(id);
-    this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=1 WHERE id=?").run(new Date().toISOString(), id);
+    this.db.sqlite.prepare("UPDATE dot_activity SET updated=?, failed=1, failure=? WHERE id=?").run(new Date().toISOString(), failure, id);
     throw new ServiceError(503, "消息已在本地保存，未确认 Dot 收到，请检查订阅后重试");
   }
 }

@@ -590,7 +590,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     })) },
     { label: t("聊天", "Chats"), items: [
       ...channels().map((channel) => ({ id: `channel/${channel.id}`, label: channel.title,
-        keywords: t("群聊", "channel"), icon: <ChannelAvatar channel={channel} agents={w.agents()} />,
+        keywords: t("群聊", "channel"), icon: <ChannelAvatar channel={channel} agents={w.agents()} stateFor={w.avatarStateFor} />,
         open: () => route("channels", channel.id) })),
       ...w.agents().flatMap((agent) => w.chatsFor(agent.id).filter((chat) => chat.id !== w.mainChatFor(agent.id)?.id).map((chat) => ({
         id: `chat/${chat.id}`, label: w.chatTitle(chat), meta: agent.name, keywords: agent.name,
@@ -664,7 +664,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   classList={{ chosen: channelId() === channel.id && !creatingChannel() }} aria-label={channel.title}
                   aria-current={channelId() === channel.id && !creatingChannel() ? "true" : undefined}
                   onClick={() => route("channels", channel.id)}>
-                  <ChannelAvatar channel={channel} agents={w.agents()} />
+                  <ChannelAvatar channel={channel} agents={w.agents()} stateFor={w.avatarStateFor} />
                   <span class="sidebar-agent-content">
                     <span class="sidebar-agent-name">{channel.title}</span>
                     <span class="sidebar-agent-preview">{channel.archivedAt ? t("已归档", "Archived")

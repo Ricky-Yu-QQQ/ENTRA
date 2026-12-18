@@ -34,6 +34,7 @@ const cursor = z.object({
 }).strict();
 
 const getRoutes = [
+  /^channels(?:\/[\w.-]+)?$/u,
   /^usage$/u,
   /^conversations(?:\/[\w.-]+\/messages(?:\/[\w.-]+\/(?:assistant-chat|trace))?)?$/u,
   /^agents(?:\/[\w.-]+\/(?:artifacts|instructions|skills|dream\/runs))?$/u,
@@ -48,6 +49,8 @@ const getRoutes = [
   /^routines\/[\w.-]+\/runs$/u,
 ];
 const postRoutes = [
+  /^conversations\/[\w.-]+\/replies\/[\w.-]+\/retry$/u,
+  /^channels\/[\w.-]+\/(?:messages|retry|stop)$/u,
   /^agents\/workspace-create$/u,
   /^conversations(?:\/[\w.-]+\/(?:prompt|cancel|side-threads|a2ui-action))?$/u,
   /^conversations\/[\w.-]+\/messages\/[\w.-]+\/reprocess$/u,
@@ -56,7 +59,7 @@ const postRoutes = [
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,
 ];
-const patchRoutes = [/^conversations\/[\w.-]+\/(?:archive|runtime)$/u, /^agents\/[\w.-]+(?:\/(?:provider|instructions))?$/u,
+const patchRoutes = [/^channels\/[\w.-]+$/u, /^conversations\/[\w.-]+\/(?:archive|runtime)$/u, /^agents\/[\w.-]+(?:\/(?:provider|instructions))?$/u,
   /^(?:outcomes|routines)\/[\w.-]+$/u];
 const relay = z.object({
   method: z.enum(["GET", "POST", "PATCH"]),

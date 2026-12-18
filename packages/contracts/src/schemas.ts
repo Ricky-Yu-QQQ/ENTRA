@@ -346,6 +346,7 @@ export type AssistantInteraction = z.infer<typeof AssistantInteractionSchema>;
 
 export const AssistantChatParticipantSchema = z.object({ id: z.string(), name: z.string() });
 export const AssistantChatMessageSchema = z.object({
+  deliveryStatus: z.enum(["pending", "delivered", "original_chat", "unknown", "rejected", "offline", "cancelled"]).nullish(),
   id: z.string(),
   requestId: z.string(),
   authorAgentId: z.string(),

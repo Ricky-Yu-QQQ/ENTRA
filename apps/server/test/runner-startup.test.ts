@@ -518,8 +518,19 @@ it("bounds public exchanges and stops without cancelling the next human request"
       expect((await request(app, "approvals/" + pending.id + "/resolve", "POST", {approved:false})).statusCode).toBe(200);
       expect((await settled()).stats[sent].replies).toBe(0);
     }
+    await send("Fixture remember", [members[1]]);
+    expect((await settled()).messages.at(-1).content).toBe("Remembered");
+    await send("Fixture coordinate", [members[0]]);
+    expect((await settled()).messages.at(-1)).toMatchObject({ authorAgentId: members[1], content: "Review started" });
+    const recall = "channels/" + (await request(app, "channels", "POST", { title: "Recall", memberIds: members })).json().channel.id;
+    await request(app, recall + "/messages", "POST", { content: "Fixture recall", targetAgentIds: [members[1]] });
+    await vi.waitFor(async () => {
+      expect((await request(app, recall)).json().messages.at(-1)).toMatchObject({ content: "Recalled Fixture verify North" });
+    }, { timeout: 5000 });
     const silent=await send("Silent group");
     expect((await settled()).stats[silent]).toMatchObject({started:4,replies:0});
+    await send("Fixture name only", [members[0]]);
+    expect((await settled()).messages.at(-1)).toMatchObject({ content: "QA", audience: { kind: "open" } });
     const cycle=await send("Ping cycle",[members[0]]);
     const view=await settled();
     expect(view.stats[cycle]).toMatchObject({started:3,replies:3});
@@ -533,6 +544,11 @@ it("bounds public exchanges and stops without cancelling the next human request"
     expect((await request(app,room+"/stop","POST",{})).statusCode).toBe(204);
     const again=await send("Silent group");
     expect((await settled()).stats[again]).toMatchObject({started:4,replies:0});
+    expect((await request(app, room, "PATCH", {memberIds:members.filter(id => id !== members[1])})).statusCode).toBe(200);
+    await request(app, recall + "/messages", "POST", {content:"Fixture removed", targetAgentIds:[members[1]]});
+    await vi.waitFor(async () => {
+      expect((await request(app, recall)).json().messages.at(-1).content).toBe("Gone");
+    }, {timeout:5000});
   } finally {
     await app.close();
     vi.restoreAllMocks();

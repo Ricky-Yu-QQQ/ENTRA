@@ -24,6 +24,25 @@ export function AssistantChatPane(p: {
       return { error: error instanceof Error ? error.message : String(error) };
     }
   });
+  createEffect(() => {
+    if (history()?.data?.messages.some(m => m.deliveryStatus === "pending")) {
+      const timer = setTimeout(() => void refetch(), 2000);
+      onCleanup(() => clearTimeout(timer));
+    }
+  });
+  const [retrying, setRetrying] = createSignal(false);
+  async function retry(requestId: string) {
+    if (retrying()) return;
+    setRetrying(true);
+    try {
+      await api(`conversations/${encodeURIComponent(p.conversationId)}/replies/${encodeURIComponent(requestId)}/retry`, "POST");
+    } catch (error) {
+      p.report(error);
+    } finally {
+      await refetch();
+      setRetrying(false);
+    }
+  }
   const [attachment, setAttachment] = createSignal<{ item: ArtifactRef; items: ArtifactRef[] }>();
   let closeButton!: HTMLButtonElement, feed: HTMLDivElement | undefined;
   onMount(() => closeButton.focus({ preventScroll: true }));
@@ -74,6 +93,22 @@ export function AssistantChatPane(p: {
                 <div class="assistant-chat-message-body">
                   <header><strong>{author()?.name}</strong><time dateTime={message.createdAt}>{stamp(message.createdAt)}</time></header>
                   <div class="assistant-chat-bubble"><Markdown text={message.content} report={p.report} /></div>
+                  <Show when={message.deliveryStatus}>{status =>
+                    <small role="status" classList={{error: ["original_chat", "rejected", "offline", "cancelled"].includes(status())}}>
+                      {{
+                        pending: t("发送中", "Sending"),
+                        delivered: t("已送达", "Delivered"),
+                        original_chat: t("发送失败。原请求由主聊天接收，当前工作区无权回复。请返回接收请求的主聊天，找到原消息并从那里回复。", "Send failed. Only the main chat that received the request can reply. Return there to respond."),
+                        unknown: t("送达状态未知，请先核对回执", "Delivery unknown. Check the receipt first."),
+                        rejected: t("发送失败，对端拒绝接收", "Send failed. Recipient rejected the reply."),
+                        offline: t("发送失败，对端离线", "Send failed. Recipient offline."),
+                        cancelled: t("发送失败，请求已取消", "Send failed. Request cancelled."),
+                      }[status()]}
+                      <Show when={status() === "offline"}>
+                        <button type="button" disabled={retrying()} onClick={() => void retry(message.requestId)}>{t("重试", "Retry")}</button>
+                      </Show>
+                    </small>
+                  }</Show>
                   <Show when={message.artifacts.length}>
                     <div class="message-artifacts"><For each={message.artifacts}>{(file) =>
                       <ArtifactTile item={file} open={() => setAttachment({ item: file, items: message.artifacts })} />

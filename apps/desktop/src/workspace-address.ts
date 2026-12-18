@@ -36,10 +36,11 @@ export function routedRequest(resource: string, body: unknown) {
   if (resource.startsWith("connectors/")) return { resource, body };
   const [path, query = ""] = resource.split("?", 2);
   const segments = path.split("/");
+  // The daemon translates channel members relative to the owning host.
+  if (segments[0] === "channels") return { resource, body };
   const params = new URLSearchParams(query);
   const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.entries(body) : [];
-  // Channel delivery records belong to the channel host. A recipient can live on a different host.
-  const bodyScope = segments[0] === "channels" ? [] : fields.flatMap(([key, value]) => bodyRoutes.has(key) ? [value] : []);
+  const bodyScope = fields.flatMap(([key, value]) => bodyRoutes.has(key) ? [value] : []);
   const scope = [...segments, ...params.values(), ...bodyScope]
     .map(parseWorkspaceItemId).find(Boolean);
   if (!scope) return { resource, body };

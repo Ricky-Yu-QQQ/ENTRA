@@ -662,7 +662,7 @@ export function Chat(p: {
                 </p>
               }>
                 <div class="chat-empty">
-                  <Avatar agent={w.agent()} state={w.avatarState(w.agent(), w.chat())} gaze={p.active ? "nearby" : undefined} />
+                  <Avatar agent={w.agent()} state={w.avatarState(w.agent())} gaze={p.active ? "nearby" : undefined} />
                   <h2>{w.agent()?.name || "ENTRA"}</h2>
                   <p>{t("从一条消息开始对话", "Start with a message")}</p>
                 </div>

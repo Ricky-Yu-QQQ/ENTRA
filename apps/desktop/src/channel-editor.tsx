@@ -6,10 +6,12 @@ import { t } from "./preferences";
 import { Avatar, IconButton } from "./ui";
 import { find } from "./workbench";
 
-export function ChannelAvatar(p: { channel: Pick<Channel, "memberIds">; agents: Agent[] }) {
+import type { Workspace } from "./workspace";
+
+export function ChannelAvatar(p: { channel: Pick<Channel, "memberIds">; agents: Agent[]; stateFor: Workspace["avatarStateFor"] }) {
   return <span class="channel-avatar" aria-hidden="true" data-members={Math.min(3, p.channel.memberIds.length)}>
     <For each={p.channel.memberIds.slice(0, 3)}>{(id) =>
-      <Avatar agent={p.agents.find((agent) => agent.id === id) ?? { id }} size="tiny" />
+      <Avatar agent={p.agents.find((agent) => agent.id === id) ?? { id }} state={p.stateFor(id)} size="tiny" />
     }</For>
   </span>;
 }
@@ -115,7 +117,7 @@ export function ChannelEditor(p: {
         <label class="field">{t("群聊说明", "Channel instructions")}
           <textarea name="instructions" maxLength={4000} rows={2} />
         </label>
-        <label><input type="checkbox" name="filterOpen" />{t("纯致谢或确认不唤醒 Bot","Skip simple thanks and acknowledgements")}</label>
+        <label><input type="checkbox" name="filterOpen" />{t("跳过纯致谢和确认，按开头称呼匹配公开职责","Skip simple thanks and acknowledgements and match explicit role greetings")}</label>
       </details>
       <Show when={members().length > 1}><ChannelCostHint /></Show>
       <Show when={error()}><p role="alert" class="error">{error()}</p></Show>

@@ -389,9 +389,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const response = await fetch(server.url, { method: "POST", headers: {
         ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
         "content-type": "application/json", accept: "application/json, text/event-stream",
-      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
     }
     async function send(id: string, content: string) {
@@ -456,6 +457,16 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         return entry!;
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
+      const names = await callTool(worker[0], "", {});
+      expect(names).toEqual(expect.arrayContaining(["report_workspace_progress", "history_search", "list_tasks", "task_status"]));
+      for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
+        expect(names).not.toContain(name);
+      }
+      expect(await callTool(worker[0], "list_tasks", {})).toMatchObject({ tasks: [{ id: work.taskId }] });
+      expect(await callTool(worker[0], "task_status", { taskId: work.taskId })).toMatchObject({ task: { id: work.taskId } });
+      const recalled = await callTool(worker[0], "history_search", { query: "Start the release", scope: "main" });
+      expect(recalled.messages[0]).toMatchObject({ threadId: main.id, kind: "main" });
+      expect(await callTool(worker[0], "history_search", { query: "other", threadId: foreign.id })).toMatchObject({ isError: true });
       expect(await thread(work.threadId)).toMatchObject({
         kind: "side", parentThreadId: main.id, archivedAt: null, workspaceOrigin: "bot", autoArchive: true,
       });
@@ -658,6 +669,15 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         updates: [{ description: "Continue after automatic archive", status: "COMPLETED" }],
       });
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
+
+      const investigation = await assign(maintenance, { title: "Inspect", description: "Find signature evidence" });
+      await vi.waitFor(async () => expect(await thread(investigation.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
+      const followBrief = { sourceTaskId: investigation.taskId, title: "File issue", description: "Include signature evidence", newWorkspace: "Issue" };
+      const follow = await callTool(maintenance, "start_task", followBrief);
+      expect(follow).toMatchObject({ threadId: investigation.threadId, taskId: expect.any(String) });
+      expect(await callTool(maintenance, "start_task", followBrief)).toMatchObject(follow);
+      await waitForIdle(investigation.threadId);
+      expect(await state(follow.taskId)).toBe("COMPLETED");
 
       const kept = await assign(maintenance, { title: "Checksum check", description: "Check the checksum" });
       await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("RUNNING"));
@@ -2237,20 +2257,19 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const quiet = '"body":"Silent package check"';
   const privateCheck='"body":"Reply directly across hosts"';
   const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
-    .map((text) => [text, { runId: undefined as string | undefined, done: Promise.withResolvers<void>() }]));
+    .map((text) => [text, { started: Promise.withResolvers<string>(), done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
   const resumedInputs: string[] = [];
-  const waitTurn = (phrase: string) => vi.waitFor(() => {
-    const runId = turns.get(phrase)?.runId;
-    expect(runId, phrase).toBeDefined();
-    return runId!;
-  }, { timeout: 5_000 });
+  // The original run must drain queued work before a follow-up can start.
+  // Wait for the provider event, keeping the test's overall timeout as the bound.
+  const waitTurn = (phrase: string) => turns.get(phrase)!.started.promise;
   const prompt = CodexAppServerDriver.prototype.prompt;
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
-    const turn = [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
+    const turn = input.text.includes(continuation) ? turns.get(continuation)
+      : [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
     if (input.text.includes(continuation)) resumedInputs.push(input.text);
     if (input.text.includes("All related tasks in this workspace have ended")) summaries.push(input.runId);
-    if (turn) turn.runId = input.runId;
+    turn?.started.resolve(input.runId);
     await turn?.done.promise;
     await Reflect.apply(prompt, this, [id, input]);
   });
@@ -2432,4 +2451,4 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
-}, 20_000);
+}, 45_000);

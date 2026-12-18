@@ -141,6 +141,8 @@ export interface AgentProvider {
   cancel(sessionId: string): Promise<void>;
   /** Supply the saved configuration when restoring a native session in a new driver instance. */
   resume(sessionId: string, config?: SessionConfig): Promise<AgentSessionHandle>;
+  /** Prepare only the transport for a queued turn, without mounting run tools. */
+  prepareNextTurn?(sessionId: string): void;
   close(sessionId?: string): Promise<void>;
 }
 

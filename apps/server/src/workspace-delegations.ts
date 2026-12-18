@@ -4,7 +4,7 @@ import {
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
-  botDeliveryTimeoutMs, delivery, interactionMessageId, ServiceError, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
+  botDeliveryTimeoutMs, delivery, interactionMessageId, ServiceError, type DeliveryStatus, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
   type RunArtifacts, type SendAssistantMessage, type TaskEngine,
 } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
@@ -137,6 +137,26 @@ export class WorkspaceDelegations {
   }
 
   async reply(run: TaskRun, requestId: string, text: string, target?: string) {
+    const sql = this.database.sqlite;
+    const active = this.database.getConversation(run.conversationId)?.activeRunId === run.id;
+    // A workspace can return work to its owner, but it cannot borrow the
+    // owner's cross-host request. Verify the actual dispatch chain first.
+    if (active && this.database.getThread(run.conversationId)?.kind === "side") {
+      const row = sql.prepare(`SELECT i.task_id FROM task_plans p JOIN task_runs r ON r.id=p.origin_run_id
+        JOIN workspace_incoming i ON i.task_id=r.task_id
+        WHERE p.task_id=? AND i.id=? AND r.agent_id=? AND json_extract(i.request,'$.manual')=1`)
+        .get(run.taskId, requestId, run.agentId);
+      if (row) {
+        const task = String(row.task_id);
+        const original = this.incomingForRun({ ...run, taskId: task });
+        if (!original?.expectsReply || target && target !== workspaceItemId(original.hostId, original.sourceAgentId))
+          return delivery("rejected");
+        sql.prepare("INSERT OR IGNORE INTO workspace_reply_log VALUES (?,?,?,?,?,0)")
+          .run(task, run.taskId, text, "original_chat", new Date().toISOString());
+        return { ...delivery("rejected"), reason: "reply_from_original_chat",
+          message: "Not sent. Return the result to the main chat that received this request. Only it can reply." };
+      }
+    }
     const previous = this.database.sqlite
       .prepare(
         `SELECT t.id FROM bot_reply_attempts r JOIN tasks t ON t.id=r.task
@@ -161,8 +181,43 @@ export class WorkspaceDelegations {
       return delivery("rejected");
     if (this.database.getTask(taskId)?.status === "CANCELLED") return delivery("cancelled");
     if (!this.assistants.claimReply(taskId, requestId, text)) return delivery("rejected");
+    return this.sendClaimedReply(run, taskId, incoming, text);
+  }
+
+  retryReply(conversationId: string, requestId: string) {
+    const conversation = this.database.getConversation(conversationId);
+    const row = this.database.sqlite.prepare(`SELECT l.task, l.body FROM workspace_reply_log l
+      JOIN workspace_incoming i ON i.task_id=l.task JOIN tasks t ON t.id=l.task
+      WHERE i.id=? AND t.conversation_id=? AND l.origin=l.task AND l.status='offline' AND t.status!='CANCELLED'`)
+      .all(requestId, conversationId);
+    if (!conversation || this.database.getThread(conversationId)?.archivedAt || row.length !== 1)
+      throw new ServiceError(409, "Reply unavailable for retry");
+    const { agentId } = conversation;
+    const taskId = String(row[0].task);
+    const text = String(row[0].body);
+    const incoming = this.incomingForRun({ agentId, taskId });
+    if (!incoming?.expectsReply || incoming.id !== requestId || !this.assistants.claimReply(taskId, requestId, text))
+      throw new ServiceError(409, "Reply unavailable for retry");
+    return this.sendClaimedReply({ agentId, conversationId }, taskId, incoming, text);
+  }
+
+  private sendClaimedReply(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming, text: string) {
+    const sql = this.database.sqlite;
+    const requestId = incoming.id;
     const botId = workspaceItemId(incoming.hostId, incoming.sourceAgentId);
     const deliveryDeadline = Date.now() + botDeliveryTimeoutMs;
+    const prior = sql.prepare("SELECT status, deadline FROM workspace_reply_log WHERE task=? AND origin=task").get(taskId);
+    if (prior?.status === "delivered") return { ...delivery("duplicate"), botId };
+    if (prior?.status === "pending" && Number(prior.deadline) > Date.now()) return { ...delivery("pending"), botId };
+    sql.prepare(`INSERT INTO workspace_reply_log VALUES (?,?,?,?,?,?)
+      ON CONFLICT(task,origin) DO UPDATE SET status=excluded.status, deadline=excluded.deadline`)
+      .run(taskId, taskId, text, "pending", new Date().toISOString(), deliveryDeadline);
+    const finish = (status: DeliveryStatus) => {
+      const result = delivery(status);
+      if (sql.isOpen) sql.prepare(`UPDATE workspace_reply_log SET status=? WHERE task=? AND origin=task AND deadline=?`)
+        .run(result.delivered ? "delivered" : status === "timeout" ? "unknown" : status, taskId, deliveryDeadline);
+      return { ...result, botId };
+    };
     return this.receipts.wait(
       { owner: run.agentId, thread: run.conversationId },
       requestId,
@@ -171,9 +226,11 @@ export class WorkspaceDelegations {
       (async () => {
         try {
           const status = await this.hosts.call(incoming.hostId, "bot_reply", { id: requestId, text, deliveryDeadline });
-          return { ...delivery(z.enum(["delivered", "duplicate", "cancelled", "offline", "rejected"]).parse(status)), botId };
+          return finish(z.enum(["delivered", "duplicate", "cancelled", "offline", "rejected"]).parse(status));
         } catch (error) {
-          return { ...delivery(error instanceof ServiceError && error.statusCode === 504 ? "timeout" : "offline"), botId };
+          // A dropped connection can also mean the acknowledgement was lost.
+          return finish(error instanceof ServiceError && error.statusCode === 503 &&
+            error.message === "The target host is offline" ? "offline" : "timeout");
         }
       })(),
     );
@@ -472,11 +529,18 @@ export class WorkspaceDelegations {
         .get(address.hostId, interaction.requestId);
       const task = typeof received?.task_id === "string" ? this.database.getTask(received.task_id) : undefined;
       if (task?.conversationId !== conversationId) return [];
+      const log = this.database.sqlite.prepare("SELECT * FROM workspace_reply_log WHERE task=? ORDER BY rowid").all(task.id);
+      if (log.length) return [item, ...log.map((row): AssistantChatMessage => ({
+        id: message.id + "-" + row.origin, requestId: item.requestId, authorAgentId: conversation.agentId,
+        kind: "reply", content: String(row.body), createdAt: String(row.created), artifacts: [],
+        deliveryStatus: row.status === "pending" && Number(row.deadline) <= Date.now()
+          ? "unknown" : row.status as AssistantChatMessage["deliveryStatus"],
+      }))];
       const state = this.state(task);
       if (!terminal.has(state.status)) return [item];
       return [item, {
         id: state.resultMessageId ?? `${message.id}-result`, requestId: item.requestId,
-        authorAgentId: conversation.agentId, kind: "reply", content: this.resultText(state),
+        authorAgentId: conversation.agentId, kind: "reply", content: this.resultText(state), deliveryStatus: "unknown",
         createdAt: this.assistants.taskOutcome(task).run?.finishedAt ?? task.updatedAt,
         artifacts: state.artifacts,
       }];
@@ -583,6 +647,19 @@ export class WorkspaceDelegations {
           body:String(n.body),artifactIds:JSON.parse(String(n.artifacts))});
         sql.prepare("UPDATE workspace_notes SET delivered=? WHERE host=? AND id=?").run(run.id,n.host,n.id);
       }
+    }
+    const notice = this.assistants.workspaceNoticeForTask(run.taskId);
+    const child = notice?.assistantInteraction?.taskId;
+    if (!request && child && notice?.conversationId === run.conversationId) {
+      const row = this.database.sqlite.prepare(`SELECT l.task FROM workspace_reply_log l
+        JOIN tasks t ON t.id=l.task JOIN workspace_incoming i ON i.task_id=l.task
+        JOIN messages m ON m.conversation_id=t.conversation_id AND json_extract(m.assistant_interaction,'$.requestId')=i.id
+        WHERE l.origin=? AND l.status='original_chat' AND t.agent_id=? AND t.conversation_id=? AND m.seq>?
+        AND t.status!='CANCELLED' AND NOT EXISTS(SELECT 1 FROM bot_reply_attempts b WHERE b.task=l.task)`)
+        .get(child, run.agentId, run.conversationId, historyAfterSeq);
+      const pending = row && this.incomingForRun({ ...run, taskId: String(row.task) });
+      if (pending) return { request: { manual:true, requestId: pending.id, kind:"request", from:pending.sourceName,
+        botId:workspaceItemId(pending.hostId,pending.sourceAgentId), body:pending.message, artifactIds:[] }, replies };
     }
     return { request, replies };
   }
@@ -733,7 +810,7 @@ export class WorkspaceDelegations {
     return this.tasks.getTask(row.task_id);
   }
 
-  private incomingForRun(run: TaskRun): Incoming | undefined {
+  private incomingForRun(run: Pick<TaskRun, "agentId" | "taskId">): Incoming | undefined {
     const row = this.database.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id = ?").get(run.taskId);
     if (typeof row?.request !== "string") return;
     const incoming = JSON.parse(row.request) as Incoming;

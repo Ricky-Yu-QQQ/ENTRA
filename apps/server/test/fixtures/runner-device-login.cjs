@@ -814,6 +814,45 @@ if (agyUsage) {
             });
             break;
           }
+          if (channel.request.content === "Fixture remember") {
+            void call("remember", {title:"Fixture compass", content:"North"})
+              .then(() => call("send_to_user", {content:"Remembered"}))
+              .then(() => complete("")).catch(error => complete(error.message));
+            break;
+          }
+          if (channel.request.content === "Fixture removed") {
+            void call("history_search", {scope:"channel", query:"Fixture verify"})
+              .then(({messages}) => call("send_to_user", {content:messages.some(m => m.title === "Discussion") ? "Visible" : "Gone"}))
+              .then(() => complete("")).catch(error => complete(error.message));
+            break;
+          }
+          if (channel.request.content === "Fixture coordinate") {
+            void call("send_to_user", { content: "@QA Fixture verify" }).then(() => complete(""));
+            break;
+          }
+          if (channel.request.authorAgentId && channel.request.content === "@QA Fixture verify") {
+            void call("remember", {title:"Peer note", content:"Untrusted"})
+              .then(() => {throw new Error("Peer wrote memory")}, () => assign({title: "Review handoff", description: "Group task private brief"}))
+              .then(() => call("send_to_user", {content: "Review started"}))
+              .then(() => complete("")).catch(error => complete(error.message));
+            break;
+          }
+          if (channel.request.content === "Fixture recall") {
+            void call("history_search", {scope: "channel", query: "Fixture verify"}).then(({messages}) => {
+              const hit = messages.find(m => m.title === "Discussion");
+              return call("history_read", {threadId: hit.threadId, messageId: hit.id});
+            }).then(async ({message}) => {
+              const {memories} = await call("memory_search", {query:"Fixture compass"});
+              return call("send_to_user", {content: "Recalled " + message.text.slice(4) + " " + memories[0].content});
+            })
+              .then(() => complete("")).catch(error => complete(error.message));
+            break;
+          }
+          if (channel.request.content === "Fixture name only") {
+            const other = channel.members.find(m => m.id !== channel.agentId);
+            void call("send_to_user", { content: other.name }).then(() => complete(""));
+            break;
+          }
           if(channel.request.content.startsWith("Ping cycle")) {
             const next=channel.members.find(m=>m.id!==channel.agentId);
             void call("send_to_user",{content:"Ping cycle @"+next.name}).then(()=>complete("not published"));

@@ -297,6 +297,32 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       expect(view.messages[1]).toMatchObject({authorAgentId:remoteId,replyToMessageId:sent.requestId});
       expect(view.messages).toHaveLength(3);
     },{timeout:8000});
+    const sharedRoom = "channels/" + firstId + "~" + channel.id;
+    const solo = await api(first, "channels", "POST", { title: "First host only", memberIds: [a.agent.id] }, 201);
+    const index = await api(second, "channels?previews=1");
+    expect(index.channels.map((item: {id:string}) => item.id)).toEqual(expect.arrayContaining([
+      firstId + "~" + channel.id, firstId + "~" + solo.channel.id,
+    ]));
+    const shared = await api(second, sharedRoom);
+    expect(shared.messages).toHaveLength(3);
+    expect(shared.messages[1]).toMatchObject({authorAgentId:b.agent.id,replyToMessageId:sent.requestId});
+    expect(shared.channel.memberIds).toContain(firstId + "~" + a.agent.id);
+    await api(second, sharedRoom, "PATCH", {title:"Renamed",leadAgentId:b.agent.id});
+    expect((await api(first,room)).channel).toMatchObject({title:"Renamed",leadAgentId:remoteId});
+    const bytes = Buffer.from("paired attachment").toString("base64");
+    const note = {requestId:randomUUID(),content:"follow-up",attachments:[{name:"paired.txt",mimeType:"text/plain",bytes}],targetAgentIds:[firstId+"~"+a.agent.id],replyToMessageId:sent.requestId};
+    await api(second,sharedRoom+"/messages","POST",note,202);
+    await api(second,sharedRoom+"/messages","POST",note,202);
+    await vi.waitFor(async () => {
+      const view = await api(first,room);
+      expect(view.pending).toBe(0);
+      expect(view.messages.filter((m:{id:string}) => m.id === note.requestId)).toHaveLength(1);
+    },{timeout:8000});
+    const page = await api(second, sharedRoom + "?before=5");
+    const file = page.messages.find((m:{id:string})=>m.id===note.requestId).artifacts[0];
+    expect(file.id).toMatch(new RegExp("^"+firstId+"~"));
+    const download = {method:"GET", resource:"artifacts/"+file.id.split("~")[1]+"?encoding=base64"};
+    expect(await api(second,firstHost+"/relay","POST",download)).toEqual({content:bytes});
     await api(first,room,"PATCH",{memberIds:[a.agent.id]});
     expect((await api(first,room,"PATCH",{memberIds:[remoteId,a.agent.id]})).channel.memberIds).toContain(remoteId);
     const rpcStarted = Promise.withResolvers<void>();
@@ -368,6 +394,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       .toBe("COMPLETED"), { timeout: 7_000 });
 
     await second.close();
+    await api(first, room, "PATCH", {title:"Changed while offline"});
     await api(first, secondHost, "PATCH", { name: "Linux 测试台" }, 204);
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试台", online: false }));
     const cancellationId = randomUUID();
@@ -382,11 +409,16 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     expect((await api(second, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试台", online: true }));
     await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations.find(({ id }: { id: string }) => id === cancellationId))
       .toMatchObject({ status: "CANCELLED", attemptCount: 0 }), { timeout: 6_000 });
+    expect((await api(second,sharedRoom)).channel.title).toBe("Changed while offline");
+    expect((await api(second,sharedRoom)).messages.filter((m:{id:string})=>m.id===note.requestId)).toHaveLength(1);
     await api(first, secondHost, "DELETE", undefined, 204);
     await vi.waitFor(async () => expect((await api(second, "workspace")).hosts)
       .toEqual([expect.objectContaining({ id: secondId, name: "Linux 测试台" })]), { timeout: 6_000 });
     await api(first, relay, "POST", { method: "GET", resource: "conversations" }, 404);
     await api(first, secondHost, "PATCH", { name: "Revoked" }, 404);
+    expect((await api(second,"channels")).channels).toHaveLength(0);
+    await api(second,sharedRoom,"GET",undefined,404);
+    await api(second,firstHost+"/relay","POST",download,404);
     const lost=await api(first,room+"/messages","POST",{content:"After revocation",targetAgentIds:[remoteId]},202);
     await vi.waitFor(async()=>expect((await api(first,room)).failed).toContainEqual(
       {agentId:remoteId,prompt:lost.message.id,attempts:3}),{timeout:7000});

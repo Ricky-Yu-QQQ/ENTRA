@@ -68,7 +68,7 @@ export interface RunMcpContext {
   publishChannel?(id:string,content:string): {messageId:string};
   fromAssistant?: boolean;
   readThreadHistory?: (threadId: string) => number;
-  historyThreads?: () => { id: string; title: string; kind: ConversationThread["kind"]; archived: boolean }[];
+  historyThreads?: () => { floor: number; id: string; title: string; kind: ConversationThread["kind"]; archived: boolean }[];
 }
 
 interface RunMcpBinding {
@@ -1126,9 +1126,13 @@ export class ExecutionCoordinator {
       const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
       const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
+      // Native forks require the source prefix. Branch-specific instructions and MCP
+      // capabilities still come from the destination workspace on every turn.
+      const prefixKind = thread?.branchMessageId && thread.parentThreadId && localNative
+        ? this.database.getThread(thread.parentThreadId)?.kind : thread?.kind;
       const composeInput = {
         conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
-        sessionSections: sessionPromptSections(agent, !!bindLocalTools), maxSessionBytes: sessionPromptBudget,
+        sessionSections: sessionPromptSections(agent, !!bindLocalTools, prefixKind), maxSessionBytes: sessionPromptBudget,
         agentIdentity: promptAgentProfile(agent),
         authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
           ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
@@ -1170,13 +1174,16 @@ export class ExecutionCoordinator {
           publishUser: (content,kind,to)=>this.publishUser(execution,content,kind,to),
           publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
           fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
-          ...(!execution.channelDelivery && !execution.assistantRequest && {
+          ...(!workspaceInbox?.request && (!execution.assistantRequest ||
+              this.database.getTaskRun(execution.assistantRequest.senderRunId)?.agentId === agent.id) &&
+            !(execution.channelDelivery && this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?")
+              .get(execution.channelDelivery.channelId)) && {
             readThreadHistory: (id: string) => this.checkHistoryThread(agent, conversation, id),
             historyThreads: () => this.database.listConversations(agent.id).flatMap((thread) => {
               try {
-                this.checkHistoryThread(agent, conversation, thread.id);
+                const floor = this.checkHistoryThread(agent, conversation, thread.id);
                 const info = this.database.getThread(thread.id);
-                return info ? [{ id: thread.id, title: thread.title, kind: info.kind, archived: !!info.archivedAt }] : [];
+                return info ? [{ floor, id: thread.id, title: thread.title, kind: info.kind, archived: !!info.archivedAt }] : [];
               } catch (error) {
                 if (error instanceof ServiceError) return [];
                 throw error;
@@ -1354,7 +1361,13 @@ export class ExecutionCoordinator {
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
-      return {messageId:tools.post(content).id};
+      const message = tools.post(content);
+      if (kind === "final" && execution.handle && execution.provider.prepareNextTurn &&
+          this.database.sqlite.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state='queued' LIMIT 1")
+            .get(run.conversationId)) {
+        execution.provider.prepareNextTurn(execution.handle.id);
+      }
+      return { messageId: message.id };
     }
     if (to && !channelDelivery) throw new ServiceError(403,"DM requires a channel identity");
     const target = to ? this.database.defaultConversation(run.agentId) : this.database.getConversation(run.conversationId);
@@ -1836,8 +1849,11 @@ export class ExecutionCoordinator {
   private checkHistoryThread(agent: Agent, current: Conversation, threadId: string): number {
     const thread = this.database.getConversation(threadId);
     if (!thread || thread.agentId !== agent.id || thread.workspacePath !== current.workspacePath ||
-        (thread.projectId ?? null) !== (current.projectId ?? null) || this.database.getThread(thread.id)?.kind === "channel") {
-      throw new ServiceError(404, "This thread is outside the assistant's available private history.");
+        (thread.projectId ?? null) !== (current.projectId ?? null) ||
+        (this.database.getThread(thread.id)?.kind === "channel" &&
+          !this.database.sqlite.prepare(`SELECT 1 FROM channel_members m WHERE m.thread_id=? AND m.agent_id=?
+            AND NOT EXISTS (SELECT 1 FROM channel_mirrors WHERE channel=m.channel_id)`).get(thread.id, agent.id))) {
+      throw new ServiceError(404, "This thread is outside the assistant's available history.");
     }
     return this.branchHistoryFloor(thread);
   }

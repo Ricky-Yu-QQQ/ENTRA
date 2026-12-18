@@ -276,8 +276,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   // conversation-specific surfaces (such as the composer) pass a conversation.
   function avatarState(owner = agent(), conversation?: Conversation) {
     if (!owner || !online() || hostFor(owner.id)?.online === false || owner.status === "paused") return "sleep";
-    const items = conversation ? [conversation] : chatsFor(owner.id);
+    // Channel threads stay out of the private conversation picker, but contribute
+    // to the same Bot's activity wherever its avatar appears.
+    const items = conversation ? [conversation] : (chatsByAgent().get(owner.id) ?? noChats).filter(item => {
+      const thread = threadFor(item.id);
+      return !thread?.archivedAt && thread?.kind !== "task";
+    });
     if (items.some(({ id }) => waitingChats().has(id))) return "waiting";
+    if (!conversation && owner.providerId === "external-dot-mcp") {
+      const dot = dotActivity();
+      if (dot?.agentId === owner.id && dot.entries.some(entry => entry.status === "IN_PROGRESS")) return "working";
+    }
     const outcome = reactions();
     const active = items.find((item) => isRunning(item) && !outcome[item.id]);
     if (active) {
@@ -286,6 +295,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     for (const item of items) if (outcome[item.id]) return outcome[item.id];
     return "idle";
   }
+
+  const portraitStates = createMemo(() => new Map(agents().map(owner => [owner.id, avatarState(owner)] as const)));
+  const avatarStateFor = (id: string) => portraitStates().get(id);
 
   const running = createMemo(() => {
     const current = run();
@@ -1271,7 +1283,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     unread,
     messageMarks,
     isRunning,
-    avatarState,
+    avatarState, avatarStateFor,
     waiting: (id: string) => waitingChats().has(id),
     markRead,
     id,
