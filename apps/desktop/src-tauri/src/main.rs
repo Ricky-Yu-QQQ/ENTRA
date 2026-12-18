@@ -5,6 +5,8 @@ mod daemon_launch;
 mod desktop_updates;
 #[cfg(target_os = "linux")]
 mod linux_launcher;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux_paint;
 #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
 mod native_ui;
 #[cfg(windows)]
@@ -73,6 +75,8 @@ fn quit_desktop(app: &AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    linux_paint::configure();
     #[cfg(windows)]
     let portable = {
         let exe = std::env::current_exe().expect("Cannot locate ENTRA");
