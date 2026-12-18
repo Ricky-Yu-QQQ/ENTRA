@@ -87,6 +87,34 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
   }
 }, 20_000);
 
+function channelRequest(text: string) {
+  const line = text.split("<channel_context>\n")[1]?.split("\n")[0];
+  return line && JSON.parse(line).request;
+}
+
+// The simulated driver normally answers every prompt. For these tests let
+// peers read without echoing, and leave the long history fixture unanswered.
+function silentTurns() {
+  const silent = new Map<string, boolean>();
+  const subscribe = SimulatedProviderDriver.prototype.subscribe;
+  const prompts = vi.mocked(SimulatedProviderDriver.prototype.prompt);
+  return vi.spyOn(SimulatedProviderDriver.prototype, "subscribe").mockImplementation(function (
+    this: SimulatedProviderDriver, session, handler,
+  ) {
+    return subscribe.call(this, session, event => {
+      if (event.type === "message_delta") {
+        if (!silent.has(event.runId)) {
+          const input = prompts.mock.calls.find(([, input]) => input.runId === event.runId)?.[1];
+          const request = input && channelRequest(input.text);
+          silent.set(event.runId, !!request?.authorAgentId || request?.content === "x".repeat(8000));
+        }
+        if (silent.get(event.runId)) return;
+      }
+      handler(event);
+    });
+  });
+}
+
 it("routes a channel mention and broadcast through separate reusable member threads", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "entra-channels-"));
   const app = createEntraServer({ dataDir, worktrees: false, simulatedProviders: true, acpProviders: [],
@@ -94,6 +122,11 @@ it("routes a channel mention and broadcast through separate reusable member thre
   const settle = { timeout: 6_000 };
   const sessions = vi.spyOn(SimulatedProviderDriver.prototype, "createSession");
   const prompts = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
+  const lastUserPrompt = () => prompts.mock.calls.findLast(([, input]) => {
+    const context = channelRequest(input.text);
+    return context && !context.authorAgentId;
+  })?.[1].text;
+  const stream = silentTurns();
   async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
     const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
     expect(response.statusCode, response.body).toBe(status);
@@ -130,8 +163,9 @@ it("routes a channel mention and broadcast through separate reusable member thre
         requestId: mention.message.id, durationMs: expect.any(Number),
       });
     }, { timeout: 5000 });
-    expect(prompts.mock.lastCall?.[1].text).toContain("@验收 查签名。");
-    expect(prompts.mock.lastCall?.[1].text).not.toContain("Private workspace detail");
+    expect(lastUserPrompt()).toContain("@验收 查签名。");
+    await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), settle);
+    expect(lastUserPrompt()).not.toContain("Private workspace detail");
     const broadcast = { content: "检查发布计划", broadcast: true };
     const request = await api("POST", `${path}/messages`, broadcast, 202);
     expect(request.taskIds).toHaveLength(2);
@@ -142,7 +176,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
       expect(replies.map(({ authorAgentId }: ChannelMessage) => authorAgentId).sort()).toEqual([lead.id, checker.id].sort());
       expect(room.members.map(({ threadId }: { threadId: string }) => threadId)).toEqual(memberIds);
     }, { timeout: 6000 });
-    const summary = prompts.mock.lastCall?.[1].text;
+    const summary = lastUserPrompt();
     const context = JSON.parse(/<channel_context>\n([^\n]+)\n<\/channel_context>/u.exec(summary ?? "")![1]);
     expect(context.request.id).toBe(request.message.id);
     expect(context.request).not.toHaveProperty("audience");
@@ -164,7 +198,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     expect(both.taskIds).toHaveLength(2);
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
 
-    const quoted = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(prompts.mock.lastCall![1].text)![1]);
+    const quoted = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(lastUserPrompt()!)![1]);
     expect(quoted.request.quote.seq).toBe(quote.seq);
     expect(quoted.recent.some((item: { seq: number }) => item.seq === quote.seq)).toBe(false);
 
@@ -172,7 +206,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
     await api("POST", path + "/messages", { content: "Next", targetAgentIds: [checker.id] }, 202);
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
-    const bounded = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(prompts.mock.lastCall![1].text)![1]);
+    const bounded = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(lastUserPrompt()!)![1]);
     expect(bounded.gap).toHaveLength(2);
     expect(JSON.stringify(bounded.recent)).not.toContain("x".repeat(100));
     expect(bounded.request.content).toBe("Next");
@@ -216,6 +250,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     await api("POST", `${path}/messages`, { content: "Can't post" }, 409);
     expect(await api("PATCH", path, { archived: false })).toMatchObject({ channel: { archivedAt: null } });
   } finally {
+    stream.mockRestore();
     sessions.mockRestore();
     prompts.mockRestore();
     await app.close();
@@ -233,9 +268,11 @@ it("retries only the failed channel member after three attempts and rejects a du
     this: SimulatedProviderDriver, session, input,
   ) {
     const line = input.text.split("<channel_context>\n")[1]?.split("\n")[0];
-    if (line && JSON.parse(line).agentId === failing && ++attempts <= 3) throw new Error("Fixture unavailable");
+    const context = line && JSON.parse(line);
+    if (context?.agentId === failing && !context.request.authorAgentId && ++attempts <= 3) throw new Error("Fixture unavailable");
     return prompt.call(this, session, input);
   });
+  const stream = silentTurns();
   const api = async (path: string, payload?: object, status = 200) => {
     const response = await app.inject({ method: payload ? "POST" : "GET", url: "/api/" + path, payload,
       headers: { authorization: `Bearer ${app.authToken}` } });
@@ -266,18 +303,19 @@ it("retries only the failed channel member after three attempts and rejects a du
     }, {timeout:5000});
     expect(attempts).toBe(4);
   } finally {
+    stream.mockRestore();
     driver.mockRestore();
     await app.close();
     await rm(dataDir,{recursive:true,force:true});
   }
 }, 20000);
 
-it("routes explicit mentions in plain runner replies once without broadcasting ordinary or invalid text", async () => {
+it("routes plain replies by audience, excluding self and never widening invalid mentions", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "entra-text-handoff-"));
   const app = createEntraServer({ dataDir, worktrees: false, simulatedProviders: true, acpProviders: [],
     dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
   const subscribe = SimulatedProviderDriver.prototype.subscribe;
-  const replies = ["@本机 Codex 请整理规范", "本机 Codex", "@未知成员 不要广播"];
+  const replies: string[] = [];
   const seen = new Set<string>();
   const stream = vi.spyOn(SimulatedProviderDriver.prototype, "subscribe").mockImplementation(function (
     this: SimulatedProviderDriver, session, handler,
@@ -286,7 +324,8 @@ it("routes explicit mentions in plain runner replies once without broadcasting o
       if (event.type !== "message_delta") return handler(event);
       if (seen.has(event.runId)) return;
       seen.add(event.runId);
-      handler({ ...event, delta: replies.shift() ?? "Unexpected wake" });
+      const delta = replies.shift() ?? "Unexpected wake";
+      if (delta) handler({ ...event, delta });
     });
   });
   async function api(path: string, payload?: object) {
@@ -302,7 +341,8 @@ it("routes explicit mentions in plain runner replies once without broadcasting o
       ids.push((await api("agents", { name, providerId: "simulated" })).agent.id);
     }
     const path = "channels/" + (await api("channels", { title: "Transfer", memberIds: ids })).channel.id;
-    async function send() {
+    async function send(...answers: string[]) {
+      replies.push(...answers);
       await api(path + "/messages", { content: "请转交", targetAgentIds: [ids[0]] });
       return vi.waitFor(async () => {
         const snapshot = await api(path);
@@ -310,12 +350,19 @@ it("routes explicit mentions in plain runner replies once without broadcasting o
         return snapshot.messages as ChannelMessage[];
       }, { timeout: 5000 });
     }
-    const messages = await send();
+    const messages = await send("@本机 Codex 请整理规范", "本机 Codex", "", "");
     expect(messages[1]).toMatchObject({ authorAgentId: ids[0], content: "@本机 Codex 请整理规范",
       audience: { kind: "direct", targets: [{ id: ids[1], name: "本机 Codex" }] } });
-    expect(messages[2]).toMatchObject({ authorAgentId: ids[1], content: "本机 Codex", audience: { targets: [] } });
-    expect((await send()).at(-1)).toMatchObject({ content: "@未知成员 不要广播", audience: { targets: [] } });
-    expect(seen.size).toBe(3);
+    expect(messages[2]).toMatchObject({ authorAgentId: ids[1], content: "本机 Codex",
+      audience: { kind:"open", targets: [{id:ids[0]}, {id:ids[2]}] } });
+    expect(messages).toHaveLength(3);
+    expect(seen.size).toBe(4);
+    expect((await send("@未知成员 不要广播")).at(-1)).toMatchObject({ content: "@未知成员 不要广播", audience: { targets: [] } });
+    expect(seen.size).toBe(5);
+    expect((await send("@所有人 检查", "", "")).at(-1)?.audience).toMatchObject({kind:"broadcast", targets:[{id:ids[1]}, {id:ids[2]}]});
+    expect(seen.size).toBe(8);
+    expect((await send("@OpenAI Dot")).at(-1)?.audience).toMatchObject({kind:"direct", targets:[]});
+    expect(seen.size).toBe(9);
   } finally {
     stream.mockRestore();
     await app.close();
