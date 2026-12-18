@@ -14,6 +14,8 @@ export const channelDetailsId = "channel-details";
 type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "filterOpen" | "memberIds">> & { archived?: boolean };
 
 export function ChannelDetails(p: {
+  expected?: number;
+  usage?: {seq:number; readers?:number; started:number; replies:number; tokens:number|null; partial:boolean}[];
   channel: Channel;
   agents: Agent[];
   stateFor: Workspace["avatarStateFor"];
@@ -125,7 +127,20 @@ export function ChannelDetails(p: {
                 onInput={(event) => setInstructions(event.currentTarget.value)} />
             </label>
             <label><input type="checkbox" checked={filter() ?? p.channel.filterOpen} onChange={e => setFilter(e.currentTarget.checked)} />
-              {t("纯致谢或确认不唤醒 Bot","Skip simple thanks and acknowledgements")}</label></details>
+              {t("跳过纯致谢和确认，按开头称呼匹配公开职责","Skip simple thanks and acknowledgements and match explicit role greetings")}</label></details>
+            <details>
+              <summary>{t("近期消息用量", "Recent message usage")}</summary>
+              <Show when={p.expected !== undefined}>
+                <p>{t(`当前草稿预计最多 ${p.expected} 位 Bot 阅读`, `Up to ${p.expected} bots may read the draft`)}</p>
+              </Show>
+              <For each={p.usage?.slice(-10).reverse()}>{row =>
+                <p class="muted">#{row.seq} · {t(`接收范围 ${row.readers ?? "?"} · 群主机运行 ${row.started} · 公开回复 ${row.replies}`,
+                  `Recipients ${row.readers ?? "?"} · Host runs ${row.started} · Public replies ${row.replies}`)}
+                  {" · "}{row.tokens == null ? t("Token 未知","Tokens unknown") : row.tokens.toLocaleString()+" Token"}
+                  {row.partial && t("（数据不全）"," (partial)")}
+                </p>
+              }</For>
+            </details>
             <div class="form-footer channel-detail-actions">
               <button type="button" disabled={busy()} onClick={() => void save({ archived: !p.channel.archivedAt })}>
                 {p.channel.archivedAt ? t("恢复群聊", "Restore channel") : t("归档群聊", "Archive channel")}

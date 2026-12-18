@@ -1,5 +1,5 @@
 import { taskActivityLabel } from "./task-activity";
-import { channelAudience, type AssistantInteraction, type Recipient } from "@entra/contracts";
+import { channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
 import { connectorPreview } from "./approval-preview";
 import { ApprovalCard } from "./approval-card";
 import { ChannelCostHint, costAcknowledged } from "./channel-editor";
@@ -29,6 +29,7 @@ type ChannelTaskActivity = Pick<AssistantInteraction, "workspaceActivity"> & {
   id: string; agentId: string; createdAt: string; taskId: string; taskTitle: string; workspaceId?: string;
 };
 type ChannelSnapshot = {
+  stats?: Record<string,{ started:number; replies:number; tokens:number|null; partial:boolean }>;
   taskActivities?: ChannelTaskActivity[];
   channel: Channel;
   messages: ChannelMessage[];
@@ -334,6 +335,12 @@ export function ChannelsPage(p: {
       if (!await loadOlder()) break;
     }
   }
+  const expectedReaders = () => {
+    const { kind, invalid, targets } = recipientPreview();
+    if (invalid || !current().trim() && !files().length) return;
+    if (kind !== "open" || !detail()?.channel.filterOpen || reply() || files().length) return targets.length;
+    return filterOpenRecipients(targets, body(), key => key.includes("~") || id().includes("~") ? undefined : agent(key)?.role).length;
+  };
   async function send() {
     if (needsAck()) return;
     const channelId = id(), draft = current();
@@ -436,13 +443,6 @@ export function ChannelsPage(p: {
                       classList={{ "channel-user": !message.authorAgentId,
                       "channel-continuation": continues(), "channel-followed": followedBySameBot() }}
                       data-message-id={message.id} tabIndex={-1}>
-                      <Show when={message.authorAgentId}>
-                        <div class="channel-message-avatar">
-                          <Show when={!followedBySameBot()}>
-                            <Avatar agent={agent(message.authorAgentId) ?? { id: message.authorAgentId! }} state={p.w.avatarStateFor(message.authorAgentId!)} size="tiny" />
-                          </Show>
-                        </div>
-                      </Show>
                       <div class="channel-message-body">
                         <Show when={message.authorAgentId && !continues()}>
                           <div class="channel-author">
@@ -454,6 +454,13 @@ export function ChannelsPage(p: {
                             jump={() => void jump(message.replyToMessageId!)} />
                         </Show>
                         <div class="channel-message-line">
+                          <Show when={message.authorAgentId}>
+                            <div class="channel-message-avatar">
+                              <Show when={!followedBySameBot()}>
+                                <Avatar agent={agent(message.authorAgentId) ?? { id: message.authorAgentId! }} state={p.w.avatarStateFor(message.authorAgentId!)} size="tiny" />
+                              </Show>
+                            </div>
+                          </Show>
                           <div class="channel-bubble">
                             <Show when={message.content || tags(message).length}>
                               <Markdown text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
@@ -599,7 +606,10 @@ export function ChannelsPage(p: {
             <Show when={p.active && preview()}>{item => <ArtifactPreview item={item()} close={() => setPreview(undefined)} />}</Show>
             <Show when={p.active && draftPreview()}>{file => <DraftImagePreview file={file()} files={files()} close={() => setDraftPreview(undefined)} />}</Show>
             <Show when={p.active && detailsOpen()}>
-              <ChannelDetails channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members}
+              <ChannelDetails expected={expectedReaders()} usage={room().messages.flatMap(m => {
+                const stats = room().stats?.[m.id];
+                return stats ? [{ ...stats, seq:m.seq, readers:m.audience?.targets.length }] : [];
+              })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members}
                 changed={channelChanged} close={closeDetails} />
             </Show>
           </>}

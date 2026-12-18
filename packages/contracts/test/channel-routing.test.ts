@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { channelAudience } from "../src/channel-routing.js";
+import { channelAudience, filterOpenRecipients } from "../src/channel-routing.js";
 const roster = [
   { id: "dev", name: "开发" },
   { id: "qa", name: "测试" },
@@ -20,4 +20,14 @@ it("resolves adjacent mentions, quotes, self, aliases and explicit scopes", () =
   expect(channelAudience(roster, "@没有").invalid).toBe(true);
   expect(channelAudience([...roster, { id: "new", name: "测试" }], "@测试").invalid).toBe(true);
   expect(channelAudience(roster, "@all", { targetAgentIds: ["removed"] }).invalid).toBe(true);
+});
+
+it("narrows explicit public role greetings and preserves ambiguous questions on missing data", () => {
+  const roles = (id:string) => id === "qa" ? "Tester" : "Developer";
+  expect(filterOpenRecipients(roster, "Tester: check this", roles)).toEqual([roster[1]]);
+  expect(filterOpenRecipients(roster, "请Developer，看看", roles)).toEqual([roster[0], roster[2]]);
+  expect(filterOpenRecipients(roster, "谢谢大家！", roles)).toEqual([]);
+  expect(filterOpenRecipients(roster, "谢谢，有人能帮忙吗？", roles)).toEqual(roster);
+  expect(filterOpenRecipients(roster, "Tester: help", () => { throw Error("unavailable"); })).toEqual(roster);
+  expect(filterOpenRecipients(roster, "Tester: help", () => undefined)).toEqual(roster);
 });

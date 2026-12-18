@@ -117,7 +117,7 @@ export function ChannelEditor(p: {
         <label class="field">{t("群聊说明", "Channel instructions")}
           <textarea name="instructions" maxLength={4000} rows={2} />
         </label>
-        <label><input type="checkbox" name="filterOpen" />{t("纯致谢或确认不唤醒 Bot","Skip simple thanks and acknowledgements")}</label>
+        <label><input type="checkbox" name="filterOpen" />{t("跳过纯致谢和确认，按开头称呼匹配公开职责","Skip simple thanks and acknowledgements and match explicit role greetings")}</label>
       </details>
       <Show when={members().length > 1}><ChannelCostHint /></Show>
       <Show when={error()}><p role="alert" class="error">{error()}</p></Show>

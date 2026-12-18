@@ -1964,12 +1964,15 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await page.route("**/assistant-chat", async route => {
     const response = await route.fetch();
     const json = await response.json();
+    json.messages[1].deliveryStatus = "original_chat";
     for (const item of json.messages) item.content += "\n\n- 已复核\n- 有记录";
     await route.fulfill({ response, json });
   }, { times: 1 });
   await privateChat.getByRole("button", { name: "重试" }).click();
   const bubbles = privateChat.locator(".assistant-chat-bubble");
   await expect(bubbles.locator("ul")).toHaveCount(2);
+  await expect(privateChat.getByRole("status")).toContainText("当前工作区无权回复");
+  await expect(privateChat.getByRole("button", { name:"重试" })).toHaveCount(0);
   for (const width of [650, 1200]) {
     await page.setViewportSize({ width, height: 820 });
     for (const bubble of await bubbles.all()) {
@@ -2588,7 +2591,9 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(handoff.locator(".channel-bubble")).toHaveCSS("border-bottom-left-radius", "6px");
   await expect(verdict).toHaveClass(/\bchannel-continuation\b/u);
   await expect(verdict.locator(".channel-author")).toHaveCount(0);
-  await expect(verdict.locator(".channel-message-avatar .avatar")).toHaveCSS("width", "22px");
+  const avatar = await verdict.locator(".channel-message-avatar .avatar").boundingBox();
+  expect(avatar!.width).toBeGreaterThan(34);
+  expect(avatar!.y).toBeCloseTo((await verdict.locator(".channel-bubble").boundingBox())!.y, 0);
   await expect(verdict.locator(".channel-bubble")).toHaveCSS("border-top-left-radius", "6px");
   await expect(channelRow.locator(".sidebar-agent-preview")).toContainText("签名检查通过");
   await screenshot(page, info, "channel-desktop");

@@ -4,6 +4,7 @@ import type { RunArtifacts } from "./run-workspace.js";
 import {
   parseWorkspaceItemId,
   channelAudience,
+  filterOpenRecipients,
   maxChatAttachmentBytes,
   type ArtifactRef,
   type Channel,
@@ -342,8 +343,8 @@ export class ChannelService {
     const counts = db
       .prepare(
         `
-      SELECT d.root_message_id AS root,count(r.id) started, count(r.trace_metrics) measured,
-        sum(json_extract(r.trace_metrics,'$.inputTokens')+json_extract(r.trace_metrics,'$.outputTokens')) tokens
+      SELECT d.root_message_id AS root,count(r.id) started, count(nullif(json_extract(r.trace_metrics,'$.inputTokens')+json_extract(r.trace_metrics,'$.outputTokens'),0)) measured,
+        sum(nullif(json_extract(r.trace_metrics,'$.inputTokens')+json_extract(r.trace_metrics,'$.outputTokens'),0)) tokens
       FROM channel_deliveries d JOIN task_runs r ON r.task_id=d.task_id
       WHERE d.channel_id=? AND d.root_message_id IN (SELECT value FROM json_each(?)) AND d.depth>=0
       GROUP BY d.root_message_id`,
@@ -946,12 +947,9 @@ export class ChannelService {
       sender,
     });
     if (invalid) throw new ServiceError(400, "Unknown or ambiguous mention. Choose a current member.");
-    // A local, conservative filter has no provider call or private context.
-    const skip =
-      channel.filterOpen &&
-      kind === "open" &&
-      /^(?:谢谢|多谢|收到|好的|thanks|thank you|ok)[。!.！]*$/iu.test(input.content.trim());
-    return { kind, targets: skip ? [] : targets };
+    if (!channel.filterOpen || kind !== "open" || input.replyToMessageId || input.attachments?.length || sender)
+      return { kind, targets };
+    return { kind, targets: filterOpenRecipients(targets, input.content, id => this.database.getAgent(id)?.role) };
   }
 
   private dispatch(

@@ -57,3 +57,26 @@ export function channelAudience(
   const targets = invalid ? [] : members.filter((m) => m.id !== options.sender && (kind !== "direct" || ids.has(m.id)));
   return { kind, targets, invalid } as const;
 }
+
+// Deliberately synchronous. No model call, conversation history or private context.
+// Only an explicit role salutation narrows a request. Missing role data fails open.
+export function filterOpenRecipients(
+  targets: Recipient[], content: string, roleFor: (id: string) => string | undefined,
+) {
+  const text = content.trim();
+  if (/^(?:谢谢(?:大家)?|多谢|收到|好的|辛苦了|thanks(?: everyone)?|thank you|ok(?:ay)?)[。!.！]*$/iu.test(text)) return [];
+  const salutation = /^(?:请|麻烦|please\s+)?([^:：,，\n]{2,48})[:：,，]\s*\S/iu.exec(text);
+  if (!salutation) return targets;
+  try {
+    const role = salutation[1].trim().toLowerCase();
+    const matches: Recipient[] = [];
+    for (const item of targets) {
+      const candidate = roleFor(item.id)?.trim().toLowerCase();
+      if (!candidate) return targets;
+      if (candidate === role) matches.push(item);
+    }
+    return matches.length ? matches : targets;
+  } catch {
+    return targets;
+  }
+}

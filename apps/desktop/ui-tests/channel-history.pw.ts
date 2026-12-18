@@ -161,12 +161,33 @@ test("keeps neutral bubbles and distinguishes speakers by name in both themes", 
     const bubbles = page.locator(".channel-message:not(.channel-user) .channel-bubble");
     await expect(bubbles).toHaveCount(2);
     await expect(page.locator(".channel-message .channel-author")).toHaveText([blue.name, green.name]);
+    const avatar = page.locator(".channel-message-avatar .avatar").first();
+    await expect(avatar.locator("canvas[data-ready]")).toBeVisible();
+    const one = (await bubbles.first().boundingBox())!;
+    const face = (await avatar.boundingBox())!;
+    expect(face.y).toBeCloseTo(one.y, 0);
+    expect(face.height).toBeCloseTo(one.height, 0);
+    expect(one.height).toBeLessThan(40);
+    await bubbles.first().evaluate(el => el.style.maxWidth = "90px");
+    const wrapped = (await bubbles.first().boundingBox())!;
+    expect(wrapped.height).toBeGreaterThan(one.height);
+    expect((await avatar.boundingBox())!.y).toBeCloseTo(wrapped.y, 0);
+    await bubbles.first().evaluate(el => el.style.removeProperty("max-width"));
     const colors = await bubbles.evaluateAll(rows => rows.map(row => getComputedStyle(row).backgroundColor));
     expect(colors).toEqual(Array(2).fill(theme==="dark"?"rgb(30, 30, 32)":"rgb(242, 242, 244)"));
     await expect(page.locator(".channel-user .channel-bubble").first()).toHaveCSS("background-color",colors[0]);
     const names=await page.locator(".channel-author").evaluateAll(rows=>rows.map(row=>getComputedStyle(row).color));
     expect(names[0]).not.toBe(names[1]);
     await page.screenshot({ path: info.outputPath(`${theme}-speakers.png`), animations: "disabled" });
+    await expect(page.getByText("近期消息用量")).toHaveCount(0);
+    await page.getByRole("button", {name:"查看群聊资料：配色验证"}).click();
+    const panel = page.getByRole("complementary", { name:"群聊资料" });
+    await panel.getByRole("button", { name:"详情", exact:true }).click();
+    await expect(panel.getByText(/接收范围/).first()).toBeHidden();
+    await panel.getByText("近期消息用量").click();
+    // One addressee posts publicly. The other member reads that post silently.
+    await expect(panel.getByText(/接收范围 1 · 群主机运行 2 · 公开回复 1 · Token 未知/)).toHaveCount(2);
+    await page.screenshot({ path: info.outputPath(`${theme}-usage.png`), animations: "disabled" });
   }
 });
 
@@ -224,7 +245,7 @@ test("shows Dot activity for this channel independently of subscription state", 
   let subscribed = true;
   await page.route("**/api/dot/activities", route => route.fulfill({ json: {
     agentId: agent.id, connected: true, subscribed, entries: [
-      { id: message.id, scope: "group", target: channel.id, status, retryable: true },
+      { id: message.id, scope: "group", target: channel.id, status, retryable: true, failure: status === "FAILED" ? "fake_ip" : undefined },
       { id: "two", scope: "direct", target: "other", status: "DELIVERED" },
     ],
   } }));
@@ -243,6 +264,7 @@ test("shows Dot activity for this channel independently of subscription state", 
   status = "FAILED";
   await receipt.getByRole("button", { name: "重试" }).click();
   await expect(receipt).toContainText("连接中断");
+  await expect(receipt).toContainText("Fake-IP");
   await receipt.getByRole("button", { name: "重试" }).click();
   await expect(receipt).toContainText("已送达");
   status = "COMPLETED";

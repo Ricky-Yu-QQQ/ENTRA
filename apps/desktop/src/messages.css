@@ -173,7 +173,7 @@
 .message-content > .bubble,
 .channel-bubble,
 .assistant-chat-bubble {
-  padding: 10px 16px;
+  padding: 6px 12px;
   border-radius: 18px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -1114,15 +1114,18 @@ details[open].timeline-tasks > .timeline-link {
   scroll-margin: 10px;
 }
 .channel-message:not(.channel-user) {
+  --chat-avatar-size: calc(var(--chat-body-size) * var(--chat-body-leading) + 14px);
   /* The bubble is measured inside the body. Include the avatar column in the row width. */
   --chat-avatar-gutter: calc(var(--chat-avatar-size) + var(--chat-avatar-gap));
+  padding-inline-start: var(--chat-avatar-gutter);
 }
 .channel-message.channel-continuation { margin-block-start: 3px; }
 .channel-message.channel-followed { margin-block-end: 3px; }
 .channel-message-avatar {
   display: flex;
-  flex: 0 0 var(--chat-avatar-size);
-  align-items: flex-end;
+  position: absolute;
+  inset-inline-end: calc(100% + var(--chat-avatar-gap));
+  top: 0;
 }
 .channel-message-avatar .avatar.tiny { width: var(--chat-avatar-size); height: var(--chat-avatar-size); }
 .channel-message-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -1133,6 +1136,7 @@ details[open].timeline-tasks > .timeline-link {
   font-weight: 550;
 }
 .channel-message-line {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 6px;
@@ -1148,7 +1152,7 @@ details[open].timeline-tasks > .timeline-link {
 }
 .channel-user .channel-message-line { flex-direction: row-reverse; }
 .channel-user .channel-bubble { background: var(--bg-bot-reply); color: var(--text-bot-reply); }
-.channel-message .channel-bubble { padding: 9px 14px; border-color: transparent; }
+.channel-message .channel-bubble { border-color: transparent; }
 .channel-bubble .markdown { margin-top: 0; }
 .channel-message .message-reply { width: fit-content; margin: 2px 0 4px; }
 .channel-progress { gap: 7px; padding: 6px 0; font-size: var(--chat-meta-size); }

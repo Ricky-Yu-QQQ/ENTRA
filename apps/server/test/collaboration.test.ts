@@ -101,7 +101,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
   try {
     await app.ready();
     const { agent: lead } = await api("POST", "/api/agents", { name: "Lead", providerId: "simulated" }, 201);
-    const { agent: checker } = await api("POST", "/api/agents", { name: "验收", providerId: "simulated" }, 201);
+    const { agent: checker } = await api("POST", "/api/agents", { name: "验收", role: "Tester", providerId: "simulated" }, 201);
     const priv = await api("POST", "/api/conversations", { agentId: checker.id, title: "Private" }, 201);
     await api("POST", `/api/conversations/${priv.conversation.id}/prompt`, { content: "Private workspace detail" }, 202);
     await vi.waitFor(async () => expect((await api("GET", `/api/conversations/${priv.conversation.id}/messages`)).messages).toHaveLength(2));
@@ -199,6 +199,9 @@ it("routes a channel mention and broadcast through separate reusable member thre
 
     await api("PATCH",path,{filterOpen:true});
     expect((await api("POST",path+"/messages",{content:"谢谢"},202)).taskIds).toEqual([]);
+    const filtered = await api("POST",path+"/messages",{content:"Tester: check release"},202);
+    expect(filtered.message.audience.targets.map((m:{id:string})=>m.id)).toEqual([checker.id]);
+    await vi.waitFor(async()=>expect((await api("GET",path)).pending).toBe(0), {timeout:4000});
     const check=await api("POST",path+"/messages",{content:"谢谢",broadcast:true},202);
     expect(check.taskIds).toHaveLength(2);
     await api("POST",path+"/stop",{},204);
