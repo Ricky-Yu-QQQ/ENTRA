@@ -1869,10 +1869,25 @@ test("pages remote history, keeps main chat process details unloaded and restore
     };
     await checkMain();
     const older = feed.getByRole("button", { name: "查看更早消息" });
+    // A wheel gesture can cross both boundaries before the next click. Hold
+    // the first boundary with a bad page and verify explicit recovery.
+    let invalidPage = true;
+    await tab.route("**/relay", async route => {
+      const { resource } = route.request().postDataJSON();
+      if (invalidPage && resource.startsWith(path + "/messages?") && resource.includes("before=")) {
+        invalidPage = false;
+        return route.fulfill({ json: { messages: [], pageStart: 0 } });
+      }
+      return route.continue();
+    });
     await feed.hover();
     await tab.mouse.wheel(0, -10000);
+    const retry = feed.getByRole("button", { name: "读取失败，重试" });
+    await expect(retry).toBeVisible();
+    await expect(feed).not.toContainText("History row 20");
+    await retry.click();
     await expect(feed).toContainText("History row 20");
-    await older.click();
+    await feed.evaluate(element => element.querySelector<HTMLButtonElement>(".earlier-messages")?.click());
     await expect(feed.getByText("History row 01", { exact: true })).toHaveCount(1);
     await expect(older).toBeHidden();
     await tab.screenshot({ path: info.outputPath("older-remote-history.png") });
