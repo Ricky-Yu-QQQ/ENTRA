@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鲸鱼娘 Bot · ENTRA 动效原型</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;min-height:100svh;background:#0d1019;color:#eef3ff;font:15px/1.6 system-ui,sans-serif;display:grid;place-items:center;padding:22px}
+main{width:min(100%,640px)}header{margin-bottom:19px}small{color:#aabdec;letter-spacing:.12em;font-weight:750}h1{font-size:clamp(25px,6vw,42px);margin:4px 0 2px;letter-spacing:-.04em}p{color:#aab4ce;margin:0}.stage{position:relative;display:grid;place-items:center;height:clamp(238px,52vw,330px);overflow:hidden;border:1px solid #303b58;border-radius:25px;background:radial-gradient(ellipse at 50% 58%,#252e56,#14192d 58%,#101522);touch-action:pan-y}#large{width:min(65%,253px);aspect-ratio:1;cursor:pointer;border:0;background:none;padding:0;color:inherit;border-radius:35%}.tag{position:absolute;bottom:14px;left:16px;color:#b4c4e9;font-size:12px;pointer-events:none}.previews{position:absolute;right:13px;bottom:13px;display:flex;align-items:end;gap:7px;pointer-events:none}.mini{text-align:center;border:1px solid #303b58;background:#161e33;border-radius:10px;padding:3px 4px;color:#a8badf;font-size:10px}.mini svg{display:block;margin:auto}.controls{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0 9px}button{font:inherit}button[data-state]{padding:7px 13px;border-radius:100px;background:#181f33;border:1px solid #343f5f;color:#d8e5fc;cursor:pointer}button[data-state][aria-pressed=true]{background:#b2c5ff;color:#132143;border-color:#b2c5ff}button:focus-visible{outline:2px solid #86ddff;outline-offset:4px}#status{font-size:13px}.credits{font-size:11px;margin-top:17px}a{color:#b7c9ff}svg{overflow:visible;display:block} @media(max-width:410px){.previews{gap:4px}.tag{font-size:10px;left:10px}.mini{padding:1px 2px}.controls{gap:5px}button[data-state]{padding:5px 9px}}
+</style>
+<main><header><small>ENTRA / BOT AVATAR</small><h1>鲸鱼娘 Bot</h1><p>蓝发、白色荷叶边、鲸鳍和尾巴。不用图片，每帧都由 SVG 算出来。</p></header>
+<div class="stage" id="stage"><button type="button" id="large" aria-label="戳一下鲸鱼娘"></button><span class="tag">移动鼠标看跟视 · 点击戳一下</span><aside class="previews" aria-label="真实尺寸预览"><div class="mini"><div id="tiny"></div>40 px</div><div class="mini"><div id="small"></div>48 px</div></aside></div>
+<div class="controls" role="group" aria-label="试播状态"><button data-state="idle" aria-pressed="true">待机</button><button data-state="listening" aria-pressed="false">听着</button><button data-state="thinking" aria-pressed="false">思考</button><button data-state="working" aria-pressed="false">工作</button><button data-state="done" aria-pressed="false">完成</button><button data-state="sleep" aria-pressed="false">困了</button></div>
+<p id="status" role="status">待机 · 呼吸、尾鳍摆动，偶尔眨眼。</p>
+<p class="credits">角色参考：<a href="https://www.bilibili.com/zh-Hans/video/BV1pGnn67EC2/">B 站鲸鱼娘（上善无形 / ZipZipPipe 创作链）</a> · 动效机制参考：<a href="https://github.com/ArvinYin1/grokbot-animation-anatomy">GrokBot Animation Anatomy</a>。自绘 SVG、独立实现，非官方。</p></main>
+<script>
+"use strict";
+const states={
+idle:[1,0,1,1,0,"待机 · 呼吸、尾鳍摆动，偶尔眨眼。"],
+listening:[1.03,5,1.16,1,1,"听着 · 歪头看过来，鳍尖张开。"],
+thinking:[.94,-9,.45,.83,2,"思考 · 目光往上，头顶浮出三颗泡泡。"],
+working:[.95,-3,1.7,.9,3,"工作 · 尾鳍加快，旁边浮出轮转光点。"],
+done:[1.03,0,1.35,1,4,"完成 · 轻轻弹一下，弯眼和星光一起出现。"],
+sleep:[.93,9,.18,.13,5,"困了 · 眼皮合上，尾鳍慢下来。"]};
+function build(uid,w){
+const g=uid+"-";
+const markup='<svg width="'+w+'" height="'+w+'" viewBox="0 0 256 256" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">'+
+'<defs><linearGradient id="'+g+'hair" x2=".9" y2="1"><stop stop-color="#718dff"/><stop offset=".53" stop-color="#4267da"/><stop offset="1" stop-color="#2542a3"/></linearGradient><linearGradient id="'+g+'shade" x2=".7" y2="1"><stop stop-color="#344caa"/><stop offset="1" stop-color="#192958"/></linearGradient><linearGradient id="'+g+'fin" x2="1" y2="1"><stop stop-color="#87d8ff"/><stop offset="1" stop-color="#4f75ed"/></linearGradient><linearGradient id="'+g+'skin" x2=".4" y2="1"><stop stop-color="#fff7f3"/><stop offset="1" stop-color="#f4d6de"/></linearGradient></defs>'+
+'<ellipse data-part="shadow" cx="126" cy="222" rx="69" ry="9" fill="#070d25" opacity=".37"/>'+
+'<g data-part="body">'+
+'<g data-part="tail"><path d="M164 192Q203 188 211 160Q187 159 184 136Q199 133 215 145Q225 126 245 128Q249 148 225 161Q222 195 194 207Q177 214 164 211Z" fill="url(#'+g+'fin)"/><path d="M192 194Q215 182 217 157M218 153Q227 139 238 136" fill="none" stroke="#caebff" stroke-width="3" stroke-linecap="round" opacity=".67"/></g>'+
+'<path d="M54 118Q46 83 75 59Q95 41 130 45Q175 43 194 78Q208 101 200 140Q198 168 214 192Q221 207 197 214Q174 219 153 205Q130 219 102 207Q75 219 55 203Q41 194 51 178Q63 157 54 118Z" fill="url(#'+g+'shade)"/>'+
+'<g data-part="fins" fill="url(#'+g+'fin)"><path d="M70 126Q39 107 20 125Q21 150 56 158Q70 157 75 147Z"/><path d="M179 123Q210 108 224 127Q220 151 193 158Q179 156 175 146Z"/><path d="M30 127Q48 129 60 143M215 129Q203 130 191 144" fill="none" stroke="#d7f3ff" stroke-width="3" stroke-linecap="round" opacity=".75"/></g>'+
+'<ellipse cx="125" cy="145" rx="61" ry="52" fill="url(#'+g+'skin)"/>'+
+'<path d="M64 155Q53 137 57 106Q57 70 88 55Q107 44 134 47Q169 47 187 73Q202 91 195 131Q193 153 185 168Q184 147 176 124Q169 106 163 99Q153 124 130 124Q137 116 140 105Q119 129 99 129Q105 122 105 108Q89 130 75 135Q73 147 73 170Q65 168 64 155Z" fill="url(#'+g+'hair)"/>'+
+'<path d="M72 91Q83 68 108 62M155 63Q171 71 182 91" fill="none" stroke="#a9baff" stroke-width="3.7" stroke-linecap="round" opacity=".6"/>'+
+'<path d="M64 170Q61 197 48 201Q68 212 84 197Q95 188 91 174Q82 167 77 152Z" fill="url(#'+g+'hair)"/>'+
+'<path d="M176 151Q185 164 186 178Q191 195 204 201Q190 212 174 203Q160 194 163 179Z" fill="url(#'+g+'hair)"/>'+
+'<path d="M68 81Q64 70 76 65Q76 55 88 54Q88 44 101 46Q105 35 117 43Q126 34 135 43Q146 37 152 47Q165 43 167 53Q182 53 181 66Q193 70 189 81Q161 64 129 63Q98 63 68 81Z" fill="#f9f7ff"/>'+
+'<path d="M69 80Q94 64 126 64Q159 64 188 81" fill="none" stroke="#a4b4ed" stroke-width="5" stroke-linecap="round"/>'+
+'<path d="M167 83l8 9 13-4-6 8 6 8-13-3-8 8 1-10-11-4 11-4z" fill="#b5f1ff"/>'+
+'<g data-part="face"><ellipse cx="88" cy="163" rx="9" ry="5" fill="#ed91ab" opacity=".53"/><ellipse cx="162" cy="163" rx="9" ry="5" fill="#ed91ab" opacity=".53"/>'+
+'<g data-part="eyes"><ellipse data-part="eye1" cx="101" cy="148" rx="8.1" ry="12" fill="#202658"/><ellipse data-part="eye2" cx="149" cy="148" rx="8.1" ry="12" fill="#202658"/></g>'+
+'<path data-part="smileeyes" d="M92 151q9-12 18 0m30 0q9-12 18 0" fill="none" stroke="#202658" stroke-width="5" stroke-linecap="round" opacity="0"/>'+
+'<path data-part="mouth" d="M118 168Q125 175 132 168" fill="none" stroke="#773e66" stroke-width="3.2" stroke-linecap="round"/></g>'+
+'<path d="M103 195Q115 200 125 203Q136 199 147 195L143 209L127 206L109 210Z" fill="#232e67"/><circle cx="126" cy="204" r="4" fill="#86d8fa"/></g>'+
+'<g data-part="bubbles" fill="none" stroke="#a3dbff" stroke-width="2.6" opacity="0"><circle cx="199" cy="76" r="7"/><circle cx="213" cy="57" r="5"/><circle cx="224" cy="39" r="3.3"/></g>'+
+'<g data-part="orbit" fill="#a5c9ff" opacity="0"><circle cx="211" cy="66" r="5"/><circle cx="223" cy="71" r="3"/><circle cx="226" cy="84" r="2.1"/></g>'+
+'<g data-part="stars" fill="#ffda93" opacity="0"><path d="m48 72 4 8 8 4-8 4-4 8-4-8-8-4 8-4Z"/><path d="m210 77 3 6 6 3-6 3-3 6-3-6-6-3 6-3Z"/></g>'+
+'<text data-part="zzz" x="195" y="79" fill="#b5beff" font-size="18" font-weight="700" opacity="0">z Z</text></svg>';
+const box=document.getElementById(uid);box.innerHTML=markup;const p={};for(const el of box.querySelectorAll("[data-part]"))p[el.dataset.part]=el;return p;
+}
+const views=[build("large","100%"),build("tiny",40),build("small",48)];
+const status=document.getElementById("status"),stage=document.getElementById("stage"),large=document.getElementById("large");
+const reduces=matchMedia("(prefers-reduced-motion: reduce)");let state="idle",last=0,time=0,phase=0,blink=-10,nextBlink=2.4,input=[0,0],tick=0,poke=-10;
+const spring=(p)=>({p,v:0});
+const X=spring(0),Y=spring(0),R=spring(0),K=spring(1),J=spring(0),L=spring(1),D=[1,2,3,4,5].map(()=>spring(0));
+function update(s,t,dt,w=15,z=.76){if(reduces.matches){s.p=t;s.v=0;return t;}for(let left=dt;left>0;){const h=Math.min(left,1/120);s.v+=(w*w*(t-s.p)-2*z*w*s.v)*h;s.p+=s.v*h;left-=h;}return s.p;}
+function pick(s){if(!Object.hasOwn(states,s))return false;state=s;status.textContent=states[s][5];for(const b of document.querySelectorAll("[data-state]"))b.setAttribute("aria-pressed",String(b.dataset.state===s));if(s==="done")poke=time;return true;}
+for(const b of document.querySelectorAll("[data-state]"))b.onclick=()=>pick(b.dataset.state);
+function tap(){blink=time;poke=time;}
+large.addEventListener("click",tap);
+stage.addEventListener("pointermove",e=>{if(e.pointerType==="touch")return;const b=large.getBoundingClientRect();const sat=(n)=>Math.max(-1,Math.min(1,n));input=[sat((e.clientX-b.x-b.width/2)/(b.width*.48)),sat((e.clientY-b.y-b.height/2)/(b.height*.48))];});
+stage.addEventListener("pointerleave",()=>{input=[0,0];});
+const set=(e,k,v)=>e.setAttribute(k,String(v));const tr=(e,v)=>set(e,"transform",v);
+const num=n=>Number(n.toFixed(3));const clamp=x=>Math.max(0,Math.min(1,x));
+function frame(ms){
+ const dt=last?Math.min(.04,(ms-last)/1000):1/60;last=ms;time+=dt;
+ const [scale,rot,rate,lid,dec]=states[state];phase+=dt*rate*2.1;
+ if(time>=nextBlink){blink=time;nextBlink=time+2.6+.9*Math.sin(time*3.1)**2;}
+ const rm=reduces.matches,clock=rm?0:time;
+ const x=update(X,rm?0:input[0],dt);
+ const y=update(Y,rm?0:input[1],dt);
+ const r=update(R,rot+x*4,dt);
+ const k=update(K,scale,dt);
+ const pdt=time-poke, jump=update(J,rm||pdt>=.16?0:-16*Math.sin(Math.PI*pdt/.32),dt,22,.48);
+ const b=clamp((time-blink)/.26);const openness=update(L,lid,dt) * (rm||b===1?1:1-.95*Math.sin(Math.PI*b)**2);
+ const [fan,bubble,work,stars,zzz]=D.map((a,i)=>clamp(update(a,dec===i+1?1:0,dt,13,.76)));
+ const gazeX=6*x+(state==="thinking"?2:0),gazeY=4*y-(state==="thinking"?5:0);
+ const tilt=rm?0:Math.sin(phase)*(.9+rate),wave=rm?0:Math.sin(phase*1.5)*(2.5+rate*3);
+ const live=rm?0:Math.sin(clock*2.1);
+ for(const [i,v] of views.entries()){
+ const sm=i?0.69:1;
+ tr(v.body,"translate(0 "+num((live*2+jump)*sm)+") rotate("+num((r+tilt)*sm)+" 126 127) translate(126 137) scale("+num(k-live*.009)+" "+num(k+live*.012-jump*.004)+") translate(-126 -137)");
+ tr(v.tail,"rotate("+num(wave*sm)+" 177 197)");
+ tr(v.fins,"translate(126 141) scale("+num(1+fan*.045)+" 1) translate(-126 -141)");
+ tr(v.eyes,"translate("+num(gazeX)+" "+num(gazeY)+")");
+ set(v.eye1,"ry",num(Math.max(.7,12*openness)));set(v.eye2,"ry",num(Math.max(.7,12*openness)));
+ set(v.eye1,"rx",num(8.1*(1+x*.18)));set(v.eye2,"rx",num(8.1*(1-x*.18)));
+ set(v.eyes,"opacity",num(1-stars));
+ set(v.smileeyes,"opacity",num(stars));set(v.mouth,"d",state==="done"?"M118 168Q125 183 132 168Z":state==="sleep"?"M123 169q2-3 4 0q-2 3-4 0Z":"M118 168Q125 175 132 168");
+ set(v.bubbles,"opacity",num(bubble*(.76+live*.20)));tr(v.bubbles,"translate(0 "+num(-4*live)+")");
+ set(v.orbit,"opacity",num(work));tr(v.orbit,"rotate("+num(rm?0:(clock*90)%360)+" 217 76)");
+ set(v.stars,"opacity",num(stars*(.87+live*.13)));tr(v.stars,"translate(0 "+num(-3*live)+")");
+ set(v.zzz,"opacity",num(zzz));tr(v.zzz,"translate(0 "+num(-4*live)+")");
+ set(v.shadow,"rx",num(67+jump*.6));set(v.shadow,"opacity",num(.37+jump*.015));
+ }
+ requestAnimationFrame(frame);
+}
+// Demo adapter: map ENTRA runtime events to setState() when integrating.
+window.whaleBot=Object.freeze({setState:pick,poke:tap,getState:()=>state});requestAnimationFrame(frame);
+</script></html>
