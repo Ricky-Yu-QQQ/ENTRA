@@ -256,7 +256,6 @@ export class ChannelService {
         if(!member) throw new ServiceError(403,"Unknown channel recipient");
         return member.id;
       });
-      const invalid = !targets && !handoffTo && channelAudience(this.roster(channel), content, { sender: agentId }).invalid;
       this.contribute(
         append,
         channel,
@@ -266,7 +265,7 @@ export class ChannelService {
         targets ?? (handoffTo ? [handoffTo] : undefined),
         undefined,
         artifacts,
-        !!invalid,
+        "keep-text",
       );
     } else this.changed(append, channel.id);
     if(options.ongoing) return;
@@ -791,7 +790,7 @@ export class ChannelService {
     ids?: string[],
     runId?: string,
     artifacts: ArtifactRef[] = [],
-    legacy = false,
+    invalidMention: "reject" | "keep-text" = "reject",
   ) {
     const root = prompt.audience?.root ?? prompt.id;
     const depth = (prompt.audience?.depth ?? 0) + 1;
@@ -811,9 +810,9 @@ export class ChannelService {
       throw new ServiceError(409, "Turn message limit reached");
     const mirrored = this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?").get(channel.id);
     const audience =
-      legacy || mirrored
+      mirrored
         ? { kind: "open" as const, targets: [] }
-        : this.route(channel, { content, targetAgentIds: ids }, null, sender);
+        : this.route(channel, { content, targetAgentIds: ids }, null, sender, invalidMention);
     const message = this.publish(append, channel, sender, content, prompt.id, {
       runId,
       artifacts,
@@ -868,20 +867,18 @@ export class ChannelService {
       !delivery.publicMessageId &&
       this.postCount(delivery.rootMessageId) < publicLimit
     ) {
-      // Plain-text runners can address a member without MCP. Keep ordinary
-      // final answers local to the transcript so they cannot start reply loops.
-      const reply = content.trim();
-      const route = channelAudience(this.roster(channel), reply, { sender: task.agentId });
+      // A published plain-text answer has the same audience and discussion
+      // budget as a tool post. Private MCP final text never reaches this path.
       this.contribute(
         append,
         channel,
         task.agentId,
         this.database.getChannelMessage(delivery.promptMessageId)!,
-        reply,
+        content.trim(),
         undefined,
         this.database.listTaskRuns(task.id).at(-1)?.id,
         [],
-        route.invalid || route.kind !== "direct" || !route.targets.length,
+        "keep-text",
       );
     }
     const state = success
@@ -940,12 +937,19 @@ export class ChannelService {
     }));
   }
 
-  private route(channel: Channel, input: ChannelInput, quoted?: string | null, sender?: string) {
+  private route(
+    channel: Channel, input: ChannelInput, quoted?: string | null, sender?: string,
+    invalidMention: "reject" | "keep-text" = "reject",
+  ) {
     const { kind, targets, invalid } = channelAudience(this.roster(channel), input.content, {
       ...input,
       quoted,
       sender,
     });
+    // Completed replies cannot be edited by the sender. Preserve the text,
+    // but never widen an unresolved mention or an invalid explicit scope.
+    if (invalid && invalidMention === "keep-text" && !input.targetAgentIds)
+      return { kind: "open" as const, targets: [] };
     if (invalid) throw new ServiceError(400, "Unknown or ambiguous mention. Choose a current member.");
     if (!channel.filterOpen || kind !== "open" || input.replyToMessageId || input.attachments?.length || sender)
       return { kind, targets };
@@ -1087,8 +1091,7 @@ export class ChannelService {
         );
         for (const text of replies!) {
           if (this.postCount(message.audience!.root) >= publicLimit) break;
-          const route = channelAudience(this.roster(current), text);
-          this.contribute(append, current, agentId, message, text, undefined, undefined, [], route.invalid);
+          this.contribute(append, current, agentId, message, text, undefined, undefined, [], "keep-text");
         }
       }
       if (!replies) db.prepare("UPDATE channel_progress SET failures=failures+1 WHERE thread=?").run(thread);

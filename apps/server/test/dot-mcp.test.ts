@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SimulatedProviderDriver } from "@entra/providers";
 import { EntraDatabase } from "@entra/storage";
 import { expect, it, vi } from "vitest";
 import { nativeRunnerFixture } from "./native-runner-fixture.js";
@@ -230,17 +231,29 @@ it("keeps notifications private, and routes group replies and a single handoff",
     expect((await api("/api/artifacts/" + artifact.id + "?encoding=base64")).content).toBe(binary.toString("base64"));
     const silent = (messageId:string)=>rpc("tools/call",{name:"entra_reply",arguments:{messageId,text:"",silent:true}});
     expect((await silent(events[0].messageId)).error).toBeTruthy();
+    // Dot silently acknowledges each new public reply from Checker.
+    const acknowledged = new Set<string>();
+    const settlePeerPosts = () => vi.waitFor(async () => {
+      const snapshot = await api(room);
+      for (const row of snapshot.messages) {
+        if (row.authorAgentId !== agent.id || acknowledged.has(row.id)) continue;
+        if (!events.some(e => e.messageId === row.id)) continue;
+        expect((await silent(row.id)).result).toBeTruthy();
+        acknowledged.add(row.id);
+      }
+      expect(snapshot.pending).toBe(0);
+    }, {timeout:8000});
     const {message: everyone} = await api(room+"/messages", { content: "请每人简短回答一次" });
     expect(events.at(-1)).toMatchObject({messageId:everyone.id, channel:{audience:"open", directlyAddressed:false,
       originalTargets:[{self:true},{self:false}], recipients:[{name:"Checker"}]}});
     expect((await answer(everyone.id)).result).toBeTruthy();
     expect((await answer(everyone.id)).result).toBeTruthy();
-    await vi.waitFor(async()=>expect((await api(room)).pending).toBe(0),{timeout:5000});
+    await settlePeerPosts();
     const replies = (await api(room)).messages.filter((m:{authorAgentId:string;replyToMessageId:string}) =>
       m.authorAgentId === thread.agentId && m.replyToMessageId === everyone.id);
     expect(replies).toHaveLength(1);
     const {message: other} = await api(room+"/messages", { content: "@Checker 单独核对" });
-    await vi.waitFor(async()=>expect((await api(room)).pending).toBe(0),{timeout:5000});
+    await settlePeerPosts();
     expect(events.some(e => e.messageId === other.id)).toBe(false);
     const {message: open}=await api(room+"/messages",{content:"普通问题"});
     expect(events.at(-1)).toMatchObject({messageId:open.id,channel:{title:"Test",audience:"open",author:"User",
@@ -251,12 +264,15 @@ it("keeps notifications private, and routes group replies and a single handoff",
     expect((await silent(open.id)).result).toBeTruthy();
     expect((await silent(open.id)).result).toBeTruthy();
     expect((await answer(open.id)).error).toBeTruthy();
-    await vi.waitFor(async()=>expect((await api(room)).pending).toBe(0),{timeout:5000});
+    await settlePeerPosts();
     const after=(await api(room)).messages;
     expect(after.filter((m:{replyToMessageId:string})=>m.replyToMessageId===open.id)).toHaveLength(1);
     const {message: quoted}=await api(room+"/messages",{content:"@OpenAI Dot 请复核",replyToMessageId:open.id});
-    expect(events.at(-1)).toMatchObject({quote:"User: 普通问题",channel:{audience:"direct",directlyAddressed:true,originalTargets:[{name:"OpenAI Dot",self:true}],recent:expect.arrayContaining([
-      expect.objectContaining({author:"Checker"})])}});
+    // The peer post now has its own delivery. Do not replay it as unseen history.
+    const checkerReply = after.find((m: {replyToMessageId:string}) => m.replyToMessageId === open.id);
+    expect(acknowledged.has(checkerReply.id)).toBe(true);
+    expect(events.at(-1)).toMatchObject({quote:"User: 普通问题",channel:{audience:"direct",directlyAddressed:true,
+      originalTargets:[{name:"OpenAI Dot",self:true}],recent:[]} });
     await rpc("tools/call",{name:"entra_progress",arguments:{messageId:quoted.id,text:"private progress"}});
     expect(JSON.stringify((await api(room)).messages)).not.toContain("private progress");
     expect((await api(room)).pending).toBeGreaterThan(0);
@@ -279,7 +295,7 @@ it("keeps notifications private, and routes group replies and a single handoff",
     });
     expect((await mention()).result).toBeTruthy();
     expect((await mention()).result).toBeTruthy();
-    await vi.waitFor(async () => expect((await api(room)).pending).toBe(0), { timeout: 5000 });
+    await settlePeerPosts();
     const history = (await api(room)).messages;
     expect(JSON.stringify(history)).not.toContain("@Checker private");
     const last = history.slice(history.findIndex((m: { id: string }) => m.id === fresh.id));
@@ -397,9 +413,9 @@ it("keeps notifications private, and routes group replies and a single handoff",
   } finally {
     await bridge.mcp.close();
     await app.close();
-    rmSync(dataDir, { recursive: true, force: true }, 20000);
+    rmSync(dataDir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it("tracks external progress and restricts file exchange to the current request", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "entra-dot-files-"));
@@ -586,3 +602,101 @@ it.each([200, 503])(
   },
   20000,
 );
+
+it.each(["plain-first", "dot-first"])("delivers both open confirmations once with %s", async (mode) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "entra-dot-room-"));
+  const events: { messageId: string; text: string }[] = [];
+  const bridge = new DotBridge(key, async (_sub, _id, body) => {
+    const event = JSON.parse(body);
+    if (event.data) events.push(event.data);
+    return { status: 200, body: JSON.stringify({ challenge: event.challenge }) };
+  });
+  const app = createEntraServer({ dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
+    externalChat: bridge, dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
+  const rpc = async (method: string, params: object) => (await bridge.mcp.inject({ method: "POST", url: "/mcp",
+    headers: { authorization: "Bearer " + key }, payload: { jsonrpc: "2.0", id: 1, method, params } })).json();
+  const api = async (url: string, payload?: object) => {
+    const response = await app.inject({ method: payload ? "POST" : "GET", url, headers: { authorization: "Bearer " + app.authToken }, payload });
+    expect(response.statusCode, response.body).toBeLessThan(300);
+    return response.json();
+  };
+  const allowLocal = Promise.withResolvers<void>();
+  const inputs: string[] = [];
+  const prompt = SimulatedProviderDriver.prototype.prompt;
+  const driver = vi.spyOn(SimulatedProviderDriver.prototype, "prompt").mockImplementation(async function (
+    this: SimulatedProviderDriver, session, input,
+  ) {
+    inputs.push(input.text);
+    if (mode === "dot-first" && inputs.length === 1) await allowLocal.promise;
+    return prompt.call(this, session, input);
+  });
+  // Answer the user, name the peer on its first post, then read silently.
+  const subscribe = SimulatedProviderDriver.prototype.subscribe;
+  const posted = new Set<string>();
+  const stream = vi.spyOn(SimulatedProviderDriver.prototype, "subscribe").mockImplementation(function (
+    this: SimulatedProviderDriver, session, handler,
+  ) {
+    return subscribe.call(this, session, event => {
+      if (event.type !== "message_delta") return handler(event);
+      if (posted.has(event.runId)) return;
+      posted.add(event.runId);
+      if (posted.size <= 2) handler({ ...event, delta: posted.size === 1 ? "ok" : "OpenAI Dot" });
+    });
+  });
+  try {
+    await app.ready();
+    expect((await rpc("events/subscribe", params)).result).toBeTruthy();
+    const { agent } = await api("/api/agents", { name: "Peer", providerId: "simulated" });
+    const { agentId } = await api("/api/dot/activities");
+    const { channel } = await api("/api/channels", { title: "Overlap", memberIds: [agentId, agent.id], filterOpen: false });
+    const room = "/api/channels/" + channel.id;
+    const { message } = await api(room + "/messages", { content: "Both say ok, then give the other member’s name once." });
+    const reply = (messageId: string, text: string) =>
+      rpc("tools/call", { name: "entra_reply", arguments: { messageId, text, silent: !text } });
+    const waitForPost = (id: string) => vi.waitFor(async () => {
+      expect((await api("/api/dot/activities")).entries).toContainEqual(
+        expect.objectContaining({ id, status: "DELIVERED" }));
+    }, { timeout: 6000 });
+    const localPost = () => vi.waitFor(async () => {
+      const post = (await api(room)).messages.find((m: { authorAgentId: string }) => m.authorAgentId === agent.id);
+      expect(post).toMatchObject({ content:"ok", replyToMessageId:message.id,
+        audience:{kind:"open", targets:[{id:agentId, name:expect.any(String)}]} });
+      return post;
+    }, { timeout: 6000 });
+    await waitForPost(message.id);
+    if (mode === "plain-first") await waitForPost((await localPost()).id);
+    else await vi.waitFor(() => expect(inputs).toHaveLength(1), {timeout:6000});
+    expect((await reply(message.id, "ok")).result.structuredContent.status).toBe("delivered");
+    expect((await reply(message.id, "ok")).result.structuredContent.status).toBe("duplicate");
+    allowLocal.resolve();
+    const peer = await localPost();
+    await waitForPost(peer.id);
+    expect((await reply(peer.id, "Peer")).result.structuredContent.status).toBe("delivered");
+    await vi.waitFor(() => expect(events.map(e => e.text)).toEqual([
+      message.content, "ok", "OpenAI Dot",
+    ]), { timeout: 6000 });
+    await waitForPost(events[2].messageId);
+    expect((await reply(events[2].messageId, "")).result.structuredContent.status).toBe("delivered");
+    await vi.waitFor(async () => expect((await api(room)).pending).toBe(0), {timeout:6000});
+    const snapshot = await api(room);
+    expect(snapshot.messages).toHaveLength(5);
+    const dot = snapshot.messages[mode === "dot-first" ? 1 : 2];
+    expect(dot).toMatchObject({authorAgentId:agentId, content:"ok", audience:{kind:"open",targets:[{id:agent.id,name:"Peer"}]}});
+    const nameReply = snapshot.messages.find((m: {content:string}) => m.content === "OpenAI Dot");
+    const dotNameReply = snapshot.messages.find((m: {content:string}) => m.content === "Peer");
+    expect(nameReply).toMatchObject({authorAgentId:agent.id, replyToMessageId:dot.id, audience:{kind:"open",root:message.id}});
+    expect(dotNameReply).toMatchObject({authorAgentId:agentId, replyToMessageId:peer.id, audience:{kind:"open",root:message.id}});
+    expect(events.map(e => e.messageId)).toEqual([message.id, peer.id, nameReply.id]);
+    expect(snapshot.failed).toEqual([]);
+    expect(snapshot.stats[message.id]).toMatchObject({started: 3, replies: 4});
+    const requests = inputs.map(text => JSON.parse(text.split("<channel_context>\n")[1].split("\n")[0]).request.id);
+    expect(requests).toEqual([message.id, dot.id, dotNameReply.id]);
+  } finally {
+    allowLocal.resolve();
+    driver.mockRestore();
+    stream.mockRestore();
+    await app.close();
+    await bridge.mcp.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}, 20000);

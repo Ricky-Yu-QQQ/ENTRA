@@ -295,7 +295,8 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       const view = await api(first,room);
       expect(view.pending).toBe(0);
       expect(view.messages[1]).toMatchObject({authorAgentId:remoteId,replyToMessageId:sent.requestId});
-      expect(view.messages).toHaveLength(3);
+      expect(view.messages.map((m: {authorAgentId:string|null}) => m.authorAgentId))
+        .toEqual([null,remoteId,a.agent.id,remoteId]);
     },{timeout:8000});
     const sharedRoom = "channels/" + firstId + "~" + channel.id;
     const solo = await api(first, "channels", "POST", { title: "First host only", memberIds: [a.agent.id] }, 201);
@@ -304,7 +305,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       firstId + "~" + channel.id, firstId + "~" + solo.channel.id,
     ]));
     const shared = await api(second, sharedRoom);
-    expect(shared.messages).toHaveLength(3);
+    expect(shared.messages).toHaveLength(4);
     expect(shared.messages[1]).toMatchObject({authorAgentId:b.agent.id,replyToMessageId:sent.requestId});
     expect(shared.channel.memberIds).toContain(firstId + "~" + a.agent.id);
     await api(second, sharedRoom, "PATCH", {title:"Renamed",leadAgentId:b.agent.id});
@@ -318,7 +319,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       expect(view.pending).toBe(0);
       expect(view.messages.filter((m:{id:string}) => m.id === note.requestId)).toHaveLength(1);
     },{timeout:8000});
-    const page = await api(second, sharedRoom + "?before=5");
+    const page = await api(second, sharedRoom + "?before=" + (shared.messages.at(-1).seq + 2));
     const file = page.messages.find((m:{id:string})=>m.id===note.requestId).artifacts[0];
     expect(file.id).toMatch(new RegExp("^"+firstId+"~"));
     const download = {method:"GET", resource:"artifacts/"+file.id.split("~")[1]+"?encoding=base64"};
