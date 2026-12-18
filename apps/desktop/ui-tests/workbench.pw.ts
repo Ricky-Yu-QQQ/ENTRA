@@ -2441,7 +2441,7 @@ test("keeps live approvals and stop controls available in the transcript", async
   await editor.fill("Fixture echo quote");
   const quotedPrompt = page.waitForRequest(`**/api/conversations/${conversation.id}/prompt`);
   await editor.press("Enter");
-  expect((await quotedPrompt).postDataJSON()).toEqual({ content: "Fixture echo quote", replyToMessageId: ids[1], runId: expect.any(String), allowFollowUp: true });
+  expect((await quotedPrompt).postDataJSON()).toEqual({ content: "Fixture echo quote", replyToMessageId: ids[1], runId: expect.any(String), allowFollowUp: true, followUpMode: "steer" });
   const echoed = assistantMessages.last();
   await expect(echoed.getByText("收到的引用：", { exact: true })).toBeVisible();
   await expect(echoed).toContainText("检查清单");
