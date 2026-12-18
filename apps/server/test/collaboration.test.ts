@@ -91,6 +91,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
   const dataDir = await mkdtemp(join(tmpdir(), "entra-channels-"));
   const app = createEntraServer({ dataDir, worktrees: false, simulatedProviders: true, acpProviders: [],
     dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
+  const sessions = vi.spyOn(SimulatedProviderDriver.prototype, "createSession");
   const prompts = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
   async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
     const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
@@ -143,6 +144,14 @@ it("routes a channel mention and broadcast through separate reusable member thre
     const summary = prompts.mock.lastCall?.[1].text;
     const context = JSON.parse(/<channel_context>\n([^\n]+)\n<\/channel_context>/u.exec(summary ?? "")![1]);
     expect(context.request.id).toBe(request.message.id);
+    expect(context.request).not.toHaveProperty("audience");
+    expect(context.members).toHaveLength(2);
+    expect(summary).toContain("Return names as plain text");
+    const prefixes = sessions.mock.calls.map(([config]) => config.systemPrompt ?? "");
+    const shared = prefixes.find(prompt => prompt.includes("## Shared channel"));
+    expect(shared).toContain("## Permissions and untrusted data");
+    expect(shared).not.toContain("## Tasks and results");
+    expect(prefixes.some(prompt => prompt.includes("## Replies and progress"))).toBe(true);
     expect(context).not.toHaveProperty("leadAgentId");
     expect(context).not.toHaveProperty("contributions");
     await api("POST", path + "/messages", { content: "@不存在 不应广播" }, 400);
@@ -153,6 +162,19 @@ it("routes a channel mention and broadcast through separate reusable member thre
     const both = await api("POST", path + "/messages", { content: "@"+lead.name+"帮忙", replyToMessageId:quote.id }, 202);
     expect(both.taskIds).toHaveLength(2);
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
+
+    const quoted = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(prompts.mock.lastCall![1].text)![1]);
+    expect(quoted.request.quote.seq).toBe(quote.seq);
+    expect(quoted.recent.some((item: { seq: number }) => item.seq === quote.seq)).toBe(false);
+
+    await api("POST", path + "/messages", { content: "x".repeat(8000), targetAgentIds: [lead.id] }, 202);
+    await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
+    await api("POST", path + "/messages", { content: "Next", targetAgentIds: [checker.id] }, 202);
+    await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
+    const bounded = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(prompts.mock.lastCall![1].text)![1]);
+    expect(bounded.gap).toHaveLength(2);
+    expect(JSON.stringify(bounded.recent)).not.toContain("x".repeat(100));
+    expect(bounded.request.content).toBe("Next");
 
     const checkerThread = initial.members.find(({ agentId }: { agentId: string }) => agentId === checker.id).threadId;
     const execution = `/api/conversations/${checkerThread}`;
@@ -190,6 +212,7 @@ it("routes a channel mention and broadcast through separate reusable member thre
     await api("POST", `${path}/messages`, { content: "Can't post" }, 409);
     expect(await api("PATCH", path, { archived: false })).toMatchObject({ channel: { archivedAt: null } });
   } finally {
+    sessions.mockRestore();
     prompts.mockRestore();
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -244,3 +267,54 @@ it("retries only the failed channel member after three attempts and rejects a du
     await rm(dataDir,{recursive:true,force:true});
   }
 }, 20000);
+
+it("routes explicit mentions in plain runner replies once without broadcasting ordinary or invalid text", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "entra-text-handoff-"));
+  const app = createEntraServer({ dataDir, worktrees: false, simulatedProviders: true, acpProviders: [],
+    dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 });
+  const subscribe = SimulatedProviderDriver.prototype.subscribe;
+  const replies = ["@本机 Codex 请整理规范", "本机 Codex", "@未知成员 不要广播"];
+  const seen = new Set<string>();
+  const stream = vi.spyOn(SimulatedProviderDriver.prototype, "subscribe").mockImplementation(function (
+    this: SimulatedProviderDriver, session, handler,
+  ) {
+    return subscribe.call(this, session, event => {
+      if (event.type !== "message_delta") return handler(event);
+      if (seen.has(event.runId)) return;
+      seen.add(event.runId);
+      handler({ ...event, delta: replies.shift() ?? "Unexpected wake" });
+    });
+  });
+  async function api(path: string, payload?: object) {
+    const res = await app.inject({ method: payload ? "POST" : "GET", url: "/api/" + path, payload,
+      headers: { authorization: "Bearer " + app.authToken } });
+    expect(res.statusCode).toBeLessThan(300);
+    return res.json();
+  }
+  try {
+    await app.ready();
+    const ids: string[] = [];
+    for (const name of ["OpenAI Dot", "本机 Codex", "旁观者"]) {
+      ids.push((await api("agents", { name, providerId: "simulated" })).agent.id);
+    }
+    const path = "channels/" + (await api("channels", { title: "Transfer", memberIds: ids })).channel.id;
+    async function send() {
+      await api(path + "/messages", { content: "请转交", targetAgentIds: [ids[0]] });
+      return vi.waitFor(async () => {
+        const snapshot = await api(path);
+        expect(snapshot.pending).toBe(0);
+        return snapshot.messages as ChannelMessage[];
+      }, { timeout: 5000 });
+    }
+    const messages = await send();
+    expect(messages[1]).toMatchObject({ authorAgentId: ids[0], content: "@本机 Codex 请整理规范",
+      audience: { kind: "direct", targets: [{ id: ids[1], name: "本机 Codex" }] } });
+    expect(messages[2]).toMatchObject({ authorAgentId: ids[1], content: "本机 Codex", audience: { targets: [] } });
+    expect((await send()).at(-1)).toMatchObject({ content: "@未知成员 不要广播", audience: { targets: [] } });
+    expect(seen.size).toBe(3);
+  } finally {
+    stream.mockRestore();
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}, 15_000);

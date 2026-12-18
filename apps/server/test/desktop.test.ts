@@ -389,9 +389,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const response = await fetch(server.url, { method: "POST", headers: {
         ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
         "content-type": "application/json", accept: "application/json, text/event-stream",
-      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
     }
     async function send(id: string, content: string) {
@@ -456,6 +457,16 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         return entry!;
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
+      const names = await callTool(worker[0], "", {});
+      expect(names).toEqual(expect.arrayContaining(["report_workspace_progress", "history_search", "list_tasks", "task_status"]));
+      for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
+        expect(names).not.toContain(name);
+      }
+      expect(await callTool(worker[0], "list_tasks", {})).toMatchObject({ tasks: [{ id: work.taskId }] });
+      expect(await callTool(worker[0], "task_status", { taskId: work.taskId })).toMatchObject({ task: { id: work.taskId } });
+      const recalled = await callTool(worker[0], "history_search", { query: "Start the release", scope: "main" });
+      expect(recalled.messages[0]).toMatchObject({ threadId: main.id, kind: "main" });
+      expect(await callTool(worker[0], "history_search", { query: "other", threadId: foreign.id })).toMatchObject({ isError: true });
       expect(await thread(work.threadId)).toMatchObject({
         kind: "side", parentThreadId: main.id, archivedAt: null, workspaceOrigin: "bot", autoArchive: true,
       });

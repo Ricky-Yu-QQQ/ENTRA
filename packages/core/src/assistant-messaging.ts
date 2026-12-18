@@ -308,16 +308,19 @@ export class AssistantMessaging {
     const incoming = this.database.findAssistantMessage({ taskId: run.taskId });
     if (incoming?.route === "legacy" || (incoming?.route === "message" && !this.manual(incoming.id))) return;
     const kind = this.database.getThread(run.conversationId)?.kind;
-    const privateThread = kind === "main" || kind === "side";
-    // Public handoffs and mirrored channels cannot open a member's workspaces.
+    // Local Bot replies can initiate a workspace, but mirrored deliveries cannot.
     const delivery = kind === "channel" && this.database.getChannelDelivery(run.taskId);
-    const channelRequest = delivery && delivery.depth === 0 &&
-      !this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?").get(delivery.channelId) &&
-      this.database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
-    const canManageWorkspaces = privateThread &&
+    const channelRequest = delivery && delivery.depth >= 0 &&
+      !this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?").get(delivery.channelId);
+    const canManageWorkspaces = kind === "main" &&
       (!incoming || !!incoming.promptMessageId || this.isMainChat(run.agentId, run.conversationId));
     const background = kind === "side" && incoming && this.database.getTaskRun(incoming.senderRunId)?.agentId === run.agentId
       ? incoming : undefined;
+    const assignment = () => {
+      const task = background && this.database.getTask(background.targetTaskId ?? background.taskId ?? run.taskId);
+      return task?.conversationId === run.conversationId && task.agentId === run.agentId
+        ? this.requestProgress(tasks.taskSummary(task.id)) : undefined;
+    };
     const requested = (taskId: string) => {
       const [task] = this.database.listRequestedTasks(run, { historyAfterSeq, taskId, limit: 1 });
       if (!task || task.agentId !== run.agentId || task.source !== "task" || this.database.isInternalTask(task.id) ||
@@ -473,6 +476,10 @@ export class AssistantMessaging {
         }),
       }),
       listTasks: (limit, offset, status) => {
+        if (background) {
+          const task = assignment();
+          return { tasks: task && !offset && (!status || task.status === status) ? [task] : [], nextOffset: null };
+        }
         const requested = this.database.listRequestedTasks(run, status
           ? { historyAfterSeq, limit: -1 } : { historyAfterSeq, limit: limit + 1, offset });
         const entries = requested.map(({ id }) => this.requestProgress(tasks.taskSummary(id)));
@@ -480,6 +487,11 @@ export class AssistantMessaging {
         return { tasks: page.slice(0, limit), nextOffset: page.length > limit ? offset + limit : null };
       },
       taskStatus: (taskId) => {
+        if (background) {
+          const task = assignment();
+          if (task?.id !== taskId) throw new ServiceError(404, "Task unavailable in this workspace.");
+          return { task };
+        }
         const [task] = this.database.listRequestedTasks(run, { historyAfterSeq, taskId, limit: 1 });
         if (!task) throw new ServiceError(404, "Task not found among the tasks started from this thread.");
         return { task: this.requestProgress(tasks.taskSummary(task.id)) };

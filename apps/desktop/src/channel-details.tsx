@@ -7,6 +7,7 @@ import { ChannelAvatar } from "./channel-editor";
 import { Plus, Search, X } from "./icons";
 import { t } from "./preferences";
 import { Avatar, IconButton } from "./ui";
+import type { Workspace } from "./workspace";
 import { find } from "./workbench";
 
 export const channelDetailsId = "channel-details";
@@ -15,6 +16,7 @@ type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "filterOpen
 export function ChannelDetails(p: {
   channel: Channel;
   agents: Agent[];
+  stateFor: Workspace["avatarStateFor"];
   memberThreads: { agentId: string; threadId: string }[];
   changed(channel: Channel): Promise<void>;
   close(): void;
@@ -103,7 +105,7 @@ export function ChannelDetails(p: {
     </div>
     <div class="context-scroll">
       <div class="context-profile channel-profile">
-        <ChannelAvatar channel={p.channel} agents={p.agents} />
+        <ChannelAvatar channel={p.channel} agents={p.agents} stateFor={p.stateFor} />
         <h3>{p.channel.title}</h3>
       </div>
       <div class="context-tabs channel-details-tabs" role="group" aria-label={t("群聊资料栏目", "Channel details sections")}>
@@ -140,7 +142,7 @@ export function ChannelDetails(p: {
               return <li class="channel-member">
                 <Dynamic component={thread() ? "a" : "span"} class="channel-member-thread"
                   href={thread() ? `#chat/${encodeURIComponent(thread()!)}` : undefined}>
-                  <Avatar agent={member() ?? { id }} size="tiny" /><span>{member()?.name ?? id}</span>
+                  <Avatar agent={member() ?? { id }} state={p.stateFor(id)} size="tiny" /><span>{member()?.name ?? id}</span>
                 </Dynamic>
                 <Show when={p.channel.memberIds.length > 1}>
                   <button type="button" class="channel-remove-member" disabled={busy()} onClick={() => removeMember(id)}

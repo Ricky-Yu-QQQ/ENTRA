@@ -162,6 +162,13 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.ok(initialized);
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.approvalPolicy, "on-request");
+      if (params.model === "channel-test") {
+        assert.match(params.developerInstructions, /tools\.mcp__entra__send_to_user/);
+        assert.equal(params.config.mcp_servers.entra.http_headers["X-Test"], method === "thread/start" ? "first" : "fresh");
+        threadId = params.threadId || "test-" + process.pid;
+        reply(id, { thread: { id: threadId } });
+        break;
+      }
       assert.deepEqual(params.config, {
         project_doc_max_bytes: 0,
         apps: { _default: { default_tools_approval_mode: "approve" } },
@@ -706,6 +713,47 @@ describe("L2 isolation", () => {
 });
 
 describe("Codex app-server", () => {
+  it("prepares one unbound connection for a queued channel turn and renews its MCP headers", async () => {
+    class ObservedDriver extends CodexAppServerDriver {
+      launches = 0;
+      fail = false;
+      protected override async prepareProcess(workspace?: string) {
+        this.launches++;
+        if (this.fail) {
+          this.fail = false;
+          throw new Error("Prewarm unavailable");
+        }
+        return super.prepareProcess(workspace);
+      }
+    }
+    const driver = keep(new ObservedDriver(await fakeOptions("codex")));
+    const config = (value: string) => ({
+      workspacePath: workspace, sessionId: "member", modelName: "channel-test",
+      mcpServers: [{ name: "entra", currentChannelReply: true, type: "http" as const,
+        url: "https://example.invalid", headers: [{ name: "X-Test", value }] }],
+    });
+    const session = await driver.createSession(config("first"));
+    driver.prepareNextTurn(session.id);
+    driver.prepareNextTurn(session.id);
+    expect(driver.launches).toBe(2);
+    await driver.close(session.id);
+    const other = await driver.createSession({ workspacePath: workspace });
+    driver.prepareNextTurn(other.id);
+    expect(driver.launches).toBe(3);
+    const next = await driver.resume(session.id, config("fresh"));
+    expect(next.externalSessionId).toBe(session.externalSessionId);
+    expect(driver.launches).toBe(3);
+    driver.prepareNextTurn(next.id);
+    await driver.close();
+    await driver.resume(session.id, config("fresh"));
+    expect(driver.launches).toBe(5);
+    driver.fail = true;
+    driver.prepareNextTurn(session.id);
+    await driver.close(session.id);
+    expect((await driver.resume(session.id, config("fresh"))).externalSessionId).toBe(session.externalSessionId);
+    expect(driver.launches).toBe(7);
+  });
+
   it("leaves approval for a managed MCP tool to its configured server", async () => {
     const driver = keep(new CodexAppServerDriver(await fakeOptions("codex")));
     const session = await driver.createSession({

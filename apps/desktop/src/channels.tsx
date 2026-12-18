@@ -211,7 +211,7 @@ export function ChannelsPage(p: {
       href={link() ? "#chat/"+encodeURIComponent(String(link())) : undefined}
       style={{"--tag": memberColor(member.id)}}>
       <Show when={member.id!=="*"}>
-        <Avatar agent={agent(member.id) ?? {id:member.id}} size="tiny" />
+        <Avatar agent={agent(member.id) ?? {id:member.id}} state={p.w.avatarStateFor(member.id)} size="tiny" />
       </Show>{mentionName(member)}</a>;
   }
   // Decorate text nodes after Markdown parsing. Never replace code, URLs or quoted names.
@@ -251,6 +251,16 @@ export function ChannelsPage(p: {
   function tags(message: ChannelMessage) {
     const route = message.audience ?? channelAudience(roster(),message.content);
     return route.kind === "broadcast" ? [everyone()] : route.kind === "direct" ? route.targets : [];
+  }
+  function copyContent(message: ChannelMessage) {
+    // Leading picks live only in the audience. Inline mentions already exist
+    // in the Markdown source and must not be prefixed a second time.
+    const targets = tags(message);
+    if (!targets.length) return message.content;
+    const inline = new Set<string>();
+    channelAudience(targets, message.content, { onMention: (_, __, key) => inline.add(key) });
+    const prefix = targets.filter(member => !inline.has(member.id)).map(member => "@" + member.name);
+    return [...prefix, message.content].filter(Boolean).join(" ");
   }
   const author = (message: ChannelMessage) => agent(message.authorAgentId)?.name
     ?? (message.authorAgentId ? t("助手", "Assistant") : t("你", "You"));
@@ -327,8 +337,13 @@ export function ChannelsPage(p: {
   async function send() {
     if (needsAck()) return;
     const channelId = id(), draft = current();
-    const content = draft.replace(tokenPattern,(_,key:string,index:number) =>
-      draft.slice(0,index).replace(tokenPattern,"").trim() ? "@"+(key==="*" ? everyone().name : agent(key)?.name ?? "") : " ").trim();
+    const content = draft.replace(tokenPattern, (token: string, key: string, index: number) => {
+      if (!draft.slice(0, index).replace(tokenPattern, "").trim()) return " ";
+      // Keep explicit chips parseable next to Latin text without changing ordinary email addresses.
+      const left = /[\w.+-]/u.test(draft[index - 1] ?? "") ? " " : "";
+      const right = /[\w-]/u.test(draft[index + token.length] ?? "") ? " " : "";
+      return left + "@" + (key === "*" ? everyone().name : agent(key)?.name ?? "") + right;
+    }).trim();
     const selected = files(), key = fileKey(), replyToMessageId = reply()?.id;
     const audience = recipientPreview();
     if (audience.invalid) return;
@@ -389,7 +404,7 @@ export function ChannelsPage(p: {
                   aria-label={t(`查看群聊资料：${room().channel.title}`, `View channel details: ${room().channel.title}`)}
                   aria-expanded={detailsOpen()} aria-controls={detailsOpen() ? channelDetailsId : undefined}
                   onClick={() => detailsOpen() ? closeDetails() : setDetailsOpen(true)}>
-                  <ChannelAvatar channel={room().channel} agents={p.w.agents()} />
+                  <ChannelAvatar channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} />
                   <span title={room().channel.title}>{room().channel.title}</span>
                   <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
@@ -424,7 +439,7 @@ export function ChannelsPage(p: {
                       <Show when={message.authorAgentId}>
                         <div class="channel-message-avatar">
                           <Show when={!followedBySameBot()}>
-                            <Avatar agent={agent(message.authorAgentId) ?? { id: message.authorAgentId! }} size="tiny" />
+                            <Avatar agent={agent(message.authorAgentId) ?? { id: message.authorAgentId! }} state={p.w.avatarStateFor(message.authorAgentId!)} size="tiny" />
                           </Show>
                         </div>
                       </Show>
@@ -448,7 +463,7 @@ export function ChannelsPage(p: {
                                 <ArtifactTile item={item} open={() => setPreview(item)} />}</For></div>
                             </Show>
                           </div>
-                          <MessageActions content={message.content} runId={message.runId}
+                          <MessageActions content={copyContent(message)} runId={message.runId}
                             requestId={message.authorAgentId ? run()?.requestId : message.id}
                             createdAt={message.createdAt}
                             unread={unread() === message.id}
@@ -478,7 +493,7 @@ export function ChannelsPage(p: {
                               location.hash = item.workspaceActivity === "started" && item.workspaceId
                                 ? "chat/" + enc(item.workspaceId) : "tasks/" + enc(item.taskId);
                             }}>
-                            <Avatar agent={agent(item.agentId) ?? {id:item.agentId}} size="tiny" />
+                            <Avatar agent={agent(item.agentId) ?? {id:item.agentId}} state={p.w.avatarStateFor(item.agentId)} size="tiny" />
                             <span class="timeline-name member-name" style={{"--tag":memberColor(item.agentId)}}>
                               {agent(item.agentId)?.name ?? t("群成员","Member")}
                             </span>
@@ -584,7 +599,7 @@ export function ChannelsPage(p: {
             <Show when={p.active && preview()}>{item => <ArtifactPreview item={item()} close={() => setPreview(undefined)} />}</Show>
             <Show when={p.active && draftPreview()}>{file => <DraftImagePreview file={file()} files={files()} close={() => setDraftPreview(undefined)} />}</Show>
             <Show when={p.active && detailsOpen()}>
-              <ChannelDetails channel={room().channel} agents={p.w.agents()} memberThreads={room().members}
+              <ChannelDetails channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members}
                 changed={channelChanged} close={closeDetails} />
             </Show>
           </>}

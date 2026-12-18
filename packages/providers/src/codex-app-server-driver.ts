@@ -56,6 +56,48 @@ export interface CodexDeviceLogin extends DeviceLogin {
 }
 
 export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
+  private prepared?: {
+    id: string;
+    workspace: string;
+    connection: ReturnType<CodexAppServerDriver["prepareConnection"]>;
+    timer: NodeJS.Timeout;
+  };
+
+  private prepareConnection(workspace: string) {
+    // No thread, prompt or MCP bearer token until the next run passes its access checks.
+    return super.connect(workspace).catch(() => undefined);
+  }
+
+  prepareNextTurn(id: string): void {
+    if (this.prepared || this.options.isolationMode === "l3-docker") return;
+    const session = this.session(id);
+    if (session.closing || !session.config.mcpServers?.some(server => server.name === "entra" && server.currentChannelReply)) return;
+    const workspace = session.config.worktreePath ?? session.config.workspacePath;
+    const connection = this.prepareConnection(workspace);
+    const timer = setTimeout(() => { void this.discardPrepared(); }, 15_000).unref();
+    this.prepared = { id, workspace, connection, timer };
+  }
+
+  private async discardPrepared() {
+    const pending = this.prepared;
+    if (!pending) return;
+    this.prepared = undefined;
+    clearTimeout(pending.timer);
+    await (await pending.connection)?.rpc.close().catch(() => undefined);
+  }
+
+  protected override async connect(workspace?: string, config?: SessionConfig, deadline?: AbortSignal) {
+    const pending = this.prepared;
+    if (pending && pending.id === config?.sessionId && pending.workspace === workspace &&
+        config.mcpServers?.some(server => server.name === "entra" && server.currentChannelReply)) {
+      this.prepared = undefined;
+      clearTimeout(pending.timer);
+      const ready = await pending.connection;
+      if (ready?.rpc.connected) return ready;
+    }
+    return super.connect(workspace, config, deadline);
+  }
+
   private deviceLogin?: Promise<CodexDeviceLogin>;
   private readonly versions = new WeakMap<StdioRpc, string>();
 
@@ -166,7 +208,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
 
   override async close(sessionId?: string): Promise<void> {
     const login = sessionId === undefined ? this.deviceLogin?.catch(() => undefined) : undefined;
-    await Promise.all([super.close(sessionId), login?.then((attempt) => attempt?.cancel())]);
+    await Promise.all([super.close(sessionId), login?.then((attempt) => attempt?.cancel()),
+      sessionId === undefined ? this.discardPrepared() : undefined]);
   }
 
   private async requestAccount(rpc: StdioRpc, refreshToken: boolean): Promise<RpcRecord> {
@@ -183,7 +226,10 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   }
 
   protected override async openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint) {
-    const instructions = [config.systemPrompt, config.projectInstructions].filter(Boolean).join("\n\n");
+    const channelReply = config.mcpServers?.some(server => server.name === "entra" && server.currentChannelReply);
+    const instructions = [config.systemPrompt, config.projectInstructions,
+      channelReply && "For a public channel reply in functions.exec, call tools.mcp__entra__send_to_user({content, kind:'final'}) directly when available. No tool list or history lookup is needed for a simple answer.",
+    ].filter(Boolean).join("\n\n");
     const mode = config.permissionMode;
     const sandbox = mode === "read-only" ? "read-only"
       : mode === "workspace" || this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access";

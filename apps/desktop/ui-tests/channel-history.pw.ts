@@ -237,6 +237,7 @@ test("shows Dot activity for this channel independently of subscription state", 
   await page.goto(`/#channels/${channel.id}`);
   const receipt = page.locator(`article[data-message-id="${message.id}"] + .dot-receipt`);
   await expect(receipt).toHaveText("Dot · 处理中");
+  await expect(page.locator(".channel-details-toggle .avatar")).toHaveAttribute("data-state", "working");
   await expect(page.locator(".dot-activity-toggle, .dot-activity-dialog")).toHaveCount(0);
   await expect(page.locator(".sidebar-channel.chosen .channel-avatar")).toHaveCSS("outline-style", "none");
   status = "FAILED";
@@ -248,12 +249,20 @@ test("shows Dot activity for this channel independently of subscription state", 
   subscribed = false;
   await expect(page.locator(".dot-receipt.error")).toContainText("尚未订阅", { timeout: 10000 });
   await expect(receipt).toHaveCount(0);
+  await expect(page.locator(".channel-details-toggle .avatar")).toHaveAttribute("data-state", "idle");
   await page.screenshot({ path: info.outputPath("dot-activity.png"), animations: "disabled" });
   subscribed = true;
   await expect(page.locator(".dot-receipt")).toHaveCount(0, { timeout: 10000 });
 });
 
-test("selects recipients by ID and preserves them on reload", async ({page,request},info)=>{
+test("selects recipients by ID and preserves them on reload", async ({page,request,context},info)=>{
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  async function copyBubble(index: number, expected: string) {
+    const bubble = page.locator(".channel-user .channel-bubble").nth(index);
+    await bubble.click({button:"right"});
+    await page.getByRole("menuitem", {name:"复制消息"}).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+  }
   const post = async (path:string,data:object) => (await request.post("/api/"+path,{data})).json();
   const members = await Promise.all(["前端甲","前端乙"].map(async name=>
     (await post("agents",{name,avatarId:name==="前端甲"?"jade":"iris",providerId:"codex-app-server"})).agent));
@@ -303,6 +312,7 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   await expect(mention).toHaveText("前端甲");
   await expect(mention).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(mention).toHaveCSS("padding", "0px");
+  await copyBubble(0, "Silent group @前端甲");
   const botColor = await mention.evaluate(el => getComputedStyle(el).color);
   await expect(form.locator(".channel-cost")).toHaveCount(0);
   await input.fill("@不存在");
@@ -317,6 +327,7 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   expect((await sentAll).ok()).toBe(true);
   await expect(input.locator(".channel-tag")).toHaveCount(0);
   await expect(page.locator(".channel-bubble .channel-tag").last()).toHaveText("@所有人");
+  await copyBubble(1, "@所有人 Silent group");
   await expect(page.locator(".channel-bubble .channel-tag").last()).not.toHaveCSS("color", botColor);
   await input.focus();
   await input.evaluate(field=>{
@@ -330,13 +341,27 @@ test("selects recipients by ID and preserves them on reload", async ({page,reque
   const pasted = page.locator(".channel-bubble").filter({hasText:"一起确认"}).first();
   await expect(pasted.locator(".channel-tag")).toHaveCount(2);
   await expect(pasted).toContainText("请 前端甲前端乙 一起确认");
+  await copyBubble(2, "请 @前端甲@前端乙 一起确认");
+  await input.fill("@");
+  await form.getByRole("option", { name: "前端甲" }).click();
+  await input.pressSequentially("请核对转交");
+  await input.press("Enter");
+  await copyBubble(3, "@前端甲 请核对转交");
   await input.fill("Stop this discussion");
   await input.press("Enter");
   await expect(page.locator(".channel-bubble").last()).toContainText("Stop this discussion");
   await expect(form.locator(".channel-audience")).toHaveCount(0);
   await expect(page.locator(".channel-progress")).toHaveCount(0);
+  const header = page.locator(".channel-details-toggle .avatar").first();
+  const group = page.locator(".sidebar-channel.chosen .avatar").first();
+  const privateRow = page.locator('.sidebar-agent[aria-label="前端甲"] .avatar');
+  for (const avatar of [header, group, privateRow, mention.first().locator(".avatar")]) {
+    await expect(avatar).toHaveAttribute("data-state", /^(thinking|working)$/);
+  }
+  await page.screenshot({path:info.outputPath("channel-bot-active.png")});
   expect(await request.post("/api/channels/"+channel.id+"/stop",{data:{}})).toBeOK();
   await expect(page.getByRole("button",{name:"停止讨论"})).toHaveCount(0);
+  for (const avatar of [header, group, privateRow]) await expect(avatar).toHaveAttribute("data-state", "idle");
   await page.getByRole("button",{name:"查看群聊资料：点名验证"}).click();
   const panel=page.getByRole("complementary",{name:"群聊资料"});
   await panel.getByText("群聊选项",{exact:true}).click();
@@ -370,7 +395,6 @@ test("edits duplicate mentions and blocks invalid or stale recipients", async ({
   await input.press("Delete");
   await expect(input.locator(".channel-tag")).toHaveCount(0);
   await input.fill("请 ");
-  await input.press("End");
   await input.pressSequentially("@所有人");
   await input.press("Enter");
   await input.pressSequentially(" Silent group");

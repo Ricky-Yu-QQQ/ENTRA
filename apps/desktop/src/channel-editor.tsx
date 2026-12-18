@@ -6,10 +6,12 @@ import { t } from "./preferences";
 import { Avatar, IconButton } from "./ui";
 import { find } from "./workbench";
 
-export function ChannelAvatar(p: { channel: Pick<Channel, "memberIds">; agents: Agent[] }) {
+import type { Workspace } from "./workspace";
+
+export function ChannelAvatar(p: { channel: Pick<Channel, "memberIds">; agents: Agent[]; stateFor: Workspace["avatarStateFor"] }) {
   return <span class="channel-avatar" aria-hidden="true" data-members={Math.min(3, p.channel.memberIds.length)}>
     <For each={p.channel.memberIds.slice(0, 3)}>{(id) =>
-      <Avatar agent={p.agents.find((agent) => agent.id === id) ?? { id }} size="tiny" />
+      <Avatar agent={p.agents.find((agent) => agent.id === id) ?? { id }} state={p.stateFor(id)} size="tiny" />
     }</For>
   </span>;
 }

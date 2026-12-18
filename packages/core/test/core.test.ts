@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { MemoryService, SkillEngine } from "@entra/cognition";
@@ -379,7 +379,7 @@ describe("ConversationService", () => {
     expect(await history(peerSession)).toContain(shared.content);
     expect(await history(peerSession)).not.toContain(secret.content);
     expect(await history(externalSession)).not.toContain(shared.content);
-    expect(await history(session)).toContain("Read docs/ARCHITECTURE.md (revision ");
+    expect(await history(session)).toContain("docs/ARCHITECTURE.md (architecture and module boundaries)");
     expect(await history(session)).not.toContain("Supplementary design details.");
     expect(await history(session)).toContain("SKILL.md");
     expect(await history(session)).not.toContain(skill.markdownContent);
@@ -457,7 +457,8 @@ describe("ConversationService", () => {
     const systemPrompt = create.mock.lastCall![0].systemPrompt!;
     expect(systemPrompt).toContain("Project assistant");
     expect(systemPrompt).toContain("Use SQLite for durable state.");
-    expect(systemPrompt).toContain("Start with small transactions.");
+    expect(systemPrompt).not.toContain("Start with small transactions.");
+    expect(systemPrompt).toContain("docs/ARCHITECTURE.md");
     expect(systemPrompt).toContain(publicMemory.content);
     expect(first.lastPromptHash).toBe(createHash("sha256").update(systemPrompt).digest("hex"));
     const initialUpdate = update();
@@ -767,7 +768,8 @@ describe("ConversationService", () => {
     await waitForEvent(journal, next.runId, "run_finished");
     expect(conversations.getRunTrace(next.runId).run.worktreePath).toBe(conversations.getRunTrace(runId).run.worktreePath);
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create.mock.lastCall?.[0].systemPrompt).toContain(uncommittedRule);
+    expect(create.mock.lastCall?.[0].systemPrompt).not.toContain(uncommittedRule);
+    expect(create.mock.lastCall?.[0].systemPrompt).not.toContain("docs/ARCHITECTURE.md");
   });
 
   it("collects raw workspace changes with provider-writable Git config and attributes present", async () => {
@@ -1049,4 +1051,22 @@ it("moves portable managed worktrees and installed executables without rewriting
   expect(db.getConversation(other.id)?.workspacePath).toBe(project);
   expect(db.getProvider("codex-app-server")?.command).toBe(files.resolvePath("homes", binary));
   expect(db.getProvider("grok-acp")?.command).toBe(join(previous, "external", "grok.exe"));
+});
+
+
+it("hints only at available project documents not already covered by AGENTS.md", async () => {
+  const { loadProjectPromptRules } = await import("../src/run-prompt.js");
+  const dir = await mkdtemp(join(tmpdir(), "entra-document-hints-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "README.md"), "Private body");
+  await writeFile(join(dir, "DESIGN.md"), "Design body");
+  await symlink(join(dir, "README.md"), join(dir, "CONTRIBUTING.md"));
+  const hints = loadProjectPromptRules(dir, dir);
+  expect(hints).toContain("README.md");
+  expect(hints).toContain("DESIGN.md");
+  expect(hints).not.toMatch(/CONTRIBUTING|ARCHITECTURE|body/);
+  await writeFile(join(dir, "AGENTS.md"), "Read DESIGN.md before UI work.");
+  const rules = loadProjectPromptRules(dir, dir);
+  expect(rules.match(/DESIGN.md/g)).toHaveLength(1);
+  expect(rules).toContain("README.md");
 });

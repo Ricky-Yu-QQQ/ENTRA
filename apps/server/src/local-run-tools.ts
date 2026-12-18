@@ -59,12 +59,26 @@ export function createRunToolServer(
       return toolFailure("ENTRA could not complete this tool call.");
     }
   };
-  const accessibleThread = (threadId: string | undefined) => {
-    if (!threadId || threadId === run.conversationId) return { conversationId: run.conversationId, floor: historyAfterSeq };
-    if (!context.readThreadHistory) throw new ServiceError(404, "This thread is outside the available history.");
-    return { conversationId: threadId, floor: context.readThreadHistory(threadId) };
+  const source = (threadId = run.conversationId, checkedFloor?: number) => {
+    const current = threadId === run.conversationId;
+    const floor = current ? historyAfterSeq : checkedFloor ?? context.readThreadHistory?.(threadId);
+    const thread = database.getThread(threadId);
+    if (!thread || floor === undefined) throw new ServiceError(404, "Thread unavailable.");
+    const room = thread.kind === "channel" ? database.sqlite.prepare(
+      "SELECT channel_id FROM channel_members WHERE thread_id=? AND agent_id=?").get(threadId, run.agentId) : undefined;
+    if (thread.kind === "channel" && !room) throw new ServiceError(404, "Channel unavailable.");
+    const channelId = room ? String(room.channel_id) : null;
+    const delivery = current && channelId ? database.getChannelDelivery(run.taskId) : undefined;
+    const ceiling = delivery ? database.getChannelMessage(delivery.promptMessageId)?.seq ?? 0 : Number.MAX_SAFE_INTEGER;
+    // Private seq and channel seq belong to different timelines. A reset must not expose older public history.
+    const boundary = channelId && floor ? database.sqlite.prepare(
+      "SELECT created_at FROM messages WHERE conversation_id=? AND seq<=? ORDER BY seq DESC LIMIT 1").get(threadId, floor) : undefined;
+    const since = channelId && floor ? String(boundary?.created_at ?? "9999") : "";
+    return { threadId, floor, channelId, ceiling, since, kind: thread.kind, title: channelId ? database.getChannel(channelId)?.title : database.getConversation(threadId)?.title };
   };
-  registerPlanningTools(mcp, context, database, reply);
+  const kind = database.getThread(run.conversationId)?.kind;
+  const worker = kind === "side" || kind === "task";
+  if (!worker) registerPlanningTools(mcp, context, database, reply);
   if (connectors) registerConnectorTools(mcp, context, connectors, reply,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
       const message = database.getMessage(messageId);
@@ -74,21 +88,41 @@ export function createRunToolServer(
     });
 
   mcp.registerTool("history_search", {
-    description: "Search earlier messages in this thread. Use a threadId from history_threads to search another available private thread. Use nextBeforeSeq as beforeSeq for older results. Query: 1–300 characters after trimming whitespace. Limit: integer 1–12, default 5.",
-    inputSchema: z.object({ query, beforeSeq: position.optional(), limit, threadId: id.optional() }).strict(),
+    description: "Search your own accessible history. Default current thread. For several threads use scope and nextOffset. For one thread use nextBeforeSeq. Pass threadId and message ID to history_read. Never redistribute private results. Limit: integer 1–12, default 5.",
+    inputSchema: z.object({ query, beforeSeq: position.optional(), limit, threadId: id.optional(),
+      scope: z.enum(["current", "main", "channel", "workspace", "all"]).default("current"),
+      offset: position.default(0) }).strict(),
     annotations: readOnly,
-  }, ({ query, beforeSeq, limit, threadId }) => reply(() => {
-    const { conversationId, floor } = accessibleThread(threadId);
+  }, ({ query, beforeSeq, limit, threadId, scope, offset }) => reply(() => {
+    const many = !threadId && scope !== "current";
+    const sources = many ? (context.historyThreads?.() ?? [])
+      .filter(t => scope === "all" || t.kind === scope || (scope === "workspace" && (t.kind === "side" || t.kind === "task")))
+      .map(t => source(t.id, t.floor)) : [source(threadId)];
+    // One bounded page across both public channel posts and private messages. Never search channel run logs.
     const rows = database.sqlite.prepare(`
-      SELECT id, role, seq, created_at AS createdAt,
-             substr(content, max(1, instr(lower(content), lower(?)) - 80), 320) AS excerpt
-      FROM messages
-      WHERE conversation_id = ? AND seq > ? AND (? IS NULL OR seq < ?)
-        AND run_id IS NOT ? AND ${threadHistoryRoles} AND instr(lower(content), lower(?)) > 0
-      ORDER BY seq DESC LIMIT ?
-    `).all(query, conversationId, floor, beforeSeq ?? null, beforeSeq ?? null, run.id, query, limit + 1) as MessageExcerpt[];
+      WITH sources AS (
+        SELECT value->>'threadId' AS tid, value->>'channelId' AS cid, value->>'floor' AS lo,
+          value->>'ceiling' AS hi, value->>'since' AS since, value->>'kind' AS kind, value->>'title' AS title
+        FROM json_each(?)
+      ), hits AS (
+        SELECT id, role, seq, created_at, content, tid, kind, title, NULL AS authorAgentId
+        FROM sources JOIN messages ON conversation_id=tid
+        WHERE cid IS NULL AND seq>lo AND run_id IS NOT ? AND ${threadHistoryRoles}
+        UNION ALL
+        SELECT id, CASE WHEN author_agent_id IS NULL THEN 'user' ELSE 'assistant' END, seq, created_at,
+          content, tid, kind, title, author_agent_id
+        FROM sources JOIN channel_messages ON channel_id=cid
+        WHERE seq<=hi AND created_at>since AND run_id IS NOT ?
+      )
+      SELECT id, role, seq, created_at AS createdAt, tid AS threadId, kind, title, authorAgentId,
+        substr(content, max(1, instr(lower(content), lower(?)) - 80), 320) AS excerpt
+      FROM hits WHERE (? IS NULL OR seq < ?) AND instr(lower(content), lower(?)) > 0
+      ORDER BY ${many ? "created_at DESC, tid," : ""} seq DESC LIMIT ? OFFSET ?
+    `).all(JSON.stringify(sources), run.id, run.id, query, beforeSeq ?? null, beforeSeq ?? null, query,
+      limit + 1, offset) as MessageExcerpt[];
     const messages = rows.slice(0, limit);
-    return { messages, nextBeforeSeq: rows.length > limit ? messages.at(-1)!.seq : null };
+    return { messages, nextBeforeSeq: !many && rows.length > limit ? messages.at(-1)!.seq : null,
+      nextOffset: many && rows.length > limit ? offset + limit : null };
   }));
 
   mcp.registerTool("history_read", {
@@ -97,7 +131,19 @@ export function createRunToolServer(
       before: z.number().int().min(0).max(4).default(0), after: z.number().int().min(0).max(4).default(0) }).strict(),
     annotations: readOnly,
   }, ({ messageId, offset, before, after, threadId }) => reply(() => {
-    const { conversationId, floor } = accessibleThread(threadId);
+    const { threadId: conversationId, floor, channelId, ceiling, since } = source(threadId);
+    if (channelId) {
+      const post = database.getChannelMessage(messageId);
+      if (!post || post.channelId !== channelId || post.seq > ceiling || post.createdAt <= since || post.runId === run.id)
+        throw new ServiceError(404, "Message unavailable.");
+      const nearby = (previous: boolean, count: number) => database.sqlite.prepare(`
+        SELECT id, seq, author_agent_id AS authorAgentId, created_at AS createdAt, substr(content,1,320) AS excerpt
+        FROM channel_messages WHERE channel_id=? AND seq<=? AND created_at>? AND run_id IS NOT ?
+          AND seq ${previous ? "<" : ">"} ? ORDER BY seq ${previous ? "DESC" : "ASC"} LIMIT ?
+      `).all(channelId, ceiling, since, run.id, post.seq, count);
+      return { message: { id: post.id, seq: post.seq, createdAt: post.createdAt, authorAgentId: post.authorAgentId,
+        ...textPage(post.content, offset, messagePageSize) }, before: nearby(true, before).reverse(), after: nearby(false, after) };
+    }
     const message = database.getMessage(messageId);
     if (!message || message.conversationId !== conversationId || message.seq <= floor ||
         !database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId)) {
@@ -120,10 +166,10 @@ export function createRunToolServer(
   if (context.historyThreads) {
     const historyThreads = context.historyThreads;
     mcp.registerTool("history_threads", {
-      description: "List your authorized private threads and workspaces, including archived ones. Use an open thread of kind side with message_workspace. Thread IDs also work with history_search and history_read. Limit: integer 1–12, default 5. Pass nextOffset as offset.",
+      description: "List your authorized chats, channels and workspaces, including archived ones. Thread IDs also work with history_search and history_read. Limit: integer 1–12, default 5. Pass nextOffset as offset.",
       inputSchema: z.object({ offset: position.default(0), limit }).strict(), annotations: readOnly,
     }, ({ offset, limit }) => reply(() => {
-      const threads = historyThreads();
+      const threads = historyThreads().map(({ floor: _floor, ...thread }) => thread);
       return { threads: threads.slice(offset, offset + limit), nextOffset: offset + limit < threads.length ? offset + limit : null };
     }));
   }
@@ -261,7 +307,7 @@ export function createRunToolServer(
     const envelope = z.object({
       targetAgentId: z.string().trim().min(1).max(193), message: z.string().trim().min(1).max(4000), artifactIds: z.array(z.string().uuid()).max(4).optional(),
     });
-    mcp.registerTool("send_to_user",{
+    if (!worker) mcp.registerTool("send_to_user",{
       description:"Send an authorized ack, substantive progress or final result to the current user or channel. In a channel, to=dm means only your own user's main chat. Give each post a UUID requestId and reuse it on retry.",
       inputSchema:z.object({requestId:z.string().uuid().optional(),content:z.string().trim().min(1).max(16000),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
     },({content,kind,to,requestId})=>reply(()=>publishOnce(requestId,["user",content,kind,to],
@@ -288,7 +334,7 @@ export function createRunToolServer(
       return {accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
         requestId:"requestId" in receipt ? receipt.requestId : input.requestId,status:"status" in receipt ? receipt.status : "delivered"};
     }));
-    if(legacyCall==="send_message") mcp.registerTool("send_message", {
+    if(!worker && legacyCall==="send_message") mcp.registerTool("send_message", {
       description: "Send a private message to another ENTRA assistant when authorized by the current request. Use its default chat for a quick inquiry. If pending, wait for entra.delivery or use get_delivery. Reuse the original requestId on retry. Set taskId to add information to a task you delegated. Set priority=false for a note and expectsReply=false when no answer is needed. Use delegate_task for independent work.",
       inputSchema: envelope.extend({ requestId:z.string().uuid().optional(), priority: z.boolean().default(true), expectsReply: z.boolean().optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
@@ -298,7 +344,7 @@ export function createRunToolServer(
         : assistantTools.send(envelope);
     }));
 
-    if(legacyCall==="delegate_task") mcp.registerTool("delegate_task", {
+    if(!worker && legacyCall==="delegate_task") mcp.registerTool("delegate_task", {
       description: "Send an authorized assignment to the other Bot's main chat. That Bot can open a workspace for the work. Returns a task ID for follow-ups. The result is delivered here. For a handoff, include sourceTaskId and summarize evidence and remaining work in message. No goal is required.",
       inputSchema: envelope.extend({ sourceTaskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
@@ -378,7 +424,7 @@ export function createRunToolServer(
     }, ({ message, needsUserInput, needsCoordination }) => reply(() => reportWorkspaceProgress(message, needsUserInput, needsCoordination)));
 
     mcp.registerTool("list_tasks", {
-      description: "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",
+      description: worker ? "List the assignment for this workspace. Limit: integer 1–12, default 5." : "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",
       inputSchema: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
       annotations: readOnly,
     }, ({ limit, offset, status }) => reply(() => {
@@ -390,7 +436,7 @@ export function createRunToolServer(
     }));
 
     mcp.registerTool("task_status", {
-      description: "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, delegate_task, or list_tasks.",
+      description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, delegate_task, or list_tasks.",
       inputSchema: z.object({ taskId: id }).strict(),
       annotations: readOnly,
     }, ({ taskId }) => reply(() => context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskStatus(taskId)));
@@ -399,7 +445,7 @@ export function createRunToolServer(
   const channelTools = context.channelTools;
   if (channelTools) {
     mcp.registerTool("channel_history", {
-      description: "Read a page of the shared channel transcript available to this channel turn.",
+      description: "Read earlier shared messages for a missing detail or an explicit history request. Skip when the current request or quote suffices.",
       inputSchema: z.object({ limit, beforeSeq: position.optional() }).strict(), annotations: readOnly,
     }, ({ limit, beforeSeq }) => reply(() => channelTools.history(limit, beforeSeq)));
     if(legacyCall==="channel_post") mcp.registerTool("channel_post", {
@@ -416,9 +462,13 @@ export function createRunToolServer(
 
   const memoryOwners = memories.authorizedOwners(memoryContext);
   if (!memoryOwners.length) memorySearch.disable();
-  if (context.fromAssistant || !memoryOwners.some(({ scope }) => scope === privateMemory.scope)) {
-    remember.disable();
-    forgetMemory.disable();
-  }
+  const writable = memoryOwners.some(({ scope }) => scope === privateMemory.scope);
+  // Only the local user's own post may request a durable note. A peer relay,
+  // another Bot or a tool action must not be able to plant persistent memory.
+  const delivery = context.channelTools && context.historyThreads && database.getChannelDelivery(run.taskId);
+  const userPost = delivery && delivery.depth === 0 &&
+    database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
+  if (!writable || (context.fromAssistant && !userPost)) remember.disable();
+  if (!writable || context.fromAssistant) forgetMemory.disable();
   return mcp;
 }
