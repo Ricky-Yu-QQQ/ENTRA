@@ -26,7 +26,7 @@ import { api, linuxNative, native, readClipboardImage } from "./api";
 import { ApprovalCard } from "./approval-card";
 import { BotMentionText, createBotMentions, inlineDraft } from "./bot-mentions";
 import { continueOrderedList } from "./chat-editor";
-import { language, t, stamp } from "./preferences";
+import { language, queueOnEnter, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
 import { elapsedBetween, RunProcess, type ReplyTrace } from "./run-trace";
@@ -186,6 +186,7 @@ export function Chat(p: {
   let syncInline: () => void;
   const surface = () => editor?.hidden ? inline : editor;
   const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name, surface);
+  const sendMode = (ctrl = false) => workbench() && queueOnEnter() !== ctrl ? "queue" : "steer";
   function editorKeyDown(e: KeyboardEvent) {
     if (linuxNative && e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
       const sequence = pasteCount;
@@ -209,7 +210,7 @@ export function Chat(p: {
       e.preventDefault();
       follow = true;
       mentions.dismiss();
-      void w.send(p.chatStarted);
+      void w.send(p.chatStarted, sendMode(e.ctrlKey));
     }
   }
   function updateMentions() {
@@ -240,7 +241,11 @@ export function Chat(p: {
   const hasContent = () => !!w.draft().trim() || w.attachments().length > 0;
   const showStop = () => w.canStop() && (w.sendBusy() || w.stopping() || !hasContent());
   const stopLabel = () => w.stopping() ? t("正在停止", "Stopping") : t("停止生成", "Stop generating");
-  const sendLabel = () => w.running() ? t("追加发送", "Send follow-up") : t("发送", "Send");
+  const sendLabel = () => !w.running() ? t("发送", "Send")
+    : sendMode() === "queue" ? t("排队发送", "Queue message") : t("追加发送", "Send follow-up");
+  const sendHint = () => !w.running() || !workbench() ? sendLabel()
+    : sendMode() === "queue" ? t("Enter 排队 · Ctrl+Enter 追加", "Enter to queue · Ctrl+Enter to steer")
+    : t("Enter 追加 · Ctrl+Enter 排队", "Enter to steer · Ctrl+Enter to queue");
   const unread = () => w.messageMarks.unread(w.id());
   const writable = () => !w.threadFor(w.id())?.archivedAt && w.threadFor(w.id())?.kind !== "channel";
   const execution = createMemo<"thinking" | "working" | undefined>(() => {
@@ -1024,12 +1029,22 @@ export function Chat(p: {
       <Show when={w.queuedPrompts().length}>
         <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">
           <For each={w.queuedPrompts()}>{(entry) => <li>
-            <span>{entry.content.trim() || t(`${entry.artifacts.length} 个附件`, `${entry.artifacts.length} attachments`)}</span>
-            <small><Switch>
+            <Show when={entry.status === "queued" && entry.steerRunId}><small>{t("排队中", "Queued")}</small></Show>
+            <span title={entry.content}>{entry.content.trim() || t(`${entry.artifacts.length} 个附件`, `${entry.artifacts.length} attachments`)}</span>
+            <Show when={entry.status === "queued" && !w.stopping() && entry.steerRunId} fallback={<small><Switch>
+              <Match when={entry.status === "queued" && entry.steerUnsupported}>
+                {t("当前运行器不支持追加，已排队", "Runner cannot steer. Message queued.")}
+              </Match>
               <Match when={entry.status === "queued"}>{t("等待当前回复结束", "Waiting for the current reply")}</Match>
               <Match when={entry.status === "failed"}>{t("消息未处理", "Message could not be processed")}</Match>
               <Match when={entry.status === "cancelled"}>{t("已取消", "Cancelled")}</Match>
-            </Switch></small>
+            </Switch></small>}>
+              {(runId) => <button type="button" disabled={w.promoting().has(entry.id)}
+                onClick={() => void w.steerQueued(entry.id, runId()).catch(w.report)}>
+                <ArrowUp size={13} aria-hidden="true" />
+                {w.promoting().has(entry.id) ? t("追加中…", "Sending…") : t("改为追加", "Send now")}
+              </button>}
+            </Show>
           </li>}</For>
         </ul>
       </Show>
@@ -1058,7 +1073,7 @@ export function Chat(p: {
           follow = true;
           scrollInputUntil = 0;
           mentions.dismiss();
-          void w.send(p.chatStarted);
+          void w.send(p.chatStarted, sendMode());
         }}
       >
         <input
@@ -1110,7 +1125,7 @@ export function Chat(p: {
         <div class="composer-toolbar">
           <IconButton class="plus" icon={Plus} label={t("附加文件", "Attach a file")} onClick={() => picker.click()} />
           <Show when={showStop()} fallback={
-            <button type="submit" class="send" aria-label={sendLabel()} data-hint={sendLabel()}
+            <button type="submit" class="send" aria-label={sendLabel()} data-hint={sendHint()}
               disabled={!hasContent() || w.sendBusy() || !w.agent() || pendingConversation()}>
               <ArrowUp size={17} aria-hidden="true" />
             </button>

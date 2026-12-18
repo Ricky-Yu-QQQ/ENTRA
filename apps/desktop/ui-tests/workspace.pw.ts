@@ -1059,6 +1059,19 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await expect(posted).toHaveCount(1);
     await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote steer reached the current turn");
 
+    const created = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/side-threads`,
+      { data: { title: "远端排队验证" } });
+    await expect(created).toBeOK();
+    await (await openChatPicker(owner.tab)).getByRole("tab", { name: "远端排队验证", exact: true }).click();
+    await live.fill("Fixture hold for follow-up");
+    await live.press("Enter");
+    await expect(owner.tab.getByRole("button", { name: "停止生成" })).toBeVisible();
+    await live.fill("Remote queued message");
+    await owner.tab.getByRole("button", { name: "排队发送" }).click();
+    await owner.tab.getByRole("button", { name: "改为追加" }).click();
+    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote queued message");
+    await expect(owner.tab.locator(".queued-chat-prompts")).toHaveCount(0);
+
     await peer.tab.reload();
     await peer.tab.getByRole("button", { name: "Mac 开发 Bot", exact: true }).click();
     const editor = peer.tab.getByRole("textbox", { name: "消息", exact: true });
@@ -1084,7 +1097,7 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await editor.press("Enter");
     const pending = peer.tab.getByRole("list", { name: "待处理的消息" });
     await expect(pending.getByRole("listitem")).toHaveText([
-      "First remote follow-up等待当前回复结束", "Second remote follow-up等待当前回复结束",
+      "First remote follow-up当前运行器不支持追加，已排队", "Second remote follow-up当前运行器不支持追加，已排队",
     ]);
     await peer.tab.screenshot({ path: info.outputPath("chat-followups-queued.png") });
     await peer.tab.getByRole("button", { name: "停止生成", exact: true }).click();

@@ -137,6 +137,7 @@ const promptBody = z.object({
   replyToPartIndex: z.number().int().nonnegative().optional(),
   runId: z.string().uuid().optional(),
   allowFollowUp: z.boolean().optional(),
+  followUpMode: z.enum(["steer", "queue"]).optional(),
   attachments: z.array(attachmentBody).max(maxChatAttachments, `A message can have up to ${maxChatAttachments} attachments`).default([]),
 }).refine(({ replyToMessageId, replyToPartIndex }) => replyToPartIndex === undefined || replyToMessageId !== undefined,
   "A reply part requires a message ID").refine(({ content, attachments }) => content.trim() || attachments.length, "Content is required")
@@ -1732,8 +1733,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return assistantMessaging.readChat(id, messageId);
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/prompt", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
-      const { content, replyToMessageId, replyToPartIndex, runId, attachments, allowFollowUp } = parseBody(promptBody, request.body);
-      const options = { runId, trackWorkspaceUpdate: true, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })) };
+      const { content, replyToMessageId, replyToPartIndex, runId, attachments, allowFollowUp, followUpMode } = parseBody(promptBody, request.body);
+      const options = { runId, followUpMode, trackWorkspaceUpdate: true, attachments: attachments.map(({ name, mimeType, bytes }) => ({ name, mimeType, content: bytes })) };
       const { id } = request.params;
       if (dot && dotId && database!.getConversation(id)?.agentId === dotId) {
         const { replyTo } = conversations.promptContext(id, replyToMessageId, replyToPartIndex);
@@ -1771,6 +1772,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       });
       return reply.code(202).send({ accepted: true, ...(result.runId
         ? { runId: result.runId } : { taskId: result.taskId, queued: result.queued }) });
+    });
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/steer-queued", async ({ params, body }) => {
+      const { requestId, runId } = parseBody(z.object({ requestId: z.string().uuid(), runId: z.string().uuid() }).strict(), body);
+      return execution!.steerQueuedPrompt(params.id, requestId, runId);
     });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/cancel", async ({ params, body }) => {
       const { runId } = parseBody(z.object({ runId: z.string().uuid().optional() }).strict(), body ?? {});

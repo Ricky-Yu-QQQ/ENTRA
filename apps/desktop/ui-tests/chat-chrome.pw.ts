@@ -71,7 +71,7 @@ for (const scale of [1, 2]) {
         await page.screenshot({ path: info.outputPath(`chat-${theme}-${scale}x.png`) });
         await editor.fill("继续");
         await expect(activity).toHaveText("思考中 · Fixture hold for follow-up");
-        await expect(action).toHaveAccessibleName("追加发送");
+        await expect(action).toHaveAccessibleName("排队发送");
         await expect(action).toHaveCSS("background-color", fill);
         expect(await action.boundingBox()).toEqual(box);
         expect(await editor.boundingBox()).toEqual(emptyEditor);

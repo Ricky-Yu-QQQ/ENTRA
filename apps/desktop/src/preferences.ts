@@ -24,4 +24,5 @@ export function stamp(date: string) {
 }
 export const [theme, setTheme] = createSignal(read("theme") || "dark");
 export const [replyBackground, setReplyBackground] = createSignal(read("replyBackground") !== "0");
+export const [queueOnEnter, setQueueOnEnter] = createSignal(read("queueOnEnter") !== "0");
 export const [reduceMotion, setReduceMotion] = createSignal(read("reduceMotion") === "1");

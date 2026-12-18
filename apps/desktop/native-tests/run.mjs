@@ -659,3 +659,28 @@ test("macOS expands a workspace process without opening a trace dialog", async (
   await win.click(null, { selector: toggle });
   await waitFor("released process details", () => win.evaluate(() => !document.querySelector(".trace-step-detail, .trace-timeline")));
 });
+
+test("macOS queues workspace Enter and promotes the pending message into the active turn", async (t) => {
+  const host = await workspace(fixture, root + "/queued", "Mac queue fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  const { conversation: side } = await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "Queue workspace" } });
+  await prompt(host, side, "Fixture reply boundary same", "RUNNING");
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click("会话列表");
+  await win.click("Queue workspace", { root: ".workspace-popover-panel" });
+  await win.text(".transcript", "原先的半句");
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Review the changes");
+  await win.key("\r", 36);
+  await win.text(".queued-chat-prompts", "Review the changes");
+  await win.screenshot("native-workspace-queue");
+  await win.click("改为追加", { root: ".queued-chat-prompts" });
+  await win.text(".transcript", "第一次的答复");
+  await waitFor("queue cleared", () => win.evaluate(() => !document.querySelector(".queued-chat-prompts")));
+  await win.click("停止生成", { selector: ".composer button" });
+});

@@ -12,7 +12,7 @@ import {
 } from "./icons";
 import type { ProviderCapabilities, ProviderProfile, RunnerPermissionMode } from "@entra/contracts";
 import { api } from "./api";
-import { language, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
+import { language, queueOnEnter, setQueueOnEnter, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
 import { Avatar, DownloadProgress, IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
 import { runnerUpdateBusy } from "./runner-updates";
@@ -399,6 +399,20 @@ export function Settings() {
           </For>
         </div>
       </fieldset>
+      <h3>{t("工作台发送方式", "Workspace messages")}</h3>
+      <div class="settings-group">
+        <div class="setting">
+          <span>
+            <strong>{t("运行时按 Enter", "Enter while running")}</strong>
+            <small>{queueOnEnter() ? t("Ctrl+Enter 追加，Shift+Enter 换行", "Ctrl+Enter to steer, Shift+Enter for a new line")
+              : t("Ctrl+Enter 排队，Shift+Enter 换行", "Ctrl+Enter to queue, Shift+Enter for a new line")}</small>
+          </span>
+          <Select label={t("运行时按 Enter", "Enter while running")} value={queueOnEnter() ? "queue" : "steer"}
+            change={(value) => setQueueOnEnter(value === "queue")}
+            options={[{ value: "steer", label: t("追加到当前回复", "Steer current reply") },
+              { value: "queue", label: t("排队等待", "Queue for later") }]} />
+        </div>
+      </div>
       <h3>{t("显示与语言", "Display and language")}</h3>
       <div class="settings-group">
         <label class="setting">

@@ -116,6 +116,7 @@ type ReplyContext = { message: Message; part?: ReplyPartQuote };
 interface PromptOptions {
   runId?: string;
   trackWorkspaceUpdate?: boolean;
+  followUpMode?: "steer" | "queue";
   attachments?: { name: string; mimeType: string; content: Buffer }[];
 }
 
@@ -124,12 +125,17 @@ type ChatSubmission = PromptRun
   | { requestId: string; taskId: string; conversationId: string; delivery: "queued" };
 
 type QueuedPrompt = {
+  steerUnsupported?: boolean;
   type: "chat-prompt";
   artifacts: ArtifactRef[];
   replyToMessageId?: string;
   replyToContent?: string;
   replyToPart?: ReplyPartQuote;
 };
+
+function isSteerImage(file: { mimeType: string }) {
+  return /^image\/(?:png|jpeg|gif|webp)$/u.test(file.mimeType);
+}
 
 function queuedPrompt(task?: Task): QueuedPrompt | undefined {
   if (!task?.checkpointJson) return;
@@ -343,12 +349,16 @@ export class ConversationService {
   }
 
   queuedChatPrompts(conversationId: string): QueuedChatPrompt[] {
+    const steerRunId = this.execution.steerableRunId(conversationId);
     return this.database.listTasks({ conversationId }).sort((left, right) => left.createdAt.localeCompare(right.createdAt))
       .flatMap((task): QueuedChatPrompt[] => {
       const queued = queuedPrompt(task);
       if (!queued) return [];
       const { id, description: content, status } = task;
-      if (status === "QUEUED") return [{ id, content, artifacts: queued.artifacts, status: "queued" }];
+      if (status === "QUEUED") return [{
+        id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
+        steerRunId: queued.artifacts.every(isSteerImage) ? steerRunId : undefined,
+      }];
       if ((status === "FAILED" || status === "CANCELLED") && !this.database.getMessage(id)) {
         return [{ id, content, artifacts: queued.artifacts, status: status === "FAILED" ? "failed" : "cancelled" }];
       }
@@ -609,11 +619,39 @@ export class ExecutionCoordinator {
 
   submitChatPrompt(conversationId: string, content: string, context: () => { conversation: Conversation; replyTo?: ReplyContext },
     options: PromptOptions = {}): Promise<ChatSubmission> {
-    const predecessor = this.chatSubmissions.get(conversationId);
-    const pending = (predecessor ? predecessor.catch(() => undefined) : Promise.resolve()).then(() => {
+    return this.serializeSubmission(conversationId, () => {
       const { conversation, replyTo } = context();
       return this.deliverChatPrompt(conversation, content, replyTo, options);
-    }).finally(() => {
+    });
+  }
+
+  steerableRunId(conversationId: string) {
+    const id = this.database.getConversation(conversationId)?.activeRunId;
+    const active = id && this.active.get(id);
+    return active && active.provider.steer && !active.cancellation && !active.completion ? active.run.id : undefined;
+  }
+
+  steerQueuedPrompt(conversationId: string, requestId: string, runId: string) {
+    return this.serializeSubmission(conversationId, () => {
+      const conversation = this.database.getConversation(conversationId);
+      const task = this.database.getTask(requestId);
+      const queued = queuedPrompt(task);
+      if (!conversation || task?.conversationId !== conversationId || task.source !== "chat" || !queued)
+        throw new ServiceError(404, "Queued message not found.");
+      if (task.status !== "QUEUED" || conversation.activeRunId !== runId || this.steerableRunId(conversationId) !== runId)
+        throw new ServiceError(409, "The message or active turn changed.");
+      const replyTo = this.queuedReplyContext(conversation, queued);
+      const attachments = queued.artifacts.map(({ id, name, mimeType }) => ({
+        name, mimeType, content: this.artifacts.read(id).content,
+      }));
+      return this.deliverChatPrompt(conversation, task.description, replyTo,
+        { runId: requestId, followUpMode: "steer", attachments }, queued);
+    });
+  }
+
+  private serializeSubmission(conversationId: string, submit: () => Promise<ChatSubmission>) {
+    const predecessor = this.chatSubmissions.get(conversationId);
+    const pending = (predecessor ? predecessor.catch(() => undefined) : Promise.resolve()).then(submit).finally(() => {
       if (this.chatSubmissions.get(conversationId) === pending) this.chatSubmissions.delete(conversationId);
     });
     this.chatSubmissions.set(conversationId, pending);
@@ -626,7 +664,7 @@ export class ExecutionCoordinator {
   }
 
   private async deliverChatPrompt(conversation: Conversation, content: string, replyTo: ReplyContext | undefined,
-    options: PromptOptions): Promise<ChatSubmission> {
+    options: PromptOptions, promotion?: QueuedPrompt): Promise<ChatSubmission> {
     const { id: conversationId } = conversation;
     const requestId = options.runId ?? randomUUID();
     const inputFiles = options.attachments ?? [];
@@ -639,7 +677,7 @@ export class ExecutionCoordinator {
     const priorRun = this.database.getTaskRun(requestId);
     const priorMessage = this.database.getMessage(requestId) ?? (priorRun &&
       this.database.listMessages(conversationId).find((message) => message.role === "user" && message.runId === priorRun.id));
-    if (queuedTask || priorRun || priorMessage) {
+    if (!promotion && (queuedTask || priorRun || priorMessage)) {
       const record = queued && queuedTask ? { ...queued, content: queuedTask.description, conversationId: queuedTask.conversationId }
         : priorMessage;
       const files = record?.artifacts ?? [];
@@ -650,7 +688,7 @@ export class ExecutionCoordinator {
             this.artifacts.read(file.id).content.equals(inputFiles[index].content))) {
         throw new ServiceError(409, "This message request ID has already been used");
       }
-      if (queued && queuedTask) return queueReceipt(queuedTask);
+      if (queued && queuedTask && !priorMessage) return queueReceipt(queuedTask);
       if (priorRun) return { runId: priorRun.id, taskId: priorRun.taskId, conversationId };
       const run = this.database.getTaskRun(priorMessage?.runId ?? "");
       if (!run || priorMessage?.role !== "user") throw new ServiceError(409, "This message request ID has already been used");
@@ -663,17 +701,24 @@ export class ExecutionCoordinator {
       return this.startPromptRun(conversation, content, replyTo, { ...options, runId: requestId });
     }
 
-    const root = this.workspacePromptTask(conversation, options);
-    const attachments = () => inputFiles.map(({ name, mimeType, content }) =>
+    // Older clients expect tracked workspace updates to have their own terminal result.
+    const mode = options.followUpMode;
+    const workspace = this.database.getThread(conversationId)?.kind === "side";
+    const queueOnly = workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options)));
+    // Explicit steering can refine the active turn even with later tasks already queued.
+    const canAppend = () => mode === "steer" || !workspace || !waiting().length;
+    const attachments = () => promotion?.artifacts ?? inputFiles.map(({ name, mimeType, content }) =>
       this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
     const enqueue = (files: ArtifactRef[]) => this.database.transaction(() => {
+      if (promotion) throw new ServiceError(409, "The current turn cannot accept this message.");
       const current = this.database.getConversation(conversationId);
       if (!current) throw new ServiceError(404, "The conversation was not found");
       this.checkPrompt(current, content.trim() || (files.length ? "See the attached files." : ""));
       if (!this.options.enqueueChatPrompt) throw new ServiceError(503, "The conversation queue is unavailable");
       const latest = Math.max(0, ...waiting().map(({ createdAt }) => Date.parse(createdAt)));
       const meta: QueuedPrompt = {
-        type: "chat-prompt", artifacts: files, replyToMessageId: replyTo?.message.id,
+        type: "chat-prompt", artifacts: files,
+        steerUnsupported: !queueOnly && active && !active.provider.steer ? true : undefined, replyToMessageId: replyTo?.message.id,
         replyToContent: replyTo?.message.content.slice(0, 4000), replyToPart: replyTo?.part,
       };
       const task = this.options.enqueueChatPrompt(current, content, {
@@ -684,14 +729,15 @@ export class ExecutionCoordinator {
       if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
     });
-    // Each update needs its own terminal result, even on a runtime that can steer the current turn.
-    if (root) return enqueue(attachments());
-    if (active?.provider.steer && !active.submitted && !active.cancellation && !waiting().length) {
+    if (queueOnly) return enqueue(attachments());
+    if (active?.provider.steer && !active.submitted && !active.cancellation && canAppend()) {
       await active.startup;
     }
     if (active?.handle && active.historyScope && this.canUseRun(active, active.historyScope.key, true) &&
-        active.provider.steer && !waiting().length && (!inputFiles.length || active.handle.supportsMediaInput &&
-        inputFiles.every(({ mimeType }) => /^image\/(?:png|jpeg|gif|webp)$/u.test(mimeType)))) {
+        active.provider.steer && canAppend() && (!inputFiles.length || active.handle.supportsMediaInput &&
+        inputFiles.every(isSteerImage))) {
+      if (promotion && this.database.getTask(requestId)?.status !== "QUEUED")
+        throw new ServiceError(409, "The message has left the queue.");
       const files = attachments();
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
@@ -713,6 +759,15 @@ export class ExecutionCoordinator {
         if (accepted) {
           const now = new Date().toISOString();
           this.journal.commit((append) => {
+            if (promotion) {
+              const pending = this.database.getTask(requestId);
+              if (pending?.status === "QUEUED") {
+                const record = this.database.findAssistantMessage({ taskId: requestId });
+                if (record) this.database.updateAssistantMessage(record.id, { steeredRunId: active.run.id });
+                const saved = this.database.upsertTask({ ...pending, status: "COMPLETED", updatedAt: now });
+                append(taskUpdatedEvent(saved, active.run.id));
+              }
+            }
             const message = this.database.upsertMessage({
               id: requestId, conversationId, runId: active.run.id, role: "user", content, createdAt: now,
               artifacts: files, replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
@@ -732,6 +787,19 @@ export class ExecutionCoordinator {
     return enqueue(attachments());
   }
 
+  private queuedReplyContext(conversation: Conversation, queued?: QueuedPrompt) {
+    const quoted = queued?.replyToMessageId ? this.database.getMessage(queued.replyToMessageId) : undefined;
+    if (queued?.replyToMessageId && quoted?.conversationId !== conversation.id) {
+      throw new ServiceError(404, "The reply target was not found in this conversation.");
+    }
+    if (quoted && quoted.seq <= this.branchHistoryFloor(conversation)) {
+      throw new ServiceError(403, "The reply target is outside this thread's available history.");
+    }
+    return quoted ? {
+      message: { ...quoted, content: queued?.replyToContent ?? quoted.content }, part: queued?.replyToPart,
+    } : undefined;
+  }
+
   startTaskRun(conversation: Conversation, task: Task, claimedRun: TaskRun): Promise<void> {
     let resolve!: () => void;
     const promise = new Promise<void>((settle) => { resolve = settle; });
@@ -747,16 +815,7 @@ export class ExecutionCoordinator {
       }
       const queued = queuedPrompt(current);
       const content = current.description.trim() ? current.description : queued ? "See the attached files." : current.title;
-      const quoted = queued?.replyToMessageId ? this.database.getMessage(queued.replyToMessageId) : undefined;
-      if (queued?.replyToMessageId && quoted?.conversationId !== conversation.id) {
-        throw new ServiceError(404, "The reply target was not found in this conversation.");
-      }
-      if (quoted && quoted.seq <= this.branchHistoryFloor(conversation)) {
-        throw new ServiceError(403, "The reply target is outside this thread's available history.");
-      }
-      const replyTo = quoted ? {
-        message: { ...quoted, content: queued?.replyToContent ?? quoted.content }, part: queued?.replyToPart,
-      } : undefined;
+      const replyTo = this.queuedReplyContext(conversation, queued);
       const assistantRequest = this.options.assistantMessaging?.getRequest(run, conversation);
       const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
@@ -767,7 +826,7 @@ export class ExecutionCoordinator {
       if (queued) {
         const message = this.database.upsertMessage({
           id: task.id, conversationId: conversation.id, runId: run.id, role: "user", content: current.description,
-          createdAt: run.startedAt, artifacts: queued.artifacts, replyToMessageId: quoted?.id, replyToPart: queued.replyToPart,
+          createdAt: run.startedAt, artifacts: queued.artifacts, replyToMessageId: replyTo?.message.id, replyToPart: queued.replyToPart,
         });
         this.journal.append(runEvent(run, "message_added", { message }, run.startedAt));
       } else if (!this.database.assistantReplyForTask(run.taskId)) {

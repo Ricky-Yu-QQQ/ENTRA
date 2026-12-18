@@ -29,7 +29,7 @@ import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { launchWorkspace } from "./launch/workspace";
-import { language, read, reduceMotion, replyBackground, save, t, theme } from "./preferences";
+import { language, read, queueOnEnter, reduceMotion, replyBackground, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
@@ -974,6 +974,7 @@ export default function App() {
     document.documentElement.dataset.motion = reduceMotion() ? "reduced" : "auto";
     save("language", language());
     document.documentElement.dataset.replyBackground = replyBackground() ? "on" : "off";
+    save("queueOnEnter", queueOnEnter() ? "1" : "0");
     save("replyBackground", replyBackground() ? "1" : "0");
     save("theme", theme());
     save("reduceMotion", reduceMotion() ? "1" : "0");
