@@ -659,3 +659,131 @@ test("macOS expands a workspace process without opening a trace dialog", async (
   await win.click(null, { selector: toggle });
   await waitFor("released process details", () => win.evaluate(() => !document.querySelector(".trace-step-detail, .trace-timeline")));
 });
+
+test("macOS keeps a streaming main reply intact while a message waits", async (t) => {
+  const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Fixture uninterrupted answer");
+  await win.key("\r", 36);
+  await win.text(".transcript", "此时 Bot");
+  assert.equal(await win.evaluate(() => location.hash), `#chat/${conversation.id}`);
+  await win.text(".chat-approval", "Finish the answer");
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Fixture reply: Next question");
+  await waitFor("main follow-up enabled after the first send settles", () => win.evaluate(() =>
+    !!document.querySelector(".composer-toolbar .send:enabled")));
+  await win.key("\r", 36);
+  await win.text(".queued-chat-prompts", "当前回复结束后优先处理").catch(async error => {
+    await win.screenshot("native-chat-main-queue-failed");
+    throw error;
+  });
+  assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("Next question")), false);
+  await win.screenshot("native-main-queued");
+  await win.click("批准", { root: ".chat-approval" });
+  await win.text(".transcript", "此时 Bot B 应该知道完整的上下文。");
+  await waitFor("next reply", () => win.evaluate(() =>
+    Array.from(document.querySelectorAll(".transcript article.assistant")).at(-1)?.innerText.includes("Next question")));
+  await win.screenshot("native-main-finished");
+
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Fixture Linux acceptance");
+  await win.key("\r", 36);
+  await win.text(".chat-approval", "Finish the summary");
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Review that result");
+  await waitFor("summary follow-up enabled", () => win.evaluate(() =>
+    !!document.querySelector(".composer-toolbar .send:enabled")));
+  await win.key("\r", 36);
+  await win.text(".transcript", "Review that result");
+  assert.equal(await win.evaluate(() => !!document.querySelector(".queued-chat-prompts")), false);
+  await win.screenshot("native-deferred-steer");
+  await win.click("批准", { root: ".chat-approval" });
+  await win.text(".transcript", "正在汇总原始证据，汇总完成。");
+  await waitFor("deferred answer", () => win.evaluate(() =>
+    Array.from(document.querySelectorAll(".transcript article.assistant")).at(-1)?.innerText.includes("Review that result")));
+  await win.screenshot("native-deferred-finished");
+});
+
+test("macOS queues workspace Enter and promotes the pending message into the active turn", async (t) => {
+  const host = await workspace(fixture, root + "/queued", "Mac queue fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  const { conversation: side } = await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "Queue workspace" } });
+  await prompt(host, side, "Fixture reply boundary same", "RUNNING");
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click("会话列表");
+  await win.click("Queue workspace", { root: ".workspace-popover-panel" });
+  await win.text(".transcript", "原先的半句");
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Review the changes");
+  await win.key("\r", 36);
+  await win.text(".queued-chat-prompts", "Review the changes");
+  await win.screenshot("native-workspace-queue");
+  await win.click("改为追加", { root: ".queued-chat-prompts" });
+  await win.text(".transcript", "第一次的答复");
+  await waitFor("queue cleared", () => win.evaluate(() => !document.querySelector(".queued-chat-prompts")));
+  await win.click("停止生成", { selector: ".composer button" });
+});
+
+test("macOS shows a workspace progress link without a duplicate reply", async (t) => {
+  const host = await workspace(fixture, root + "/progress", "Mac progress fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "Progress Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await prompt(host, conversation, "Fixture start a workspace", "COMPLETED");
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click("会话列表");
+  await win.click("安装包验收", { root: ".workspace-popover-panel" });
+  await win.text(".transcript", "已向主聊天更新");
+  assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("已核对安装包清单。")), false);
+  await win.screenshot("native-workspace-progress");
+  await win.click("批准", { root: ".chat-approval" });
+  await win.text(".transcript", "测试操作已批准。");
+});
+
+test("macOS retains the remote channel while a peer restarts and recovers without a click", async (t) => {
+  const local = await workspace(fixture, root + "/rooms-local", "Reader");
+  const peer = await workspace(fixture, root + "/rooms-peer", "Owner");
+  t.after(() => Promise.all([local.dispose(), peer.dispose()]));
+  const { daemon } = await peer.startPeer();
+  const { agent } = await bot(peer, "Owner Bot");
+  const { channel } = await peer.api("channels", { body: { title: "远端讨论组", memberIds: [agent.id] } });
+  await peer.api("channels/" + channel.id + "/messages", { body: { content: "断联前的消息" } });
+  const win = nativeWindow(await local.open());
+  await waitFor("reader", () => local.api("health"));
+  const { invite } = await peer.api("workspace/invites", { body: { endpoint: peer.url } });
+  await local.api("workspace/join", { body: invite });
+  await win.click("远端讨论组", { selector: ".sidebar-channel" });
+  await win.text(".channel-feed", "断联前的消息");
+  daemon.kill("SIGTERM");
+  await peer.stopped();
+  await win.text(".channel-offline", "部分主机离线");
+  await waitFor("writable group replica", () => win.evaluate(() => !!document.querySelector(".channel-compose")));
+  await win.text(".channel-feed", "断联前的消息");
+  await win.text(".sidebar-channel", "远端讨论组");
+  await waitFor("offline channel preview", () => win.evaluate(() => {
+    const text = document.querySelector(".sidebar-channel")?.textContent;
+    return !!text && !text.includes("暂无消息");
+  }));
+  await win.screenshot("native-channel-owner-offline");
+  await peer.startPeer();
+  await peer.api("channels/" + channel.id + "/messages", { body: { content: "重连后的消息" } });
+  await win.text(".channel-feed", "重连后的消息");
+  await waitFor("notice to clear", () => win.evaluate(() =>
+    !!document.querySelector(".channel-compose") && !document.querySelector(".channel-offline, .workspace-alert")));
+  await win.screenshot("native-channel-owner-recovered");
+});

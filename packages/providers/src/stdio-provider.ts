@@ -79,7 +79,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const disableRuntimeConnectors = config?.disableRuntimeConnectors ?? savedConfig.disableRuntimeConnectors;
     const askRuntimeConnectors = config?.askRuntimeConnectors ?? savedConfig.askRuntimeConnectors;
     const permissionMode = config?.permissionMode ?? savedConfig.permissionMode;
-    const reopen = this.openSession({ ...savedConfig, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, permissionMode }, { externalId, existing })
+    const reopen = this.openSession({ ...savedConfig, deferSteer: config?.deferSteer, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, permissionMode }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;
@@ -122,7 +122,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
 
   protected abstract handshake(rpc: StdioRpc): Promise<ProviderCapabilities>;
   protected abstract openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint):
-    Promise<{ externalId: string; state: State; mcpServerNames?: readonly string[] }>;
+    Promise<{ externalId: string; state: State; supportsDeferredSteer?: boolean; mcpServerNames?: readonly string[] }>;
   protected abstract onNotification(session: LiveSession<Run, State>, method: string, params: RpcRecord): void;
   protected abstract onRequest(session: LiveSession<Run, State>, id: RequestId, method: string, params: RpcRecord): void;
 
@@ -202,6 +202,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
         isolatedHomeDir: home,
         supportsResume: capabilities.supportsResume,
         supportsMediaInput: capabilities.supportsMediaInput,
+        supportsDeferredSteer: native.supportsDeferredSteer,
         ...(native.mcpServerNames?.length ? { mcpServerNames: native.mcpServerNames } : {}),
         agentId: config.agentId,
         compactionEpoch: config.compactionEpoch ?? 0,

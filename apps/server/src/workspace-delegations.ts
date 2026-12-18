@@ -1,6 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId,
+  maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId,
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
@@ -10,6 +11,7 @@ import {
 import type { EntraDatabase } from "@entra/storage";
 import { z } from "zod";
 import { BotReceipts, deliveryEvent } from "./bot-receipts.js";
+import type { PeerMail } from "./peer-mail.js";
 import { BotPresence } from "./bot-presence.js";
 import type { DotBridge } from "./dot-mcp/bridge.js";
 import type { WorkspaceHosts } from "./workspace-hosts.js";
@@ -25,12 +27,12 @@ const attachment = ArtifactRefSchema.pick({ name: true, kind: true, mimeType: tr
 const noteBody = z.object({id,recipient:WorkspaceItemIdSchema,sender:WorkspaceItemIdSchema,name,message,
   attachments:z.array(attachment).max(4)}).strict();
 const dispatchBody = z.object({
-  manual:z.boolean().optional(),
+  bound:z.number().int().positive(), manual:z.boolean().optional(),
   id, targetAgentId: WorkspaceItemIdSchema, sourceAgentId: WorkspaceItemIdSchema, sourceConversationId: WorkspaceItemIdSchema,
   sourceName: name, message, ancestors: z.array(z.string().max(193)).min(1).max(8),
-  deliveryDeadline:z.number().int().positive().optional(), attachments: z.array(attachment).max(4), cancel: z.boolean(), expectsReply: z.boolean().optional(),
+  deliveryDeadline:z.number().int().positive().optional(), cancel: z.boolean(), expectsReply: z.boolean().optional(),
 }).strict();
-const followUpBody = z.object({ deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message, attachments: z.array(attachment).max(4) }).strict();
+const followUpBody = z.object({ bound:z.number().int().positive(), deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message }).strict();
 const taskRead = z.object({ id }).strict();
 const retryBody = taskRead.extend({ attemptCount: z.number().int().nonnegative() }).strict();
 const snapshot = z.object({
@@ -42,9 +44,9 @@ const snapshot = z.object({
 });
 type Dispatch = z.infer<typeof dispatchBody>;
 type Snapshot = z.infer<typeof snapshot>;
-type FollowUp = Omit<z.infer<typeof followUpBody>, "attachments"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
+type FollowUp = Omit<z.infer<typeof followUpBody>, "attachments"|"bound"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
 type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" | "sourceName" | "message" | "ancestors"> & {
-  manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
+  review?:string; parentRequestId?: string; manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
 type Outgoing = WorkspaceDelegation & {
   sourceTaskId?: string;
@@ -81,8 +83,10 @@ export class WorkspaceDelegations {
     private readonly assistants: AssistantMessaging,
     private readonly artifacts: RunArtifacts,
     private readonly hosts: WorkspaceHosts,
+    private readonly mail:PeerMail,
   ) {
     this.receipts = new BotReceipts(database, "internal", async ({ owner, thread }, data) => {
+      if(data.delivered || this.get(data.requestId))return true;
       if (database.getConversation(thread)?.agentId !== owner || database.getThread(thread)?.archivedAt) return true;
       if (database.getTask(data.deliveryId)) return true;
       if (this.presence.local(owner) !== "online") return false;
@@ -225,8 +229,8 @@ export class WorkspaceDelegations {
       deliveryDeadline,
       (async () => {
         try {
-          const status = await this.hosts.call(incoming.hostId, "bot_reply", { id: requestId, text, deliveryDeadline });
-          return finish(z.enum(["delivered", "duplicate", "cancelled", "offline", "rejected"]).parse(status));
+          const status = await this.mail.queue(incoming.hostId,"bot_reply",requestId,{id:requestId,text});
+          return finish(z.enum(["delivered", "duplicate", "pending", "cancelled", "offline", "rejected"]).parse(status));
         } catch (error) {
           // A dropped connection can also mean the acknowledgement was lost.
           return finish(error instanceof ServiceError && error.statusCode === 503 &&
@@ -281,7 +285,9 @@ export class WorkspaceDelegations {
     const target = input.targetAgentId;
     const status = await this.presence.status(target);
     if (!authorize()) return delivery("cancelled");
-    if (status !== "online")
+    const remote = parseWorkspaceItemId(target);
+    const offline = remote && status==="offline" && this.hosts.connectorDirectory().peers.some(p=>p.id===remote.hostId&&!p.online);
+    if (status !== "online" && !offline)
       return {
         ...delivery(status === "offline" ? "offline" : "rejected"),
         botId: target,
@@ -314,13 +320,14 @@ export class WorkspaceDelegations {
         const address=parseWorkspaceItemId(target)!;
         const requestId=stableFollowUpId(run.id,{...input,taskId:target});
         const assets=this.selectArtifacts(run.conversationId,input.artifactIds??[],floor);
-        const status = await this.hosts.call(address.hostId,"bot_note",{id:requestId,recipient:address.id,sender:sender.id,name:sender.name,
+        const status = await this.mail.queue(address.hostId,"bot_note",requestId,{id:requestId,recipient:address.id,sender:sender.id,name:sender.name,
           message:input.message,attachments:this.exportArtifacts(assets.map(a=>a.id))});
-        const result=delivery(z.enum(["delivered","duplicate"]).parse(status));
-        return {...result,accepted:true,requestId};
+        const result=delivery(z.enum(["delivered","duplicate","pending","rejected"]).parse(status));
+        return {...result,accepted:status!=="rejected",requestId};
       }
       const sent = await this.send(run, input, floor, authorize);
       const current = this.requireOutgoing(sent.requestId);
+      if(offline)return {...sent,...delivery("pending"),accepted:true,botId:target};
       const actionId = input.taskId ? stableFollowUpId(run.id, input) : undefined;
       const requestId = actionId ?? sent.requestId;
       const deadline =
@@ -340,10 +347,17 @@ export class WorkspaceDelegations {
             if (actionId && latest.followUps.some((f) => f.actionId === actionId && !f.finished && !f.delivered))
               await this.deliver(latest);
           }
-          const saved = this.requireOutgoing(sent.requestId);
+          let saved = this.requireOutgoing(sent.requestId);
+          while(!this.stopped && !confirmed(saved) && Date.now()<deadline &&
+              (actionId?saved.followUps.some(f=>f.actionId===actionId&&!f.finished):!terminal.has(saved.status))){
+            await delay(150,undefined,{ref:false});
+            if(this.stopped)return {...sent,...delivery("timeout"),accepted:false,botId:target};
+            await this.deliver(saved);
+            saved=this.requireOutgoing(sent.requestId);
+          }
           const failure = actionId && saved.followUps.find((f) => f.actionId === actionId)?.failure;
           const outcome = delivery(
-            failure ||
+            failure || (!confirmed(saved) && Date.now()>=deadline && "timeout") ||
               (saved.status === "CANCELLED"
                 ? "cancelled"
                 : confirmed(saved)
@@ -359,7 +373,7 @@ export class WorkspaceDelegations {
           return { ...sent, ...outcome, requestId: actionId ?? sent.requestId, accepted: outcome.delivered, botId: target };
         })(),
       );
-      return { ...sent, ...result, accepted: result.delivered };
+      return { ...sent, ...result, accepted: result.delivered || result.status==="pending" };
     } catch (error) {
       if (!(error instanceof ServiceError)) throw error;
       return {
@@ -491,12 +505,14 @@ export class WorkspaceDelegations {
         id: requestId, conversationId: origin.id, agentId: sender.id, targetHostId: host.id, targetAgentId: recipient.id,
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
         attemptCount: 0, cancellationPending: false, followUps: [], artifactIds: assets.map(({ id }) => id),
-        deliveryDeadline:originRunId ? Date.now()+botDeliveryTimeoutMs : undefined,
+
         ancestors, expectsReply, manual, sourceTaskId, originRunId, respondToReply: !!originRunId, updatedAt: now,
       };
       this.database.sqlite.prepare(`
         INSERT INTO workspace_outgoing (id, conversation_id, agent_id, dedupe_key, state) VALUES (?, ?, ?, ?, ?)
       `).run(requestId, origin.id, sender.id, dedupe, JSON.stringify(record));
+      this.mail.append({peer:host.id,target:recipient.id,scope:"chat:"+origin.id},
+        {id:requestId,author:sender.id,content:brief,request:true},record.artifactIds);
       this.assistants.publishMessage(append, conversation, this.interaction(record, "sent"), brief, now, { artifacts: assets });
       this.database.afterCommit(() => this.wake());
       return this.receipt(record);
@@ -561,7 +577,7 @@ export class WorkspaceDelegations {
       SELECT seq FROM messages WHERE conversation_id = ? AND json_extract(assistant_interaction, '$.requestId') = ?
         AND json_extract(assistant_interaction, '$.kind') = 'sent' ORDER BY seq LIMIT 1
     `).get(run.conversationId, taskId);
-    if (!entry || entry.manual || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
+    if (!entry || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
     const task = WorkspaceDelegationSchema.parse(entry);
     const result = entry.replyMessageId ? this.database.getMessage(entry.replyMessageId)?.content.slice(0, 4000) : undefined;
     return { task: { ...task, sourceTaskId: entry.sourceTaskId, agentId: workspaceItemId(task.targetHostId, task.targetAgentId), title: task.message.slice(0, 160) }, result };
@@ -579,7 +595,9 @@ export class WorkspaceDelegations {
     const assets = this.selectArtifacts(entry.conversationId, artifactIds, floor);
     if (!entry.followUps.some((item) => item.actionId === actionId)) {
       this.journal.commit((append) => {
-        this.save({ ...entry, followUps: [...entry.followUps, { id, actionId, message: brief, ...(entry.respondToReply && {deliveryDeadline:Date.now()+botDeliveryTimeoutMs}), artifactIds: assets.map(({ id }) => id) }] });
+        this.mail.append({peer:entry.targetHostId,target:entry.targetAgentId,scope:"chat:"+entry.conversationId},
+          {id:actionId,author:entry.agentId,content:brief,request:true,quote:id},artifactIds);
+        this.save({ ...entry, followUps: [...entry.followUps, { id, actionId, message: brief, artifactIds: assets.map(({ id }) => id) }] });
         const origin = this.database.getConversation(entry.conversationId);
         if (origin) this.assistants.publishMessage(append, origin,
           { ...this.interaction(entry, "sent"), requestId: actionId }, brief, new Date().toISOString(), { artifacts: assets });
@@ -622,18 +640,19 @@ export class WorkspaceDelegations {
   inbox(run: TaskRun, historyAfterSeq: number): { request?: AssistantInboxItem; replies: AssistantInboxItem[] } {
     const incoming = this.incomingForRun(run);
     const request = incoming && {
-      manual:incoming.manual,requestId: incoming.id, botId:workspaceItemId(incoming.hostId,incoming.sourceAgentId), from: incoming.sourceName, body: incoming.message,
+      manual:incoming.manual,requestId: incoming.id, botId:workspaceItemId(incoming.hostId,incoming.sourceAgentId), from: incoming.sourceName, body: incoming.review ? incoming.message+"\n"+incoming.review : incoming.message,
       artifactIds: incoming.artifactIds, kind: "request" as const,
     };
     const replies = this.database.transaction(() => this.records(run.conversationId).flatMap((record) => {
       if (!record.replyMessageId || record.deliveredRunId && record.deliveredRunId !== run.id) return [];
+      if (record.replyMessageId !== run.taskId && this.database.getTask(record.replyMessageId)?.status === "QUEUED") return [];
       const reply = this.database.getMessage(record.replyMessageId);
       if (!reply || reply.seq <= historyAfterSeq) return [];
       return [{ record, reply }];
     }).slice(0, 8).map(({ record, reply }): AssistantInboxItem => {
       this.save({ ...record, deliveredRunId: run.id });
       return { requestId: record.id, from: record.targetName, body: reply.content.slice(0, 4000),
-        kind: "reply", artifactIds: [], messageId: reply.id };
+        kind: "reply", artifactIds: reply.artifacts.map(a=>a.id), messageId: reply.id };
     }));
     const recipient = this.database.getAgent(run.agentId);
     if (recipient && !incoming && this.database.defaultConversation(run.agentId)?.id === run.conversationId) {
@@ -664,17 +683,25 @@ export class WorkspaceDelegations {
     return { request, replies };
   }
 
-  handle(call: WorkspaceCall, originHostId: string): unknown {
-    if (originHostId === this.hosts.id) throw new ServiceError(403, "Cross-host origin required");
-    switch (call.action) {
+  receiveEvent(originHostId:string,kind:"bot_note"|"bot_reply"|"result_ack",data:unknown){
+    switch(kind){
+      case "bot_reply": return this.acceptReply(originHostId,data);
+      case "result_ack": {
+        const {id}=parse(taskRead,data);
+        const task=this.incomingTask(originHostId,id);
+        if(!terminal.has(this.assistants.taskOutcome(task).status))throw new ServiceError(409,"Task is still running");
+        this.mail.mark(originHostId,id,"in",task.status,"confirmed");
+        return true;
+      }
       case "bot_note": {
-        const note=parse(noteBody,call.data);
+        const note=parse(noteBody,data);
         const agent=this.database.getAgent(note.recipient);
         if(!agent || agent.status==="paused" || agent.providerId==="external-dot-mcp") throw new ServiceError(403,"Unavailable recipient");
         const sql=this.database.sqlite;
         const prior=sql.prepare("SELECT * FROM workspace_notes WHERE host=? AND id=?").get(originHostId,note.id);
         if(prior) {
           if(prior.sender!==note.sender || prior.recipient!==note.recipient || prior.body!==note.message ||
+              !this.sameAttachments(JSON.parse(String(prior.artifacts)), note.attachments) ||
               prior.workspace_path !== agent.workspacePath || prior.project_id !== (agent.projectId ?? null))
             throw new ServiceError(409,"Conflicting note ID");
           return "duplicate";
@@ -685,10 +712,20 @@ export class WorkspaceDelegations {
             JSON.stringify(this.importArtifacts(note.attachments)), agent.workspacePath, agent.projectId ?? null);
         return "delivered";
       }
+    }
+  }
+
+  handle(call: WorkspaceCall, originHostId: string): unknown {
+    if (originHostId === this.hosts.id) throw new ServiceError(403, "Cross-host origin required");
+    switch (call.action) {
+      case "result_file": {
+        const {id,file}=parse(taskRead.extend({file:WorkspaceItemIdSchema}),call.data);
+        const state=this.state(this.incomingTask(originHostId,id));
+        if(!state.artifacts.some(a=>a.id===file))throw new ServiceError(403,"Result file unavailable");
+        const {content}=this.artifacts.read(file);
+        return {bytes:content.toString("base64"),hash:createHash("sha256").update(content).digest("hex")};
+      }
       case "bot_presence": return this.presence.local(parse(z.object({id:WorkspaceItemIdSchema}).strict(),call.data).id);
-      case "bot_reply": return this.acceptReply(originHostId,call.data);
-      case "dispatch": return this.accept(originHostId, parse(dispatchBody, call.data));
-      case "follow_up": return this.acceptFollowUp(originHostId, parse(followUpBody, call.data));
       case "status": return this.state(this.incomingTask(originHostId, parse(taskRead, call.data).id));
       case "cancel": return this.cancelIncoming(this.incomingTask(originHostId, parse(taskRead, call.data).id));
       case "retry": {
@@ -713,11 +750,30 @@ export class WorkspaceDelegations {
     }
   }
 
+  acceptMail(peer:string,source:string,target:string,body:import("./peer-mail.js").Letter,bound:number,data:Record<string,unknown>){
+    if(body.quote){
+      const parent=this.incomingTask(peer,body.quote);
+      const original=this.incomingForRun({taskId:parent.id,agentId:parent.agentId});
+      if(parent.agentId!==target || original?.sourceConversationId!==source || original.sourceAgentId!==body.author)
+        throw new ServiceError(403,"Invalid reply scope");
+      return this.acceptFollowUp(peer,parse(followUpBody,{id:body.quote,actionId:body.id,message:body.content,bound}));
+    }
+    return this.accept(peer,parse(dispatchBody,{...data,bound,id:body.id,targetAgentId:target,sourceAgentId:body.author,
+      sourceConversationId:source,message:body.content}));
+  }
   private async accept(originHostId: string, input: Dispatch): Promise<Snapshot> {
     const task = this.journal.commit((append) => {
-      const existing = this.database.sqlite.prepare("SELECT task_id FROM workspace_incoming WHERE host_id = ? AND id = ?")
+      const existing = this.database.sqlite.prepare("SELECT task_id, request FROM workspace_incoming WHERE host_id = ? AND id = ?")
         .get(originHostId, input.id);
-      if (typeof existing?.task_id === "string") return this.tasks.getTask(existing.task_id);
+      if (typeof existing?.task_id === "string") {
+        const prior = JSON.parse(String(existing.request)) as Incoming;
+        const task = this.tasks.getTask(existing.task_id);
+        if (prior.parentRequestId || task.agentId !== input.targetAgentId || prior.sourceAgentId !== input.sourceAgentId ||
+            prior.sourceConversationId !== input.sourceConversationId || prior.message !== input.message ||
+            !!prior.manual !== !!input.manual || prior.expectsReply !== (input.expectsReply ?? true))
+          throw new ServiceError(409, "Conflicting delegation ID");
+        return task;
+      }
       if(input.deliveryDeadline && input.deliveryDeadline<=Date.now()) throw new ServiceError(504,"timeout");
       const source = workspaceItemId(originHostId, input.sourceAgentId);
       if (input.ancestors.at(-1) !== source || input.ancestors.includes(workspaceItemId(this.hosts.id, input.targetAgentId))) {
@@ -726,22 +782,26 @@ export class WorkspaceDelegations {
       const agent = this.database.getAgent(input.targetAgentId);
       if (!agent || agent.status === "paused") throw new ServiceError(404, "The recipient Bot is unavailable");
       const main = this.database.defaultConversation(agent.id) ?? this.conversations.createConversation(agent.id, agent.name);
+      const reviewed=this.mail.consume({peer:originHostId,scope:"chat:"+input.sourceConversationId,target:agent.id},input.id,input.bound,input.message);
       const title = input.message.replace(/\s+/gu, " ").slice(0, 120);
       const task = this.tasks.createTask({ agentId: agent.id, title, description: input.message,
-        conversationId: main.id, autoStart: !input.cancel }, { deferStart: true });
+        conversationId: main.id, autoStart: !input.cancel && !reviewed.skip }, { deferStart: true });
+      this.mail.bind(reviewed.key,input.id,task.id);
       const request: Incoming = {
+        review:reviewed.choice.action==="ask"?"Ask for clarification only. "+reviewed.choice.summary:
+          reviewed.choice.summary===input.message?undefined:"Latest scope: "+reviewed.choice.summary,
         id: input.id, manual:input.manual, expectsReply: input.expectsReply ?? true, hostId: originHostId, sourceAgentId: input.sourceAgentId, sourceName: input.sourceName,
         sourceConversationId: input.sourceConversationId, message: input.message, ancestors: input.ancestors,
-        artifactIds: this.importArtifacts(input.attachments), projectId: agent.projectId ?? null, workspacePath: agent.workspacePath,
+        artifactIds: reviewed.refs, projectId: agent.projectId ?? null, workspacePath: agent.workspacePath,
       };
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
         .run(originHostId, input.id, task.id, JSON.stringify(request));
       this.assistants.publishMessage(append, main, this.receivedInteraction(request), input.message, task.createdAt,
         { artifacts: request.artifactIds.map((id) => this.artifacts.read(id).artifact) });
-      if (!input.cancel) this.database.afterCommit(() => this.tasks.drainQueued(main.id));
+      if (!input.cancel && !reviewed.skip) this.database.afterCommit(() => this.tasks.drainQueued(main.id));
       return task;
     });
-    return input.cancel ? this.cancelIncoming(task) : this.state(this.tasks.getTask(task.id));
+    return input.cancel || task.status==="CREATED" ? this.cancelIncoming(task) : this.state(this.tasks.getTask(task.id));
   }
 
   private acceptFollowUp(originHostId: string, input: z.infer<typeof followUpBody>): boolean {
@@ -749,18 +809,27 @@ export class WorkspaceDelegations {
       const original = this.incomingTask(originHostId, input.id);
       const previous = this.database.sqlite.prepare("SELECT task_id FROM workspace_follow_ups WHERE host_id = ? AND id = ?")
         .get(originHostId, input.actionId);
-      if (previous) return true;
+      if (previous) {
+        const task = this.incomingTask(originHostId, input.actionId);
+        const prior = this.incomingForRun({ agentId: task.agentId, taskId: task.id });
+        if (!prior || (prior.parentRequestId && prior.parentRequestId !== input.id) || prior.message !== input.message)
+          throw new ServiceError(409, "Conflicting follow-up ID");
+        return true;
+      }
       if(input.deliveryDeadline && input.deliveryDeadline<=Date.now()) throw new ServiceError(504,"timeout");
       if (!original.conversationId || original.status === "CANCELLED") throw new ServiceError(409, "This task cannot accept a follow-up");
       const row = this.database.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id = ?").get(original.id);
       const request = JSON.parse(String(row?.request)) as Incoming;
+      const reviewed=this.mail.consume({peer:originHostId,scope:"chat:"+request.sourceConversationId,target:original.agentId},
+        input.actionId,input.bound,input.message);
       const thread = this.database.getThread(original.conversationId);
       if (thread?.kind === "task" && thread.archivedAt) this.conversations.setThreadArchive(original.conversationId, { archived: false });
       const task = this.tasks.createTask({
         agentId: original.agentId, conversationId: original.conversationId, title: original.title,
-        description: input.message, autoStart: true,
+        description: input.message, autoStart: !reviewed.skip,
       }, { deferStart: true });
-      const followUp: Incoming = { ...request, id: input.actionId, message: input.message, artifactIds: this.importArtifacts(input.attachments) };
+      this.mail.bind(reviewed.key,input.actionId,task.id);
+      const followUp: Incoming = { ...request, review:reviewed.choice.summary, id: input.actionId, parentRequestId: input.id, message: input.message, artifactIds: reviewed.refs };
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
         .run(originHostId, input.actionId, task.id, JSON.stringify(followUp));
       this.database.sqlite.prepare("INSERT INTO workspace_follow_ups (host_id, id, task_id) VALUES (?, ?, ?)")
@@ -768,7 +837,8 @@ export class WorkspaceDelegations {
       const conversation = this.database.getConversation(original.conversationId);
       if (conversation) this.assistants.publishMessage(append, conversation, this.receivedInteraction(followUp), input.message,
         task.createdAt, { artifacts: followUp.artifactIds.map((id) => this.artifacts.read(id).artifact) });
-      this.database.afterCommit(() => this.tasks.drainQueued(original.conversationId!));
+      if(reviewed.skip)this.database.afterCommit(()=>void this.tasks.cancelTask(task.id));
+      else this.database.afterCommit(() => this.tasks.drainQueued(original.conversationId!));
       return true;
     });
   }
@@ -792,14 +862,18 @@ export class WorkspaceDelegations {
   }
 
   private state(task: Task): Snapshot {
+    const verification=this.database.sqlite.prepare("SELECT verification,evidence FROM mail_execution WHERE task=?").get(task.id);
     const { status, attemptCount, maxAttempts, conversationId, messageId, errorMessage, content, artifacts, run } =
       this.assistants.taskOutcome(task);
-    const manualReply=!!this.assistants.explicitReply(task.id);
+    // An explicit-reply conversation can also contain private user input.
+    // Polling for delivery must never return that conversation's whole answer.
+    const manual = this.incomingForRun({ taskId: task.id, agentId: task.agentId })?.manual;
+    const manualReply = manual || !!this.assistants.explicitReply(task.id);
     return {
-      taskId: task.id, conversationId: task.conversationId, status, attemptCount, maxAttempts, manualReply,
-      resultConversationId: conversationId, resultMessageId: messageId,
-      errorMessage, content: manualReply ? undefined : content.slice(0, 16000) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
-      approvals: run ? this.database.listApprovals(run.id).filter(({ status }) => status === "pending").slice(0, 32)
+      taskId: task.id, conversationId: task.conversationId, status:verification?.verification==="unknown"?"WAITING_USER":status, attemptCount, maxAttempts, manualReply,
+      resultConversationId: conversationId, resultMessageId: manual ? undefined : messageId,
+      errorMessage, content: manualReply ? undefined : verification?.verification==="completed"?String(verification.evidence):content.slice(0, 16000) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
+      approvals: run && !manual ? this.database.listApprovals(run.id).filter(({ status }) => status === "pending").slice(0, 32)
         .map((item) => WorkspaceApprovalSchema.parse(item)) : [],
     };
   }
@@ -838,6 +912,10 @@ export class WorkspaceDelegations {
   private wake(): void {
     if(this.stopped) return;
     this.receipts.tick();
+    this.mail.notifyPending((conversationId,agentId,text)=>{
+      this.tasks.createTask({agentId,conversationId,source:"automation",autoStart:true,title:"Bot delivery",
+        description:"Delivery status only. Never infer failure from timeout. Do not reassign or resend without explicit user direction. Tell the user only if a decision or change of plan is necessary.\n"+text});
+    });
     this.presence.tick();
     if (this.polling) return;
     const pending = this.records().filter((entry) =>
@@ -867,26 +945,15 @@ export class WorkspaceDelegations {
       let result: unknown;
       if (!entry.targetTaskId) {
         if(entry.deliveryDeadline && !entry.cancellationPending && Date.now()>=entry.deliveryDeadline) throw new ServiceError(504,"timeout");
-        const dispatch = {
-          id, targetAgentId: entry.targetAgentId, sourceAgentId: entry.agentId, sourceConversationId: entry.conversationId,
-          sourceName: entry.sourceName, message: entry.message, ancestors: entry.ancestors, ...(entry.manual && {manual:true}),
-          ...(entry.deliveryDeadline && !entry.cancellationPending && {deliveryDeadline:entry.deliveryDeadline}),
-          attachments: this.exportArtifacts(entry.artifactIds), cancel: entry.cancellationPending,
-        };
-        if (entry.expectsReply) result = await call("dispatch", dispatch);
-        else {
-          try {
-            result = await call("dispatch", { ...dispatch, expectsReply: false });
-          } catch (error) {
-            // Older peers reject new fields before committing the dispatch. Reuse its dedupe ID.
-            if (!(error instanceof ServiceError && error.statusCode === 400 && error.message === "Invalid workspace delegation")) throw error;
-            result = await call("dispatch", dispatch);
-          }
-        }
+        const route={peer:targetHostId,target:entry.targetAgentId,scope:"chat:"+entry.conversationId};
+        this.mail.append(route,{id,author:entry.agentId,content:entry.message,request:true},entry.artifactIds);
+        await this.mail.ready(route,id,{sourceName:entry.sourceName,ancestors:entry.ancestors,
+          manual:entry.manual,expectsReply:entry.expectsReply,cancel:entry.cancellationPending});
+        result=await call(entry.cancellationPending?"cancel":"status",{id});
       } else if (entry.cancellationPending) {
         for (const item of entry.followUps) if (item.delivered && !item.finished) {
           const outcome = snapshot.parse(await call("cancel", { id: item.actionId }));
-          if (terminal.has(outcome.status)) this.settleFollowUp(id, item.actionId, outcome);
+          if (terminal.has(outcome.status)) this.settleFollowUp(id, item.actionId, await this.localResult(entry,item.actionId,outcome));
         }
         result = await call("cancel", { id });
       } else if (entry.retryAttempt !== undefined) result = await call("retry", { id, attemptCount: entry.retryAttempt });
@@ -896,8 +963,7 @@ export class WorkspaceDelegations {
           if (!item.delivered) {
             try {
               if(item.deliveryDeadline && item.deliveryDeadline<=Date.now()) throw new ServiceError(504,"timeout");
-              await call("follow_up", { id, actionId: item.actionId, message: item.message, attachments: this.exportArtifacts(item.artifactIds),
-                ...(item.deliveryDeadline && {deliveryDeadline:item.deliveryDeadline}) });
+              await this.mail.ready({peer:targetHostId,target:entry.targetAgentId,scope:"chat:"+entry.conversationId},item.actionId,{});
             } catch (e) {
               if(!item.deliveryDeadline) throw e;
               const current=this.requireOutgoing(id);
@@ -910,11 +976,11 @@ export class WorkspaceDelegations {
               ? { ...followUp, delivered: true, finished: false } : followUp) });
           }
           const outcome = snapshot.parse(await call("status", { id: item.actionId }));
-          if (terminal.has(outcome.status)) this.settleFollowUp(id, item.actionId, outcome);
+          if (terminal.has(outcome.status)) this.settleFollowUp(id, item.actionId, await this.localResult(entry,item.actionId,outcome));
         }
         if (!terminal.has(entry.status)) result = await call("status", { id });
       }
-      if (result !== undefined) this.applySnapshot(entry, snapshot.parse(result));
+      if (result !== undefined) this.applySnapshot(entry, await this.localResult(entry,id,snapshot.parse(result)));
     } catch (error) {
       const unconfirmed=entry.deliveryDeadline && !entry.targetTaskId && !entry.cancellationPending;
       if (error instanceof ServiceError && (unconfirmed || [400, 403, 404, 409, 413].includes(error.statusCode))) {
@@ -931,11 +997,40 @@ export class WorkspaceDelegations {
     }
   }
 
+  private async localResult(entry:Outgoing,request:string,state:Snapshot):Promise<Snapshot>{
+    const peer=entry.targetHostId;
+    const workspace=this.hosts.connectorDirectory().workspace;
+    const artifacts=[];
+    for(const file of state.artifacts){
+      const key=[workspace,peer,request,file.id];
+      const prior=this.database.sqlite.prepare("SELECT local FROM mail_result_files WHERE workspace=? AND peer=? AND request=? AND remote=?").get(...key);
+      if(prior){
+        artifacts.push(this.artifacts.read(String(prior.local)).artifact);
+        continue;
+      }
+      const packet=z.object({bytes:z.string().max(5592408),hash:z.string().length(64)}).parse(
+        await this.hosts.call(peer,"result_file",{id:request,file:file.id}));
+      const directory=this.hosts.connectorDirectory();
+      if(workspace!==directory.workspace || !directory.peers.some(p=>p.id===peer))throw new ServiceError(403,"Pairing revoked");
+      const bytes=Buffer.from(packet.bytes,"base64");
+      if(bytes.length!==file.sizeBytes || createHash("sha256").update(bytes).digest("hex")!==packet.hash)
+        throw new ServiceError(422,"Damaged result");
+      artifacts.push(this.database.transaction(()=>{
+        const local=this.artifacts.importArtifact(file.name,file.kind,bytes,file.mimeType,maxChatAttachmentBytes);
+        this.database.sqlite.prepare("INSERT INTO mail_result_files VALUES(?,?,?,?,?)").run(...key,local.id);
+        return local;
+      }));
+    }
+    return {...state,artifacts};
+  }
+
   private applySnapshot(sent: Outgoing, snapshot: Snapshot): void {
     this.journal.commit((append) => {
       const current = this.get(sent.id);
       if (!current) return;
       const status = snapshot.status;
+      this.mail.mark(sent.targetHostId,sent.id,"out",status,terminal.has(status)?"confirmed":"pending");
+      if(terminal.has(status))this.mail.commitAck(sent.targetHostId,"result_ack",sent.id,{id:sent.id});
       const entry: Outgoing = {
         ...current, targetTaskId: snapshot.taskId, targetConversationId: snapshot.conversationId ?? undefined,
         status, attemptCount: snapshot.attemptCount, maxAttempts: snapshot.maxAttempts, errorMessage: snapshot.errorMessage ?? undefined,
@@ -968,6 +1063,8 @@ export class WorkspaceDelegations {
       const result = origin?.agentId === current.agentId ? this.publishResult(append, origin, current, outcome, actionId) : undefined;
       this.save({ ...current, replyMessageId: result?.id ?? current.replyMessageId, deliveredRunId: result ? undefined : current.deliveredRunId,
         followUps: current.followUps.map((item) => item.actionId === actionId ? { ...item, finished: true } : item) });
+      this.mail.mark(current.targetHostId,actionId,"out",outcome.status,"confirmed");
+      this.mail.commitAck(current.targetHostId,"result_ack",actionId,{id:actionId});
       if (current.respondToReply && outcome.status === "COMPLETED" && result) this.tasks.respondToAssistantReply(result,current.manual ? current.originRunId : undefined);
     });
   }
@@ -985,7 +1082,7 @@ export class WorkspaceDelegations {
       peerConversationId: target ? workspaceItemId(entry.targetHostId, target) : undefined,
       peerMessageId: snapshot.resultMessageId && workspaceItemId(entry.targetHostId, snapshot.resultMessageId),
     }, this.resultText(snapshot),
-      new Date().toISOString(), { artifacts: snapshot.artifacts.map((asset) => ({ ...asset, id: workspaceItemId(entry.targetHostId, asset.id) })) });
+      new Date().toISOString(), { artifacts: snapshot.artifacts });
   }
 
   private interaction(entry: Outgoing, kind: "sent" | "reply"): AssistantInteraction {
@@ -1006,6 +1103,15 @@ export class WorkspaceDelegations {
       throw new ServiceError(404, "An attachment is outside the source conversation");
     }
     return selected.map((id) => this.artifacts.read(id).artifact);
+  }
+
+  private sameAttachments(ids: string[], incoming: z.infer<typeof attachment>[]) {
+    return ids.length === incoming.length && ids.every((id, index) => {
+      const { artifact, content } = this.artifacts.read(id);
+      const file = incoming[index];
+      return file.name === artifact.name && file.kind === artifact.kind && file.mimeType === artifact.mimeType &&
+        content.equals(Buffer.from(file.bytes, "base64"));
+    });
   }
 
   private exportArtifacts(ids: string[]): z.infer<typeof attachment>[] {

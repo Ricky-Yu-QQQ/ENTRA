@@ -877,6 +877,75 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 35,
+    sql: `
+      CREATE TABLE IF NOT EXISTS channel_copies (
+        workspace TEXT NOT NULL, address TEXT NOT NULL, definition TEXT NOT NULL,
+        page TEXT NOT NULL DEFAULT '[]', local TEXT UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
+        PRIMARY KEY (workspace, address)
+      );
+      CREATE TABLE IF NOT EXISTS channel_send_routes (
+        workspace TEXT NOT NULL, address TEXT NOT NULL, request TEXT NOT NULL,
+        local INTEGER NOT NULL, PRIMARY KEY(workspace,address,request)
+      );
+      CREATE TABLE IF NOT EXISTS channel_copy_log (
+        position INTEGER PRIMARY KEY, local TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        message TEXT NOT NULL UNIQUE REFERENCES channel_messages(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS channel_copy_order ON channel_copy_log(local, position);
+      CREATE TABLE IF NOT EXISTS channel_copy_ack (
+        local TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, peer TEXT NOT NULL,
+        position INTEGER NOT NULL, PRIMARY KEY(local, peer)
+      );
+    `,
+  },
+  {
+    version: 36,
+    sql: `
+      CREATE TABLE IF NOT EXISTS channel_history (
+        workspace TEXT NOT NULL,address TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,
+        PRIMARY KEY(workspace,address,seq)
+      );
+      CREATE TABLE IF NOT EXISTS channel_history_cursor (
+        workspace TEXT NOT NULL,address TEXT NOT NULL,version TEXT NOT NULL,before_seq INTEGER,
+        complete INTEGER NOT NULL DEFAULT 0,next_try INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(workspace,address)
+      );
+      CREATE TABLE IF NOT EXISTS mail_stream (
+        key TEXT PRIMARY KEY, workspace TEXT NOT NULL, peer TEXT NOT NULL, direction TEXT NOT NULL,
+        scope TEXT NOT NULL, target TEXT NOT NULL, bound INTEGER NOT NULL DEFAULT 0,
+        received INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
+        memo TEXT NOT NULL DEFAULT '{}', tries INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0,
+        blocked INTEGER, reason TEXT, notified TEXT
+      );
+      CREATE TABLE IF NOT EXISTS mail_entry (
+        stream TEXT NOT NULL REFERENCES mail_stream(key) ON DELETE CASCADE,
+        position INTEGER NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, refs TEXT NOT NULL DEFAULT '[]',
+        intent TEXT, activated INTEGER NOT NULL DEFAULT 0, decision TEXT, processing TEXT NOT NULL DEFAULT 'waiting', result TEXT NOT NULL DEFAULT 'none',
+        PRIMARY KEY(stream,position), UNIQUE(stream,id)
+      );
+      CREATE INDEX IF NOT EXISTS mail_by_request ON mail_entry(id);
+      CREATE TABLE IF NOT EXISTS mail_execution (
+        task TEXT PRIMARY KEY, stream TEXT NOT NULL, request TEXT NOT NULL, run TEXT, operation TEXT,
+        verification TEXT, evidence TEXT,
+        FOREIGN KEY(stream,request) REFERENCES mail_entry(stream,id)
+      );
+      CREATE TABLE IF NOT EXISTS mail_notice (
+        id INTEGER PRIMARY KEY, stream TEXT NOT NULL REFERENCES mail_stream(key), kind TEXT NOT NULL,
+        reason TEXT NOT NULL, created INTEGER NOT NULL, handled INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS mail_result_files (
+        workspace TEXT NOT NULL,peer TEXT NOT NULL,request TEXT NOT NULL,remote TEXT NOT NULL,local TEXT NOT NULL,
+        PRIMARY KEY(workspace,peer,request,remote)
+      );
+      CREATE TABLE IF NOT EXISTS mail_outbox (
+        workspace TEXT NOT NULL, peer TEXT NOT NULL, id TEXT NOT NULL, action TEXT NOT NULL,
+        payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(workspace, peer, action, id)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

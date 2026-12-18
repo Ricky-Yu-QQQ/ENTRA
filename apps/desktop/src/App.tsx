@@ -29,7 +29,7 @@ import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { launchWorkspace } from "./launch/workspace";
-import { language, read, reduceMotion, replyBackground, save, t, theme } from "./preferences";
+import { language, read, queueOnEnter, reduceMotion, replyBackground, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
@@ -41,7 +41,7 @@ import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace
 import { isAgentSection, type AgentSection } from "./workbench";
 import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 
-type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
+type ChannelIndex = { channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
 
@@ -101,15 +101,30 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
   const [creatingChannel, setCreatingChannel] = createSignal(false);
   const [joiningWorkspace, setJoiningWorkspace] = createSignal(false);
-  const [channelIndex, { mutate: updateChannels }] = createResource(w.revision, async () => {
+  const [channelIndex, { mutate: updateChannels }] = createResource(w.revision, async (_, { value }: { value: ChannelIndex | undefined }) => {
     try {
-      return await api<ChannelIndex>("channels?previews=1");
+      const index = await api<ChannelIndex>("channels?previews=1");
+      // Only retain rooms for explicitly unavailable, still authorized hosts.
+      // A successful empty list or a revoked host must evict previous entries.
+      if (index.unavailableHosts?.length && value) {
+        const unavailable = new Set(index.unavailableHosts);
+        for (const channel of value.channels) {
+          const host = parseWorkspaceItemId(channel.id)?.hostId;
+          if (!host || !unavailable.has(host)) continue;
+          if (!index.channels.some(item => item.id === channel.id)) index.channels.push(channel);
+          const preview = value.previews?.[channel.id];
+          if (preview !== undefined) (index.previews ??= {})[channel.id] ??= preview;
+        }
+        index.channels.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+      }
+      return index;
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) w.report(error);
       return { channels: [] } as ChannelIndex;
     }
   });
   const channels = () => channelIndex.latest?.channels ?? [];
+  const sidebarChannels = createMemo(() => new Map(channels().map(item => [item.id, item])));
   const channelId = () => page() === "channels" ? view().id ?? channels().find((channel) => !channel.archivedAt)?.id ?? channels()[0]?.id : undefined;
   const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
   const sidebarVisible = () => !mobile() || mobileList();
@@ -659,20 +674,23 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
             <Show when={mobileList()}><div class="mobile-list-label">{t("助手", "Bots")}</div></Show>
             <div class="chat-list" role="group" aria-label={t("会话列表", "Chat list")}>
-              <For each={channels()}>{(channel) => (
-                <button type="button" class="nav-row sidebar-agent sidebar-channel" data-channel-id={channel.id}
-                  classList={{ chosen: channelId() === channel.id && !creatingChannel() }} aria-label={channel.title}
-                  aria-current={channelId() === channel.id && !creatingChannel() ? "true" : undefined}
-                  onClick={() => route("channels", channel.id)}>
-                  <ChannelAvatar channel={channel} agents={w.agents()} stateFor={w.avatarStateFor} />
+              <For each={[...sidebarChannels().keys()]}>{(id) => {
+                // Keep the native pointer target mounted during workspace refreshes.
+                const channel = () => sidebarChannels().get(id)!;
+                return (
+                <button type="button" class="nav-row sidebar-agent sidebar-channel" data-channel-id={id}
+                  classList={{ chosen: channelId() === id && !creatingChannel() }} aria-label={channel().title}
+                  aria-current={channelId() === id && !creatingChannel() ? "true" : undefined}
+                  onClick={() => route("channels", id)}>
+                  <ChannelAvatar channel={channel()} agents={w.agents()} stateFor={w.avatarStateFor} />
                   <span class="sidebar-agent-content">
-                    <span class="sidebar-agent-name">{channel.title}</span>
-                    <span class="sidebar-agent-preview">{channel.archivedAt ? t("已归档", "Archived")
-                      : channelIndex.latest?.previews?.[channel.id]?.replace(/\s+/gu, " ").trim() || t("暂无消息", "No messages yet")}</span>
+                    <span class="sidebar-agent-name">{channel().title}</span>
+                    <span class="sidebar-agent-preview">{channel().archivedAt ? t("已归档", "Archived")
+                      : channelIndex.latest?.previews?.[id]?.replace(/\s+/gu, " ").trim() || t("暂无消息", "No messages yet")}</span>
                   </span>
-                  <Show when={w.messageMarks.unread(channel.id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
+                  <Show when={w.messageMarks.unread(id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
                 </button>
-              )}</For>
+              ); }}</For>
               <For each={[...sidebarAgents().keys()]} fallback={w.loaded() && !channels().length && <p class="empty-list">{t("暂无助手", "No agents")}</p>}>
                   {(agentId) => {
                     const agent = () => sidebarAgents().get(agentId);
@@ -798,7 +816,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
           </section>
         </Show>
-        <ChannelsPage w={w} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
+        <ChannelsPage w={w} index={channelIndex.latest?.channels} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
           create={newChannel} changed={updateChannel} />
         <Show when={creatingChannel()}>
           <ChannelEditor agents={w.agents()} close={() => setCreatingChannel(false)} saved={(channel) => {
@@ -974,6 +992,7 @@ export default function App() {
     document.documentElement.dataset.motion = reduceMotion() ? "reduced" : "auto";
     save("language", language());
     document.documentElement.dataset.replyBackground = replyBackground() ? "on" : "off";
+    save("queueOnEnter", queueOnEnter() ? "1" : "0");
     save("replyBackground", replyBackground() ? "1" : "0");
     save("theme", theme());
     save("reduceMotion", reduceMotion() ? "1" : "0");

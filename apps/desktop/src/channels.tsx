@@ -11,7 +11,7 @@ import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } fro
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { encodeAttachment } from "./workspace";
 import type { ArtifactRef, Channel, ChannelMessage } from "@entra/contracts";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
@@ -29,6 +29,7 @@ type ChannelTaskActivity = Pick<AssistantInteraction, "workspaceActivity"> & {
   id: string; agentId: string; createdAt: string; taskId: string; taskTitle: string; workspaceId?: string;
 };
 type ChannelSnapshot = {
+  replica?: boolean;
   stats?: Record<string,{ started:number; replies:number; tokens:number|null; partial:boolean }>;
   taskActivities?: ChannelTaskActivity[];
   channel: Channel;
@@ -47,21 +48,54 @@ export function ChannelsPage(p: {
   w: Workspace;
   active: boolean;
   recordId?: string;
+  index?: Channel[];
   create(): void;
   changed(channel: Channel): void;
 }) {
   const id = () => p.recordId ?? "";
+  const recent = new Map<string, ChannelSnapshot>();
   const [snapshot, { refetch: refetchDetail }] = createResource(
     () => id() ? { id: id(), revision: p.w.revision(), approvals: p.w.approvals() } : undefined,
     async ({ id }) => {
       try {
-        return await api<ChannelSnapshot>(`channels/${enc(id)}`);
+        const room = await api<ChannelSnapshot>(`channels/${enc(id)}`);
+        return { id, room, offline: false };
       } catch (error) {
-        p.w.report(error);
+        if (error instanceof ApiError && [502, 503, 504].includes(error.status))
+          return { id, room: recent.get(id), offline: true };
+        recent.delete(id);
+        if (id === p.recordId && !(error instanceof ApiError && [403, 404].includes(error.status))) p.w.report(error);
       }
     },
   );
-  const detail = () => snapshot.latest?.channel.id === id() ? snapshot.latest : undefined;
+  const visibleRooms = createMemo(() => p.index && new Set(p.index.map(channel => channel.id)));
+  // Only the winning resource request may populate the cache. In particular,
+  // a late response after removal must not restore access to a stale room.
+  createEffect(() => {
+    const visible = visibleRooms();
+    if (!visible) return;
+    for (const key of recent.keys()) if (!visible.has(key)) recent.delete(key);
+    const result = snapshot.latest;
+    if (!result?.room || result.offline || !visible.has(result.id)) return;
+    recent.delete(result.id);
+    if (recent.size >= 16) recent.delete(recent.keys().next().value!);
+    recent.set(result.id, result.room);
+  });
+  const listed = () => visibleRooms()?.has(id());
+  const offline = () => listed() !== false && snapshot.latest?.id === id() && snapshot.latest.offline;
+  const detail = () => {
+    const result = snapshot.latest;
+    if (!result || result.id !== id()) return;
+    if ((result.offline || result.id.includes("~")) && !listed()) return;
+    return result.room;
+  };
+  createEffect(() => {
+    if (!p.active || !offline() || snapshot.loading || p.w.hostFor(id())?.online === false) return;
+    const timer = window.setTimeout(() => void refetchDetail(), 10000);
+    onCleanup(() => clearTimeout(timer));
+  });
+  const retry = () => <button type="button" class="compact" disabled={snapshot.loading}
+    onClick={() => void refetchDetail()}>{t("重试", "Retry")}</button>;
   const approvalIds = () => detail()?.approvalRefs?.filter(a => a.status === "pending").map(a => a.id) ?? [];
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
@@ -83,6 +117,10 @@ export function ChannelsPage(p: {
   }
   const [reply, setReply] = createSignal<ChannelMessage>();
   const [sendBusy, setSendBusy] = createSignal(false);
+  // A failed HTTP response may follow a successful commit. Only a retry of the
+  // same draft, quote, audience and files can reuse this channel request ID.
+  const attempts = new Map<string, { requestId: string; payload: string; files: File[] }>();
+  const [uncertain, setUncertain] = createSignal<string>();
   const [older, setOlder] = createSignal<ChannelMessage[]>([]);
   const [olderRuns, setOlderRuns] = createSignal<Record<string, ChannelRun>>({});
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
@@ -96,6 +134,10 @@ export function ChannelsPage(p: {
   const roster = () => (detail()?.channel.memberIds ?? []).map(id => ({id,name:agent(id)?.name ?? id}));
   const storageKey = (channel: string) => "entra.channelDraft." + channel;
   function writeDraft(value: string, channel = id()) {
+    if (value !== drafts()[channel]) {
+      attempts.delete(channel);
+      if (uncertain() === channel) setUncertain(undefined);
+    }
     setDrafts(rows => ({...rows, [channel]: value}));
     try {
       if (value) sessionStorage.setItem(storageKey(channel), value);
@@ -342,7 +384,7 @@ export function ChannelsPage(p: {
     return filterOpenRecipients(targets, body(), key => key.includes("~") || id().includes("~") ? undefined : agent(key)?.role).length;
   };
   async function send() {
-    if (needsAck()) return;
+    if (needsAck() || offline()) return;
     const channelId = id(), draft = current();
     const content = draft.replace(tokenPattern, (token: string, key: string, index: number) => {
       if (!draft.slice(0, index).replace(tokenPattern, "").trim()) return " ";
@@ -355,14 +397,24 @@ export function ChannelsPage(p: {
     const audience = recipientPreview();
     if (audience.invalid) return;
     if ((!content && !selected.length) || sendBusy() || detail()?.channel.archivedAt) return;
+    const input = {
+      targetAgentIds: picked().length && audience.kind === "direct" ? audience.targets.map(m => m.id) : undefined,
+      broadcast: picked().length && audience.kind === "broadcast" ? true : undefined,
+      content, replyToMessageId,
+    };
+    const payload = JSON.stringify(input);
+    const previous = attempts.get(channelId);
+    const requestId = previous?.payload === payload && previous.files.length === selected.length &&
+      previous.files.every((file, i) => file === selected[i]) ? previous.requestId : crypto.randomUUID();
+    attempts.set(channelId, { requestId, payload, files: [...selected] });
     setSendBusy(true);
     try {
       await api(`channels/${enc(channelId)}/messages`, "POST", {
-        targetAgentIds: picked().length && audience.kind === "direct" ? audience.targets.map(m=>m.id) : undefined,
-        broadcast: picked().length && audience.kind === "broadcast" ? true : undefined,
-        content, requestId: crypto.randomUUID(), replyToMessageId,
+        ...input, requestId,
         ...(selected.length ? { attachments: await Promise.all(selected.map(encodeAttachment)) } : {}),
       });
+      attempts.delete(channelId);
+      if (uncertain() === channelId) setUncertain(undefined);
       if (drafts()[channelId] === draft) writeDraft("",channelId);
       for (const file of selected) p.w.removeAttachment(file, key);
 
@@ -372,7 +424,10 @@ export function ChannelsPage(p: {
       }
       await refetchDetail();
     } catch (error) {
-      p.w.report(error);
+      if (error instanceof ApiError && [502, 503, 504].includes(error.status) && channelId.includes("~")) {
+        if (attempts.get(channelId)?.requestId === requestId) setUncertain(channelId);
+        if (channelId === id()) void refetchDetail();
+      } else p.w.report(error);
     } finally {
       setSendBusy(false);
     }
@@ -400,8 +455,12 @@ export function ChannelsPage(p: {
       }}>
       <Show when={detail()} fallback={
         <div class="channel-empty">
+          <Show when={offline()} fallback={<>
           <p class="muted">{snapshot.loading ? t("正在读取群聊…", "Loading channel…") : t("选择或新建一个群聊。", "Choose or create a channel.")}</p>
           <button type="button" disabled={!p.w.agents().length} onClick={p.create}>{t("创建群聊", "Create channel")}</button>
+          </>}>
+            <p class="muted">{t("暂时无法同步群聊", "Channel host is unreachable")}</p>{retry()}
+          </Show>
         </div>
       }>
           {(room) => <>
@@ -554,7 +613,16 @@ export function ChannelsPage(p: {
                 </div>
               </div>
               <div class="chat-dock">
+              <Show when={!offline()} fallback={<div class="channel-offline" role="status">
+                {t("群聊暂时无法同步，正在显示上次加载的消息", "Host unreachable. Showing previously loaded messages.")}{retry()}
+              </div>}>
               <Show when={!room().channel.archivedAt} fallback={<p class="channel-progress muted">{t("已归档。", "Archived.")}</p>}>
+                <Show when={room().replica}>
+                  <div class="channel-offline" role="status">{t("部分主机离线，文字消息将在重连后同步", "Some hosts are offline. Text messages will sync on reconnect.")}</div>
+                </Show>
+                <Show when={uncertain() === id()}>
+                  <div class="channel-offline" role="alert">{t("发送结果尚未确认。可重发原消息，系统会去重。", "Delivery unconfirmed. Retry the same message safely.")}</div>
+                </Show>
                 <form class="channel-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
                   <Show when={!needsAck()} fallback={<ChannelCostHint confirmed={focusComposer} />}>
                     <Show when={selecting()}>
@@ -601,12 +669,13 @@ export function ChannelsPage(p: {
                   </Show>
                 </form>
               </Show>
+              </Show>
               </div>
             </div>
             <Show when={p.active && preview()}>{item => <ArtifactPreview item={item()} close={() => setPreview(undefined)} />}</Show>
             <Show when={p.active && draftPreview()}>{file => <DraftImagePreview file={file()} files={files()} close={() => setDraftPreview(undefined)} />}</Show>
             <Show when={p.active && detailsOpen()}>
-              <ChannelDetails expected={expectedReaders()} usage={room().messages.flatMap(m => {
+              <ChannelDetails hostFor={p.w.hostFor} expected={expectedReaders()} usage={room().messages.flatMap(m => {
                 const stats = room().stats?.[m.id];
                 return stats ? [{ ...stats, seq:m.seq, readers:m.audience?.targets.length }] : [];
               })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members}

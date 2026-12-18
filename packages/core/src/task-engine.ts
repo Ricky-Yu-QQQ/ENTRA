@@ -5,7 +5,7 @@ import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
-import type { ConversationService } from "./conversation-service.js";
+import { queuedPrompt, type ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { ServiceError } from "./service-error.js";
@@ -68,7 +68,7 @@ export class TaskEngine {
   ): Task {
     return this.journal.commit((append) => {
       const agent = this.requireAgent(input.agentId);
-      if (agent.providerId === dotProviderId && !(externalMessage && deferStart)) throw new ServiceError(409, "Contact Dot using send_message");
+      if (agent.providerId === dotProviderId && !(externalMessage && deferStart)) throw new ServiceError(409, "Contact Dot using send_to_agent");
       if (input.conversationId != null) {
         this.requireConversation(input.conversationId, input.agentId);
         if (autoStart) this.checkThreadAllowsTask(this.database.getThread(input.conversationId));
@@ -238,9 +238,23 @@ export class TaskEngine {
     });
   }
 
+  verifyDelivery(id:string, outcome:"completed"|"not_executed", evidence:string){
+    return this.journal.commit(append=>{
+      const task=this.getTask(id);
+      if(task.status!=="FAILED" || !evidence.trim() || !this.database.sqlite.prepare(
+        "UPDATE mail_execution SET verification=?,evidence=? WHERE task=? AND verification='unknown'"
+      ).run(outcome,evidence,id).changes) throw new ServiceError(409,"No unresolved external operation");
+      if(outcome==="not_executed")return this.retryTask(id);
+      return this.saveTask(append,{...task,status:"COMPLETED",errorMessage:null,
+        checkpointJson:JSON.stringify({previous:task.checkpointJson,evidence}),updatedAt:new Date().toISOString()});
+    });
+  }
+
   retryTask(id: string): Task {
     return this.journal.commit((append) => {
       const task = this.getTask(id);
+      if (this.database.sqlite.prepare("SELECT 1 FROM mail_execution WHERE task=? AND verification='unknown'").get(id))
+        throw new ServiceError(409,"Verify the interrupted external operation before retrying");
       if (!retryable.has(task.status)) throw this.invalidTransition("retry", task);
       if (task.conversationId) this.checkThreadAllowsTask(this.database.getThread(task.conversationId));
       this.checkAttemptLimit(task);
@@ -396,6 +410,13 @@ export class TaskEngine {
   private saveRecovery(
     append: AppendEvent, task: Task, run: TaskRun | undefined, reason: string, now: string, durable = true,
   ): Task {
+    const operation=run?.traceSteps?.findLast(step=>step.kind==="tool" || step.kind==="command");
+    if (operation && this.database.sqlite.prepare(
+      "UPDATE mail_execution SET verification='unknown',operation=?,run=? WHERE task=?"
+    ).run(operation.id,run!.id,task.id).changes) {
+      durable=false;
+      reason="External operation outcome unknown. Check its receipt before retrying.";
+    }
     return this.saveTask(append, {
       ...task, status: durable && task.attemptCount < task.maxAttempts ? "QUEUED" : "FAILED",
       leaseOwner: null, leaseExpiresAt: null, errorMessage: reason, updatedAt: now,
@@ -457,6 +478,11 @@ export class TaskEngine {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED" || this.blocked(task)) return;
       if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
+      // Both direct auto-start and queue draining come through here. A bot receipt can
+      // also have source "chat", so only an actual queued user prompt gets priority.
+      if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&
+          this.database.listTasks({ conversationId: task.conversationId, status: "QUEUED" })
+            .some(candidate => candidate.source === "chat" && queuedPrompt(candidate))) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {
         this.saveTask(append, { ...task, status: "CANCELLED", updatedAt: new Date().toISOString() });
@@ -613,6 +639,12 @@ export class TaskEngine {
 
   private saveTask(append: AppendEvent, task: Task, runId?: string): Task {
     const saved = this.database.upsertTask(task);
+    const mail=this.database.sqlite.prepare("SELECT * FROM mail_execution WHERE task=?").get(saved.id);
+    if(mail){
+      const done=["COMPLETED","FAILED","CANCELLED"].includes(saved.status);
+      this.database.sqlite.prepare("UPDATE mail_entry SET processing=?,result=? WHERE stream=? AND id=?")
+        .run(mail.verification==="unknown"?"verify":saved.status,done?"pending":"none",mail.stream,mail.request);
+    }
     append(taskUpdatedEvent(saved, runId));
     this.assistantMessaging?.settle(saved, append);
     this.channels?.settle(saved, append);

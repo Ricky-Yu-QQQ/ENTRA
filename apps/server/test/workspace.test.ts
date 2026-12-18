@@ -266,6 +266,37 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     await linked(first, secondId);
     await linked(second, firstId);
     const stale = sockets.find(socket => new URL(socket.url).port === new URL(endpoint).port && socket.readyState === 1)!;
+    const burst = async (label: string) => {
+      const read = async (app: FastifyInstance, host: string, target: string, index: number) => {
+        const start = performance.now();
+        if (index === 0) await api(app, host + "/events?lastSeq=0");
+        else if (index === 1) await api(app, "workspace");
+        else await api(app, host + "/relay", "POST", { method: "GET",
+          resource: index % 2 ? "conversations" : "conversations/" + target + "/messages?replyParts=1" });
+        return Math.round(performance.now() - start);
+      };
+      const times = (await Promise.all([
+        ...Array.from({ length: 5 }, (_, i) => read(first, secondHost, b.conversation.id, i)),
+        ...Array.from({ length: 9 }, (_, i) => read(second, firstHost, original, i)),
+      ])).sort((a, b) => a - b);
+      console.info("Paired loopback", label, { count: times.length, median: times[6], max: times.at(-1) });
+      expect(times.at(-1)).toBeLessThan(8000);
+    };
+    await burst("stable");
+    // Lose three responses while the original socket still looks healthy to the caller.
+    const dropped = new Set<string>();
+    stale.addEventListener("message", event => {
+      const frame = JSON.parse(String(event.data));
+      if (frame.type === "request" && frame.call?.data?.resource === "conversations") dropped.add(frame.id);
+    });
+    const send = stale.send.bind(stale);
+    const gate = vi.spyOn(stale, "send").mockImplementation(data => {
+      if (typeof data === "string" && dropped.has(JSON.parse(data).id)) return;
+      send(data);
+    });
+    const inFlight = Array.from({ length: 3 }, () =>
+      api(first, secondHost + "/relay", "POST", { method: "GET", resource: "conversations" }));
+    await vi.waitFor(() => expect(dropped.size).toBe(3), { timeout: 3000 });
     // Keep the transport alive so its close callback cannot trigger recovery.
     Object.defineProperty(stale, "readyState", { configurable: true, value: WebSocket.CLOSING });
     try {
@@ -273,9 +304,13 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
         .toContainEqual(expect.objectContaining({ id: firstId, online: false, reconnecting: true }));
       await linked(second, firstId);
     } finally {
+      gate.mockRestore();
       Reflect.deleteProperty(stale, "readyState");
       stale.close();
     }
+    await burst("reconnected");
+    for (const result of await Promise.all(inFlight)) expect(result.conversations).toContainEqual(expect.objectContaining({ id: b.conversation.id }));
+    await burst("subsequent");
     await api(second, firstHost, "PATCH", { name: "Mac 回归机" }, 204);
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: firstId, name: "Mac 回归机" }));
     await api(first, secondHost, "PATCH", { name: "Linux 测试机" }, 204);
@@ -363,9 +398,22 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     const requestId = randomUUID();
     const target = workspaceItemId(secondId, b.agent.id);
     const draft = { requestId, target, conversationId: original, message: "Run release regression with approval and diff" };
-    await api(first, "workspace/delegations", "POST", draft, 202);
-    await api(first, "workspace/delegations", "POST", draft, 202);
-    await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("WAITING_APPROVAL"), { timeout: 6_000 });
+    const outbound = vi.spyOn(WorkspaceWire.prototype, "call");
+    try {
+      await api(first, "workspace/delegations", "POST", draft, 202);
+      await api(first, "workspace/delegations", "POST", draft, 202);
+      await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("WAITING_APPROVAL"), { timeout: 6_000 });
+      const index = outbound.mock.calls.findIndex(([frame]) => frame.action === "mail" && frame.hostId === secondId && JSON.stringify(frame.data).includes(requestId));
+      expect(index).toBeGreaterThanOrEqual(0);
+      const [dispatch] = outbound.mock.calls[index];
+      const link = outbound.mock.contexts[index] as WorkspaceWire;
+      await expect(call.call(link, dispatch)).resolves.toMatchObject({through:1});
+      const changed=structuredClone(dispatch.data) as {rows:{body:{content:string}}[]};
+      changed.rows[0].body.content="Changed body with the same ID";
+      await expect(call.call(link,{...dispatch,data:changed})).rejects.toMatchObject({statusCode:409});
+    } finally {
+      outbound.mockRestore();
+    }
     const [task] = (await api(second, "tasks")).tasks;
     expect(task.agentId).toBe(b.agent.id);
     expect(task.conversationId).toBe(b.conversation.id);
@@ -377,8 +425,8 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     const replies = (await api(first, `conversations/${original}/messages`)).messages.filter(({ assistantInteraction }: any) =>
       assistantInteraction?.requestId === requestId && assistantInteraction.kind === "reply");
     expect(replies).toHaveLength(1);
-    const assetId = replies[0].artifacts[0].id.split("~")[1];
-    expect(await api(first, `workspace/hosts/${secondId}/artifacts/${assetId}`)).toContain("diff --git");
+    const assetId = replies[0].artifacts[0].id;
+    expect(Buffer.from((await api(first, `artifacts/${assetId}?encoding=base64`)).content,"base64").toString()).toContain("diff --git");
     expect((await api(first, "tasks")).tasks).toHaveLength(0);
     const followUp = { requestId: randomUUID(), message: "Check the regression summary again" };
     await api(first, `workspace/delegations/${requestId}/follow-up`, "POST", followUp);
@@ -395,6 +443,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       .toBe("COMPLETED"), { timeout: 7_000 });
 
     await second.close();
+    await vi.waitFor(async () => expect((await api(first, "channels?previews=1")).unavailableHosts).toContain(secondId));
     await api(first, room, "PATCH", {title:"Changed while offline"});
     await api(first, secondHost, "PATCH", { name: "Linux 测试台" }, 204);
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试台", online: false }));
@@ -488,11 +537,62 @@ it("keeps direct phone chats and peer delegations working across outages and res
       expect(discovery.hosts.map(({ id }: { id: string }) => id)).toEqual(expect.arrayContaining([firstId, secondId, thirdId]));
     }, { timeout: 8_000 });
 
+    const recipient = workspaceItemId(thirdId, thirdBot.agent.id);
+    const { channel } = await api(initialSecond, "channels", {
+      title: "Queued remote messages", memberIds: [secondBot.agent.id, recipient],
+    }, 201);
+    const room = "channels/" + channel.id;
+    const shared = (await api(first, "channels", {
+      title: "Peer conversation", memberIds: [workspaceItemId(secondId,secondBot.agent.id), recipient],
+    }, 201)).channel;
+    const address = workspaceItemId(firstId, shared.id);
+    const thread = "channels/" + address;
+    const ambiguous = {requestId:randomUUID(), content:"First delivery", targetAgentIds:[recipient]};
+    const originalCall = WorkspaceWire.prototype.call;
+    const interrupt = vi.spyOn(WorkspaceWire.prototype,"call").mockImplementation(async function(this:WorkspaceWire,input) {
+      const result = await originalCall.call(this,input);
+      if (input.action === "api" && JSON.stringify(input.data).includes(ambiguous.requestId))
+        throw new ServiceError(504, "Dropped channel send response");
+      return result;
+    });
+    try { await api(initialSecond, thread+"/messages", ambiguous, 504); }
+    finally { interrupt.mockRestore(); }
+    await vi.waitFor(async()=>expect((await api(first,"channels/"+shared.id)).pending).toBe(0),{timeout:6000});
+    await Promise.all([api(initialSecond, thread), api(initialThird, thread)]);
     await stop(first);
     await Promise.all([online(initialSecond, firstId, false), online(initialSecond, thirdId)]);
-    await Promise.all([stop(initialSecond), stop(initialThird)]);
-    const [second, third] = await Promise.all([start("Ubuntu", initialSecond.port), start("Linux", initialThird.port)]);
-    await Promise.all([online(second, thirdId), online(third, secondId)]);
+    await stop(initialThird);
+    await online(initialSecond, thirdId, false);
+    const draft = { requestId: randomUUID(), content: "Please check this offline request", targetAgentIds: [recipient] };
+    await api(initialSecond, room + "/messages", draft, 202);
+    expect((await api(initialSecond, room)).pending).toBe(1);
+    await stop(initialSecond);
+    const second = await start("Ubuntu", initialSecond.port);
+    const call = WorkspaceWire.prototype.call;
+    let dropped = false;
+    const lostAck = vi.spyOn(WorkspaceWire.prototype, "call").mockImplementation(async function (this: WorkspaceWire, input) {
+      const result = await call.call(this, input);
+      if (input.action === "channel_status" && !dropped) {
+        dropped = true;
+        throw new ServiceError(504, "Fixture lost peer acknowledgement");
+      }
+      return result;
+    });
+    const third = await start("Linux", initialThird.port);
+    try {
+      await Promise.all([online(second, thirdId), online(third, secondId)]);
+      await vi.waitFor(async () => {
+        const view = await api(second, room);
+        expect(dropped).toBe(true);
+        expect(view.pending).toBe(0);
+        expect(view.messages.filter((m: { replyToMessageId?: string; authorAgentId?: string }) =>
+          m.replyToMessageId === draft.requestId && m.authorAgentId === recipient)).toHaveLength(1);
+      }, { timeout: 10000 });
+      const remoteDb = new DatabaseSync(join(root, "Linux", "entra.sqlite"), { readOnly: true });
+      try {
+        expect(remoteDb.prepare("SELECT count(*) n FROM channel_receipts WHERE prompt=?").get(draft.requestId)?.n).toBe(1);
+      } finally { remoteDb.close(); }
+    } finally { lostAck.mockRestore(); }
 
     const directory = await api(second, "workspace/mobile", {}, 200, deviceToken);
     expect(directory).toMatchObject({ workspaceId: firstId, hostId: secondId });
@@ -504,8 +604,13 @@ it("keeps direct phone chats and peer delegations working across outages and res
     await vi.waitFor(async () => {
       expect((await api(third, `runs/${runId}/trace`)).run.status).toBe("COMPLETED");
     }, { timeout: 7_000 });
-    const journal = await api(third, `workspace/hosts/${thirdId}/events?lastSeq=0`, undefined, 200, deviceToken);
-    expect(journal.events).toContainEqual(expect.objectContaining({ type: "run_finished", runId }));
+    const events: { seq: number; type: string; runId?: string }[] = [];
+    for (let page = 0; page < 10; page++) {
+      const journal = await api(third, `workspace/hosts/${thirdId}/events?lastSeq=${events.at(-1)?.seq ?? 0}`, undefined, 200, deviceToken);
+      events.push(...journal.events);
+      if (!journal.events.length || events.some(event => event.type === "run_finished" && event.runId === runId)) break;
+    }
+    expect(events).toContainEqual(expect.objectContaining({ type: "run_finished", runId }));
     expect((await api(third, chat + "/messages", undefined, 200, deviceToken)).messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: "user", content: request }),
       expect.objectContaining({ role: "assistant", runId, content: expect.stringContaining("The simulated review is complete") }),
@@ -520,6 +625,39 @@ it("keeps direct phone chats and peer delegations working across outages and res
       expect(delegations[0]).toMatchObject({ id: requestId, status: "COMPLETED" });
     }, { timeout: 8_000 });
 
+    // The machine that created the room is offline. Both surviving peers
+    // have restarted since reading it. Each writes and targets the other.
+    const forward = { requestId:randomUUID(), content:"Please review on Linux", attachments:[{name:"check.txt",mimeType:"text/plain",bytes:Buffer.from("offline file").toString("base64")}], targetAgentIds:[recipient] };
+    expect((await api(second, "channels")).channels.filter((c:{id:string})=>c.id===address)).toHaveLength(1);
+    await api(second,thread+"/messages",ambiguous,503);
+    await api(second,thread+"/messages",forward,202);
+    await api(second,thread+"/messages",forward,202);
+    await api(second,thread+"/messages",{...forward,content:"different"},409);
+    const answered = async (host:Host,path:string,prompt:string) => {
+      const view = await api(host,path);
+      expect(view.messages.filter((m:{id:string})=>m.id===prompt)).toHaveLength(1);
+      const replies = view.messages.filter((m:{replyToMessageId:string})=>m.replyToMessageId===prompt);
+      expect(replies).toHaveLength(1);
+      return replies[0].id;
+    };
+    const quote = await vi.waitFor(()=>answered(third,thread,forward.requestId),{timeout:8000});
+    expect((await api(third,"channels?previews=1")).previews[address]).toBe((await api(third,thread)).messages.at(-1).content.slice(0,240));
+    const reverse = {requestId:randomUUID(),content:"Check on Ubuntu",replyToMessageId:quote,
+      targetAgentIds:[workspaceItemId(secondId,secondBot.agent.id)]};
+    await api(third,thread+"/messages",reverse,202);
+    await vi.waitFor(()=>answered(second,thread,reverse.requestId),{timeout:8000});
+    const recovered = await start("Mac",first.port);
+    await online(second,firstId);
+    await api(second,thread+"/messages",ambiguous,202);
+    await api(second,thread+"/messages",forward,202);
+    await answered(recovered,"channels/"+shared.id,ambiguous.requestId);
+    await vi.waitFor(async()=>{
+      expect(await answered(recovered,"channels/"+shared.id,forward.requestId)).toBe(quote);
+      await answered(recovered,"channels/"+shared.id,reverse.requestId);
+      const asset=(await api(recovered,"channels/"+shared.id)).messages.find((m:{id:string})=>m.id===forward.requestId).artifacts[0];
+      expect(await api(recovered,"artifacts/"+asset.id+"?encoding=base64")).toEqual({content:forward.attachments[0].bytes});
+      expect((await api(recovered,"channels/"+shared.id)).pending).toBe(0);
+    },{timeout:8000});
     const fourth = await start("Spare");
     await api(fourth, "agents", undefined, 401, deviceToken);
     const mobileInvite = await api(third, "workspace/mobile/invites", { target: "host" }, 201, deviceToken);
@@ -590,6 +728,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
           ALTER TABLE routines DROP COLUMN schedule;
           ALTER TABLE conversations DROP COLUMN runtime_override;
           DROP TABLE task_plans;
+          DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;
           DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts;
           ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
           PRAGMA user_version = 16;
@@ -765,7 +904,7 @@ it("bounds unacknowledged Bot delivery at five minutes",async()=>{
   vi.useFakeTimers();
   const wire=new WorkspaceWire(()=>{},()=>{});
   try {
-    const pending=wire.call({hostId:"a".repeat(64),action:"bot_reply",data:{}});
+    const pending=wire.call({hostId:"a".repeat(64),action:"mail",data:{kind:"bot_reply"}});
     const rejected=expect(pending).rejects.toMatchObject({statusCode:504});
     await vi.advanceTimersByTimeAsync(299999);
     expect(vi.getTimerCount()).toBeGreaterThan(0);

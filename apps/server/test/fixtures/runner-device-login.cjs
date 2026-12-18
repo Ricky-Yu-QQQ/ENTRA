@@ -80,6 +80,7 @@ if (agyUsage) {
   let selectedEffort = agy ? "high" : "";
   let codexMcp, appApproval, runtimeMode;
   let heldForSteer;
+  let deferredSteer = false;
   let pendingApproval;
   let streamTimer;
   const grokModels = [
@@ -160,7 +161,7 @@ if (agyUsage) {
           protocolVersion: 1,
           agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
           authMethods: [{ id: "grok.com" }, ...(existsSync(auth) ? [{ id: "cached_token" }] : [])],
-        } : { userAgent: "codex/0.171.0 (fixture)" });
+        } : { userAgent: "codex/0.179.0 (fixture)" });
         break;
       case "account/rateLimits/read":
         reply({ rateLimits: { primary: { windowDurationMins: 10080, usedPercent: 9, resetsAt: 1900000000 } } });
@@ -304,6 +305,7 @@ if (agyUsage) {
       case "thread/resume":
         selectedModel = params.model || "";
         runtimeMode = params.approvalPolicy + "/" + params.sandbox;
+        deferredSteer = params.config?.features?.instant_interrupt === false;
         appApproval = params.config?.apps?._default?.default_tools_approval_mode;
         codexMcp = params.config?.mcp_servers?.entra;
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
@@ -339,6 +341,12 @@ if (agyUsage) {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
         };
+        if (lines.some(line=>line.startsWith('Return only JSON {"summary":"updated history"'))) {
+          const input=JSON.parse(lines.find(line=>line.startsWith('{"previous":')));
+          complete(JSON.stringify({summary:"",requests:[...input.previous.requests,...input.messages.filter(row=>row.request)
+            .map(row=>({id:row.id,action:"act",summary:row.content}))]}));
+          break;
+        }
         if (lines.includes("Fixture native policy")) { complete(runtimeMode); break; }
         const scope = { threadId: params.threadId, turnId: turn.id };
         const askForApproval = (reason, resolve) => {
@@ -552,6 +560,11 @@ if (agyUsage) {
           } };
           break;
         }
+        if (lines.includes("Fixture uninterrupted answer")) {
+          emitDelta("此时 Bot", "continuous");
+          askForApproval("Finish the answer", () => complete(" B 应该知道完整的上下文。", "continuous"));
+          break;
+        }
         if (lines.includes("Fixture hold for follow-up")) {
           heldForSteer = { ...scope, complete };
           break;
@@ -637,14 +650,30 @@ if (agyUsage) {
           complete("补充的校验和检查已结束。");
           break;
         }
+        if (lines.includes("只处理新要求")) { complete("新要求已单独记录"); break; }
         if (results.includes("Linux 验收三项检查")) {
           emitDelta("正在汇总原始证据", "summary");
-          heldForSteer = { ...scope, complete: () => complete("新要求已单独记录", "summary") };
+          const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
+          notify("item/started", { ...scope, item: { ...tool, status: "inProgress" } });
+          let pending;
+          if (deferredSteer) heldForSteer = { ...scope, complete: text => { pending = text; } };
+          askForApproval("Finish the summary", () => {
+            notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
+            heldForSteer = undefined;
+            if (!pending) return complete("，汇总完成。", "summary");
+            emitDelta("，汇总完成。", "summary");
+            complete(pending === "只处理新要求" ? "新要求已单独记录" : pending, "next-answer");
+          });
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {
           void assign({ title: "Linux 验收", description: "Linux 验收三项检查" })
-            .then(() => complete("已派发三项检查。")).catch(() => complete("派发失败。"));
+            .then(() => {
+              if (lines.includes("Fixture wait for workspace")) {
+                emitDelta("正在等待", "dispatch");
+                askForApproval("Finish the dispatch", () => complete("工作台结果。", "dispatch"));
+              } else complete("已派发三项检查。");
+            }).catch(() => complete("派发失败。"));
           break;
         }
         if (lines.some(line => line.includes("Linux 验收三项检查"))) {
@@ -872,7 +901,7 @@ if (agyUsage) {
           }
           const reviewer = channel.members.find(({ id }) => id !== channel.agentId);
           if (reviewer && readinessCheck) {
-            void call("channel_assign", { agentIds: [reviewer.id], message: handoff })
+            void call("send_to_agent", {target:{type:"channel",id:channel.id}, priority:true, recipients:[reviewer.id], message: handoff })
               .then(() => call("send_to_user",{content:"签名检查通过。验收结果已记入发布清单。"}))
               .then(() => complete("internal only"))
               .catch(() => complete("群聊分工失败。"));
@@ -899,10 +928,10 @@ if (agyUsage) {
           const file = lines.map(line => /^Fixture peer artifact: ([0-9a-f-]{36})$/u.exec(line)).find(Boolean);
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => {
-              const input = { message: peer[2], priority: peer[2]!=="Fixture private note", ...(file && { artifactIds: [file[1]] }) };
-              return peer[1] === "OpenAI Dot"
-                ? call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input })
-                : call("send_message", { targetAgentId: agents[0].id, ...input });
+              const input = { message: peer[2], priority: peer[2]!=="Fixture private note",
+                ...(peer[2]==="检查安装包签名。" && {response:"result"}),
+                ...(file && { artifactIds: [file[1]] }) };
+              return call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input });
             }).then(() => complete(""))
             .catch(() => complete("助手私聊发送失败。"));
           break;

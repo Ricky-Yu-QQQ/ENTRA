@@ -1020,7 +1020,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
   }
 });
 
-test("steers a remote Codex turn and queues retryable follow-ups on a remote simulated runner", async ({ browser }, info) => {
+test("queues input during a remote Codex turn and queues retryable follow-ups on a remote simulated runner", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
   const owner = await openHost(browser, mac);
   const peer = await openHost(browser, linux);
@@ -1039,9 +1039,9 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
       if (holdHistory && resource.includes("/messages?")) await release.promise;
       await route.fallback();
     });
-    await live.fill("Fixture hold for follow-up");
+    await live.fill("Fixture uninterrupted answer");
     await live.press("Enter");
-    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture hold for follow-up" });
+    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture uninterrupted answer" });
     try {
       await expect(live).toBeEmpty();
       await expect(posted).toBeVisible({ timeout: 2000 });
@@ -1049,15 +1049,31 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
       holdHistory = false;
       release.resolve();
     }
-    const follow = owner.tab.getByRole("button", { name: "追加发送", exact: true });
+    const follow = owner.tab.getByRole("button", { name: "优先发送", exact: true });
     await expect(owner.tab.getByRole("button", { name: "停止生成" })).toBeVisible();
     const remotePrompt = owner.tab.waitForResponse((response) =>
       response.url().endsWith("/relay") && response.request().postDataJSON().resource?.endsWith("/prompt"));
-    await live.fill("Remote steer reached the current turn");
+    await live.fill("Fixture reply: Remote queued reply");
     await follow.click();
-    expect(await (await remotePrompt).json()).toMatchObject({ delivery: "steered" });
+    expect(await (await remotePrompt).json()).toMatchObject({ delivery: "queued" });
     await expect(posted).toHaveCount(1);
-    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote steer reached the current turn");
+    await expect(owner.tab.locator(".queued-chat-prompts")).toContainText("Remote queued reply");
+    await owner.tab.getByRole("button", { name: "批准", exact: true }).click();
+    await expect(owner.tab.locator(".transcript")).toContainText("此时 Bot B 应该知道完整的上下文。");
+    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote queued reply");
+
+    const created = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/side-threads`,
+      { data: { title: "远端排队验证" } });
+    await expect(created).toBeOK();
+    await (await openChatPicker(owner.tab)).getByRole("tab", { name: "远端排队验证", exact: true }).click();
+    await live.fill("Fixture hold for follow-up");
+    await live.press("Enter");
+    await expect(owner.tab.getByRole("button", { name: "停止生成" })).toBeVisible();
+    await live.fill("Remote queued message");
+    await owner.tab.getByRole("button", { name: "排队发送" }).click();
+    await owner.tab.getByRole("button", { name: "改为追加" }).click();
+    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote queued message");
+    await expect(owner.tab.locator(".queued-chat-prompts")).toHaveCount(0);
 
     await peer.tab.reload();
     await peer.tab.getByRole("button", { name: "Mac 开发 Bot", exact: true }).click();
@@ -1084,7 +1100,7 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await editor.press("Enter");
     const pending = peer.tab.getByRole("list", { name: "待处理的消息" });
     await expect(pending.getByRole("listitem")).toHaveText([
-      "First remote follow-up等待当前回复结束", "Second remote follow-up等待当前回复结束",
+      "First remote follow-up当前回复结束后优先处理", "Second remote follow-up当前回复结束后优先处理",
     ]);
     await peer.tab.screenshot({ path: info.outputPath("chat-followups-queued.png") });
     await peer.tab.getByRole("button", { name: "停止生成", exact: true }).click();
@@ -1272,6 +1288,12 @@ test("drops a settled remote approval after reconnect and restores an approval s
     });
     await owner.tab.route((url) => url.pathname === `/api/workspace/hosts/${remoteId}/events`, (route) =>
       offline ? route.fulfill({ json: { reset: false, events: [] } }) : route.continue());
+    // The directory can prefetch an index between pairing and the reload.
+    // Exercise the uncached path independently of that background request.
+    await owner.context.route(`**/api/workspace/hosts/${remoteId}/chat-cache**`,route=>route.fulfill({json:{}}));
+    await owner.tab.evaluate(()=>{
+      for(const key of Object.keys(localStorage))if(key.endsWith(".remoteChats.v1"))localStorage.removeItem(key);
+    });
     const index = Promise.withResolvers<void>();
     const relay = `**/api/workspace/hosts/${remoteId}/relay`;
     await owner.context.route(relay, async (route) => {
@@ -1847,10 +1869,25 @@ test("pages remote history, keeps main chat process details unloaded and restore
     };
     await checkMain();
     const older = feed.getByRole("button", { name: "查看更早消息" });
+    // A wheel gesture can cross both boundaries before the next click. Hold
+    // the first boundary with a bad page and verify explicit recovery.
+    let invalidPage = true;
+    await tab.route("**/relay", async route => {
+      const { resource } = route.request().postDataJSON();
+      if (invalidPage && resource.startsWith(path + "/messages?") && resource.includes("before=")) {
+        invalidPage = false;
+        return route.fulfill({ json: { messages: [], pageStart: 0 } });
+      }
+      return route.continue();
+    });
     await feed.hover();
     await tab.mouse.wheel(0, -10000);
+    const retry = feed.getByRole("button", { name: "读取失败，重试" });
+    await expect(retry).toBeVisible();
+    await expect(feed).not.toContainText("History row 20");
+    await retry.click();
     await expect(feed).toContainText("History row 20");
-    await older.click();
+    await feed.evaluate(element => element.querySelector<HTMLButtonElement>(".earlier-messages")?.click());
     await expect(feed.getByText("History row 01", { exact: true })).toHaveCount(1);
     await expect(older).toBeHidden();
     await tab.screenshot({ path: info.outputPath("older-remote-history.png") });

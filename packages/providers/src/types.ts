@@ -13,6 +13,7 @@ export interface SessionConfig {
   compactionEpoch?: number;
   mcpServers?: readonly AcpMcpServer[];
   permissionMode?: import("@entra/contracts").RunnerPermissionMode;
+  deferSteer?: boolean;
   askRuntimeConnectors?: boolean;
   disableRuntimeConnectors?: boolean;
   approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
@@ -45,6 +46,8 @@ export interface AgentSessionHandle {
   isolatedHomeDir: string;
   supportsResume: boolean;
   supportsMediaInput?: boolean;
+  /** Steering preserves the in-flight model response. */
+  supportsDeferredSteer?: boolean;
   /** MCP servers included in the native session's accepted configuration. */
   mcpServerNames?: readonly string[];
   agentId?: string;

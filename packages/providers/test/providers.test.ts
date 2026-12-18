@@ -130,7 +130,7 @@ lines.on("line", report(({ id, method, params, result }) => {
   switch (method) {
     case "initialize":
       assert.equal(params.clientInfo.name, "entra");
-      reply(id, { userAgent: "codex-test" });
+      reply(id, { userAgent: process.env.FIXTURE_USER_AGENT || "codex-test" });
       break;
     case "initialized":
       initialized = true;
@@ -162,6 +162,13 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.ok(initialized);
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.approvalPolicy, "on-request");
+      if (process.env.FIXTURE_USER_AGENT) {
+        assert.equal(params.config.features.instant_interrupt,
+          process.env.FIXTURE_USER_AGENT === "codex/0.179.0" && params.config.apps._default.default_tools_approval_mode === "writes" ? false : undefined);
+        threadId = params.threadId || "test-" + process.pid;
+        reply(id, { thread: { id: threadId } });
+        break;
+      }
       if (params.model === "channel-test") {
         assert.match(params.developerInstructions, /tools\.mcp__entra__send_to_user/);
         assert.equal(params.config.mcp_servers.entra.http_headers["X-Test"], method === "thread/start" ? "first" : "fresh");
@@ -861,6 +868,20 @@ describe("Codex app-server", () => {
       expect(await driver.initialize()).toMatchObject({ authStatus: "ready" });
     });
   });
+
+  it.each(["codex/0.179.0", "codex/0.171.0", "unknown"])(
+    "only enables deferred steering on verified sessions and resets it on resume (%s)", async userAgent => {
+      const options = await fakeOptions("codex", { providerEnv: { FIXTURE_USER_AGENT: userAgent } });
+      const driver = keep(new CodexAppServerDriver(options));
+      const initial = await driver.createSession({ workspacePath: workspace });
+      expect(initial.supportsDeferredSteer).toBe(false);
+      const background = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: true,
+        askRuntimeConnectors: true });
+      expect(background.supportsDeferredSteer).toBe(userAgent === "codex/0.179.0");
+      const user = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: false, askRuntimeConnectors: false });
+      expect(user.supportsDeferredSteer).toBe(false);
+    },
+  );
 
   it("steers, interrupts and restores the native thread under the original local ID", async () => {
     const options = await fakeOptions("codex");

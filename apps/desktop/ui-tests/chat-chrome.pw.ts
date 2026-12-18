@@ -71,7 +71,7 @@ for (const scale of [1, 2]) {
         await page.screenshot({ path: info.outputPath(`chat-${theme}-${scale}x.png`) });
         await editor.fill("继续");
         await expect(activity).toHaveText("思考中 · Fixture hold for follow-up");
-        await expect(action).toHaveAccessibleName("追加发送");
+        await expect(action).toHaveAccessibleName("排队发送");
         await expect(action).toHaveCSS("background-color", fill);
         expect(await action.boundingBox()).toEqual(box);
         expect(await editor.boundingBox()).toEqual(emptyEditor);
@@ -240,8 +240,11 @@ test("keeps the Bot in sync and the current step above the composer only while r
   await expect.poll(() => page.locator(".sidebar-agent.chosen .avatar canvas, .bot-details-toggle .avatar canvas, " +
     ".context-portrait-button .avatar canvas, .composer-activity .avatar canvas").evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("data-trick"))), { timeout: 8000 }).toEqual(Array(4).fill("twirl"));
-  await composer.locator("textarea").fill("完成整理");
-  await composer.getByRole("button", { name: "追加发送", exact: true }).click();
+  await composer.locator("textarea").fill("Fixture reply: 完成整理");
+  await composer.getByRole("button", { name: "优先发送", exact: true }).click();
+  await expect(page.locator(".queued-chat-prompts")).toContainText("完成整理");
+  await composer.getByRole("button", { name: "停止生成", exact: true }).click();
+  await expect(page.locator(".transcript article.assistant").last()).toContainText("完成整理");
   await expect(activity).toHaveCount(0);
   await expect(header.locator(".avatar")).toHaveAttribute("data-state", "success");
   await expect(profile).toHaveAttribute("data-state", "success");

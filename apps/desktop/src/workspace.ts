@@ -1029,6 +1029,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const { conversation, thread } = await api<{ conversation: Conversation; thread?: ConversationThread }>("conversations", "POST", {
       agentId,
       title,
+      ensureMain: true,
     });
     addConversation(conversation, thread);
     return conversation.id;
@@ -1048,7 +1049,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     await refresh();
   }
   const retries = new Map<string, { id: string; text: string; reply?: string; files: File[] }>();
-  async function send(onChatStarted?: (id: string) => void) {
+  async function send(onChatStarted?: (id: string) => void, followUpMode: "steer" | "queue" = "steer") {
     const text = draft().trim(),
       author = agent();
     const selected = threadFor(id());
@@ -1137,7 +1138,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         clearedEarly = true;
       }
       const accepted = await api<{ runId?: string; requestId?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
-        content: text, ...reference, runId: initial.runId, allowFollowUp: true, ...(encoded.length ? { attachments: encoded } : {}),
+        content: text, ...reference, runId: initial.runId, allowFollowUp: true, followUpMode, ...(encoded.length ? { attachments: encoded } : {}),
       });
       const acceptedId = accepted?.requestId ?? parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
       if (encoded.length && acceptedId !== initial.runId) {
@@ -1208,6 +1209,30 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     await Promise.all([refresh(), history()]).catch(report);
   }
 
+  const [promoting, setPromoting] = createSignal(new Set<string>());
+  async function steerQueued(requestId: string, runId: string) {
+    const target = id();
+    if (!target || promoting().has(requestId)) return;
+    setPromoting(previous => new Set(previous).add(requestId));
+    try {
+      await api(`conversations/${encodeURIComponent(target)}/steer-queued`, "POST", {
+        requestId: parseWorkspaceItemId(requestId)?.id ?? requestId,
+        runId: parseWorkspaceItemId(runId)?.id ?? runId,
+      });
+    } catch (error) {
+      if (target === id()) report(error instanceof ApiError && error.status === 409
+        ? t("当前回复或队列已经变化，请查看最新消息。", "The turn or queue changed. Check the latest messages.")
+        : error);
+    } finally {
+      setPromoting(previous => {
+        const next = new Set(previous);
+        next.delete(requestId);
+        return next;
+      });
+      if (!disposed && target === id()) await history();
+    }
+  }
+
   const stopping = () => Boolean(pendingHere()?.stopped || stops().has(id()));
   const pendingStart = () => {
     const prompt = pendingHere();
@@ -1266,7 +1291,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     loadingOlder: () => !!id() && olderPending() === id(),
     olderFailed: () => !!id() && olderFailed() === id(),
     traceRef: (messageId: string) => historyState.traceRefs?.[messageId],
-    queuedPrompts,
+    queuedPrompts, promoting, steerQueued,
     remoteHistoryStatus,
     historyReadFailed: () => !historyLoaded() && (historySync[id()] === "failed" || historySync[id()] === "retrying"),
     retryHistory: () => history().catch(report),

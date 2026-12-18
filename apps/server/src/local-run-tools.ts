@@ -38,7 +38,7 @@ function toolFailure(text: string): CallToolResult {
 }
 
 export function createRunToolServer(
-  context: LocalRunMcpContext, database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService, legacyCall?:string,
+  context: LocalRunMcpContext, database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService,
 ) {
   const { run, userId, historyAfterSeq } = context;
   const memoryContext = { userId, agentId: run.agentId, conversationId: run.conversationId };
@@ -270,10 +270,7 @@ export function createRunToolServer(
       description:"Look up a pending Bot delivery by deliveryId in this conversation. Wait for entra.delivery before retrying.",
       inputSchema:z.object({deliveryId:z.string().uuid()}).strict(),annotations:readOnly,
     }, ({deliveryId})=>reply(()=>collaboration.receipts.get({owner:run.agentId,thread:run.conversationId},deliveryId)));
-    mcp.registerTool("reply_message",{description:"Reply once to an incoming private request by requestId. If pending, wait for entra.delivery or use get_delivery. If offline, watch botId, then retry with the original requestId and text in this conversation.",
-        inputSchema:z.object({requestId:z.string().uuid(),text:z.string().trim().min(1).max(4000)}).strict(),
-        annotations:{...readOnly,readOnlyHint:false}},
-      ({requestId,text})=>reply(()=>collaboration.reply(run,requestId,text)));
+
   }
   function publishOnce(requestId: string | undefined, data: unknown, publish: () => {messageId: string}) {
     if (!requestId) return publish();
@@ -313,10 +310,19 @@ export function createRunToolServer(
     },({content,kind,to,requestId})=>reply(()=>publishOnce(requestId,["user",content,kind,to],
       ()=>context.publishUser!(content,kind,to))));
     mcp.registerTool("send_to_agent",{
-      description:"Send only authorized content to a Bot privately or a joined channel publicly. priority=false stores a note without waking a Bot. A receipt is not completion.",
+      description:"Send only authorized content to a Bot privately or a joined channel publicly. priority=false stores a note without waking a Bot. A receipt is not completion. For independent work requiring a result use response=result. To add instructions use relatedRequestId. Do not reassign without explicit user direction.",
       inputSchema:z.object({target:z.object({type:z.enum(["agent","channel"]),id:envelope.shape.targetAgentId}).strict(),
-        message:envelope.shape.message,priority:z.boolean(),replyTo:z.string().uuid().optional(),artifactIds:envelope.shape.artifactIds,requestId:z.string().uuid().optional()}).strict(),
+        message:envelope.shape.message,priority:z.boolean(),
+        response:z.enum(["explicit","result","none"]).optional(), relatedRequestId:id.optional(), sourceTaskId:id.optional(),
+        recipients:z.array(id).min(1).max(8).optional(),replyTo:z.string().uuid().optional(),artifactIds:envelope.shape.artifactIds,requestId:z.string().uuid().optional()}).strict(),
     },input=>reply(async()=>{
+      if(input.recipients) {
+        const current = database.getChannelDelivery(run.taskId);
+        if (!context.channelTools || !current || input.target.type !== "channel" || current.channelId !== input.target.id ||
+            input.replyTo || input.artifactIds?.length || !input.priority)
+          throw new ServiceError(400,"Only address current channel members");
+        return context.channelTools.assign(input.recipients,input.message);
+      }
       if(input.replyTo) {
         if(!collaboration || input.target.type!=="agent" || input.artifactIds?.length || !input.priority)
           throw new ServiceError(400,"A reply requires an agent target, priority and text only");
@@ -327,35 +333,26 @@ export function createRunToolServer(
         return publishOnce(input.requestId,["channel",input.target.id,input.message],
           ()=>context.publishChannel!(input.target.id,input.message));
       }
-      const message:SendAssistantMessage={targetAgentId:input.target.id,message:input.message,priority:input.priority,
-        route:"message",artifactIds:input.artifactIds,requestId:input.requestId,expectsReply:input.priority,manual:true};
-      const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
-        : assistantTools.send(message);
-      return {accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
-        requestId:"requestId" in receipt ? receipt.requestId : input.requestId,status:"status" in receipt ? receipt.status : "delivered"};
-    }));
-    if(!worker && legacyCall==="send_message") mcp.registerTool("send_message", {
-      description: "Send a private message to another ENTRA assistant when authorized by the current request. Use its default chat for a quick inquiry. If pending, wait for entra.delivery or use get_delivery. Reuse the original requestId on retry. Set taskId to add information to a task you delegated. Set priority=false for a note and expectsReply=false when no answer is needed. Use delegate_task for independent work.",
-      inputSchema: envelope.extend({ requestId:z.string().uuid().optional(), priority: z.boolean().default(true), expectsReply: z.boolean().optional(), taskId: id.optional() }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, input=>reply(()=>{
-      const envelope:SendAssistantMessage={...input,route:input.taskId?"follow_up":"message"};
-      return collaboration ? collaboration.sendMessage(run,envelope,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(envelope))
-        : assistantTools.send(envelope);
-    }));
-
-    if(!worker && legacyCall==="delegate_task") mcp.registerTool("delegate_task", {
-      description: "Send an authorized assignment to the other Bot's main chat. That Bot can open a workspace for the work. Returns a task ID for follow-ups. The result is delivered here. For a handoff, include sourceTaskId and summarize evidence and remaining work in message. No goal is required.",
-      inputSchema: envelope.extend({ sourceTaskId: id.optional() }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, (input) => reply(() => {
+      const result = input.response === "result";
+      if ((result || input.relatedRequestId || input.sourceTaskId) && (worker || !input.priority))
+        throw new ServiceError(400, "Independent work requires an active main chat");
       if (input.sourceTaskId) {
         const source = assistantTools.taskStatus(input.sourceTaskId).task;
-        if (source.agentId !== run.agentId || database.getTask(source.id)?.source !== "task") {
-          throw new ServiceError(404, "The source task is outside this Bot's work.");
-        }
+        if (!result || source.agentId !== run.agentId || database.getTask(source.id)?.source !== "task")
+          throw new ServiceError(404,"The source task is outside this Bot's work.");
       }
-      return send({ ...input, priority: true, route: "task" });
+      const message:SendAssistantMessage = {
+        targetAgentId:input.target.id, message:input.message, priority:input.priority,
+        route:input.relatedRequestId ? "follow_up" : result ? "task" : "message",
+        taskId:input.relatedRequestId, sourceTaskId:input.sourceTaskId, artifactIds:input.artifactIds,
+        requestId:input.requestId, expectsReply:input.priority && input.response !== "none",
+        manual:!result && !input.relatedRequestId,
+      };
+      if (result && !input.relatedRequestId) return send(message);
+      const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
+        : assistantTools.send(message);
+      return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
+        requestId:"requestId" in receipt ? receipt.requestId : input.requestId,status:"status" in receipt ? receipt.status : "delivered"};
     }));
 
     const { startTask, updateTask, createWorkspace, listWorkspaces } = assistantTools;
@@ -436,7 +433,7 @@ export function createRunToolServer(
     }));
 
     mcp.registerTool("task_status", {
-      description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, delegate_task, or list_tasks.",
+      description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, send_to_agent, or list_tasks.",
       inputSchema: z.object({ taskId: id }).strict(),
       annotations: readOnly,
     }, ({ taskId }) => reply(() => context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskStatus(taskId)));
@@ -448,16 +445,6 @@ export function createRunToolServer(
       description: "Read earlier shared messages for a missing detail or an explicit history request. Skip when the current request or quote suffices.",
       inputSchema: z.object({ limit, beforeSeq: position.optional() }).strict(), annotations: readOnly,
     }, ({ limit, beforeSeq }) => reply(() => channelTools.history(limit, beforeSeq)));
-    if(legacyCall==="channel_post") mcp.registerTool("channel_post", {
-      description: "Publish your public reply to the current channel. Call once per turn. Text here is visible to the channel members.",
-      inputSchema: z.object({ content: z.string().trim().min(1).max(16000) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ content }) => reply(() => channelTools.post(content)));
-    if(legacyCall==="channel_assign") mcp.registerTool("channel_assign", {
-      description: "Ask other members of this channel to contribute to the current request. The assignment is public. Use send_message or delegate_task for private work.",
-      inputSchema: z.object({ agentIds: z.array(id).min(1).max(8), message: z.string().trim().min(1).max(4000) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ agentIds, message }) => reply(() => channelTools.assign(agentIds, message)));
   }
 
   const memoryOwners = memories.authorizedOwners(memoryContext);

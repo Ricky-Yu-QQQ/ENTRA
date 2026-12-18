@@ -23,7 +23,7 @@ function request(app: FastifyInstance, url: string, method: "GET" | "POST" | "PA
 }
 
 function fixtureExecutable(version?: string) {
-  return `#!${process.execPath}\n${version ? fixture.replace(/1\.5\.4|0\.171\.0|1\.0\.98|1\.19\.6/gu, version) : fixture}`;
+  return `#!${process.execPath}\n${version ? fixture.replace(/1\.5\.4|0\.179\.0|1\.0\.98|1\.19\.6/gu, version) : fixture}`;
 }
 
 async function fixtureEnvironment(root: string) {
@@ -368,7 +368,7 @@ it("recovers a slow Codex after opening the workspace without launching a second
     expect(await profile()).toMatchObject({ status: "unavailable", startupPending: true });
     await writeFile(join(home, "release"), "");
     await vi.waitFor(async () => expect(await profile()).toMatchObject({
-      status: "ready", diagnostic: null, version: "0.171.0",
+      status: "ready", diagnostic: null, version: "0.179.0",
     }), { timeout: 3500 });
     expect((await profile()).startupPending).toBeUndefined();
     expect(await readFile(join(home, "starts"), "utf8")).toBe("1");

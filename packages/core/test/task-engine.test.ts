@@ -560,3 +560,24 @@ describe("TaskEngine", () => {
     expect(db.listTaskRuns(task.id)).toMatchObject([{ status: "FAILED", attempt: 1 }, { status: "COMPLETED", attempt: 2 }]);
   });
 });
+
+it.each(["completed","not_executed"] as const)("reconciles uncertain external writes before retrying (%s)", async outcome=>{
+  const runner=vi.fn<TaskRunner>(()=>new Promise(()=>{}));
+  const {db,engine}=setup(runner);
+  const task=engine.createTask({...request,autoStart:true});
+  await vi.waitFor(()=>expect(runner).toHaveBeenCalledOnce());
+  const run=db.listTaskRuns(task.id)[0];
+  db.upsertTaskRun({...run,traceSteps:[{id:"op",kind:"tool",label:"write",status:"running",startedAt:now,durationMs:0}]});
+  db.sqlite.exec(`
+    INSERT INTO mail_stream(key,workspace,peer,direction,scope,target) VALUES('s','w','p','in','chat:c','agent');
+    INSERT INTO mail_entry(stream,position,id,body) VALUES('s',1,'req','{}');
+  `);
+  db.sqlite.prepare("INSERT INTO mail_execution(task,stream,request) VALUES(?,'s','req')").run(task.id);
+  engine.reconcileStartup();
+  engine.drainQueued();
+  expect(()=>engine.retryTask(task.id)).toThrow("Verify");
+  expect(runner).toHaveBeenCalledOnce();
+  engine.verifyDelivery(task.id,outcome,"checked external receipt");
+  await vi.waitFor(()=>expect(runner).toHaveBeenCalledTimes(outcome==="completed"?1:2));
+  expect(()=>engine.verifyDelivery(task.id,outcome,"duplicate")).toThrow();
+});

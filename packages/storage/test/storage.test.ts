@@ -14,6 +14,7 @@ import {
 } from "../src/index.js";
 import * as schema from "../src/schema.js";
 
+const dropChannelCopies = "DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;";
 const now = "2026-12-01T10:00:00.000Z";
 const later = "2026-12-01T10:05:00.000Z";
 
@@ -132,6 +133,21 @@ describe("EntraDatabase", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
+  it("adds peer write logs to v34 without changing local channels or replaying messages", () => {
+    const { agent, conversation } = seedRun(db);
+    db.saveChannel({ id: "history", title: "History", instructions: "", spaceId: db.createConversationSpace(),
+      leadAgentId: agent.id, archivedAt: null, createdAt: now, updatedAt: now });
+    db.addChannelMember("history",agent.id,conversation.id);
+    db.appendChannelMessage({ id: "old", content: "Existing", channelId: "history",
+      authorAgentId: null, createdAt: now, artifacts: [], replyToMessageId: null });
+    db.sqlite.exec(dropChannelCopies + " PRAGMA user_version=34");
+    db.close();
+    db = new EntraDatabase(filename);
+    expect(db.getChannelMessage("old")?.content).toBe("Existing");
+    expect(db.sqlite.prepare("SELECT * FROM channel_copy_log").all()).toEqual([]);
+    expect(db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
   it("keeps ordered messages, references and pending member work on channel upgrade",()=>{
     const {agent,conversation,task,run}=seedRun(db);
     db.saveChannel({id:"room",spaceId:db.createConversationSpace(),title:"Group",instructions:"Existing instructions",leadAgentId:agent.id,archivedAt:null,createdAt:now,updatedAt:now});
@@ -140,6 +156,7 @@ describe("EntraDatabase", () => {
     db.appendChannelMessage({...base,id:"prompt",authorAgentId:null,replyToMessageId:null});
     db.appendChannelMessage({...base,id:"answer",authorAgentId:agent.id,replyToMessageId:"prompt",runId:run.id});
     db.addChannelDelivery({id:task.id,channelId:"room",promptMessageId:"prompt",rootMessageId:"prompt",depth:0});
+    db.sqlite.exec(dropChannelCopies);
     db.sqlite.exec("DROP TABLE channel_wakes; DROP TABLE channel_progress; DROP INDEX channel_message_root; ALTER TABLE channel_messages DROP COLUMN audience; ALTER TABLE channels DROP COLUMN filter_open; PRAGMA user_version=31");
     db.close();
     db=new EntraDatabase(filename);
@@ -159,6 +176,7 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...base, id: "first", content: "Checking", createdAt: now });
     db.upsertMessage({ ...base, id: "last", content: "Done", createdAt: later, traceSteps: steps, replyToMessageId: "first" });
     db.upsertTaskRun({ ...run, status: "COMPLETED", finishedAt: later, traceSteps: steps });
+    db.sqlite.exec(dropChannelCopies);
     db.sqlite.exec("DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 26");
     db.close();
     db = new EntraDatabase(filename);
@@ -231,6 +249,7 @@ describe("EntraDatabase", () => {
 
   it("indexes pre-existing workspace input notices on upgrade without changing messages", () => {
     const { agent, conversation, task } = seedRun(db);
+    db.sqlite.exec(dropChannelCopies);
     db.sqlite.exec("DROP TABLE task_plans; DROP INDEX messages_workspace_input_idx; DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id; PRAGMA user_version = 24;");
     db.upsertMessage({
       id: "input", conversationId: conversation.id, role: "system", content: "Which package?", createdAt: now,
@@ -305,6 +324,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
       ALTER TABLE conversations DROP COLUMN runtime_override;
+      ${dropChannelCopies}
       DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
       PRAGMA user_version = 18;
     `);
@@ -359,6 +379,7 @@ describe("EntraDatabase", () => {
       ALTER TABLE tasks DROP COLUMN source;
       ALTER TABLE routines DROP COLUMN schedule;
       ALTER TABLE conversations DROP COLUMN runtime_override;
+      ${dropChannelCopies}
       DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts; ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
       PRAGMA user_version = 21;
     `);

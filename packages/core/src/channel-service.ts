@@ -67,6 +67,8 @@ export class ChannelService {
   ) {}
 
   remote?: {
+    confirm?(thread:string,member:string,id:string):void;
+    record?(thread:string,member:string,message:ChannelMessage,request:boolean):void;
     deliver(
       id: string,
       thread: string,
@@ -277,11 +279,40 @@ export class ChannelService {
   list(): Channel[] {
     const mirrors = new Set(
       this.database.sqlite
-        .prepare("SELECT channel FROM channel_mirrors")
+        .prepare("SELECT channel FROM channel_mirrors UNION SELECT local FROM channel_copies")
         .all()
         .map((r) => r.channel),
     );
     return this.database.listChannels().filter((c) => !mirrors.has(c.id));
+  }
+
+  // Replication records public history only. Only the original send schedules work.
+  importTranscript(id: string, rows: ChannelMessage[], seed = false) {
+    this.journal.commit((append) => {
+      const channel = this.activeChannel(id);
+      let last: ChannelMessage | undefined;
+      for (const row of rows) {
+        const existing = this.database.getChannelMessage(row.id);
+        if (existing) {
+          if (existing.channelId !== id || existing.content !== row.content || existing.authorAgentId !== row.authorAgentId ||
+            existing.replyToMessageId !== row.replyToMessageId && !seed)
+            throw new ServiceError(409, "Conflicting channel message");
+          continue;
+        }
+        if (!seed && row.authorAgentId && !channel.memberIds.includes(row.authorAgentId))
+          throw new ServiceError(403, "Former channel member");
+        let quote = row.replyToMessageId;
+        if (quote && this.database.getChannelMessage(quote)?.channelId !== id) {
+          if (!seed) throw new ServiceError(409, "Missing referenced message");
+          quote = null;
+        }
+        last = this.database.appendChannelMessage({ ...row, channelId: id, replyToMessageId: quote, runId: null });
+      }
+      if (last) {
+        this.database.saveChannel({ ...channel, updatedAt: new Date().toISOString() });
+        this.changed(append, id, last);
+      }
+    });
   }
 
   retryMember(id: string, promptId: string, agentId: string) {
@@ -678,6 +709,7 @@ export class ChannelService {
         members: context?.members ?? this.roster(channel),
         request: excerpt(message),
         recent: context?.recent ?? recent,
+        review: context?.review,
         gap,
         interfaceAction,
       }),
@@ -885,6 +917,7 @@ export class ChannelService {
       ? "done"
       : task.status === "CANCELLED"
         ? "cancelled"
+        : db.prepare("SELECT 1 FROM mail_execution WHERE task=? AND verification='unknown'").get(task.id) ? "failed"
         : Number(wake.attempts) < 3
           ? "queued"
           : "failed";
@@ -1089,6 +1122,7 @@ export class ChannelService {
           message.seq,
           thread,
         );
+        this.remote?.confirm?.(thread,agentId,message.id);
         for (const text of replies!) {
           if (this.postCount(message.audience!.root) >= publicLimit) break;
           this.contribute(append, current, agentId, message, text, undefined, undefined, [], "keep-text");
@@ -1172,6 +1206,13 @@ export class ChannelService {
       replyToMessageId,
       createdAt: now,
     });
+    if (this.remote?.record) for (const member of this.database.channelMemberThreads(channel.id)) {
+      if (parseWorkspaceItemId(member.agentId)) this.remote.record(member.threadId, member.agentId, message,
+        !!message.audience?.targets.some(t => t.id === member.agentId));
+    }
+    this.database.sqlite.prepare(
+      "INSERT INTO channel_copy_log(local,message) SELECT local,? FROM channel_copies WHERE local=?",
+    ).run(message.id, channel.id);
     this.database.saveChannel({ ...channel, updatedAt: now });
     this.changed(append, channel.id, message);
     return message;
