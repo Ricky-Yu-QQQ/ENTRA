@@ -928,7 +928,9 @@ if (agyUsage) {
           const file = lines.map(line => /^Fixture peer artifact: ([0-9a-f-]{36})$/u.exec(line)).find(Boolean);
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => {
-              const input = { message: peer[2], priority: peer[2]!=="Fixture private note", ...(file && { artifactIds: [file[1]] }) };
+              const input = { message: peer[2], priority: peer[2]!=="Fixture private note",
+                ...(peer[2]==="检查安装包签名。" && {response:"result"}),
+                ...(file && { artifactIds: [file[1]] }) };
               return call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input });
             }).then(() => complete(""))
             .catch(() => complete("助手私聊发送失败。"));

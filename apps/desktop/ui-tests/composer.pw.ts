@@ -1058,7 +1058,16 @@ test("workspace queues Enter, steers Ctrl+Enter and can promote a queued message
   await expect(feed).toContainText("第一次的答复");
   await expect(queue).toContainText("整理更新并附上测试结果");
   await editor.fill("未发送的草稿");
-  await queue.getByRole("button", { name: "改为追加" }).click();
+  const promote = queue.getByRole("button", { name: "改为追加" });
+  for (const status of [409, 503]) {
+    await page.route("**/steer-queued", route => route.fulfill({status, json:{message:"暂时无法追加"}}), {times:1});
+    await promote.click();
+    await expect(page.getByRole("alert")).toContainText(status === 409 ? "当前回复或队列已经变化" : "暂时无法追加");
+    await expect(promote).toBeEnabled();
+    await expect(queue).toContainText("整理更新并附上测试结果");
+    await expect(editor).toHaveValue("未发送的草稿");
+  }
+  await promote.click();
   await expect(feed).toContainText("第二次的答复");
   await expect(queue).toHaveCount(0);
   await expect(editor).toHaveValue("未发送的草稿");
