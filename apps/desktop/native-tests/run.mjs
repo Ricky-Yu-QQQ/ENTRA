@@ -676,9 +676,11 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
   await win.text(".chat-approval", "Finish the answer");
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Fixture reply: Next question");
+  await waitFor("main follow-up enabled after the first send settles", () => win.evaluate(() =>
+    !!document.querySelector(".composer-toolbar .send:enabled")));
   await win.key("\r", 36);
   await win.text(".queued-chat-prompts", "当前回复结束后优先处理").catch(async error => {
-    await win.screenshot("main-queue-failed");
+    await win.screenshot("native-chat-main-queue-failed");
     throw error;
   });
   assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("Next question")), false);
@@ -695,6 +697,8 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
   await win.text(".chat-approval", "Finish the summary");
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Review that result");
+  await waitFor("summary follow-up enabled", () => win.evaluate(() =>
+    !!document.querySelector(".composer-toolbar .send:enabled")));
   await win.key("\r", 36);
   await win.text(".transcript", "Review that result");
   assert.equal(await win.evaluate(() => !!document.querySelector(".queued-chat-prompts")), false);
