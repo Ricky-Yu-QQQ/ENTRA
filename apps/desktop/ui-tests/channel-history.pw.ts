@@ -605,10 +605,12 @@ test("retains authorized offline rooms and clears their local notice after recov
     expect(Math.abs(box.x + box.width / 2 - region.x - region.width / 2)).toBeLessThan(1);
   }
   await page.screenshot({ path: info.outputPath("offline-room.png") });
+  const button = await external.elementHandle();
   state = "replica";
   await create("触发副本刷新");
   await expect(external).toHaveCount(1);
   await expect(notice).toContainText("部分主机离线");
+  expect(await button?.evaluate(node => node.isConnected)).toBe(true);
   await expect(page.locator(".channel-compose")).toBeVisible();
   state = "online";
   await create("触发恢复刷新");

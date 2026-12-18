@@ -124,6 +124,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     }
   });
   const channels = () => channelIndex.latest?.channels ?? [];
+  const sidebarChannels = createMemo(() => new Map(channels().map(item => [item.id, item])));
   const channelId = () => page() === "channels" ? view().id ?? channels().find((channel) => !channel.archivedAt)?.id ?? channels()[0]?.id : undefined;
   const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
   const sidebarVisible = () => !mobile() || mobileList();
@@ -673,20 +674,23 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
             <Show when={mobileList()}><div class="mobile-list-label">{t("助手", "Bots")}</div></Show>
             <div class="chat-list" role="group" aria-label={t("会话列表", "Chat list")}>
-              <For each={channels()}>{(channel) => (
-                <button type="button" class="nav-row sidebar-agent sidebar-channel" data-channel-id={channel.id}
-                  classList={{ chosen: channelId() === channel.id && !creatingChannel() }} aria-label={channel.title}
-                  aria-current={channelId() === channel.id && !creatingChannel() ? "true" : undefined}
-                  onClick={() => route("channels", channel.id)}>
-                  <ChannelAvatar channel={channel} agents={w.agents()} stateFor={w.avatarStateFor} />
+              <For each={[...sidebarChannels().keys()]}>{(id) => {
+                // Keep the native pointer target mounted during workspace refreshes.
+                const channel = () => sidebarChannels().get(id)!;
+                return (
+                <button type="button" class="nav-row sidebar-agent sidebar-channel" data-channel-id={id}
+                  classList={{ chosen: channelId() === id && !creatingChannel() }} aria-label={channel().title}
+                  aria-current={channelId() === id && !creatingChannel() ? "true" : undefined}
+                  onClick={() => route("channels", id)}>
+                  <ChannelAvatar channel={channel()} agents={w.agents()} stateFor={w.avatarStateFor} />
                   <span class="sidebar-agent-content">
-                    <span class="sidebar-agent-name">{channel.title}</span>
-                    <span class="sidebar-agent-preview">{channel.archivedAt ? t("已归档", "Archived")
-                      : channelIndex.latest?.previews?.[channel.id]?.replace(/\s+/gu, " ").trim() || t("暂无消息", "No messages yet")}</span>
+                    <span class="sidebar-agent-name">{channel().title}</span>
+                    <span class="sidebar-agent-preview">{channel().archivedAt ? t("已归档", "Archived")
+                      : channelIndex.latest?.previews?.[id]?.replace(/\s+/gu, " ").trim() || t("暂无消息", "No messages yet")}</span>
                   </span>
-                  <Show when={w.messageMarks.unread(channel.id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
+                  <Show when={w.messageMarks.unread(id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
                 </button>
-              )}</For>
+              ); }}</For>
               <For each={[...sidebarAgents().keys()]} fallback={w.loaded() && !channels().length && <p class="empty-list">{t("暂无助手", "No agents")}</p>}>
                   {(agentId) => {
                     const agent = () => sidebarAgents().get(agentId);
