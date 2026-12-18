@@ -58,7 +58,7 @@ const requestId = z.string().uuid();
 export const workspaceCall = z.object({
   hostId: WorkspaceHostIdSchema,
   originHostId: WorkspaceHostIdSchema.optional(),
-  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "dispatch", "channel_turn", "bot_note", "bot_presence", "bot_reply", "status", "follow_up", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
+  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "dispatch", "channel_turn", "channel_sync", "bot_note", "bot_presence", "bot_reply", "status", "follow_up", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
   data: z.unknown(),
 }).strict();
 export type WorkspaceCall = z.infer<typeof workspaceCall>;
@@ -87,7 +87,22 @@ function streamable(call: WorkspaceCall) {
 }
 type WorkspaceFrame = z.input<typeof frameSchema>;
 
+// Replay only observational calls. An unanswered write may already have committed.
+function replayable(call: WorkspaceCall) {
+  if (["agents", "events", "directory", "status"].includes(call.action)) return true;
+  const data = call.data;
+  return call.action === "api" && !!data && typeof data === "object" && "method" in data && data.method === "GET" &&
+    "resource" in data && typeof data.resource === "string" &&
+    /^(?:conversations|runs|tasks|channels)(?:[/?]|$)/u.test(data.resource);
+}
+
+export type RpcDiagnostic = {
+  rpc: string; action: WorkspaceCall["action"]; phase: "client" | "server"; outcome: string;
+  durationMs: number; pending: number; handlerMs?: number; chunks?: number;
+};
+
 type PendingCall = {
+  replay?: (next: WorkspaceWire) => void;
   chunks?: Buffer[];
   decoding?: boolean;
   resolve(result: unknown): void;
@@ -98,6 +113,8 @@ type PendingCall = {
 export class WorkspaceWire {
   private readonly pending = new Map<string, PendingCall>();
   private closed = false;
+  private readonly waiting = new Map<string, { limit: number; resume(): void }>();
+  private samples = 0;
   private incoming = 0;
   private readonly reads = new Map<string, AbortController>();
   private readonly transfers = new Map<string, () => void>();
@@ -106,11 +123,26 @@ export class WorkspaceWire {
     private readonly send: (body: string) => void,
     private readonly handle: (call: WorkspaceCall) => unknown | Promise<unknown>,
     private readonly chunks = false,
+    private readonly diagnostic?: (event: RpcDiagnostic) => void,
   ) {}
 
+  private record(id: string, action: WorkspaceCall["action"], phase: RpcDiagnostic["phase"], started: number,
+    outcome: string, detail?: Pick<RpcDiagnostic, "handlerMs" | "chunks">) {
+    const durationMs = Math.round(performance.now() - started);
+    // Keep the first burst on each new link, then slow/error calls and periodic recovery samples.
+    if (this.diagnostic && (++this.samples <= 64 || outcome !== "ok" || durationMs >= 1000 || this.samples % 100 === 0))
+      this.diagnostic({ rpc: id.slice(0, 12), action, phase, outcome, durationMs,
+        pending: phase === "client" ? this.pending.size : this.incoming, ...detail });
+  }
+
   async call(call: WorkspaceCall): Promise<unknown> {
+    return this.invoke(call);
+  }
+
+  private async invoke(call: WorkspaceCall, expires?: number): Promise<unknown> {
     if (this.closed || this.pending.size >= 64) throw new ServiceError(503, "The host connection is unavailable");
     const id = crypto.randomUUID();
+    const started = performance.now();
     // A quota read can start a CLI and wait for the provider's network response.
     const quota = call.action === "api" && typeof call.data === "object" && call.data !== null &&
       "resource" in call.data && typeof call.data.resource === "string" && /^providers\/[\w-]+\/quota$/u.test(call.data.resource);
@@ -118,16 +150,34 @@ export class WorkspaceWire {
       !!call.data && typeof call.data==="object" && "deliveryDeadline" in call.data;
     const deadline=botDelivery && call.data && typeof call.data==="object" && "deliveryDeadline" in call.data && typeof call.data.deliveryDeadline==="number"
       ? Math.max(1,Math.min(botDeliveryTimeoutMs,call.data.deliveryDeadline-Date.now())) : botDeliveryTimeoutMs;
+    const timeout = expires === undefined ? (botDelivery ? deadline : quota ? 45_000 : 8_000) : expires - started;
+    if (timeout <= 0) throw new ServiceError(503, "The host did not respond");
     return new Promise((resolve, reject) => {
       const streamed = this.chunks && streamable(call);
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.record(id, call.action, "client", started, "timeout");
         if (streamed) {
           try { this.write({ type: "cancel", id }); } catch { this.close(); }
         }
         reject(new ServiceError(botDelivery ? 504 : 503, "The host did not respond"));
-      }, botDelivery ? deadline : quota ? 45_000 : 8_000).unref();
-      this.pending.set(id, { resolve, reject, timer, chunks: streamed ? [] : undefined });
+      }, timeout).unref();
+      const chunks: Buffer[] | undefined = streamed ? [] : undefined;
+      this.pending.set(id, {
+        resolve: result => {
+          this.record(id, call.action, "client", started, "ok", { chunks: chunks?.length });
+          resolve(result);
+        },
+        reject: error => {
+          this.record(id, call.action, "client", started, error instanceof ServiceError ? "error_" + error.statusCode : "error");
+          reject(error);
+        },
+        replay: expires === undefined && replayable(call) ? next => {
+          this.record(id, call.action, "client", started, "replaced");
+          void next.invoke(call, started + timeout).then(resolve, reject);
+        } : undefined,
+        timer, chunks,
+      });
       try {
         this.write({ type: "request", id, call });
       } catch (error) {
@@ -193,10 +243,14 @@ export class WorkspaceWire {
       return;
     }
     this.incoming++;
+    const started = performance.now();
+    let handlerMs: number | undefined;
+    let outcome = "ok";
     const read = this.chunks && streamable(frame.call) ? new AbortController() : undefined;
     if (read) this.reads.set(frame.id, read);
     void Promise.resolve().then(() => this.handle(frame.call)).then(async (result) => {
       if (read?.signal.aborted || this.closed) return;
+      handlerMs = Math.round(performance.now() - started);
       const reply = { type: "response", id: frame.id, result } as const;
       const text = JSON.stringify(reply);
       const bytes = Buffer.byteLength(text);
@@ -207,13 +261,28 @@ export class WorkspaceWire {
       const interactive = frame.call.action === "api" && typeof data === "object" && data !== null &&
         "resource" in data && typeof data.resource === "string" &&
         /^(?:conversations\/[\w.-]+\/messages|runs\/[\w.-]+\/trace$)/u.test(data.resource);
-      if (this.transfers.size >= (interactive ? 6 : 4)) throw new ServiceError(503, "The host connection is busy");
+      const limit = interactive ? 6 : 4;
+      while (this.transfers.size >= limit) {
+        if (this.waiting.size >= 8) throw new ServiceError(503, "The host connection is busy");
+        await new Promise<void>(resolve => {
+          const resume = () => {
+            this.waiting.delete(frame.id);
+            read.signal.removeEventListener("abort", resume);
+            resolve();
+          };
+          this.waiting.set(frame.id, { limit, resume });
+          read.signal.addEventListener("abort", resume, { once: true });
+        });
+        if (read.signal.aborted || this.closed) return;
+      }
       await this.transfer(frame.id, text, read.signal, respond);
     }).catch((error: unknown) => {
+      outcome = error instanceof ServiceError ? "error_" + error.statusCode : "error";
       if (!read?.signal.aborted) respond({ type: "response", id: frame.id, error: error instanceof ServiceError
         ? { status: error.statusCode, message: error.message.slice(0, 1024) }
         : { status: 500, message: "The host could not complete the request" } });
     }).finally(() => {
+      this.record(frame.id, frame.call.action, "server", started, read?.signal.aborted ? "cancelled" : outcome, { handlerMs });
       this.incoming--;
       this.reads.delete(frame.id);
     });
@@ -247,17 +316,21 @@ export class WorkspaceWire {
       });
     } finally {
       this.transfers.delete(id);
+      for (const next of this.waiting.values()) {
+        if (this.transfers.size < next.limit) { next.resume(); break; }
+      }
     }
   }
 
-  close(): void {
+  close(replacement?: WorkspaceWire): void {
     if (this.closed) return;
     this.closed = true;
     for (const read of this.reads.values()) read.abort();
     this.transfers.clear();
-    for (const { timer, reject } of this.pending.values()) {
+    for (const { timer, reject, replay } of this.pending.values()) {
       clearTimeout(timer);
-      reject(new ServiceError(503, "The host connection closed"));
+      if (replacement && replay) replay(replacement);
+      else reject(new ServiceError(503, "The host connection closed"));
     }
     this.pending.clear();
   }

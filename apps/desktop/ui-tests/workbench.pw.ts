@@ -337,7 +337,7 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   const fill = await stop.evaluate((button) => getComputedStyle(button).backgroundColor);
   await editor.fill("继续");
   await expect(stop).toHaveCount(0);
-  await expect(send).toHaveAccessibleName("追加发送");
+  await expect(send).toHaveAccessibleName("优先发送");
   expect(await send.boundingBox()).toEqual(stopBox);
   await expect(send).toHaveCSS("background-color", fill);
   await editor.fill("");
@@ -735,6 +735,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await screenshot(page, info, "workspace-message-origin");
   const outgoingUpdate = feed.getByRole("button", { name: "已向主聊天更新", exact: true });
   await expectCentered(outgoingUpdate);
+  await expect(feed).not.toContainText("已核对安装包清单。");
   await outgoingUpdate.click();
   await expect(progress.locator("..").locator("..")).toBeFocused();
   await openWorkspace();
@@ -796,6 +797,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await completed.click();
   await jump("任务更新");
   await expect(feed.locator(".message-activity:focus")).toContainText("已向主聊天更新");
+  await expect(feed).not.toContainText("已核对安装包清单。");
   await openChatPicker(page);
   await main.click();
   await completed.click();

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  AgentSchema, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
+  AgentSchema, workspaceItemId, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
   WorkspaceSelectionSchema, type Agent, type Device, type WorkspaceHost, type WorkspaceInvite,
   type WorkspaceJoinAttempt, type WorkspaceSelection,
   type WorkspaceTailnetLink,
@@ -18,7 +18,7 @@ import { connectorReply, connectorRequest } from "./connector-channel.js";
 import { WorkspaceReplica, workspaceReplicaState, type MeshValue } from "./workspace-replica.js";
 import {
   hostId, identityProof, isTailnetHost, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
-  workspaceSocketPath, WorkspaceWire, type WorkspaceCall, type IdentityProof,
+  workspaceSocketPath, WorkspaceWire, type RpcDiagnostic, type WorkspaceCall, type IdentityProof,
 } from "./workspace-wire.js";
 
 const agentDirectory = z.array(AgentSchema).max(1000);
@@ -36,8 +36,13 @@ type HostRow = {
 type Socket = ServerSocket | WebSocket;
 type Link = { id: string; socket: Socket; wire?: WorkspaceWire; dispose?: () => void; mesh: boolean };
 type ReadyLink = Link & { wire: WorkspaceWire };
+function connectionTag(nonce: string) {
+  return createHash("sha256").update(nonce).digest("hex").slice(0, 12);
+}
+
 type ConnectionDiagnostic = {
-  stage: "join" | "tailnet" | "socket" | "handshake" | "directory" | "roster";
+  connection?: string;
+  stage: "rpc" | "join" | "tailnet" | "socket" | "handshake" | "directory" | "roster";
   outcome: string;
   durationMs: number;
   direction?: "inbound" | "outbound";
@@ -669,13 +674,17 @@ export class WorkspaceHosts {
     const started = performance.now();
     this.diagnostic("socket", "open", started, { direction: "inbound" });
     const nonce = crypto.randomUUID();
+    const connection = connectionTag(nonce);
     const workspaceId = this.replica.id;
     let id: string | undefined;
     let link: Link | undefined;
     let alive = true;
     const timeout = setTimeout(() => socket.close(1008, "Authentication timed out"), 8_000).unref();
     const heartbeat = setInterval(() => {
-      if (!alive || socket.bufferedAmount > workspacePayloadLimit) return socket.terminate();
+      if (!alive || socket.bufferedAmount > workspacePayloadLimit) {
+        this.diagnostic("socket", alive ? "buffer_limit" : "heartbeat_failed", started, { direction: "inbound", connection });
+        return socket.terminate();
+      }
       alive = false;
       socket.ping();
     }, 15_000).unref();
@@ -686,7 +695,7 @@ export class WorkspaceHosts {
       clearInterval(heartbeat);
       link?.wire?.close();
       this.diagnostic("socket", code === 1008 ? "authentication_closed" : "closed", started,
-        { direction: "inbound", closeCode: code });
+        { direction: "inbound", closeCode: code, connection });
       this.sockets.delete(socket);
       if (id && this.inbound.get(id) === link) {
         this.inbound.delete(id);
@@ -716,15 +725,20 @@ export class WorkspaceHosts {
       }
       id = peerId;
       const previous = this.inbound.get(id);
-      previous?.wire?.close();
-      previous?.socket.close(1012, "Host reconnected");
       clearTimeout(timeout);
       link = { id, socket, mesh: parsed.data.mesh === 1, dispose: () => clearInterval(heartbeat) };
       this.inbound.set(id, link);
-      this.openLink(id, link, parsed.data.chunks === 1);
+      this.openLink(id, link, parsed.data.chunks === 1, connection);
       this.reconnectUntil.delete(id);
-      this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "inbound" });
+      this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "inbound", connection });
       socket.send(JSON.stringify({ type: "ready", chunks: parsed.data.chunks, mesh: link.mesh ? 1 : undefined }));
+      if (previous) {
+        // The peer must receive ready before any replayed request. Never carry
+        // a read across an authorization or protocol change.
+        this.diagnostic("socket", "replaced", started, { direction: "inbound", connection });
+        previous.wire?.close(previous.mesh === link.mesh ? link.wire : undefined);
+        previous.socket.close(1012, "Host reconnected");
+      }
       this.changedAndSync();
     });
     socket.send(JSON.stringify({
@@ -771,7 +785,7 @@ export class WorkspaceHosts {
     socket.addEventListener("close", (event) => {
       link.dispose?.();
       link.wire?.close();
-      this.diagnostic("socket", closeOutcome, started, { direction: "outbound", closeCode: event.code });
+      this.diagnostic("socket", closeOutcome, started, { direction: "outbound", closeCode: event.code, connection: challengeNonce && connectionTag(challengeNonce) });
       if (this.outbound.get(id) !== link) return;
       this.outbound.delete(id);
       if (link.wire) this.disconnected(id, event.code);
@@ -806,9 +820,10 @@ export class WorkspaceHosts {
       const ready = readyFrame.safeParse(frame);
       if (!ready.success || (ready.data.mesh === 1) !== link.mesh) return close("invalid_ready");
       clearTimeout(timeout);
-      this.openLink(id, link, ready.data.chunks === 1);
+      const connection = connectionTag(challengeNonce);
+      this.openLink(id, link, ready.data.chunks === 1, connection);
       this.reconnectUntil.delete(id);
-      this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "outbound" });
+      this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "outbound", connection });
       heartbeat = setInterval(() => {
         void link.wire?.call({ hostId: id, action: "ping", data: null }).catch(() => close("heartbeat_failed"));
       }, 15_000).unref();
@@ -816,7 +831,7 @@ export class WorkspaceHosts {
     });
   }
 
-  private openLink(id: string, link: Link, chunks: boolean): void {
+  private openLink(id: string, link: Link, chunks: boolean, connection: string): void {
     link.wire = new WorkspaceWire((text) => {
       if (link.socket.readyState !== 1) throw new ServiceError(503, "The host connection closed");
       link.socket.send(text);
@@ -842,7 +857,7 @@ export class WorkspaceHosts {
       const origin = call.originHostId;
       const forwarded = origin && id === this.bootstrapId && (!link.mesh || this.replica.get("host", origin)?.revoked === false);
       return this.handleLocal(call, forwarded ? origin : id);
-    }, chunks);
+    }, chunks, (event: RpcDiagnostic) => this.options.diagnostic?.({ stage: "rpc", connection, ...event }));
   }
 
   private link(id: string): ReadyLink | undefined {
@@ -1087,6 +1102,11 @@ export class WorkspaceHosts {
       !!this.outbound.get(id)?.wire || !!this.inbound.get(id)?.wire);
   }
 
+  cachedChannelMembers(ids: string[]) {
+    return this.cachedDirectory().hosts.filter(h => h.id !== this.id).flatMap(h =>
+      h.agents.map(a => ({ id: workspaceItemId(h.id, a.id), name: a.name })).filter(a => ids.includes(a.id)));
+  }
+
   private cachedDirectory(): Directory {
     const bootstrap = this.bootstrapId;
     const legacy = this.legacyPrimary();
@@ -1163,7 +1183,7 @@ export class WorkspaceHosts {
   }
 
   private diagnostic(stage: ConnectionDiagnostic["stage"], outcome: string, started: number,
-    detail?: Pick<ConnectionDiagnostic, "direction" | "closeCode">): void {
+    detail?: Pick<ConnectionDiagnostic, "direction" | "closeCode" | "connection">): void {
     this.options.diagnostic?.({ stage, outcome, durationMs: Math.round(performance.now() - started), ...detail });
   }
 

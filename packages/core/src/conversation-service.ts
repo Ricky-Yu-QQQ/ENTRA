@@ -137,7 +137,7 @@ function isSteerImage(file: { mimeType: string }) {
   return /^image\/(?:png|jpeg|gif|webp)$/u.test(file.mimeType);
 }
 
-function queuedPrompt(task?: Task): QueuedPrompt | undefined {
+export function queuedPrompt(task?: Task): QueuedPrompt | undefined {
   if (!task?.checkpointJson) return;
   try {
     const entry = JSON.parse(task.checkpointJson) as QueuedPrompt | null;
@@ -174,6 +174,7 @@ interface Execution {
   home: string;
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
+  acceptedMainInput?: boolean;
   replies: Map<string, { messageId: string; stepEnd: number; chunks: string[]; position: ReplyPosition }>;
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
@@ -626,6 +627,7 @@ export class ExecutionCoordinator {
   }
 
   steerableRunId(conversationId: string) {
+    if (this.database.getThread(conversationId)?.kind === "main") return;
     const id = this.database.getConversation(conversationId)?.activeRunId;
     const active = id && this.active.get(id);
     return active && active.provider.steer && !active.cancellation && !active.completion ? active.run.id : undefined;
@@ -703,8 +705,14 @@ export class ExecutionCoordinator {
 
     // Older clients expect tracked workspace updates to have their own terminal result.
     const mode = options.followUpMode;
-    const workspace = this.database.getThread(conversationId)?.kind === "side";
-    const queueOnly = workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options)));
+    const kind = this.database.getThread(conversationId)?.kind;
+    const workspace = kind === "side";
+    // Only a verified background session may accept the first user input.
+    // Once accepted, this is a user turn and subsequent messages keep FIFO order.
+    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsDeferredSteer &&
+      !active.acceptedMainInput && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
+    const queueOnly = (kind === "main" && !mainCanSteer) ||
+      (workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options))));
     // Explicit steering can refine the active turn even with later tasks already queued.
     const canAppend = () => mode === "steer" || !workspace || !waiting().length;
     const attachments = () => promotion?.artifacts ?? inputFiles.map(({ name, mimeType, content }) =>
@@ -774,8 +782,10 @@ export class ExecutionCoordinator {
             });
             append(runEvent(active.run, "message_added", { message }, now));
           });
-          // Acknowledged input starts a new reply even if the provider reuses its item ID.
-          active.replyBoundary = requestId;
+          // A deferred steer can arrive halfway through a native item. Keep its
+          // remaining deltas on the original bubble, including buffered events.
+          if (mainCanSteer) active.acceptedMainInput = true;
+          else active.replyBoundary = requestId;
           return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
         }
       } finally {
@@ -1219,7 +1229,13 @@ export class ExecutionCoordinator {
           `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
         }
       });
+      const deferSteer = thread?.kind === "main" && !!(
+        this.database.assistantReplyForTask(run.taskId) ||
+        (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
+        workspaceInbox?.request?.manual
+      );
       const config: SessionConfig = {
+        deferSteer,
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
         permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",

@@ -494,7 +494,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         pingTailnet: (host) => tailscale.ping(host),
         embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
         listAgents: listBots,
-        handle: (call, origin) => call.action === "channel_turn" ? peers.accept(origin, call.data) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
+        handle: (call, origin) => call.action === "channel_sync" ? peers.sync(origin, call.data) :
+          call.action === "channel_turn" ? peers.accept(origin, call.data) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
         diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
@@ -1657,8 +1658,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return reply.code(204).send();
     });
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
-      const remote = peers.remote(request.params.id, "POST", "/messages", request.body);
-      return reply.code(202).send(remote ? await remote : channels.send(request.params.id, parseBody(channelMessageBody, request.body)));
+      const input = parseBody(channelMessageBody, request.body);
+      const remote = peers.remote(request.params.id, "POST", "/messages", request.body, input);
+      return reply.code(202).send(remote ? await remote : channels.send(request.params.id, input));
     });
     // Recover older Grok failures without changing saved conversations or replaying a prompt.
     const previousGrokFailures = new Map<string, boolean>();

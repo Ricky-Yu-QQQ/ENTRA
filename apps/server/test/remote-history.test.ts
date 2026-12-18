@@ -159,3 +159,75 @@ it("keeps a history read available when background transfers are stalled", async
   await Promise.all(background);
   client.close(); server.close();
 });
+
+it("moves only safe reads to an authenticated replacement once and keeps the original deadline", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const sent: WorkspaceCall[] = [];
+    const old = new WorkspaceWire(() => {}, () => null);
+    const replacement = new WorkspaceWire(text => {
+      const frame = JSON.parse(text);
+      if (frame.type !== "request") return;
+      sent.push(frame.call);
+      if (frame.call.action !== "directory")
+        replacement.receive({ type: "response", id: frame.id, result: "ready" });
+    }, () => null);
+    const reads = [request, ...["agents", "events", "status"].map(action => ({ hostId, action, data: null } as WorkspaceCall))];
+    const running = reads.map(call => old.call(call));
+    const pending = expect(old.call({ hostId, action: "directory", data: null })).rejects.toThrow("did not respond");
+    const writes = [
+      { ...request, data: { method: "POST", resource: "conversations/" + conversationId + "/prompt" } },
+      { hostId, action: "dispatch" as const, data: null },
+    ].map(call => expect(old.call(call)).rejects.toThrow("connection closed"));
+    vi.advanceTimersByTime(7500);
+    old.close(replacement);
+    await Promise.all(writes);
+    expect(await Promise.all(running)).toEqual(reads.map(() => "ready"));
+    expect(sent.map(item => item.action)).toEqual(["api", "agents", "events", "status", "directory"]);
+    vi.advanceTimersByTime(501);
+    await pending;
+    const first = new WorkspaceWire(() => {}, () => null);
+    const second = new WorkspaceWire(() => {}, () => null);
+    const once = expect(first.call(request)).rejects.toThrow("connection closed");
+    first.close(second);
+    second.close(replacement);
+    await once;
+    expect(sent).toHaveLength(5);
+    replacement.close();
+  } finally { vi.useRealTimers(); }
+});
+
+it("serves simultaneous 5/9 request bursts after reconnect without rejecting queued large replies", async () => {
+  const payload = randomBytes(128000).toString("hex");
+  const stats: {phase: string; rpc: string; outcome: string; durationMs: number}[] = [];
+  const observe = (entry: typeof stats[number]) => { stats.push(entry); };
+  const handle = (call: WorkspaceCall) => call.action === "api" ? payload : "ready";
+  function connect() {
+    const left: WorkspaceWire = new WorkspaceWire(text => queueMicrotask(() => right.receive(JSON.parse(text))), handle, true, observe);
+    const right: WorkspaceWire = new WorkspaceWire(text => queueMicrotask(() => left.receive(JSON.parse(text))), handle, true, observe);
+    return { left, right };
+  }
+  const burst = (wire: WorkspaceWire, count: number) => Promise.all([
+    ...Array.from({ length: count }, () => wire.call(request)),
+    wire.call({ hostId, action: "events", data: {} }),
+    wire.call({ hostId, action: "directory", data: null }),
+  ]);
+  for (const [label, pair] of [["stable", connect()], ["reconnected", connect()]] as const) {
+    const { left, right } = pair;
+    if (label === "stable") await burst(left, 1);
+    for (let i = 0; i < 2; i++) {
+      stats.length = 0;
+      const [a, b] = await Promise.all([burst(left, 5), burst(right, 9)]);
+      expect(a).toEqual([...Array(5).fill(payload), "ready", "ready"]);
+      expect(b).toEqual([...Array(9).fill(payload), "ready", "ready"]);
+      await yieldTurn();
+      const timings = stats.filter(e => e.phase === "client").map(e => e.durationMs).sort((a,b) => a-b);
+      expect(timings).toHaveLength(18);
+      expect(stats.every(e => e.outcome === "ok")).toBe(true);
+      expect(new Set(stats.map(e => e.rpc)).size).toBe(18);
+      expect(JSON.stringify(stats)).not.toContain(conversationId);
+      console.info(label, i, { count: timings.length, median: timings[8], max: timings.at(-1) });
+    }
+    left.close(); right.close();
+  }
+});

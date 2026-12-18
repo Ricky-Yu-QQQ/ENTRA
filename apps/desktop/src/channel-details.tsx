@@ -19,6 +19,7 @@ export function ChannelDetails(p: {
   channel: Channel;
   agents: Agent[];
   stateFor: Workspace["avatarStateFor"];
+  hostFor: Workspace["hostFor"];
   memberThreads: { agentId: string; threadId: string }[];
   changed(channel: Channel): Promise<void>;
   close(): void;
@@ -158,6 +159,7 @@ export function ChannelDetails(p: {
                 <Dynamic component={thread() ? "a" : "span"} class="channel-member-thread"
                   href={thread() ? `#chat/${encodeURIComponent(thread()!)}` : undefined}>
                   <Avatar agent={member() ?? { id }} state={p.stateFor(id)} size="tiny" /><span>{member()?.name ?? id}</span>
+                  <Show when={p.hostFor(id)?.online === false}><small>{t("离线", "Offline")}</small></Show>
                 </Dynamic>
                 <Show when={p.channel.memberIds.length > 1}>
                   <button type="button" class="channel-remove-member" disabled={busy()} onClick={() => removeMember(id)}

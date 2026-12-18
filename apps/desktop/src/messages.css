@@ -1156,6 +1156,15 @@ details[open].timeline-tasks > .timeline-link {
 .channel-bubble .markdown { margin-top: 0; }
 .channel-message .message-reply { width: fit-content; margin: 2px 0 4px; }
 .channel-progress { gap: 7px; padding: 6px 0; font-size: var(--chat-meta-size); }
+.channel-offline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
 .channel-room > .channel-progress { align-self: center; }
 .channel-compose .send { border: 0; }
 .channel-empty {
@@ -1270,7 +1279,8 @@ details[open].timeline-tasks > .timeline-link {
   color: var(--text);
   text-decoration: none;
 }
-.channel-member-thread > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-member-thread > small { flex: none; color: var(--text-secondary); }
+.channel-member-thread > span:not(.avatar) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channel-member-thread .avatar.tiny { width: 31px; height: 31px; }
 .channel-remove-member { flex: none; padding: 5px 8px; color: var(--danger); }
 @media (hover: hover) and (pointer: fine) and (min-width: 621px) {

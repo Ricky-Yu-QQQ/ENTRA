@@ -877,6 +877,29 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 35,
+    sql: `
+      CREATE TABLE IF NOT EXISTS channel_copies (
+        workspace TEXT NOT NULL, address TEXT NOT NULL, definition TEXT NOT NULL,
+        page TEXT NOT NULL DEFAULT '[]', local TEXT UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
+        PRIMARY KEY (workspace, address)
+      );
+      CREATE TABLE IF NOT EXISTS channel_send_routes (
+        workspace TEXT NOT NULL, address TEXT NOT NULL, request TEXT NOT NULL,
+        local INTEGER NOT NULL, PRIMARY KEY(workspace,address,request)
+      );
+      CREATE TABLE IF NOT EXISTS channel_copy_log (
+        position INTEGER PRIMARY KEY, local TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        message TEXT NOT NULL UNIQUE REFERENCES channel_messages(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS channel_copy_order ON channel_copy_log(local, position);
+      CREATE TABLE IF NOT EXISTS channel_copy_ack (
+        local TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, peer TEXT NOT NULL,
+        position INTEGER NOT NULL, PRIMARY KEY(local, peer)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {

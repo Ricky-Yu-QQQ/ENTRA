@@ -5,7 +5,7 @@ import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
-import type { ConversationService } from "./conversation-service.js";
+import { queuedPrompt, type ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { ServiceError } from "./service-error.js";
@@ -457,6 +457,11 @@ export class TaskEngine {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED" || this.blocked(task)) return;
       if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
+      // Both direct auto-start and queue draining come through here. A bot receipt can
+      // also have source "chat", so only an actual queued user prompt gets priority.
+      if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&
+          this.database.listTasks({ conversationId: task.conversationId, status: "QUEUED" })
+            .some(candidate => candidate.source === "chat" && queuedPrompt(candidate))) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {
         this.saveTask(append, { ...task, status: "CANCELLED", updatedAt: new Date().toISOString() });

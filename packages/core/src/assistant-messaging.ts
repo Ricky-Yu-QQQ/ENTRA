@@ -137,6 +137,11 @@ export class AssistantMessaging {
     return !!this.database.sqlite.prepare("SELECT 1 FROM manual_messages WHERE id=?").get(id);
   }
 
+  canTakePrivateInput(request: AssistantMessageRecord) {
+    // Automatic delegation replies can forward the entire turn to the sender.
+    return request.route === "message" && (!request.expectsReply || this.manual(request.id));
+  }
+
   explicitReply(taskId: string) {
     return this.database.sqlite.prepare("SELECT fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
   }
@@ -474,6 +479,7 @@ export class AssistantMessaging {
           const progress = this.publishMessage(append, origin, {
             requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
             workspaceActivity: "progress", peerConversationId: main.id, peerMessageId: mainMessageId,
+            traceRunId: needsCoordination ? run.id : undefined,
             taskNeedsUserInput: needsUserInput || undefined,
           }, message, now, { id: progressId });
           const notice = this.publishMessage(append, main, {
@@ -896,7 +902,7 @@ export class AssistantMessaging {
         };
       }
       const update = this.database.getAssistantMessage(interaction.requestId);
-      if (update?.promptMessageId && update.replyMessageId === workspaceNotice.id) {
+      if (update?.replyMessageId === workspaceNotice.id) {
         this.database.updateAssistantMessage(update.id, { replyDeliveredRunId: run.id });
       }
       return {
@@ -1147,7 +1153,9 @@ export class AssistantMessaging {
       if (!agent || agent.workspacePath !== conversation.workspacePath ||
           (agent.projectId ?? null) !== (conversation.projectId ?? null)) return [];
       const { notes, replies } = this.database.pendingAssistantMessages(conversation, historyAfterSeq, inboxLimit, includeNotes);
-      const items = replies.map((reply) => {
+      // A user request can overtake a scheduled summary. Leave that receipt for its own run.
+      const items = replies.filter(reply => !reply.replyMessageId || reply.replyMessageId === run.taskId ||
+        this.database.getTask(reply.replyMessageId)?.status !== "QUEUED").map((reply) => {
         this.database.updateAssistantMessage(reply.id, { replyDeliveredRunId: run.id });
         return this.inboxItem(reply, "reply");
       });

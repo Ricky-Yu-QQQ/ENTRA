@@ -41,7 +41,7 @@ import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace
 import { isAgentSection, type AgentSection } from "./workbench";
 import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 
-type ChannelIndex = { channels: Channel[]; previews?: Record<string, string> };
+type ChannelIndex = { channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
 
@@ -101,9 +101,23 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
   const [creatingChannel, setCreatingChannel] = createSignal(false);
   const [joiningWorkspace, setJoiningWorkspace] = createSignal(false);
-  const [channelIndex, { mutate: updateChannels }] = createResource(w.revision, async () => {
+  const [channelIndex, { mutate: updateChannels }] = createResource(w.revision, async (_, { value }: { value: ChannelIndex | undefined }) => {
     try {
-      return await api<ChannelIndex>("channels?previews=1");
+      const index = await api<ChannelIndex>("channels?previews=1");
+      // Only retain rooms for explicitly unavailable, still authorized hosts.
+      // A successful empty list or a revoked host must evict previous entries.
+      if (index.unavailableHosts?.length && value) {
+        const unavailable = new Set(index.unavailableHosts);
+        for (const channel of value.channels) {
+          const host = parseWorkspaceItemId(channel.id)?.hostId;
+          if (!host || !unavailable.has(host)) continue;
+          if (!index.channels.some(item => item.id === channel.id)) index.channels.push(channel);
+          const preview = value.previews?.[channel.id];
+          if (preview !== undefined) (index.previews ??= {})[channel.id] ??= preview;
+        }
+        index.channels.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+      }
+      return index;
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404)) w.report(error);
       return { channels: [] } as ChannelIndex;
@@ -798,7 +812,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
           </section>
         </Show>
-        <ChannelsPage w={w} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
+        <ChannelsPage w={w} index={channelIndex.latest?.channels} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
           create={newChannel} changed={updateChannel} />
         <Show when={creatingChannel()}>
           <ChannelEditor agents={w.agents()} close={() => setCreatingChannel(false)} saved={(channel) => {

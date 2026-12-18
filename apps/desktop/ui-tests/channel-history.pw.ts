@@ -59,9 +59,11 @@ test("retries paging and sending without offering message pinning", async ({ pag
   const input = page.getByRole("textbox", { name: "群聊消息", exact: true });
   const reply = "补充刚才那条历史验收记录。";
   await input.fill(reply);
-  await page.route(`**/api/${resource}/messages`, (route) => route.fulfill({
-    status: 503, json: { message: "发送暂时不可用" },
-  }), { times: 1 });
+  await page.route(`**/api/${resource}/messages`, async route => {
+    // The write succeeded, but its acknowledgement was lost.
+    expect((await route.fetch()).status()).toBe(202);
+    await route.fulfill({ status: 503, json: { message: "发送暂时不可用" } });
+  }, { times: 1 });
   const send = page.getByRole("button", { name: "发送群聊消息", exact: true });
   await send.click();
   await expect(page.getByRole("alert")).toContainText("发送暂时不可用");
@@ -559,4 +561,62 @@ test("shows only the member and task reference for a channel workspace", async (
   await page.screenshot({path:info.outputPath("group-workspace.png")});
   await assigned.locator("button").click();
   await expect(page).toHaveURL(new RegExp("#chat/"+snapshot.taskActivities[0].workspaceId+"$"));
+});
+
+test("retains authorized offline rooms and clears their local notice after recovery", async ({ page, request }, info) => {
+  const post = async (path: string, data: object) => (await request.post("/api/" + path, { data })).json();
+  const { agent } = await post("agents", { name: "本机成员", providerId: "codex-app-server" });
+  const create = (title: string) => post("channels", { title, memberIds: [agent.id] });
+  const { channel } = await create("可用群聊");
+  const { message } = await post("channels/" + channel.id + "/messages", { content: "Silent group" });
+  const local = (await (await request.get("/api/channels/" + channel.id)).json());
+  const owner = "a".repeat(64);
+  const remote = { ...channel, id: owner + "~" + channel.id, title: "外部群聊" };
+  let state: "online" | "offline" | "replica" | "revoked" = "online";
+  await page.route("**/api/channels?previews=1", async route => {
+    const result = await (await route.fetch()).json();
+    if (state === "online" || state === "replica") result.channels.push(remote);
+    if (state === "offline" || state === "replica") result.unavailableHosts = [owner];
+    await route.fulfill({ json: result });
+  });
+  await page.route("**/api/channels/" + remote.id, route => state === "online" || state === "replica"
+    ? route.fulfill({ json: { ...local, replica: state === "replica", channel: remote, messages: [{ ...message, content: "断联前的公开消息" }] } })
+    : route.fulfill({ status: 503, json: { message: "The target host is offline" } }));
+  await page.goto("/#channels/" + remote.id);
+  const feed = page.locator(".channel-feed");
+  const notice = page.locator(".channel-offline");
+  await expect(feed).toContainText("断联前的公开消息");
+  await expect(page.getByRole("button", { name: remote.title, exact: true })).toBeVisible();
+  state = "offline";
+  await create("触发离线刷新");
+  await expect(notice).toBeVisible();
+  await page.getByRole("button", { name: "可用群聊", exact: true }).click();
+  await expect(feed).toContainText("Silent group");
+  await expect(notice).toHaveCount(0);
+  const external = page.getByRole("button", { name: remote.title, exact: true });
+  await external.click();
+  await expect(feed).toContainText("断联前的公开消息");
+  await expect(page.locator(".workspace-alert")).toHaveCount(0);
+  for (const width of [1180, 960]) {
+    await page.setViewportSize({ width, height: 790 });
+    await page.getByRole("button", { name: "查看群聊资料：" + remote.title }).click();
+    const box = (await notice.boundingBox())!;
+    const region = (await feed.boundingBox())!;
+    expect(Math.abs(box.x + box.width / 2 - region.x - region.width / 2)).toBeLessThan(1);
+  }
+  await page.screenshot({ path: info.outputPath("offline-room.png") });
+  state = "replica";
+  await create("触发副本刷新");
+  await expect(external).toHaveCount(1);
+  await expect(notice).toContainText("部分主机离线");
+  await expect(page.locator(".channel-compose")).toBeVisible();
+  state = "online";
+  await create("触发恢复刷新");
+  await expect(notice).toHaveCount(0);
+  await expect(feed).toContainText("断联前的公开消息");
+  await expect(page.locator(".channel-compose")).toBeVisible();
+  state = "revoked";
+  await create("触发撤权刷新");
+  await expect(external).toHaveCount(0);
+  await expect(feed).toHaveCount(0);
 });

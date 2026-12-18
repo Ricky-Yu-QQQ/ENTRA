@@ -1020,7 +1020,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
   }
 });
 
-test("steers a remote Codex turn and queues retryable follow-ups on a remote simulated runner", async ({ browser }, info) => {
+test("queues input during a remote Codex turn and queues retryable follow-ups on a remote simulated runner", async ({ browser }, info) => {
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-create");
   const owner = await openHost(browser, mac);
   const peer = await openHost(browser, linux);
@@ -1039,9 +1039,9 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
       if (holdHistory && resource.includes("/messages?")) await release.promise;
       await route.fallback();
     });
-    await live.fill("Fixture hold for follow-up");
+    await live.fill("Fixture uninterrupted answer");
     await live.press("Enter");
-    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture hold for follow-up" });
+    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture uninterrupted answer" });
     try {
       await expect(live).toBeEmpty();
       await expect(posted).toBeVisible({ timeout: 2000 });
@@ -1049,15 +1049,18 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
       holdHistory = false;
       release.resolve();
     }
-    const follow = owner.tab.getByRole("button", { name: "追加发送", exact: true });
+    const follow = owner.tab.getByRole("button", { name: "优先发送", exact: true });
     await expect(owner.tab.getByRole("button", { name: "停止生成" })).toBeVisible();
     const remotePrompt = owner.tab.waitForResponse((response) =>
       response.url().endsWith("/relay") && response.request().postDataJSON().resource?.endsWith("/prompt"));
-    await live.fill("Remote steer reached the current turn");
+    await live.fill("Fixture reply: Remote queued reply");
     await follow.click();
-    expect(await (await remotePrompt).json()).toMatchObject({ delivery: "steered" });
+    expect(await (await remotePrompt).json()).toMatchObject({ delivery: "queued" });
     await expect(posted).toHaveCount(1);
-    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote steer reached the current turn");
+    await expect(owner.tab.locator(".queued-chat-prompts")).toContainText("Remote queued reply");
+    await owner.tab.getByRole("button", { name: "批准", exact: true }).click();
+    await expect(owner.tab.locator(".transcript")).toContainText("此时 Bot B 应该知道完整的上下文。");
+    await expect(owner.tab.locator(".transcript article.assistant").last()).toContainText("Remote queued reply");
 
     const created = await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/side-threads`,
       { data: { title: "远端排队验证" } });
@@ -1097,7 +1100,7 @@ test("steers a remote Codex turn and queues retryable follow-ups on a remote sim
     await editor.press("Enter");
     const pending = peer.tab.getByRole("list", { name: "待处理的消息" });
     await expect(pending.getByRole("listitem")).toHaveText([
-      "First remote follow-up当前运行器不支持追加，已排队", "Second remote follow-up当前运行器不支持追加，已排队",
+      "First remote follow-up当前回复结束后优先处理", "Second remote follow-up当前回复结束后优先处理",
     ]);
     await peer.tab.screenshot({ path: info.outputPath("chat-followups-queued.png") });
     await peer.tab.getByRole("button", { name: "停止生成", exact: true }).click();

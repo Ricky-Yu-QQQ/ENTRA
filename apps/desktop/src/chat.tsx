@@ -186,6 +186,7 @@ export function Chat(p: {
   let syncInline: () => void;
   const surface = () => editor?.hidden ? inline : editor;
   const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name, surface);
+  const mainChat = () => w.threadFor(w.id())?.kind === "main";
   const sendMode = (ctrl = false) => workbench() && queueOnEnter() !== ctrl ? "queue" : "steer";
   function editorKeyDown(e: KeyboardEvent) {
     if (linuxNative && e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
@@ -242,6 +243,7 @@ export function Chat(p: {
   const showStop = () => w.canStop() && (w.sendBusy() || w.stopping() || !hasContent());
   const stopLabel = () => w.stopping() ? t("正在停止", "Stopping") : t("停止生成", "Stop generating");
   const sendLabel = () => !w.running() ? t("发送", "Send")
+    : mainChat() ? t("优先发送", "Prioritize message")
     : sendMode() === "queue" ? t("排队发送", "Queue message") : t("追加发送", "Send follow-up");
   const sendHint = () => !w.running() || !workbench() ? sendLabel()
     : sendMode() === "queue" ? t("Enter 排队 · Ctrl+Enter 追加", "Enter to queue · Ctrl+Enter to steer")
@@ -916,7 +918,10 @@ export function Chat(p: {
                             ? t("已向主聊天更新", "Updated the main chat")
                             : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
                         </Show>
-                        <Show when={body()}>{row(body, undefined, interaction().workspaceActivity === "completed" ? undefined : "reply")}</Show>
+                        <Show when={body() && (interaction().workspaceActivity !== "progress" ||
+                          interaction().taskNeedsUserInput || interaction().traceRunId || m.artifacts.length)}>
+                          {row(body, undefined, interaction().workspaceActivity === "completed" ? undefined : "reply")}
+                        </Show>
                       </Match>
                       <Match when={interaction().taskId}>{(id) =>
                         activity(<>
@@ -1029,9 +1034,12 @@ export function Chat(p: {
       <Show when={w.queuedPrompts().length}>
         <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">
           <For each={w.queuedPrompts()}>{(entry) => <li>
-            <Show when={entry.status === "queued" && entry.steerRunId}><small>{t("排队中", "Queued")}</small></Show>
+            <Show when={!mainChat() && entry.status === "queued" && entry.steerRunId}><small>{t("排队中", "Queued")}</small></Show>
             <span title={entry.content}>{entry.content.trim() || t(`${entry.artifacts.length} 个附件`, `${entry.artifacts.length} attachments`)}</span>
-            <Show when={entry.status === "queued" && !w.stopping() && entry.steerRunId} fallback={<small><Switch>
+            <Show when={!mainChat() && entry.status === "queued" && !w.stopping() && entry.steerRunId} fallback={<small><Switch>
+              <Match when={entry.status === "queued" && mainChat()}>
+                {t("当前回复结束后优先处理", "Up next after the current reply")}
+              </Match>
               <Match when={entry.status === "queued" && entry.steerUnsupported}>
                 {t("当前运行器不支持追加，已排队", "Runner cannot steer. Message queued.")}
               </Match>

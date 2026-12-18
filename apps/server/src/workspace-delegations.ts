@@ -44,7 +44,7 @@ type Dispatch = z.infer<typeof dispatchBody>;
 type Snapshot = z.infer<typeof snapshot>;
 type FollowUp = Omit<z.infer<typeof followUpBody>, "attachments"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
 type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" | "sourceName" | "message" | "ancestors"> & {
-  manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
+  parentRequestId?: string; manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
 type Outgoing = WorkspaceDelegation & {
   sourceTaskId?: string;
@@ -627,6 +627,7 @@ export class WorkspaceDelegations {
     };
     const replies = this.database.transaction(() => this.records(run.conversationId).flatMap((record) => {
       if (!record.replyMessageId || record.deliveredRunId && record.deliveredRunId !== run.id) return [];
+      if (record.replyMessageId !== run.taskId && this.database.getTask(record.replyMessageId)?.status === "QUEUED") return [];
       const reply = this.database.getMessage(record.replyMessageId);
       if (!reply || reply.seq <= historyAfterSeq) return [];
       return [{ record, reply }];
@@ -675,6 +676,7 @@ export class WorkspaceDelegations {
         const prior=sql.prepare("SELECT * FROM workspace_notes WHERE host=? AND id=?").get(originHostId,note.id);
         if(prior) {
           if(prior.sender!==note.sender || prior.recipient!==note.recipient || prior.body!==note.message ||
+              !this.sameAttachments(JSON.parse(String(prior.artifacts)), note.attachments) ||
               prior.workspace_path !== agent.workspacePath || prior.project_id !== (agent.projectId ?? null))
             throw new ServiceError(409,"Conflicting note ID");
           return "duplicate";
@@ -715,9 +717,18 @@ export class WorkspaceDelegations {
 
   private async accept(originHostId: string, input: Dispatch): Promise<Snapshot> {
     const task = this.journal.commit((append) => {
-      const existing = this.database.sqlite.prepare("SELECT task_id FROM workspace_incoming WHERE host_id = ? AND id = ?")
+      const existing = this.database.sqlite.prepare("SELECT task_id, request FROM workspace_incoming WHERE host_id = ? AND id = ?")
         .get(originHostId, input.id);
-      if (typeof existing?.task_id === "string") return this.tasks.getTask(existing.task_id);
+      if (typeof existing?.task_id === "string") {
+        const prior = JSON.parse(String(existing.request)) as Incoming;
+        const task = this.tasks.getTask(existing.task_id);
+        if (prior.parentRequestId || task.agentId !== input.targetAgentId || prior.sourceAgentId !== input.sourceAgentId ||
+            prior.sourceConversationId !== input.sourceConversationId || prior.message !== input.message ||
+            !!prior.manual !== !!input.manual || prior.expectsReply !== (input.expectsReply ?? true) ||
+            !this.sameAttachments(prior.artifactIds, input.attachments))
+          throw new ServiceError(409, "Conflicting delegation ID");
+        return task;
+      }
       if(input.deliveryDeadline && input.deliveryDeadline<=Date.now()) throw new ServiceError(504,"timeout");
       const source = workspaceItemId(originHostId, input.sourceAgentId);
       if (input.ancestors.at(-1) !== source || input.ancestors.includes(workspaceItemId(this.hosts.id, input.targetAgentId))) {
@@ -749,7 +760,14 @@ export class WorkspaceDelegations {
       const original = this.incomingTask(originHostId, input.id);
       const previous = this.database.sqlite.prepare("SELECT task_id FROM workspace_follow_ups WHERE host_id = ? AND id = ?")
         .get(originHostId, input.actionId);
-      if (previous) return true;
+      if (previous) {
+        const task = this.incomingTask(originHostId, input.actionId);
+        const prior = this.incomingForRun({ agentId: task.agentId, taskId: task.id });
+        if (!prior || (prior.parentRequestId && prior.parentRequestId !== input.id) || prior.message !== input.message ||
+            !this.sameAttachments(prior.artifactIds, input.attachments))
+          throw new ServiceError(409, "Conflicting follow-up ID");
+        return true;
+      }
       if(input.deliveryDeadline && input.deliveryDeadline<=Date.now()) throw new ServiceError(504,"timeout");
       if (!original.conversationId || original.status === "CANCELLED") throw new ServiceError(409, "This task cannot accept a follow-up");
       const row = this.database.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id = ?").get(original.id);
@@ -760,7 +778,7 @@ export class WorkspaceDelegations {
         agentId: original.agentId, conversationId: original.conversationId, title: original.title,
         description: input.message, autoStart: true,
       }, { deferStart: true });
-      const followUp: Incoming = { ...request, id: input.actionId, message: input.message, artifactIds: this.importArtifacts(input.attachments) };
+      const followUp: Incoming = { ...request, id: input.actionId, parentRequestId: input.id, message: input.message, artifactIds: this.importArtifacts(input.attachments) };
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
         .run(originHostId, input.actionId, task.id, JSON.stringify(followUp));
       this.database.sqlite.prepare("INSERT INTO workspace_follow_ups (host_id, id, task_id) VALUES (?, ?, ?)")
@@ -794,12 +812,15 @@ export class WorkspaceDelegations {
   private state(task: Task): Snapshot {
     const { status, attemptCount, maxAttempts, conversationId, messageId, errorMessage, content, artifacts, run } =
       this.assistants.taskOutcome(task);
-    const manualReply=!!this.assistants.explicitReply(task.id);
+    // An explicit-reply conversation can also contain private user input.
+    // Polling for delivery must never return that conversation's whole answer.
+    const manual = this.incomingForRun({ taskId: task.id, agentId: task.agentId })?.manual;
+    const manualReply = manual || !!this.assistants.explicitReply(task.id);
     return {
       taskId: task.id, conversationId: task.conversationId, status, attemptCount, maxAttempts, manualReply,
-      resultConversationId: conversationId, resultMessageId: messageId,
+      resultConversationId: conversationId, resultMessageId: manual ? undefined : messageId,
       errorMessage, content: manualReply ? undefined : content.slice(0, 16000) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
-      approvals: run ? this.database.listApprovals(run.id).filter(({ status }) => status === "pending").slice(0, 32)
+      approvals: run && !manual ? this.database.listApprovals(run.id).filter(({ status }) => status === "pending").slice(0, 32)
         .map((item) => WorkspaceApprovalSchema.parse(item)) : [],
     };
   }
@@ -1006,6 +1027,15 @@ export class WorkspaceDelegations {
       throw new ServiceError(404, "An attachment is outside the source conversation");
     }
     return selected.map((id) => this.artifacts.read(id).artifact);
+  }
+
+  private sameAttachments(ids: string[], incoming: z.infer<typeof attachment>[]) {
+    return ids.length === incoming.length && ids.every((id, index) => {
+      const { artifact, content } = this.artifacts.read(id);
+      const file = incoming[index];
+      return file.name === artifact.name && file.kind === artifact.kind && file.mimeType === artifact.mimeType &&
+        content.equals(Buffer.from(file.bytes, "base64"));
+    });
   }
 
   private exportArtifacts(ids: string[]): z.infer<typeof attachment>[] {

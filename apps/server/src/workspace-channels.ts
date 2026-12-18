@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { ChannelSchema, parseWorkspaceItemId, workspaceItemId, WorkspaceItemIdSchema, type ChannelMessage } from "@entra/contracts";
+import { setTimeout as delay } from "node:timers/promises";
+import { ChannelCopies } from "./channel-copies.js";
+import { ChannelMessageSchema, ChannelSchema, parseWorkspaceItemId, workspaceItemId, WorkspaceItemIdSchema, type ChannelMessage } from "@entra/contracts";
 import { dotProviderId, ServiceError, type ChannelService, type ConversationService } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import { z } from "zod";
@@ -37,8 +39,7 @@ const receipt = z
 
 // A remote task, native session and all tool output stay on the executing host.
 // Only committed public replies travel back. Polls use the same durable request key.
-// A channel has one authoritative log. Message UUIDs and page cursors are
-// scoped to it. Only references that leave the channel need host addresses.
+// Message IDs survive replication. Page cursors are local to each transcript.
 function channelView(value: unknown, from: string, to: string, parent = ""): unknown {
   const address = (id: string) => {
     const peer = parseWorkspaceItemId(id);
@@ -60,20 +61,30 @@ function channelView(value: unknown, from: string, to: string, parent = ""): unk
 
 export class WorkspaceChannels {
   private stopped = false;
+  private copies: ChannelCopies;
   constructor(
     private db: EntraDatabase,
     private hosts: WorkspaceHosts,
     private rooms: ChannelService,
     private conversations: ConversationService,
-  ) {}
+  ) {
+    this.copies = new ChannelCopies(db, hosts, rooms, conversations, channelView);
+  }
+
+  sync(origin: string, data: unknown) {
+    return this.copies.receive(origin, data);
+  }
 
   async index(previews: boolean, localOnly: boolean) {
     const channels = this.rooms.list();
     const latest = previews ? this.db.latestChannelPreviews() : {};
     const visible: Record<string, string> = {};
     for (const { id } of channels) if (latest[id] !== undefined) visible[id] = latest[id];
+    let unavailableHosts: string[] = [];
     if (!localOnly) {
-      const peers = this.hosts.connectorDirectory().peers.filter(peer => peer.online);
+      const directory = this.hosts.connectorDirectory();
+      const peers = directory.peers.filter(peer => peer.online);
+      for (const peer of directory.peers) if (!peer.online) unavailableHosts.push(peer.id);
       const results = await Promise.allSettled(peers.map(async ({ id }) => {
         const data = await this.hosts.relay(id, { method: "GET", resource: previews ? "channels?previews=1" : "channels", admin: false });
         const page = z.object({ channels: z.array(ChannelSchema), previews: z.record(z.string(), z.string()).optional() }).parse(data);
@@ -82,27 +93,50 @@ export class WorkspaceChannels {
           preview: page.previews?.[channel.id],
         }));
       }));
-      for (const result of results) if (result.status === "fulfilled") {
+      const current = this.hosts.connectorDirectory();
+      const authorized = new Set(current.workspace === directory.workspace ? current.peers.map(peer => peer.id) : []);
+      unavailableHosts = unavailableHosts.filter(host => authorized.has(host));
+      for (const [index, result] of results.entries()) {
+        const host = peers[index].id;
+        if (!authorized.has(host)) continue;
+        if (result.status === "rejected") {
+          if (result.reason instanceof ServiceError && [502, 503, 504].includes(result.reason.statusCode))
+            unavailableHosts.push(host);
+          continue;
+        }
         for (const { channel, preview } of result.value) {
+          this.copies.remember(channel);
           channels.push(channel);
           if (preview !== undefined) visible[channel.id] = preview;
         }
       }
+      channels.push(...this.copies.unavailable(unavailableHosts, latest, visible));
       channels.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
     }
-    return { channels, ...(previews ? { previews: visible } : {}) };
+    return { channels, ...(previews ? { previews: visible } : {}), ...(unavailableHosts.length ? { unavailableHosts } : {}) };
   }
 
-  remote(id: string, method: "GET" | "POST" | "PATCH", suffix = "", body?: unknown) {
+  remote(id: string, method: "GET" | "POST" | "PATCH", suffix = "", body?: unknown, send?: Parameters<ChannelService["send"]>[1]) {
     const peer = parseWorkspaceItemId(id);
     if (!peer) {
-      if (this.db.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?").get(id))
+      if (this.db.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=? UNION SELECT 1 FROM channel_copies WHERE local=?").get(id,id))
         throw new ServiceError(404, "Channel not found");
       return;
     }
+    const target = this.hosts.connectorDirectory().peers.find(p => p.id === peer.hostId);
+    if (target && (send ? this.copies.route(id, send.requestId, !target.online) :
+      !target.online && (method === "GET" || suffix === "/retry" || suffix === "/stop")))
+      return this.copies.local(id, suffix, send, body);
     const input = { method, resource: "channels/" + peer.id + suffix, admin: false,
       body: channelView(body, this.hosts.id, peer.hostId) };
-    return this.hosts.relay(peer.hostId, input).then(data => channelView(data, peer.hostId, this.hosts.id));
+    return this.hosts.relay(peer.hostId, input).then(data => {
+      const view = channelView(data, peer.hostId, this.hosts.id);
+      if (method === "GET" && !suffix) {
+        const page = z.object({channel:ChannelSchema, messages: ChannelMessageSchema.array()}).parse(view);
+        if (page.channel.id === id) this.copies.remember(page.channel, page.messages);
+      }
+      return view;
+    });
   }
 
   async resolve(ids?: string[]) {
@@ -144,6 +178,8 @@ export class WorkspaceChannels {
         .prepare("SELECT local_id FROM channel_receipts WHERE channel=? AND prompt=?")
         .get(channelId, input.prompt);
       const local = String(prior?.local_id ?? randomUUID());
+      if (prior && this.db.getChannelMessage(local)?.content !== input.content)
+        throw new ServiceError(409, "Channel delivery ID already used for a different message");
       if (!prior) {
         if (!input.context) throw new ServiceError(409, "Missing channel context");
         this.rooms.send(String(channelId), { requestId: local, content: input.content, targetAgentIds: [agent.id] });
@@ -164,6 +200,7 @@ export class WorkspaceChannels {
 
   stop() {
     this.stopped = true;
+    this.copies.stop();
   }
   async deliver(
     id: string,
@@ -175,23 +212,47 @@ export class WorkspaceChannels {
   ) {
     const address = parseWorkspaceItemId(id)!;
     if (message.artifacts.length) throw new ServiceError(400, "Remote attachments require separate authorization");
-    for (let attempt = 0; attempt < 600 && !this.stopped; attempt++) {
+    // The owner retains the durable wake until the peer returns the result.
+    // Disconnection must not exhaust execution attempts or bypass earlier mail.
+    const workspace = this.hosts.connectorDirectory().workspace;
+    let acknowledged = false;
+    let failures = 0;
+    let offlineDelay = 250;
+    let polls = 0;
+    while (!this.stopped && polls < 600) {
       if (!active()) throw new ServiceError(409, "Delivery cancelled");
-      const result = receipt.parse(
-        await this.hosts.call(address.hostId, "channel_turn", {
-          thread,
-          prompt: message.id,
-          agentId: address.id,
-          title,
-          content: message.content,
-          context: attempt === 0 ? context : undefined,
-        }),
-      );
-      if (!result.pending) {
-        if (result.failed) throw new ServiceError(409, "Remote execution failed");
-        return result.replies;
+      const directory = this.hosts.connectorDirectory();
+      const peer = directory.peers.find(entry => entry.id === address.hostId);
+      if (directory.workspace !== workspace || !peer) throw new ServiceError(404, "Workspace host not found");
+      if (!peer.online) {
+        await delay(offlineDelay, undefined, { ref: false });
+        offlineDelay = Math.min(offlineDelay * 2, 5000);
+        continue;
       }
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      offlineDelay = 250;
+      try {
+        const result = receipt.parse(await this.hosts.call(address.hostId, "channel_turn", {
+          thread, prompt: message.id, agentId: address.id, title, content: message.content,
+          context: acknowledged ? undefined : context,
+        }));
+        if (this.stopped || !active()) throw new ServiceError(409, "Delivery cancelled");
+        const current = this.hosts.connectorDirectory();
+        if (current.workspace !== workspace || !current.peers.some(entry => entry.id === address.hostId))
+          throw new ServiceError(404, "Workspace host not found");
+        acknowledged = true;
+        failures = 0;
+        if (!result.pending) {
+          if (result.failed) throw new ServiceError(409, "Remote execution failed");
+          return result.replies;
+        }
+        polls++;
+      } catch (error) {
+        if (!(error instanceof ServiceError) || ![502, 503, 504].includes(error.statusCode) || ++failures > 3)
+          throw error;
+        // A lost acknowledgement is ambiguous. Only replay this idempotent
+        // operation with its original ID, never start a fresh remote turn.
+      }
+      await delay(500 * 2 ** failures, undefined, { ref: false });
     }
     throw new ServiceError(504, "Remote turn timed out");
   }

@@ -10,16 +10,23 @@ test.beforeEach(async ({ page, request }) => {
   await page.goto(`/#chat/${(await result.json()).conversation.id}`);
 });
 
-test("keeps a steered automatic summary separate and preserves links at the end of long results", async ({ page }) => {
+test("keeps an automatic summary intact across a deferred steer and preserves links at the end of long results", async ({ page }) => {
   const editor = page.locator(".composer textarea");
   const feed = page.locator(".transcript");
   await editor.fill("Fixture Linux acceptance");
   await editor.press("Enter");
   await expect(feed).toContainText("正在汇总原始证据");
+  await page.locator(".composer input[type=file]").setInputFiles({
+    name: "example.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+  });
   await editor.fill("只处理新要求");
-  await page.getByRole("button", { name: "追加发送", exact: true }).click();
+  await page.getByRole("button", { name: "优先发送", exact: true }).click();
+  await expect(feed).toContainText("只处理新要求");
+  await expect(page.locator(".queued-chat-prompts")).toHaveCount(0);
+  await expect(feed).not.toContainText("新要求已单独记录");
+  await page.getByRole("button", { name: "批准", exact: true }).click();
   const turns = feed.locator(".message-turn").filter({ hasText: /原始证据|只处理新要求|单独记录/u });
-  const order = [/正在汇总原始证据/u, /只处理新要求/u, /新要求已单独记录/u];
+  const order = [/正在汇总原始证据，汇总完成。/u, /只处理新要求/u, /新要求已单独记录/u];
   await expect(turns).toHaveText(order);
   await expect(feed.locator(".streaming")).toHaveCount(0);
   await page.reload();
@@ -43,8 +50,60 @@ test("keeps a steered automatic summary separate and preserves links at the end 
   await expect(result).toBeVisible();
 });
 
+test("steers once during a long tool, preserves the result and queues the next user request", async ({ page, request }) => {
+  const editor = page.locator(".composer textarea");
+  const feed = page.locator(".transcript");
+  const approve = page.getByRole("button", { name: "批准", exact: true });
+  await editor.fill("Fixture Linux acceptance");
+  await editor.press("Enter");
+  await expect(approve).toBeVisible();
+  const resource = "/api/conversations/" + page.url().split("/").at(-1) + "/prompt";
+  const follow = { content: "只处理新要求", runId: crypto.randomUUID(), allowFollowUp: true, followUpMode: "steer" };
+  const send = async () => (await request.post(resource, { data: follow })).json();
+  const receipt = await send();
+  expect(receipt.delivery).toBe("steered");
+  expect(await send()).toEqual(receipt);
+  const trace = async () => (await (await request.get("/api/runs/" + receipt.runId + "/trace")).json()).run;
+  expect((await trace()).status).toBe("WAITING_APPROVAL");
+  await editor.fill("Fixture reply: 第二条独立处理");
+  await editor.press("Enter");
+  await expect(page.locator(".queued-chat-prompts")).toContainText("第二条独立处理");
+  await expect(feed).not.toContainText("新要求已单独记录");
+  await approve.click();
+  await expect(feed.locator(".message-turn").filter({ hasText: /原始证据|只处理新要求|单独记录|第二条独立处理/ }))
+    .toHaveText([/正在汇总原始证据，汇总完成。/, /只处理新要求/, /新要求已单独记录/, /Fixture reply: 第二条独立处理/, /第二条独立处理/]);
+  const finished = await trace();
+  expect(finished.status).toBe("COMPLETED");
+  expect(finished.traceSteps.filter((step: {id: string}) => step.id.includes("long-check")))
+    .toEqual([expect.objectContaining({ status: "completed" })]);
+});
+
+test("runs queued user input before an earlier workspace completion triggers its summary", async ({ page }) => {
+  const editor = page.locator(".composer textarea");
+  const feed = page.locator(".transcript");
+  const approve = page.getByRole("button", { name: "批准", exact: true });
+  await editor.fill("Fixture Linux acceptance\nFixture wait for workspace");
+  await editor.press("Enter");
+  await expect(feed).toContainText("正在等待");
+  await expect(feed.getByRole("button", { name: "完成任务 Linux 验收", exact: true })).toBeVisible();
+  await editor.fill("只处理新要求");
+  await editor.press("Enter");
+  await expect(page.locator(".queued-chat-prompts")).toContainText("只处理新要求");
+  await approve.click();
+  await expect(feed).toContainText("正在汇总原始证据");
+  await approve.click();
+  await expect(feed).toContainText("正在汇总原始证据，汇总完成。");
+  await expect(feed.locator("article.assistant").filter({ hasText: /正在等待|单独记录|正在汇总/ }))
+    .toHaveText([/正在等待工作台结果。/, /新要求已单独记录/, /正在汇总原始证据，汇总完成。/]);
+});
+
 for (const mode of ["same", "missing", "different"]) {
-  test("separates consecutive accepted follow-ups with " + mode + " item IDs", async ({ page }) => {
+  test("separates consecutive accepted follow-ups with " + mode + " item IDs", async ({ page, request }) => {
+    const parent = page.url().split("/").at(-1);
+    const side = await request.post(`/api/conversations/${parent}/side-threads`, { data: { title: "追加验证" } });
+    await page.goto("/#chat/" + (await side.json()).conversation.id);
+    await page.reload();
+    await expect(page.locator(".chat-workspace-title")).toBeVisible();
     const editor = page.locator(".composer textarea");
     await editor.fill("Fixture reply boundary " + mode);
     await editor.press("Enter");
@@ -55,7 +114,7 @@ for (const mode of ["same", "missing", "different"]) {
     await check();
     for (const n of ["一", "二"]) {
       await editor.fill("第" + n + "次追问");
-      await page.getByRole("button", { name: "追加发送", exact: true }).click();
+      await editor.press("Control+Enter");
       ordered.push("第" + n + "次追问", "第" + n + "次的答复");
       await check();
     }
@@ -672,7 +731,7 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   const restingHistory = (await history.boundingBox())!;
   await editor.fill("Fixture hold for follow-up");
   await editor.press("Enter");
-  const followUp = page.getByRole("button", { name: "追加发送", exact: true });
+  const followUp = page.getByRole("button", { name: "优先发送", exact: true });
   await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
   const activity = page.locator(".composer-activity");
   await expect(activity).toBeVisible();
@@ -683,8 +742,10 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await page.screenshot({ path: info.outputPath("large-image-bot-running.png") });
   await history.click();
   await expect(editor).toBeEmpty();
-  await editor.fill("大图打开时的实时追加");
+  await editor.fill("Fixture reply: 大图打开时的实时追加");
   await followUp.click();
+  await expect(page.locator(".queued-chat-prompts")).toContainText("大图打开时的实时追加");
+  await page.getByRole("button", { name: "停止生成", exact: true }).click();
   const newReply = page.locator(".transcript article.assistant").last();
   await expect(newReply).toContainText("大图打开时的实时追加");
   await expect(viewer.getByRole("img")).toBeVisible();
@@ -1004,7 +1065,7 @@ test("workspace queues Enter, steers Ctrl+Enter and can promote a queued message
   await expect(feed.locator(".user").filter({ hasText: "整理更新并附上测试结果" })).toHaveCount(1);
 });
 
-test("workspace shortcut preference survives reload and leaves main chat steering enabled", async ({ page, request }, info) => {
+test("workspace shortcut preference survives reload and leaves both main chat shortcuts queued", async ({ page, request }, info) => {
   const parent = page.url().split("/").at(-1);
   await page.locator(".workspace-account").getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("combobox", { name: "运行时按 Enter" }).click();
@@ -1031,13 +1092,21 @@ test("workspace shortcut preference survives reload and leaves main chat steerin
   await expect(feed).toContainText("第二次的答复");
   await page.goto("/#chat/" + parent);
   await expect(page.locator(".chat-workspace-title")).toHaveCount(0);
-  await editor.fill("Fixture reply boundary same");
+  await editor.fill("Fixture uninterrupted answer");
   await editor.press("Enter");
-  await expect(feed).toContainText("原先的半句");
-  await editor.fill("主对话追加");
+  await expect(feed).toContainText("此时 Bot");
+  await editor.fill("Fixture reply: 第一条");
   await editor.press("Control+Enter");
-  await expect(feed).toContainText("第一次的答复");
-  await editor.fill("再追加");
+  await expect(queue).toContainText("第一条");
+  await editor.fill("Fixture reply: 第二条");
   await editor.press("Enter");
-  await expect(feed).toContainText("第二次的答复");
+  await expect(queue.locator("li")).toHaveText([/第一条/, /第二条/]);
+  await expect(queue.getByRole("button")).toHaveCount(0);
+  await expect(feed).not.toContainText("第一条");
+  await page.reload();
+  await expect(queue.locator("li")).toHaveCount(2);
+  await page.getByRole("button", { name: "批准", exact: true }).click();
+  await expect(feed.locator("article.assistant").filter({ hasText: /此时 Bot|应该知道|第一条|第二条/ }))
+    .toHaveText([/此时 Bot B 应该知道完整的上下文。/, /第一条/, /第二条/]);
+  await expect(queue).toHaveCount(0);
 });
