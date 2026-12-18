@@ -89,7 +89,7 @@ it("binds a single ENTRA chat, retries delivery, restores it and stops on unsubs
     const retryId = randomUUID();
     expect((await api(path + "/prompt", { runId: retryId, content: "retry" })).statusCode).toBe(503);
     const retry = "/api/dot/activities/" + retryId + "/retry";
-    expect((await api("/api/dot/activities")).json().entries[0]).toMatchObject({ id: retryId, status: "FAILED", retryable: true });
+    expect((await api("/api/dot/activities")).json().entries[0]).toMatchObject({ id: retryId, status: "FAILED", failure: "http_400", retryable: true });
     expect((await api(retry, {})).statusCode).toBe(200);
     expect((await api(retry, {})).statusCode).toBe(200);
     expect(events).toHaveLength(7);
@@ -548,6 +548,7 @@ it.each([200, 503])(
         expect((await api("/api/dot/activities")).entries).toContainEqual(
           expect.objectContaining({
             id: message.id,
+            failure: "http_503",
             status: "FAILED",
             retryable: true,
           }),

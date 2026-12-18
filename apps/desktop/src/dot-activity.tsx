@@ -18,6 +18,7 @@ type Entry = {
   scope: "group" | "handoff" | "direct" | "assistant";
   status: keyof typeof labels;
   retryable?: boolean;
+  failure?: string;
 };
 type State = { agentId: string; conversationId: string; connected: boolean; subscribed: boolean; entries: Entry[] };
 export function createDotActivity(agent: () => string | undefined) {
@@ -55,19 +56,29 @@ export function DotConnection(p: { state?: State }) {
   </Show>;
 }
 
+function failureHint(code?: string) {
+  if (code === "fake_ip") return t("本地回调地址校验失败，疑似代理 Fake-IP。请检查本地 HTTPS 代理或排除回调域名。", "Callback blocked locally (possible Fake-IP). Check the local HTTPS proxy or exclude the callback host.");
+  if (code === "restricted") return t("本地回调地址校验失败", "Callback address blocked locally");
+  if (code === "dns") return t("回调域名解析失败", "Callback DNS lookup failed");
+  if (code === "timeout") return t("等待回执超时", "Receipt timed out");
+  if (code?.startsWith("http_")) return t("回调返回 HTTP ", "Callback HTTP ") + code.slice(5);
+  return t("未确认接收", "Receipt unconfirmed");
+}
+
 export function DotReceipt(p: { state?: State; target: string; id: string; group?: boolean }) {
   const entry = () => p.state?.entries.find(row => row.id === p.id && row.target === p.target &&
     (p.group ? row.scope === "group" || row.scope === "handoff" : row.scope === "direct"));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [sent, setSent] = createSignal(false);
+  const [pending, setPending] = createSignal<Entry>();
   async function retry() {
     if (busy()) return;
     setBusy(true);
     setError("");
     try {
+      const current = entry();
       await api("dot/activities/" + encodeURIComponent(p.id) + "/retry", "POST");
-      setSent(true);
+      setPending(current);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally { setBusy(false); }
@@ -75,9 +86,12 @@ export function DotReceipt(p: { state?: State; target: string; id: string; group
   return <Show when={entry()}>{row =>
     <Show when={row().status !== "COMPLETED"}>
       <div class="dot-receipt" role="status">
-        <span>Dot · {busy() ? t("重试中", "Retrying") : sent() && row().status === "FAILED"
-          ? t("已送达", "Delivered") : label(labels[row().status])}</span>
-        <Show when={row().status === "FAILED" && row().retryable && !sent()}>
+        <span>Dot · {busy() ? t("重试中", "Retrying") : pending() === row()
+          ? t("等待回执", "Awaiting receipt") : label(labels[row().status])}</span>
+        <Show when={!busy() && pending() !== row() && (row().status === "FAILED" || row().failure)}>
+          <span>{failureHint(row().failure)}</span>
+        </Show>
+        <Show when={row().status === "FAILED" && row().retryable && pending() !== row()}>
           <button type="button" class="compact" disabled={busy() || !p.state?.subscribed} onClick={() => void retry()}>
             {t("重试", "Retry")}
           </button>
