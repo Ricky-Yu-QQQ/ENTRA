@@ -665,7 +665,7 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
-  const { agent } = await host.api("agents", { body: {
+  const { agent, conversation } = await host.api("agents", { body: {
     name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
   await win.click(agent.name, { root: ".chat-list" });
@@ -673,6 +673,7 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
   await win.replaceText(composer, "Fixture uninterrupted answer");
   await win.key("\r", 36);
   await win.text(".transcript", "此时 Bot");
+  assert.equal(await win.evaluate(() => location.hash), `#chat/${conversation.id}`);
   await win.text(".chat-approval", "Finish the answer");
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Fixture reply: Next question");

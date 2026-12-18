@@ -1029,6 +1029,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const { conversation, thread } = await api<{ conversation: Conversation; thread?: ConversationThread }>("conversations", "POST", {
       agentId,
       title,
+      ensureMain: true,
     });
     addConversation(conversation, thread);
     return conversation.id;

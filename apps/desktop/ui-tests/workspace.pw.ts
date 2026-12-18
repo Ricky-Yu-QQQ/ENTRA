@@ -1288,6 +1288,12 @@ test("drops a settled remote approval after reconnect and restores an approval s
     });
     await owner.tab.route((url) => url.pathname === `/api/workspace/hosts/${remoteId}/events`, (route) =>
       offline ? route.fulfill({ json: { reset: false, events: [] } }) : route.continue());
+    // The directory can prefetch an index between pairing and the reload.
+    // Exercise the uncached path independently of that background request.
+    await owner.context.route(`**/api/workspace/hosts/${remoteId}/chat-cache**`,route=>route.fulfill({json:{}}));
+    await owner.tab.evaluate(()=>{
+      for(const key of Object.keys(localStorage))if(key.endsWith(".remoteChats.v1"))localStorage.removeItem(key);
+    });
     const index = Promise.withResolvers<void>();
     const relay = `**/api/workspace/hosts/${remoteId}/relay`;
     await owner.context.route(relay, async (route) => {
