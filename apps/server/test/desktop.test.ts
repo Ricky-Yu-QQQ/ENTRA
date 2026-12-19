@@ -1555,6 +1555,14 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
       case "api.github.com/repos/team/approved/contents/src/main.ts":
         return Response.json({ type: "file", name: "main.ts", path: "src/main.ts", sha: "e".repeat(40), size: 5,
           content: Buffer.from("hello").toString("base64"), encoding: "base64" });
+      case "api.github.com/repos/team/approved/actions/runs/50460387466":
+        return Response.json({ head_sha: "a".repeat(40), status: "completed", conclusion: "failure" });
+      case "api.github.com/repos/team/approved/actions/runs":
+        return Response.json({ total_count: 1, workflow_runs: [{ id: 50460387466, name: "Desktop release",
+          event: "push", run_attempt: 1, head_branch: "v1.3.20", head_sha: "a".repeat(40), status: "completed", conclusion: "failure", unrelated: "omit" }] });
+      case "api.github.com/repos/team/approved/actions/runs/50460387466/jobs":
+        return Response.json({ total_count: 1, jobs: [{ id: 155337538522, name: "linux", status: "completed", conclusion: "failure",
+          steps: [{ name: "Build", status: "completed", conclusion: "failure" }] }] });
       case "api.github.com/repos/team/approved/commits/main/check-runs":
         return Response.json({ total_count: 1, check_runs: [{ id: 42, name: "Build", status: "completed", conclusion: "success" }] });
       case "api.github.com/repos/team/approved/issues/8": return Response.json({ number: 8, pull_request: {}, state: "closed" });
@@ -1655,6 +1663,11 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     const target = { connectionId: github.id, repository: "team/approved" };
     expect(await call("github_repository", { ...target, action: "file", path: "../secret" })).toMatchObject({ isError: true });
     expect(await call("github_repository", { ...target, action: "file", path: "src/main.ts" })).toMatchObject({ text: "hello" });
+    expect(await call("github_repository", { ...target, action: "runs", ref: "v1.3.20", limit: 5 }))
+      .toEqual({ total_count: 1, workflow_runs: [{ id: 50460387466, name: "Desktop release",
+        event: "push", run_attempt: 1, head_branch: "v1.3.20", head_sha: "a".repeat(40), status: "completed", conclusion: "failure" }] });
+    expect(await call("github_repository", { ...target, action: "jobs", number: 50460387466 }))
+      .toMatchObject({ jobs: [{ id: 155337538522, steps: [{ name: "Build", conclusion: "failure" }] }] });
     expect(await call("github_repository", { ...target, action: "checks", ref: "main" }))
       .toMatchObject({ check_runs: [{ conclusion: "success" }] });
     expect(wire.mock.calls).toContainEqual(expect.arrayContaining(["thread/start", expect.objectContaining({
