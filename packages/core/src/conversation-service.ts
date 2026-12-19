@@ -1001,7 +1001,7 @@ export class ExecutionCoordinator {
       content: interaction ? `← ${interaction.peerName}\n${content}` : content,
       createdAt: queued?.createdAt ?? run.startedAt, artifacts: artifacts ?? queued?.artifacts,
       replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
-      assistantInteraction: interaction,
+      assistantInteraction: queued?.assistantInteraction ?? interaction,
     });
   }
 
@@ -1370,6 +1370,7 @@ export class ExecutionCoordinator {
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });
+      this.options.assistantMessaging?.recordInput(run, execution.assistantRequest, inbox?.deliveredReplyIds);
     } catch (error) {
       if (!execution.completion) this.fail(execution, error);
     }
@@ -1759,6 +1760,7 @@ export class ExecutionCoordinator {
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
         artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
       });
+      if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append);
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;
       const scope = execution.historyScope;

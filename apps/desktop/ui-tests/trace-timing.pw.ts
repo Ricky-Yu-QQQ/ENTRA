@@ -11,7 +11,7 @@ async function workspace(request: APIRequestContext, name: string) {
   return (await side.json()).conversation.id as string;
 }
 
-test("workspace reads 300 steps by page, retries, and only fetches a selected output chunk", async ({ page, request }, info) => {
+test("workspace reads 300 continuous steps, retries, and only fetches a selected output chunk", async ({ page, request }, info) => {
   const id = await workspace(request, "过程分页");
   const endpoint = "/api/conversations/" + id;
   const { runId } = await (await request.post(endpoint + "/prompt", { data: { content: "Fixture process pages" } })).json();
@@ -35,11 +35,11 @@ test("workspace reads 300 steps by page, retries, and only fetches a selected ou
   expect(JSON.stringify(payload)).not.toMatch(/private-output|echo check-/);
   await expect(process.locator(".process-comment")).toContainText("正在核对构建结果。");
   await expect(process.locator(".trace-step")).toHaveCount(0);
-  await process.getByText("最后一页").click();
+  await expect(process.getByText("最后一页")).toHaveCount(0);
   await process.locator(".process-group").click();
-  await expect(process.locator(".trace-step")).toHaveCount(50);
+  await expect(process.locator(".trace-step")).toHaveCount(299);
   await expect(process.locator("pre")).toHaveCount(0);
-  expect(reads.map(url => url.searchParams.get("page"))).toEqual(["0","0","5"]);
+  expect(reads.map(url => url.searchParams.get("page"))).toEqual(["0","0","1","2","3","4","5"]);
   await process.locator(".trace-step").last().click();
   await expect(process.locator("pre")).toContainText("$ echo check-299");
   expect(reads.at(-1)!.searchParams.get("step")).toBe("299");
@@ -225,7 +225,7 @@ test("opening a compacted context keeps the clicked row still in a bottom-follow
   await request.post(endpoint + "/prompt", { data: { content: "Fixture command actions" } });
   await page.goto("/#chat/" + id);
   const toggle = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
-  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   // Simulate a long preceding message without waiting for extra runs.
   await page.locator(".run-process").evaluate(el => { el.style.paddingBlock = "1100px 370px"; });
   const feed = page.locator(".transcript");

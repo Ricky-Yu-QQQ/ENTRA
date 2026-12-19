@@ -516,7 +516,7 @@ export class AssistantMessaging {
             traceRunId: needsCoordination ? run.id : undefined,
             ...task, taskNeedsUserInput: needsUserInput || undefined,
           }, message, now, { id: mainMessageId });
-          if (needsUserInput || needsCoordination) this.respondToReply?.(notice);
+          if (needsUserInput || needsCoordination) this.scheduleNotice(notice, append);
           return { reported: true };
         }),
       }),
@@ -679,12 +679,13 @@ export class AssistantMessaging {
     if (append) this.publishMessage(append, origin, {
       requestId, kind: "sent", peerAgentId: sender.id, peerName: sender.name, peerConversationId: target.id, traceRunId: run.id,
       peerMessageId: crossConversation ? interactionMessageId(target.id, requestId, "received") : undefined,
-      workspaceTitle: target.title, taskUpdateByUser,
+      workspaceDelivery: task.status === "QUEUED" ? "queued" : "recorded", workspaceTitle: target.title, taskUpdateByUser,
       workspaceActivity: assigned ? "started" : "updated", ...this.workspaceTaskReference(tracked?.id ?? task.id),
     }, description, task.createdAt, { createdConversation: target });
     if (append && crossConversation) this.publishMessage(append, target, {
       requestId, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
       peerMessageId: interactionMessageId(origin.id, requestId, "sent"), taskUpdateByUser,
+      workspaceDelivery: task.status === "QUEUED" ? "queued" : "recorded",
     }, description, task.createdAt);
     return { taskId: task.id, threadId: target.id, ...(tracked && { trackedTaskId: tracked.id }) };
   }
@@ -815,6 +816,8 @@ export class AssistantMessaging {
             if (!conversation || queued?.status !== "QUEUED") return;
             const updated = this.database.updateAssistantMessage(record.id, { steeredRunId: runId })!;
             const now = new Date().toISOString();
+            this.updateDelivery(interactionMessageId(thread.id, record.id, "received"),
+              { workspaceDelivery: "context", contextRunId: runId }, append);
             const saved = this.database.upsertTask({ ...queued, status: "COMPLETED", updatedAt: now });
             append(taskUpdatedEvent(saved, runId));
             const sender = this.database.getTaskRun(record.senderRunId);
@@ -1102,6 +1105,46 @@ export class AssistantMessaging {
     this.deliverReply(request, original, append);
   }
 
+  // Only touch the exact linked pair. A task may have many distinct progress notices.
+  private updateDelivery(id: string, evidence: Partial<AssistantInteraction>, append: AppendEvent) {
+    const original = this.database.getMessage(id);
+    const link = original?.assistantInteraction;
+    if (!original || !link?.workspaceDelivery) return;
+    const other = link.peerMessageId && this.database.getMessage(link.peerMessageId);
+    const pair = other && other.conversationId === link.peerConversationId &&
+      other.assistantInteraction?.requestId === link.requestId && other.assistantInteraction.peerMessageId === id;
+    for (const message of pair ? [original, other] : [original]) {
+      if (!message || !message.assistantInteraction) continue;
+      const previous = message.assistantInteraction;
+      if (previous.workspaceDelivery === "reported" || previous.workspaceDelivery === "context" && !evidence.reportMessageId) continue;
+      this.database.upsertMessage({ ...message, assistantInteraction: { ...previous, ...evidence } });
+      append({ id: randomUUID(), type: "thread_updated", conversationId: message.conversationId,
+        payload: { messageId: message.id }, createdAt: new Date().toISOString() });
+    }
+  }
+
+  recordInput(run: TaskRun, request?: AssistantMessageRecord, replies?: ReadonlySet<string>) {
+    if (request?.route !== "task" && !replies?.size) return;
+    this.journal.commit(append => {
+      const ids = new Set(replies);
+      if (request?.route === "task") ids.add(interactionMessageId(run.conversationId, request.id, "received"));
+      for (const id of ids) if (this.database.getMessage(id)?.conversationId === run.conversationId)
+        this.updateDelivery(id, { workspaceDelivery: "context", contextRunId: run.id }, append);
+    });
+  }
+
+  recordReport(id: string, message: Message, append: AppendEvent) {
+    if (message.role !== "assistant" || message.replyToMessageId !== id || !message.content.trim() ||
+        this.database.getMessage(id)?.conversationId !== message.conversationId) return;
+    this.updateDelivery(id, { workspaceDelivery: "reported", contextRunId: message.runId ?? undefined, reportMessageId: message.id }, append);
+  }
+
+  private scheduleNotice(message: Message, append: AppendEvent) {
+    this.respondToReply?.(message);
+    if (this.database.getTask(message.id)?.status === "QUEUED")
+      this.updateDelivery(message.id, { workspaceDelivery: "queued" }, append);
+  }
+
   workspaceNoticeForTask(taskId: string) {
     const message = this.database.assistantReplyForTask(taskId);
     const link = message?.assistantInteraction;
@@ -1172,18 +1215,18 @@ export class AssistantMessaging {
         ? this.database.getMessage(request.promptMessageId)?.id
         : conversationId ? interactionMessageId(conversationId, request.id, "received") : undefined), traceRunId: run?.id,
       ...(ownWorkspace && {
-        workspaceTitle: target.title, workspaceActivity,
+        workspaceTitle: target.title, workspaceActivity, workspaceStage: pending && !channelWorkspace && status === "COMPLETED",
         ...(!(channelWorkspace && pending) && this.workspaceTaskReference(groupId)),
       }),
       durationMs: run?.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined,
     }, report ?? text, now, { artifacts, id: report !== undefined ? resultId : undefined });
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attemptCount, replyDeliveredRunId: null });
     if (report !== undefined || status === "COMPLETED" && sender.agentId !== request.recipientAgentId && request.route !== "legacy") {
-      this.respondToReply?.(reply);
+      this.scheduleNotice(reply, append);
     }
     if (ownWorkspace) this.publishMessage(append, target, {
       requestId: request.id, kind: "reply", peerAgentId: sender.agentId, peerName: recipient?.name ?? "Assistant",
-      peerConversationId: origin.id, peerMessageId: reply.id, traceRunId: run?.id, workspaceActivity,
+      peerConversationId: origin.id, peerMessageId: reply.id, traceRunId: run?.id, workspaceActivity, workspaceStage: reply.assistantInteraction?.workspaceStage,
     }, messageId ? "" : text, now);
   }
 
@@ -1244,6 +1287,7 @@ export class AssistantMessaging {
     append: AppendEvent, conversation: Conversation, interaction: AssistantInteraction, body: string, createdAt: string,
     { artifacts, createdConversation, id }: { artifacts?: ArtifactRef[]; createdConversation?: Conversation; id?: string } = {},
   ) {
+    if (interaction.workspaceActivity && !interaction.workspaceDelivery) interaction.workspaceDelivery = "recorded";
     const content = `${interaction.kind === "sent" ? "→" : "←"} ${interaction.peerName}\n${body}`;
     const messageId = id ?? (interaction.kind === "reply" ? randomUUID()
       : interactionMessageId(conversation.id, interaction.requestId, interaction.kind,

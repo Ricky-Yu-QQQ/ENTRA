@@ -927,6 +927,10 @@ class AssistantInteractionModel {
   final String? peerConversationId;
   final String? peerMessageId;
   final String? workspaceTitle;
+  final String? workspaceDelivery;
+  final String? contextRunId;
+  final String? reportMessageId;
+  final bool? workspaceStage;
   final String? workspaceActivity;
   final String? taskId;
   final String? channelSummary;
@@ -948,6 +952,10 @@ class AssistantInteractionModel {
     this.peerConversationId,
     this.peerMessageId,
     this.workspaceTitle,
+    this.workspaceDelivery,
+    this.contextRunId,
+    this.reportMessageId,
+    this.workspaceStage,
     this.workspaceActivity,
     this.taskId,
     this.channelSummary,
@@ -971,6 +979,10 @@ class AssistantInteractionModel {
       peerConversationId: json['peerConversationId'] as String?,
       peerMessageId: json['peerMessageId'] as String?,
       workspaceTitle: json['workspaceTitle'] as String?,
+      workspaceDelivery: json['workspaceDelivery'] as String?,
+      contextRunId: json['contextRunId'] as String?,
+      reportMessageId: json['reportMessageId'] as String?,
+      workspaceStage: json['workspaceStage'] as bool?,
       workspaceActivity: json['workspaceActivity'] as String?,
       taskId: json['taskId'] as String?,
       channelSummary: json['channelSummary'] as String?,
@@ -995,6 +1007,10 @@ class AssistantInteractionModel {
       'peerConversationId': peerConversationId,
       'peerMessageId': peerMessageId,
       'workspaceTitle': workspaceTitle,
+      'workspaceDelivery': workspaceDelivery,
+      'contextRunId': contextRunId,
+      'reportMessageId': reportMessageId,
+      'workspaceStage': workspaceStage,
       'workspaceActivity': workspaceActivity,
       'taskId': taskId,
       'channelSummary': channelSummary,

@@ -1534,3 +1534,12 @@ details[open].timeline-tasks > .timeline-link {
 
 .group-task .activity-line { max-width: 100%; }
 .group-task-summary { text-align: center; overflow-wrap: anywhere; font-size: 13px; }
+
+.workspace-delivery {
+  display: block;
+  margin: 0 auto 4px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+button.workspace-delivery { cursor: pointer; text-decoration: underline; }

@@ -482,6 +482,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await callTool(worker[0], "report_workspace_progress", { message: "The package inventory is ready." })).toEqual({ reported: true });
       const update = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")!;
+      expect(update.assistantInteraction).toMatchObject({ workspaceDelivery: "recorded" });
       expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
       expect(await api("GET", `/api/tasks/${work.taskId}`)).toMatchObject({
         input: { conversationId: main.id, messageId: started.id },
@@ -516,6 +517,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const queued = await callTool(followUp, "message_workspace", note);
       expect(await callTool(followUp, "message_workspace", note)).toEqual(queued);
       expect(await state(queued.taskId)).toBe("QUEUED");
+      expect((await history(main.id)).find(m => m.content.includes(note.message))?.assistantInteraction)
+        .toMatchObject({ workspaceDelivery: "queued" });
       const cancelled = await callTool(followUp, "message_workspace", { threadId: work.threadId, message: "Check the mobile package" });
       await api("POST", `/api/tasks/${cancelled.taskId}/cancel`);
       expect(await state(cancelled.taskId)).toBe("CANCELLED");
@@ -527,6 +530,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       workerTurn.resolve();
       await vi.waitFor(async () => {
         expect(await state(work.taskId)).toBe("COMPLETED");
+        expect((await history(main.id)).find(m => m.id === started.id)?.assistantInteraction)
+          .toMatchObject({ workspaceDelivery: "context", contextRunId: worker[0] });
         expect(await state(queued.taskId)).toBe("RUNNING");
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
@@ -560,6 +565,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
           expect.objectContaining({ content: expect.stringContaining("fixture reply.") }),
         ]);
       });
+      expect((await history(main.id)).find(m => m.id === result.id)?.assistantInteraction)
+        .toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
       const summary = summaryInputs()[0][1].text;
       expect(summary).not.toContain("COMPLETED · Verify the release artifacts");
       expect(summary).toContain("FAILED · Check only the desktop packages");
