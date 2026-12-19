@@ -742,7 +742,7 @@ export function Chat(p: {
                         openThread={linkedThread() ? openLinkedMessage : undefined}
                         reply={writable() && (partIndex === undefined || w.canReplyToParts())
                           ? () => { w.writeReply(m.id, partIndex); surface().focus(); } : undefined}
-                        branch={!dot() && writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined}
+                        branch={w.threadFor(w.id())?.kind === "side" && !dot() && writable() && lastPart(partIndex) ? () => p.branch(m.id) : undefined}
                         edit={!dot() && writable() && !w.sending() && w.editableMessageId() === m.id && m.runId
                           ? () => setEditing({ ...m }) : undefined} />
                     </Show>

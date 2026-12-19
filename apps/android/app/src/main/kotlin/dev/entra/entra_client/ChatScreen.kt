@@ -479,7 +479,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                                 transcript.editableMessageId == row.id && row.run != null) {
                                                 { editing = row }
                                             } else null,
-                                            branch = if (!chat.group && !archived && model.connected && next?.id != row.id) {
+                                            branch = if (workspace != null && !chat.group && !archived && model.connected && next?.id != row.id) {
                                                 { branchId = row.id }
                                             } else null)
                                     }

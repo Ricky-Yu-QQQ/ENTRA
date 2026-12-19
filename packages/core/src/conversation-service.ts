@@ -271,6 +271,9 @@ export class ConversationService {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);
       const parentThread = this.database.getThread(parent.id)!;
+      if (branchMessageId !== undefined && parentThread.kind !== "side") {
+        throw new ServiceError(409, "Only workspace chats can branch from a message.");
+      }
       // Only internal task dispatch can create a fresh, history-free child of a channel thread.
       const dispatch = options?.workspaceOrigin === "bot" && !!options.id && !branchMessageId;
       if ((parentThread.kind === "channel" && !dispatch) || (parentThread.archivedAt &&

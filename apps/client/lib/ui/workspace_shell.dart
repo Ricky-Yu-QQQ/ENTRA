@@ -2790,7 +2790,7 @@ class _ConversationPaneState extends State<_ConversationPane> {
                     onBranch:
                         conversation != null &&
                             thread != null &&
-                            thread.kind != 'channel' &&
+                            thread.kind == 'side' &&
                             thread.archivedAt == null
                         ? () => _createSideThread(
                             context,
