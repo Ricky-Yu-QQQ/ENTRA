@@ -95,6 +95,7 @@ internal data class Message(
     val quote: MessageQuote? = null,
     val sequence: Long? = null,
     val assistantInteraction: JSONObject? = null,
+    val authorName: String? = null,
 ) {
     val reference = MessageReference(id, partIndex)
     val rowId get() = reference.rowId
@@ -122,9 +123,10 @@ internal data class Message(
 }
 
 internal fun transcriptMessages(history: JSONObject, group: Boolean): List<Message> {
+    val names = if (group) history.objects("members").associate { it.text("agentId") to it.string("name") } else emptyMap()
     val replies = if (group) null else history.optJSONObject("replyParts")
     return history.objects("messages").flatMap { row ->
-        val message = Message(row, group)
+        val message = Message(row, group).copy(authorName = names[row.text("authorAgentId")])
         val parts = replies?.optJSONArray(message.id) ?: return@flatMap listOf(message)
         val texts = List(parts.length()) { parts.opt(it) as? String }
         if (texts.size < 2 || texts.any { it == null }) return@flatMap listOf(message)

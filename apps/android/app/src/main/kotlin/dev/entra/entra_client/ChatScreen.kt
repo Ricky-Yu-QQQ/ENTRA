@@ -915,8 +915,8 @@ private fun MessageBubble(
             interaction.optBoolean("taskUpdateByUser") -> "已补充任务信息"
             else -> when (activity) {
                 "started" -> "派发任务"
-                "updated" -> "更新任务"
-                "progress" -> "收到任务更新"
+                "updated" -> "补充任务要求"
+                "progress" -> "收到任务进度"
                 "completed" -> "完成任务"
                 "failed" -> "任务失败"
                 "cancelled" -> "任务已取消"
@@ -971,7 +971,7 @@ private fun MessageBubble(
             if (showAuthor && !message.mine) {
                 val accent = memberColors[author?.name]
                 val nameColor = if (accent == null) colors.onSurfaceVariant else if (dark) accent else colors.onSurface
-                Text(author?.name ?: "助手", Modifier.padding(horizontal = 4.dp),
+                Text(author?.name ?: message.authorName ?: "助手", Modifier.padding(horizontal = 4.dp),
                     style = MaterialTheme.typography.labelSmall, color = nameColor)
             }
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
