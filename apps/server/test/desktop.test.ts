@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { RuleAssistedDreamProvider, type AuditedDreamRun } from "@entra/cognition";
 import { AssistantChatSchema, MemoryItemSchema, RunnerLoginSchema, workspaceItemId, type Approval, type Message, type TaskEvent } from "@entra/contracts";
 import { TaskEngine } from "@entra/core";
-import { CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
+import { AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { expect, it, vi } from "vitest";
 import { StdioRpc } from "../../../packages/providers/src/stdio-rpc.js";
@@ -961,9 +961,12 @@ it.each(["codex-app-server", "grok-acp"] as const)(
 it.each([
   ["codex-app-server", "grok-acp"],
   ["grok-acp", "codex-app-server"],
+  ["codex-app-server", "antigravity-acp"],
+  ["antigravity-acp", "codex-app-server"],
+  ["antigravity-acp", "antigravity-acp"],
 ] as const)("passes private assistant messages from %s to %s", async (senderProvider, recipientProvider) => {
   const root = await mkdtemp(join(tmpdir(), "entra-assistant-message-"));
-  const fixture = await nativeRunnerFixture(root);
+  const fixture = await nativeRunnerFixture(root, { antigravity: true });
   let app = createEntraServer(fixture.options);
   const originalMount = LocalRunMcp.prototype.mount;
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
@@ -972,7 +975,7 @@ it.each([
     "Route explicit collaboration", '"body":"What model is in use?"', "Scoped delegation work", "Verification workspace output", "Hold a private check in the room",
     "Check another thread's task", "Check task scope after access changes"].map((text) =>
     [text, Promise.withResolvers<void>()]));
-  const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype].map((driver) => {
+  const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype, AntigravityAcpDriver.prototype].map((driver) => {
     const prompt = driver.prompt;
     return vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
       inputs.set(input.runId, input.text);
@@ -1022,14 +1025,16 @@ it.each([
     for (const { id, command } of fixture.drivers) {
       await fixture.install(command);
       const home = join(fixture.dataDir, "homes", id, ".profile");
-      await mkdir(home, { recursive: true });
+      await mkdir(join(home, ".data"), { recursive: true });
+      if (id === "antigravity-acp") await writeFile(join(root, "bin", "agy.fixture"), '{"fixture":true}');
       await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
     }
     await app.ready();
+    expect((await api("POST", "/api/providers/antigravity-acp/check")).provider.status).toBe("ready");
     const { agent: sender } = await api("POST", "/api/agents", {
-      name: "发布助手", providerId: senderProvider, memoryScopes: ["agent.private"],
+      name: "发布助手", providerId: senderProvider, ...(senderProvider === "antigravity-acp" && { modelName: "gemini-4-hydrogen", reasoningEffort: "high" }), memoryScopes: ["agent.private"],
     }, 201);
-    const { agent: recipient } = await api("POST", "/api/agents", { name: "验收助手", providerId: recipientProvider }, 201);
+    const { agent: recipient } = await api("POST", "/api/agents", { name: "验收助手", providerId: recipientProvider, ...(recipientProvider === "antigravity-acp" && { modelName: "gemini-4-hydrogen", reasoningEffort: "high" }) }, 201);
     const { conversation: origin } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Release" }, 201);
     const { conversation: normalChat } = await api("POST", "/api/conversations", { agentId: recipient.id, title: "Acceptance" }, 201);
     const { conversation: unrelated } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Unrelated" }, 201);
@@ -1212,9 +1217,13 @@ it.each([
       expect(turn).toBeDefined();
       return turn![0];
     });
+    const receipt = { deliveryId: normal.requestId };
+    expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "pending" });
+    expect(await tool(receiving, "get_delivery", receipt)).toMatchObject({ isError: true });
     const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true});
     expect(await respond("Model answer")).toMatchObject({status:"delivered"});
     expect(await respond("Model answer")).toMatchObject({status:"duplicate"});
+    expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "delivered" });
     expect(await respond("Other answer")).toMatchObject({status:"rejected"});
     hold.get(questionKey)!.resolve();
     await waitForIdle(normalChat.id);

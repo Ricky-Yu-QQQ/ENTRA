@@ -267,9 +267,23 @@ export function createRunToolServer(
         ({botId})=>reply(()=>collaboration.presence.call(run,botId,name,()=>context.authorize(true))));
     }
     mcp.registerTool("get_delivery", {
-      description:"Look up a pending Bot delivery by deliveryId in this conversation. Wait for entra.delivery before retrying.",
+      description:"Look up a pending Bot delivery by deliveryId. For a local explicit reply pass the original requestId as deliveryId. Check reply separately from delivery. Never repeat work while awaiting a reply.",
       inputSchema:z.object({deliveryId:z.string().uuid()}).strict(),annotations:readOnly,
-    }, ({deliveryId})=>reply(()=>collaboration.receipts.get({owner:run.agentId,thread:run.conversationId},deliveryId)));
+    }, ({ deliveryId }) => reply(() => {
+      const scope = { owner: run.agentId, thread: run.conversationId };
+      if (collaboration.receipts.has(deliveryId)) return collaboration.receipts.get(scope, deliveryId);
+      const request = database.getAssistantMessage(deliveryId);
+      const source = request && database.getTaskRun(request.senderRunId);
+      if (!request || request.route !== "message" || source?.agentId !== run.agentId ||
+          source.conversationId !== run.conversationId ||
+          !database.sqlite.prepare("SELECT 1 FROM manual_messages WHERE id=?").get(request.id))
+        throw new ServiceError(404, "Unknown delivery");
+      const execution = request.taskId ? database.getTask(request.taskId)?.status : undefined;
+      const reply = !request.expectsReply ? "not_requested" : request.replyMessageId ? "delivered"
+        : execution === "FAILED" || execution === "CANCELLED" ? "failed"
+        : execution === "COMPLETED" ? "awaiting_explicit_reply" : "pending";
+      return { requestId: request.id, status: "delivered", execution, reply };
+    }));
 
   }
   function publishOnce(requestId: string | undefined, data: unknown, publish: () => {messageId: string}) {

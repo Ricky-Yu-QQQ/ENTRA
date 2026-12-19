@@ -1194,7 +1194,7 @@ export class ExecutionCoordinator {
       const profile = this.database.getProvider(provider.id);
       const localNative = profile?.isolationMode !== "l3-docker" &&
         (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
-      const bindLocalTools = localNative && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
+      const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
       const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
       const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));

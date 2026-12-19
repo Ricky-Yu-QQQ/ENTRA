@@ -142,6 +142,14 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const mcpServers = [];
     for (const { optional, approvalHandledTools: _approvalHandledTools, ...server } of config.mcpServers ?? []) {
       if ("type" in server && record(caps.mcpCapabilities)[server.type] !== true) {
+        // ACP always supports stdio. Keep the run credential out of argv and use
+        // the same revocable loopback endpoint and approval gates as HTTP clients.
+        if (this.id === "antigravity-acp" && server.name === "entra" && server.type === "http" &&
+            /^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(server.url)) {
+          mcpServers.push({ name: server.name, command: process.execPath, args: ["-e", localMcpRelay],
+            env: [{ name: "ENTRA_RUN_MCP", value: JSON.stringify({ url: server.url, headers: server.headers }) }] });
+          continue;
+        }
         if (optional) continue;
         throw new Error(`${this.agentName} does not support ${server.type} MCP servers`);
       }
@@ -518,3 +526,25 @@ function getContextUsage({ used, size, cost }: RpcRecord): ContextUsage | undefi
       ? { cost: { amount, currency } } : {}),
   };
 }
+
+// The daemon serves stateless JSON responses, one per JSON-RPC request.
+const localMcpRelay = String.raw`
+const { url, headers } = JSON.parse(process.env.ENTRA_RUN_MCP);
+delete process.env.ENTRA_RUN_MCP;
+const send = value => process.stdout.write(JSON.stringify(value) + "\n");
+require("node:readline").createInterface({ input: process.stdin }).on("line", async line => {
+  let id;
+  try {
+    ({ id } = JSON.parse(line));
+    const response = await fetch(url, {
+      method: "POST", redirect: "error", body: line,
+      headers: { ...Object.fromEntries(headers.map(h => [h.name, h.value])),
+        "content-type": "application/json", accept: "application/json, text/event-stream" },
+    });
+    if (!response.ok) throw new Error();
+    if (id !== undefined) send(await response.json());
+  } catch {
+    if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32000, message: "ENTRA request unavailable or denied" } });
+  }
+});
+`;
