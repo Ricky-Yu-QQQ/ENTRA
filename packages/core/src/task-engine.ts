@@ -48,6 +48,7 @@ export class TaskEngine {
   private readonly renewals = new Map<string, ReturnType<typeof setInterval>>();
   private recoveryTimer?: ReturnType<typeof setInterval>;
   private stopped = false;
+  private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly database: EntraDatabase,
@@ -110,6 +111,26 @@ export class TaskEngine {
     const agent = conversation && this.database.getAgent(conversation.agentId);
     if (!conversation || !agent || agent.status === "paused" || thread?.archivedAt ||
         this.database.getTask(reply.id)) return;
+    const link = reply.assistantInteraction;
+    const db = this.database.sqlite;
+    const report = db.prepare("SELECT 1 FROM workspace_inbox WHERE message_id=?").get(reply.id);
+    const wait = link && !link.taskNeedsUserInput && link.workspaceActivity !== "progress" &&
+      db.prepare(`SELECT w.id,json_extract(w.spec,'$.onComplete') AS mode FROM background_waits w
+        WHERE conversation_id=? AND state='waiting' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
+          SELECT 1 FROM json_each(w.spec,'$.taskIds') WHERE value IN (?,?,?)
+        )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
+          link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
+    if (wait && !report) return;
+    if (report) {
+      // Only queued turns may absorb new mail. A running turn has already taken its snapshot.
+      const queued = db.prepare(`SELECT w.wake_id FROM workspace_inbox w JOIN tasks t ON t.id=w.wake_id
+        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id ORDER BY t.created_at LIMIT 1`).get(conversation.id);
+      const wake = wait && wait.mode === "resume" ? wait.id : queued?.wake_id;
+      if (wake) {
+        db.prepare("UPDATE workspace_inbox SET wake_id=? WHERE message_id=?").run(wake, reply.id);
+        return;
+      }
+    }
     if (thread?.kind === "channel") {
       const request = reply.assistantInteraction?.requestId;
       const sent = request ? this.database.getAssistantMessage(request) : undefined;
@@ -123,7 +144,14 @@ export class TaskEngine {
     }
     this.createTask({ agentId: agent.id, conversationId: conversation.id, autoStart: true,
       title: "Respond to a Bot reply", description: "Review the Bot's result and update the user in this conversation." },
-    { id: reply.id });
+    { id: reply.id, deferStart: !!report });
+    if (report) this.database.afterCommit(() => {
+      // Make the task durable immediately, even if the daemon exits during the short batching window.
+      this.reportTimers.set(reply.id, setTimeout(() => {
+        this.reportTimers.delete(reply.id);
+        this.startIfReady(reply.id);
+      }, 200).unref());
+    });
   }
 
   listTasks({ status, ...filter }: TaskFilter = {}, view: "tracked" | "executions" = "tracked"): Task[] {
@@ -364,6 +392,8 @@ export class TaskEngine {
 
   stop(): void {
     this.stopped = true;
+    for (const timer of this.reportTimers.values()) clearTimeout(timer);
+    this.reportTimers.clear();
     clearInterval(this.recoveryTimer);
     for (const timer of this.renewals.values()) clearInterval(timer);
     this.renewals.clear();
@@ -477,7 +507,7 @@ export class TaskEngine {
   }
 
   private startIfReady(id: string): void {
-    if (this.stopped) return;
+    if (this.stopped || this.reportTimers.has(id)) return;
     this.journal.commit((append) => {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED" || this.blocked(task)) return;

@@ -888,6 +888,8 @@ export function Chat(p: {
                           <span>{interaction().workspaceStage ? t("阶段完成", "Stage finished") : taskActivityLabel(interaction())}</span>
                           <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
                         </>, () => {
+                          if (!workbench() && interaction().workspaceActivity === "completed" && linkedThread() && linkedThread() !== w.id() && interaction().peerMessageId)
+                            return openLinkedMessage();
                           if (interaction().workspaceActivity !== "started") return p.go("tasks", id());
                           if (!linkedThread() || linkedThread() === w.id()) {
                             return w.report(new Error(t("找不到派发消息对应的工作台", "Dispatch workspace unavailable")));

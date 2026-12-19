@@ -1160,7 +1160,7 @@ it.each([
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
       "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
-      "list_tasks", "task_status", "wait_for", "start_background", "background_waits",
+      "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     hold.get("Signature work")!.resolve();
@@ -1950,7 +1950,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status", "wait_for", "start_background", "background_waits",
+        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });

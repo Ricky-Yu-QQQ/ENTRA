@@ -1,0 +1,184 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CodexAppServerDriver } from "@entra/providers";
+import { EntraDatabase } from "@entra/storage";
+import { expect, it, vi } from "vitest";
+import { nativeRunnerFixture } from "./native-runner-fixture.js";
+import { createEntraServer } from "../src/app.js";
+import { LocalRunMcp } from "../src/local-mcp.js";
+
+it.each(["automatic", "wait_for all", "cancel wait"] as const)(
+  "delivers workspace reports together during active output (%s) and restores timers once", async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), "entra-background-"));
+    const fixture = await nativeRunnerFixture(root);
+    let app = createEntraServer(fixture.options);
+    const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
+    const inputs = new Map<string, string>();
+    const side = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const prompt = CodexAppServerDriver.prototype.prompt;
+    const stub = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (session, input) {
+      inputs.set(input.runId, input.text);
+      if (mode === "cancel wait" && input.text.includes('"body":"Parallel check Beta"')) await second.promise;
+      if (input.text.includes('"body":"Parallel check ')) await release.promise;
+      if (input.text.includes('"body":"Verify inventory"')) await side.promise;
+      if (input.text.endsWith("Hold while working")) await hold.promise;
+      await Reflect.apply(prompt, this, [session, input]);
+    });
+    async function api(method: "GET" | "POST" | "PATCH", url: string, payload?: object, status = 200) {
+      const response = await app.inject({ method, url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+      expect(response.statusCode, response.body).toBe(status);
+      return response.json();
+    }
+    async function callTool(runId: string, name: string, args: object) {
+      const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
+      const server = mounts.mock.results[index]?.value?.server;
+      if (!server || !("url" in server)) throw new Error("Missing run MCP listener");
+      const response = await fetch(server.url, { method: "POST", headers: {
+        ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+        "content-type": "application/json", accept: "application/json, text/event-stream",
+      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      if (!name) return result.tools.map((tool: { name: string }) => tool.name);
+      return result.isError ? result : JSON.parse(result.content[0].text);
+    }
+    async function send(id: string, content: string) {
+      const { runId } = await api("POST", `/api/conversations/${id}/prompt`, { content }, 202);
+      await vi.waitFor(() => expect(inputs.has(runId)).toBe(true));
+      return runId as string;
+    }
+
+    try {
+      await fixture.install("codex");
+      const home = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+      await mkdir(home, { recursive: true });
+      await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+      await app.ready();
+      const { agent } = await api("POST", "/api/agents", { name: "Wait Bot", providerId: "codex-app-server" }, 201);
+      const { conversation: main } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
+      const history = async () => (await api("GET", "/api/conversations/" + main.id + "/messages")).messages;
+      const idle = () => vi.waitFor(async () => {
+        const { conversations } = await api("GET", "/api/conversations");
+        expect(conversations.find((c: { id: string }) => c.id === main.id)?.activeRunId).toBeNull();
+      }, { timeout: 6000 });
+      const metered = async (inputTokens: number, outputTokens: number) => {
+        await send(main.id, "Fixture metered reply: " + JSON.stringify({ reply: "done", inputTokens, outputTokens, cachedInputTokens: 3, modelContextWindow: 1000 }));
+        await idle();
+        return api("GET", "/api/conversations/" + main.id + "/usage");
+      };
+      expect(await metered(800, 10)).toMatchObject({ contextWindow: 1000, contextUsed: 810, inputTokens: 800 });
+      expect(await metered(100, 20)).toMatchObject({ contextUsed: 120, inputTokens: 900, cachedInputTokens: 6, outputTokens: 30 });
+      const origin = await send(main.id, "Hold while working");
+      const tool = (name: string, args: object) => callTool(origin, name, args);
+      expect(await tool("task_result", { taskId: "foreign" })).toMatchObject({ isError: true });
+      expect(await tool("wait_for", { condition: "message", requestId: "foreign" })).toMatchObject({ isError: true });
+      expect(await tool("wait_for", { condition: "all", taskIds: ["foreign"] })).toMatchObject({ isError: true });
+      const { taskId, threadId } = await tool("start_task", { title: "Inventory", description: "Verify inventory", newWorkspace: "Inventory" });
+      const sideRun = () => [...inputs].find(([, text]) => text.includes('"body":"Verify inventory"'))?.[0];
+      await vi.waitFor(() => expect(sideRun()).toBeTruthy(), { timeout: 5000 });
+      const stage = await callTool(sideRun()!, "wait_for", { condition: "timer", timeout: 1, instruction: "Resume inventory" });
+      expect(stage.waitId).toBeTruthy();
+      side.resolve();
+      await vi.waitFor(async () => expect(await history()).toContainEqual(expect.objectContaining({
+        assistantInteraction: expect.objectContaining({ workspaceDelivery: "queued", workspaceActivity: "completed", taskId, peerConversationId: threadId }),
+      })), { timeout: 6000 });
+      expect([...inputs.values()].filter(text => text.includes("Resume inventory"))).toHaveLength(1);
+      expect(await tool("task_result", { taskId })).toMatchObject({ status: "COMPLETED", threadId, summary: expect.any(String) });
+      const parallel = await Promise.all(["Alpha", "Beta"].map(label => tool("start_task", {
+        title: label, description: "Parallel check " + label, newWorkspace: label,
+      })));
+      const reports = () => [...inputs.values()].filter(text => text.includes("<workspace_results>"));
+      const receipts = async () => (await history()).filter((message: { assistantInteraction?: { workspaceActivity?: string } }) =>
+        message.assistantInteraction?.workspaceActivity === "completed");
+      await vi.waitFor(() => expect([...inputs.values()].filter(input => input.includes('"body":"Parallel check '))).toHaveLength(2));
+      const fanIn = mode !== "automatic" && await tool("wait_for", { condition: "all",
+        taskIds: parallel.map(item => item.taskId), instruction: "Combine parallel evidence" });
+      if (fanIn) expect(fanIn.waitId).toBeTruthy();
+      release.resolve();
+      if (mode === "cancel wait") {
+        await vi.waitFor(async () => expect(await receipts()).toHaveLength(2), { timeout: 6000 });
+        expect(await tool("background_waits", { cancel: fanIn.waitId })).toEqual({ cancelled: true });
+        second.resolve();
+      }
+      await vi.waitFor(async () => expect(await receipts()).toHaveLength(3), { timeout: 6000 });
+      if (mode === "wait_for all") await vi.waitFor(async () => expect(await tool("background_waits", {}))
+        .toContainEqual(expect.objectContaining({ id: fanIn.waitId, state: "finished" })), { timeout: 6000 });
+      expect(reports()).toHaveLength(0);
+      expect((await receipts()).map((item: { content: string }) => item.content).join("")).not.toContain("evidence");
+      const approval = async (approved: boolean, count: number) => {
+        const taskId = mounts.mock.calls.find(([ctx]) => ctx.run.id === origin)![0].run.taskId;
+        await vi.waitFor(async () => {
+          const { events } = await api("GET", "/api/tasks/" + taskId + "/events");
+          const found = events.filter((event: { type: string }) => event.type === "approval_requested");
+          expect(found).toHaveLength(count);
+          await api("POST", "/api/approvals/" + found.at(-1).payload.approval.id + "/resolve", { approved });
+        }, { timeout: 5000 });
+      };
+      const command = { job: { type: "shell", command: '"'+process.execPath+'" -e "setTimeout(()=>console.log(1234),1250)"' }, onComplete: "notify" };
+      const rejected = tool("start_background", command);
+      await approval(false, 1);
+      expect(await rejected).toMatchObject({ isError: true });
+      const accepted = tool("start_background", command);
+      await approval(true, 2);
+      const background = await accepted;
+      expect(background).toMatchObject({ state: "waiting" });
+      const group = await tool("wait_for", { condition: "all", taskIds: [taskId], onComplete: "notify" });
+      const timer = { condition: "timer", timeout: 1, instruction: "Wake exactly once" };
+      const first = await tool("wait_for", timer);
+      expect(await tool("wait_for", timer)).toMatchObject({ waitId: first.waitId, duplicate: true });
+      const cancelled = await tool("wait_for", { ...timer, key: "cancel" });
+      expect(await tool("background_waits", { cancel: cancelled.waitId })).toEqual({ cancelled: true });
+      await vi.waitFor(async () => {
+        const rows = await tool("background_waits", {});
+        expect(rows).toContainEqual(expect.objectContaining({ id: first.waitId, state: "finished" }));
+        expect(rows).toContainEqual(expect.objectContaining({ id: background.waitId, state: "finished", result: "COMPLETED · 1234" }));
+        expect(rows).toContainEqual(expect.objectContaining({ id: group.waitId, state: "finished" }));
+      }, { timeout: 5000 });
+      const wakes = () => [...inputs.values()].filter(text => text.includes("Wake exactly once"));
+      expect(wakes()).toHaveLength(0);
+      const pending = await tool("wait_for", { condition: "timer", timeout: 3600, instruction: "Recovered after reboot" });
+      hold.resolve();
+      await vi.waitFor(() => expect(wakes()).toHaveLength(1), { timeout: 6000 });
+      await idle();
+      await vi.waitFor(async () => {
+        expect(reports()).toHaveLength(mode === "wait_for all" ? 2 : 1);
+        const rows = await receipts();
+        const links = rows.map((row: { assistantInteraction: { reportMessageId?: string } }) => row.assistantInteraction.reportMessageId);
+        expect(links[0]).toBeTruthy();
+        expect(new Set(links).size).toBe(mode === "wait_for all" ? 2 : 1);
+        expect(links[1]).toBeTruthy();
+        expect(links[1]).toBe(links[2]);
+      });
+      const combined = reports().find(report => report.includes("Alpha evidence END"))!;
+      if (mode === "wait_for all") expect(combined).toContain("Combine parallel evidence");
+      for (const { taskId } of parallel) expect(combined).toContain(taskId);
+      for (const label of ["Alpha", "Beta"]) expect(combined.split(label + " evidence END")).toHaveLength(2);
+      expect(combined).not.toContain("internal process only");
+      await app.close();
+      const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+      try {
+        expect(db.getTask(cancelled.waitId)).toBeUndefined();
+        expect(db.getTask(group.waitId)).toBeUndefined();
+        db.sqlite.prepare("UPDATE background_waits SET deadline=0,next_check=0 WHERE id=?").run(pending.waitId);
+      } finally { db.close(); }
+      app = createEntraServer(fixture.options);
+      await app.ready();
+      await vi.waitFor(() => expect([...inputs.values()].filter(text => text.includes("Recovered after reboot"))).toHaveLength(1), { timeout: 6000 });
+      await idle();
+      expect(wakes()).toHaveLength(1);
+    } finally {
+      second.resolve();
+      release.resolve();
+      side.resolve();
+      hold.resolve();
+      await app.close();
+      stub.mockRestore();
+      mounts.mockRestore();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+}, 30000);

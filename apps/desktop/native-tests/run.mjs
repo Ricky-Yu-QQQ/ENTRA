@@ -660,6 +660,33 @@ test("macOS expands a workspace process without opening a trace dialog", async (
   await waitFor("released process details", () => win.evaluate(() => !document.querySelector(".trace-step-detail, .trace-timeline")));
 });
 
+test("macOS batches two workspace reports without splitting the active main answer", async (t) => {
+  const host = await workspace(fixture, root + "/reports", "Workspace reports", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent } = await host.api("agents", { body: {
+    name: "回报验证", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Fixture simultaneous reports");
+  await win.key("\r", 36);
+  await win.text(".chat-approval", "Finish main answer");
+  for (const label of ["Alpha", "Beta"]) await win.text(".transcript", label);
+  await waitFor("two completed activities", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("完成任务")).length === 2));
+  const before = await win.evaluate(() => document.querySelector(".transcript").innerText);
+  assert.match(before, /我在核对/);
+  assert.doesNotMatch(before, /evidence END|internal process only|均已核对|回报不完整/);
+  await win.screenshot("native-workspace-reports-queued");
+  await win.click("批准", { root: ".chat-approval" });
+  await win.text(".transcript", "两个工作台的结果均已核对。");
+  const bubbles = await win.evaluate(() => [...document.querySelectorAll(".transcript article.assistant .bubble")].map(el => el.innerText.trim()));
+  assert.deepEqual(bubbles.slice(-2), ["我在核对你的问题。", "两个工作台的结果均已核对。"]);
+  await win.screenshot("native-workspace-reports-finished");
+});
+
 test("macOS keeps a streaming main reply intact while a message waits", async (t) => {
   const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true });
   t.after(host.dispose);

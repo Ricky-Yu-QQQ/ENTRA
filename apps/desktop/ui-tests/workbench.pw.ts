@@ -788,6 +788,10 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await completed.hover();
   await expect(page.getByRole("tooltip")).toHaveText("安装包验收");
   await completed.click();
+  await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
+  await openChatPicker(page);
+  await main.click();
+  await progress.click();
   const section = (name: string) => task.locator("section").filter({ has: page.getByRole("heading", { name, exact: true }) });
   const jump = (name: string) => section(name).getByRole("button", {
     name: "在工作台中查看消息",
@@ -871,7 +875,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await openChatPicker(page);
   await main.click();
   await expect(feed.getByText("安装包验收已补充复核，检查通过。", { exact: true })).toHaveCount(1);
-  await feed.getByRole("button", { name: "完成任务 安装包验收", exact: true }).last().click();
+  await updated.click();
   await expect(section("任务完成")).toHaveCount(3);
   const chatUpdate = section("任务更新").filter({ hasText: "Fixture reply: 这是工作区的后续回复。" });
   await expect(chatUpdate).toContainText("用户补充 · 已完成");

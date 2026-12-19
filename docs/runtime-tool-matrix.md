@@ -18,7 +18,9 @@ L3 Docker 不注入本机服务。运行时与工具服务分别校验传输能�
 |---|---|
 | local-run-tools 的 send_to_agent / get_delivery | 原发送线程查询 requestId，投递、执行、显式回复分列。仅原请求方可查询。回传用原 Bot 和 replyTo，同文 duplicate、异文 rejected。失败或无调用时不转发正文，查到 pending、failed 或 awaiting_explicit_reply。无需回复的通知不唤醒收件人。跨主机回执沿用 deliveryId。 |
 | send_to_user / 群聊 | 当前会话的发布授权，群发受成员和目标校验。主聊确认失败重试去重通过。群聊和私信独立，群发不构成回执。 |
-| start_task / update_task / report_workspace_progress | 主聊天管理自有任务，工作区只上报到来源。越权目标拒绝。 |
+| start_task / update_task / report_workspace_progress | 主聊天管理自有任务，工作台最终回复自动回到原会话。主聊天只展示关联入口，排队中的多个结果共用一轮处理。主 Bot 正在输出时不插入，用户消息优先。越权目标拒绝。 |
+| wait_for / start_background / background_waits | 私聊和工作台可登记、查询、取消等待。CI 沿用 GitHub 仓库授权。主机命令每次确认，沙箱禁用。重启后恢复定时和状态检查，已启动的命令中断时不重放。 |
+| task_result | 主会话按来源和历史边界读取任务的最终执行结果，最多 4000 字符，完整内容按需查看工作台。 |
 | history_search / history_read / 附件 | 授权范围内查询，跨 Bot 不提供任意线程。私信附件按请求暂存，回收通过。 |
 | memory_search / skill_search / skill_read | 受当前角色及会话限制，发现通过，Antigravity 各项写入与审批待实测。 |
 
