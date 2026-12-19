@@ -665,7 +665,7 @@ export class EntraDatabase {
       !!this.assistantReplyForTask(id);
   }
 
-  pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean) {
+  pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean, channelPrompt?: string) {
     const mail = schema.assistantMessages;
     const retry = (run: typeof mail.deliveredRunId | typeof mail.replyDeliveredRunId) => sql`(${run} IS NULL OR EXISTS (
       SELECT 1 FROM task_runs WHERE id = ${run} AND status IN ('FAILED', 'CANCELLED')
@@ -681,6 +681,14 @@ export class EntraDatabase {
         SELECT ${mail}.* FROM ${mail} JOIN messages ON messages.id = ${mail.replyMessageId}
         WHERE messages.conversation_id = ${conversation.id} AND messages.seq > ${historyAfterSeq}
           AND ${retry(mail.replyDeliveredRunId)}
+          ${channelPrompt ? sql`AND (
+            ${mail.recipientAgentId} != ${conversation.agentId}
+            OR json_extract(messages.assistant_interaction, '$.workspaceActivity') IS NULL
+            OR (json_extract(messages.assistant_interaction, '$.workspaceActivity') != 'progress' AND EXISTS (
+              SELECT 1 FROM task_runs r JOIN channel_deliveries d ON d.task_id = r.task_id
+              WHERE r.id = ${mail.senderRunId} AND d.prompt_message_id = ${channelPrompt}
+            ))
+          )` : sql``}
         ORDER BY messages.seq LIMIT ${limit}
       `),
     };

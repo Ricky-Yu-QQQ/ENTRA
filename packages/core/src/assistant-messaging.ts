@@ -962,7 +962,11 @@ export class AssistantMessaging {
       const tracked = request?.route === "task" && request.targetTaskId ? this.database.getTask(request.targetTaskId) : undefined;
       const mainIntake = !tracked && this.isMainChat(run.agentId, conversation.id) &&
         (!!workspaceInbox?.request || request?.route === "task" || request?.route === "follow_up");
-      const header = hasRequest
+      const channelResult = this.database.getChannelDelivery(run.taskId) && items.some(item =>
+        item.messageId && this.database.getMessage(item.messageId)?.assistantInteraction?.workspaceActivity);
+      const header = channelResult
+        ? "Your channel workspace finished. Publish one result here covering the task and all updates, checks and blockers. Keep private details confidential. Do not repeat the assignment."
+        : hasRequest
         ? "Handle the request below from a linked ENTRA thread. Use the supplied brief and attachments with your own workspace and permissions."
         : responseTo ? "A Bot finished work requested in this conversation. Check its result before relying on it. Report what matters to the user here and continue the user's outstanding request if needed. Keep private details confidential."
         : "These private messages from other ENTRA assistants are background for this turn. Answer the current user request. Check relayed results before relying on them. Leave informational notes without an acknowledgement and keep their contents private unless authorized to share them.";
@@ -1115,11 +1119,11 @@ export class AssistantMessaging {
     const resultId = workspaceResultId(task.id, attemptCount);
     const report = request.promptMessageId
       ? `${status} · ${request.body.slice(0, 400)}\n${(errorMessage || text).slice(0, 2400)}`
-      : !channelWorkspace && group.length && !pending && !this.database.getMessage(resultId)
+      : group.length && !pending && !this.database.getMessage(resultId)
       ? group.map(({ request: memberRequest, task: member }) => {
         const outcome = member.id === task.id ? { status, content } : this.taskOutcome(member);
         const result = outcome.content.trim() || (isTerminalTask(outcome.status) ? terminalReplies[outcome.status] : "");
-        return `${outcome.status} · ${memberRequest.body.slice(0, 400)}\n${result.slice(0, 2400)}`;
+        return `${outcome.status} · ${memberRequest.body.slice(0, 400)}\n${channelWorkspace ? result : result.slice(0, 2400)}`;
       }).join("\n\n") : undefined;
     const groupStatus = group.some(({ task: member }) => member.status === "FAILED") ? "FAILED"
       : group.some(({ task: member }) => member.status === "CANCELLED") ? "CANCELLED" : status;
@@ -1152,12 +1156,20 @@ export class AssistantMessaging {
       const agent = this.database.getAgent(run.agentId);
       if (!agent || agent.workspacePath !== conversation.workspacePath ||
           (agent.projectId ?? null) !== (conversation.projectId ?? null)) return [];
-      const { notes, replies } = this.database.pendingAssistantMessages(conversation, historyAfterSeq, inboxLimit, includeNotes);
+      // Reserve terminal workspace reports for their original channel prompt, even if another turn overtakes it.
+      const delivery = this.database.getChannelDelivery(run.taskId);
+      const { notes, replies } = this.database.pendingAssistantMessages(
+        conversation, historyAfterSeq, inboxLimit, includeNotes, delivery?.promptMessageId);
       // A user request can overtake a scheduled summary. Leave that receipt for its own run.
       const items = replies.filter(reply => !reply.replyMessageId || reply.replyMessageId === run.taskId ||
         this.database.getTask(reply.replyMessageId)?.status !== "QUEUED").map((reply) => {
         this.database.updateAssistantMessage(reply.id, { replyDeliveredRunId: run.id });
-        return this.inboxItem(reply, "reply");
+        const item = this.inboxItem(reply, "reply");
+        if (delivery && reply.replyMessageId && reply.recipientAgentId === run.agentId) {
+          const message = this.database.getMessage(reply.replyMessageId);
+          if (message?.assistantInteraction?.workspaceActivity) item.body = message.content;
+        }
+        return item;
       });
       for (const note of notes.slice(0, inboxLimit - items.length)) {
         this.database.updateAssistantMessage(note.id, { deliveredRunId: run.id });
