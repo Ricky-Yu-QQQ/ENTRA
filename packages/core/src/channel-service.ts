@@ -213,7 +213,7 @@ export class ChannelService {
     return {
       thread,
       root,
-      quote: quote && quote.channelId === channel.id ? author(quote) + ": " + quote.content.slice(0, 8000) : undefined,
+      quote: quote && quote.channelId === channel.id ? author(quote) + ": " + quote.content : undefined,
       info: {
         title: channel.title,
         author: author(prompt),
@@ -578,7 +578,7 @@ export class ChannelService {
         const assigned = this.database.listChannelDeliveries(id, previous.id).filter(({ depth }) => depth === 0);
         return { message: previous, taskIds: assigned.map(({ id }) => id) };
       }
-      const audience = this.route(channel, input, reply?.authorAgentId);
+      const audience = this.route(channel, input);
       const root = input.requestId ?? randomUUID();
       const message = this.publish(append, channel, null, input.content, input.replyToMessageId ?? null, {
         id: root,
@@ -666,7 +666,7 @@ export class ChannelService {
         content: row.content.slice(0, 8000),
         quote:
           quote && quote.channelId === channel.id
-            ? { seq: quote.seq, authorAgentId: quote.authorAgentId, content: quote.content.slice(0, 8000) }
+            ? { seq: quote.seq, authorAgentId: quote.authorAgentId, content: quote.content }
             : undefined,
       };
     };
@@ -709,7 +709,7 @@ export class ChannelService {
         instructions: channel.instructions,
         agentId: run.agentId,
         members: context?.members ?? this.roster(channel),
-        request: excerpt(message),
+        request: { ...excerpt(message), ...(context?.quote && { quote: context.quote }) },
         recent: context?.recent ?? recent,
         review: context?.review,
         gap,
@@ -771,7 +771,7 @@ export class ChannelService {
         Number(db.prepare("SELECT count(*) n FROM channel_messages WHERE run_id=?").get(run.id)?.n) >= 3
       )
         throw new ServiceError(409, "Discussion limit reached");
-      const audience = this.route(room, { content }, null, run.agentId);
+      const audience = this.route(room, { content }, run.agentId);
       const message = this.publish(append, room, run.agentId, content, null, {
         id: !source && !this.database.getChannelMessage(root) ? root : undefined,
         runId: run.id,
@@ -846,7 +846,7 @@ export class ChannelService {
     const audience =
       mirrored
         ? { kind: "open" as const, targets: [] }
-        : this.route(channel, { content, targetAgentIds: ids }, null, sender, invalidMention);
+        : this.route(channel, { content, targetAgentIds: ids }, sender, invalidMention);
     const message = this.publish(append, channel, sender, content, prompt.id, {
       runId,
       artifacts,
@@ -973,12 +973,11 @@ export class ChannelService {
   }
 
   private route(
-    channel: Channel, input: ChannelInput, quoted?: string | null, sender?: string,
+    channel: Channel, input: ChannelInput, sender?: string,
     invalidMention: "reject" | "keep-text" = "reject",
   ) {
     const { kind, targets, invalid } = channelAudience(this.roster(channel), input.content, {
       ...input,
-      quoted,
       sender,
     });
     // Completed replies cannot be edited by the sender. Preserve the text,
@@ -986,7 +985,7 @@ export class ChannelService {
     if (invalid && invalidMention === "keep-text" && !input.targetAgentIds)
       return { kind: "open" as const, targets: [] };
     if (invalid) throw new ServiceError(400, "Unknown or ambiguous mention. Choose a current member.");
-    if (!channel.filterOpen || kind !== "open" || input.replyToMessageId || input.attachments?.length || sender)
+    if (!channel.filterOpen || kind !== "open" || input.attachments?.length || sender)
       return { kind, targets };
     return { kind, targets: filterOpenRecipients(targets, input.content, id => this.database.getAgent(id)?.role) };
   }
@@ -1102,7 +1101,10 @@ export class ChannelService {
       db.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND prompt=? AND state='remote'").get(thread, message.id);
     if (!active()) return;
     const shown = Number(db.prepare("SELECT shown FROM channel_progress WHERE thread=?").get(thread)?.shown ?? 0);
+    const quote = message.replyToMessageId && this.database.getChannelMessage(message.replyToMessageId);
     const context = {
+      quote: quote && quote.channelId === channel.id
+        ? { seq: quote.seq, authorAgentId: quote.authorAgentId, content: quote.content } : undefined,
       kind: message.audience!.kind,
       depth: message.audience!.depth,
       members: this.roster(channel),

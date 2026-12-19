@@ -7,7 +7,6 @@ export function channelAudience(
   options: {
     targetAgentIds?: string[];
     broadcast?: boolean;
-    quoted?: string | null;
     sender?: string;
     onMention?: (start: number, end: number, id: string) => void;
   } = {},
@@ -20,7 +19,6 @@ export function channelAudience(
     for (const id of options.targetAgentIds) ids.add(id);
     if (!ids.size) invalid = true;
   } else {
-    if (options.quoted) ids.add(options.quoted);
     const text = content.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|^\s*>.*$/gmu, value => " ".repeat(value.length));
     const handles = members
       .flatMap(({ id, name }) => [name, id].map((value) => ({ id, value })))

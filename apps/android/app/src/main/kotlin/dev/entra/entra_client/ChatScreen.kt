@@ -472,8 +472,19 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                             openExchange = { exchange = row.id },
                                             openPlanning = openPlanningRecord,
                                             select = { selectedRowId = row.rowId },
+                                            quote = if (chat.group && !archived) ({ replyId = row.rowId }) else null,
                                             reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
-                                                { replyId = row.rowId }
+                                                {
+                                                    replyId = row.rowId
+                                                    if (chat.group && row.author in group?.members.orEmpty()) (members.find { it.id == row.author }?.name ?: row.authorName)?.let { name ->
+                                                        val mention = "@$name "
+                                                        if (!input.text.startsWith(mention)) {
+                                                            val value = mention + input.text
+                                                            input = TextFieldValue(value, TextRange(value.length))
+                                                            model.draft(chat, value)
+                                                        }
+                                                    }
+                                                }
                                             } else null,
                                             edit = if (!chat.group && !archived && !sending && model.connected &&
                                                 transcript.editableMessageId == row.id && row.run != null) {
@@ -869,6 +880,7 @@ private fun MessageBubble(
     followed: Boolean = false,
     selected: Boolean = false,
     select: (() -> Unit)? = null,
+    quote: (() -> Unit)? = null,
     reply: (() -> Unit)? = null,
     branch: (() -> Unit)? = null,
     edit: (() -> Unit)? = null,
@@ -981,7 +993,7 @@ private fun MessageBubble(
                     .coerceAtMost(680.dp)
                 val bubble = if (message.mine) Modifier.widthIn(max = cap) else Modifier.width(cap)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (message.mine && selected) MessageActions(message, reply, branch, edit)
+                    if (message.mine && selected) MessageActions(message, quote, reply, branch, edit)
                     Surface(
                         modifier = if (select == null) bubble else
                             bubble.clickable(interactionSource = null, indication = null, onClick = select),
@@ -1000,7 +1012,7 @@ private fun MessageBubble(
                             }
                         }
                     }
-                    if (!message.mine && selected) MessageActions(message, reply, branch, edit)
+                    if (!message.mine && selected) MessageActions(message, quote, reply, branch, edit)
                 }
             }
         }
@@ -1111,7 +1123,7 @@ private fun messageDay(value: String) =
 private val messageTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessageActions(message: Message, reply: (() -> Unit)?, branch: (() -> Unit)?, edit: (() -> Unit)?) {
+private fun MessageActions(message: Message, quote: (() -> Unit)?, reply: (() -> Unit)?, branch: (() -> Unit)?, edit: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     val time = remember(message.createdAt) {
@@ -1133,6 +1145,7 @@ private fun MessageActions(message: Message, reply: (() -> Unit)?, branch: (() -
                     menu = false
                 })
                 if (edit != null) DropdownMenuItem(text = { Text("编辑并重新处理") }, onClick = { edit(); menu = false })
+                if (quote != null) DropdownMenuItem(text = { Text("引用") }, onClick = { quote(); menu = false })
                 if (reply != null) DropdownMenuItem(text = { Text("回复") }, onClick = { reply(); menu = false })
                 if (branch != null) DropdownMenuItem(text = { Text("从这条消息创建工作区") }, onClick = { branch(); menu = false })
             }
