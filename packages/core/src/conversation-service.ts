@@ -1024,7 +1024,7 @@ export class ExecutionCoordinator {
         !this.canUseRun(execution, execution.historyScope.key, true)) return;
     await execution.provider.steer(execution.handle.id, {
       runId: execution.run.id,
-      text: `A follow-up to the current delegated task. Treat it as part of the same request.\n${encodePromptData({ requestId, message })}`,
+      text: `Update to the active task. Before the next affected action, apply the new constraint and acknowledge what changed. Report actions already completed. Do not repeat work.\n${encodePromptData({ requestId, message })}`,
     });
     return execution.run.id;
   }
