@@ -18,8 +18,8 @@ private val chatParser = Parser.builder().extensions(listOf(
     StrikethroughExtension.create(), TablesExtension.create(),
 )).build()
 
-internal fun markdownBlocks(text: String): List<Node> =
-    generateSequence(chatParser.parse(text).firstChild) { it.next }.toList()
+internal fun markdownBlocks(text: String, literal: Boolean = false): List<Node> =
+    if (literal) listOf(Text(text)) else generateSequence(chatParser.parse(text).firstChild) { it.next }.toList()
 
 internal fun markdownText(
     block: Node, mono: FontFamily, codeBackground: Color, linkColor: Color,

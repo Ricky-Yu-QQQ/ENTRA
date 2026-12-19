@@ -257,6 +257,9 @@ test("opens settings from keyboard search and exercises the interactive A2UI exa
   await expect(page).toHaveURL(/#a2ui$/u);
   const catalog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(catalog.getByRole("heading", { name: "A2UI 组件图鉴", exact: true })).toBeVisible();
+  const activeSection = catalog.getByRole("navigation").locator('[aria-current="page"]');
+  await expect(activeSection).toHaveAccessibleName("A2UI 组件图鉴");
+  await expect(activeSection).toBeFocused();
   const group = catalog.getByRole("group", { name: "组件分类" });
   await group.getByRole("button", { name: /^输入与操作/u }).click();
   const form = catalog.locator("article").filter({ has: page.getByRole("heading", { name: "表单", exact: true }) });

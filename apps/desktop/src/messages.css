@@ -480,7 +480,7 @@
 .channel-compose { display: grid; }
 .channel-composer-row { display: flex; align-items: flex-end; gap: 6px; }
 .composer:focus-within { border-color: var(--subtle); }
-.channel-compose:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.channel-compose:focus-within { border-color: var(--subtle); }
 .composer .inline-draft,
 .composer textarea,
 .channel-compose .inline-draft,

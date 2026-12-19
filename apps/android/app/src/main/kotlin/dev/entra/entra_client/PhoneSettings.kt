@@ -59,7 +59,6 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
     val updates = stringResource(R.string.app_updates)
     val title = when (route) {
         "" -> "设置"
-        "github" -> "GitHub"
         "updates" -> updates
         else -> navigation.settings.first { it.id == route }.label
     }
@@ -80,7 +79,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
             when (page) {
                 "settings" -> AppearancePreferences(model)
                 "devices" -> DeviceSettings(model, login)
-                "github" -> GitHubSettings(model)
+                "a2ui" -> MobileInterfaceCatalog()
                 "usage" -> MobileUsage(model)
                 "updates" -> UpdateSettings(model)
                 else -> SettingsIndex(model, updates) { route = it }
@@ -100,7 +99,7 @@ private fun SettingsIndex(model: Workbench, updateTitle: String, goTo: (String) 
             PhoneRow(label("settings"), detail = "主题、动效偏好与界面显示语言", value = model.appearance.label,
                 icon = R.drawable.kubai_palette) { goTo("settings") }
             PanelDivider()
-            PhoneRow("GitHub", detail = "仓库授权和自动化记录", icon = R.drawable.kubai_folder) { goTo("github") }
+            PhoneRow(label("a2ui"), icon = R.drawable.kubai_grid) { goTo("a2ui") }
             PanelDivider()
             PhoneRow(label("devices"),
                 detail = listOfNotNull(model.displayHost, stringResource(model.workspaceConnection.label)).joinToString(" · "),
@@ -123,7 +122,7 @@ private fun AppearancePreferences(model: Workbench) {
     val systemDark = isSystemInDarkTheme()
     val largeText = LocalDensity.current.fontScale > 1.3f
     RecordList {
-        Text("主题", style = MaterialTheme.typography.titleMedium)
+        Text("主题", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val choices = listOf(ThemeChoice.Dark, ThemeChoice.Light, ThemeChoice.System)
         if (largeText) {
             PhoneCard {
@@ -144,7 +143,7 @@ private fun AppearancePreferences(model: Workbench) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("Bot 回复底色", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Switch(checked = model.replyBackground, onCheckedChange = model::chooseReplyBackground)
+                Switch(colors = SwitchDefaults.colors(uncheckedBorderColor = colors.outlineVariant), checked = model.replyBackground, onCheckedChange = model::chooseReplyBackground)
             }
             PanelDivider()
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -153,10 +152,10 @@ private fun AppearancePreferences(model: Workbench) {
                     Text("减少动态效果", style = MaterialTheme.typography.titleMedium)
                     Text("减少设置页面的切换动画", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
-                Switch(checked = model.reduceMotion, onCheckedChange = model::chooseReducedMotion)
+                Switch(colors = SwitchDefaults.colors(uncheckedBorderColor = colors.outlineVariant), checked = model.reduceMotion, onCheckedChange = model::chooseReducedMotion)
             }
             PanelDivider()
-            PhoneRow("界面语言", value = "简体中文")
+            PhoneRow("界面语言", value = "简体中文（固定）")
             PanelDivider()
             PhoneRow("代码与终端字体", value = "JetBrains Mono")
         }

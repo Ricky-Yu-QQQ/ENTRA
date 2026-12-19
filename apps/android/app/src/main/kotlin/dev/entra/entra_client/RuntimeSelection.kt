@@ -49,16 +49,16 @@ private fun providerStatus(provider: JSONObject): String = when (provider.text("
     else -> "不可用"
 }
 
-private val panelBlack = Color(0xFF080808)
-private val divider = Color(0xFF242424)
-private val muted = Color(0xFFABABAB)
+private val divider: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
+private val muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
 @Composable
-private fun RuntimeBadge(kind: String) {
+internal fun RuntimeBadge(kind: String) {
+    val dark = LocalDarkAppearance.current
     val icon = when (kind) {
-        "codex-app-server" -> R.drawable.runtime_codex_dark
-        "grok-acp" -> R.drawable.runtime_grok_dark
-        "opencode-acp" -> R.drawable.runtime_opencode_dark
+        "codex-app-server" -> if (dark) R.drawable.runtime_codex_dark else R.drawable.runtime_codex_light
+        "grok-acp" -> if (dark) R.drawable.runtime_grok_dark else R.drawable.runtime_grok_light
+        "opencode-acp" -> if (dark) R.drawable.runtime_opencode_dark else R.drawable.runtime_opencode_light
         "antigravity-acp" -> R.drawable.runtime_antigravity
         else -> null
     }
@@ -108,11 +108,11 @@ internal fun RuntimePicker(
     }
     val picked = options.find { it.provider == draft.provider && it.id == draft.model }
     val dismiss = { if (!busy) close() }
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize(), Alignment.BottomStart) {
+    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = true)) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
             Spacer(Modifier.matchParentSize().clickable(interactionSource = null, indication = null,
                 onClickLabel = "关闭模型选择", onClick = dismiss))
-            Box(Modifier.safeDrawingPadding().imePadding().padding(start = 18.dp, bottom = 48.dp)) {
+            Box(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp, vertical = 16.dp)) {
                 RuntimePanel(providers, runner?.text("id"), options, draft, query, { query = it }, {
                     active = it
                     query = ""
@@ -120,13 +120,13 @@ internal fun RuntimePicker(
                     { selected(draft) }) {
                     ResourceFeedback(data)
                     catalogs.values.forEach { ResourceFeedback(it) }
-                    issue?.let { Text(it, color = Color(0xFFFF9898)) }
+                    issue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (!enabled) Text("当前无法修改模型")
                     if (options.isEmpty() && !data.loading && catalogs.values.none { it.loading || it.error != null }) {
                         Text(when {
                             runner == null -> "暂无运行时"
                             query.isNotBlank() -> "没有匹配的模型"
-                            runner.text("status") != "ready" -> providerLabel(runner.text("id"), runner.string("name")) + " · " + providerStatus(runner)
+                            runner.text("status") != "ready" -> providerLabel(runner.text("id"), runner.string("name")) + " · " + providerStatus(runner) + "，请在桌面设置中配置运行时"
                             else -> "暂无可选模型"
                         }, Modifier.padding(10.dp), color = muted)
                     }
@@ -142,19 +142,20 @@ internal fun RuntimePanel(
     query: String, search: (String) -> Unit, browse: (String) -> Unit, edit: (RuntimeChoice) -> Unit,
     busy: Boolean, canApply: Boolean, apply: () -> Unit, feedback: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(7.dp)
-    CompositionLocalProvider(LocalContentColor provides Color(0xFFEAEAEA)) {
-        Column(Modifier.widthIn(max = 390.dp).fillMaxWidth(.83f).aspectRatio(730f / 516f)
-            .clip(shape).background(panelBlack).border(1.dp, divider, shape)
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
+        Column(Modifier.widthIn(max = 390.dp).fillMaxWidth().aspectRatio(730f / 516f)
+            .clip(shape).background(colors.surfaceContainer).border(1.dp, divider, shape)
             .pointerInput(Unit) { detectTapGestures {} }) {
-            Row(Modifier.fillMaxWidth().fillMaxHeight(.132f).padding(horizontal = 11.dp),
+            Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 11.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 MobileIcon(R.drawable.kubai_search, 13.dp, muted)
                 BasicTextField(query, search, Modifier.weight(1f).semantics { contentDescription = "搜索模型和运行时" },
-                    enabled = !busy, singleLine = true, cursorBrush = SolidColor(Color.White),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White, fontSize = 11.sp)) { field ->
+                    enabled = !busy, singleLine = true, cursorBrush = SolidColor(colors.onSurface),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface, fontSize = 13.sp)) { field ->
                     Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) Text("Search all models and agents...", fontSize = 11.sp, color = muted, maxLines = 1)
+                        if (query.isEmpty()) Text("搜索模型和运行时", fontSize = 13.sp, color = muted, maxLines = 1)
                         field()
                     }
                 }
@@ -162,13 +163,13 @@ internal fun RuntimePanel(
             }
             HorizontalDivider(color = divider)
             Row(Modifier.weight(1f)) {
-                Column(Modifier.fillMaxWidth(.098f).verticalScroll(rememberScrollState()).padding(vertical = 3.dp),
+                Column(Modifier.width(44.dp).verticalScroll(rememberScrollState()).padding(vertical = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     for (provider in providers) {
                         val id = provider.text("id")
                         val name = providerLabel(id, provider.string("name"))
-                        Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp))
-                            .background(if (id == active) Color(0xFF202020) else Color.Transparent)
+                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp))
+                            .background(if (id == active) colors.surfaceContainerHigh else Color.Transparent)
                             .semantics { contentDescription = "$name · ${providerStatus(provider)}"; selected = id == active }
                             .clickable(enabled = !busy) { browse(id) }, Alignment.Center) {
                             RuntimeBadge(provider.string("kind") ?: id)
@@ -182,12 +183,12 @@ internal fun RuntimePanel(
                         LazyColumn {
                             items(options, key = { "${it.provider}/${it.id}" }) { option ->
                                 val checked = draft.provider == option.provider && draft.model == option.id
-                                Row(Modifier.fillMaxWidth().heightIn(min = 26.dp)
-                                    .background(if (checked) Color(0xFF282828) else Color.Transparent)
+                                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                                    .background(if (checked) colors.surfaceContainerHigh else Color.Transparent)
                                     .semantics { selected = checked }.clickable(enabled = !busy) { edit(option.choice(draft)) }
                                     .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (query.isNotBlank()) RuntimeBadge(option.provider)
-                                    Text(option.name, Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(option.name, Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (checked) MobileIcon(R.drawable.kubai_check, 13.dp, muted)
                                 }
                             }
@@ -196,7 +197,7 @@ internal fun RuntimePanel(
                 }
             }
             HorizontalDivider(color = divider)
-            Row(Modifier.fillMaxWidth().height(29.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val model = options.find { it.provider == draft.provider && it.id == draft.model }?.model
                 val levels = model?.strings("reasoningEfforts").orEmpty()
                 val default = model?.string("defaultReasoningEffort")
@@ -205,19 +206,19 @@ internal fun RuntimePanel(
                 Text(if (model == null) "—" else shortEffort(effort), Modifier.width(40.dp)
                     .clickable(enabled = !busy && draft.reasoning != null && model != null, onClickLabel = "恢复默认推理强度") {
                         edit(draft.copy(reasoning = null))
-                    }, fontSize = 11.sp, maxLines = 1)
+                    }, fontSize = 13.sp, maxLines = 1)
                 if (efforts.size > 1) {
                     val index = efforts.indexOf(effort).coerceAtLeast(0)
                     EffortSlider(efforts, index, busy) { edit(draft.copy(reasoning = it)) }
                 } else Spacer(Modifier.width(1.dp))
                 Spacer(Modifier.weight(1f))
-                Row(Modifier.width(48.dp).height(20.dp).border(1.dp, if (canApply) muted else divider, shape)
+                Row(Modifier.width(48.dp).height(36.dp).border(1.dp, if (canApply) muted else divider, shape)
                     .clickable(enabled = canApply && !busy, onClick = apply)
                     .semantics { if (!canApply) contentDescription = "运行时暂不支持 Fast" },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     if (!canApply && !busy) MobileIcon(R.drawable.kubai_zap, 12.dp, muted)
-                    Text(if (busy) "保存中" else if (canApply) "应用" else " Fast", fontSize = 11.sp,
-                        color = if (canApply) Color.White else muted)
+                    Text(if (busy) "保存中" else if (canApply) "应用" else " Fast", fontSize = 13.sp,
+                        color = if (canApply) colors.onSurface else muted)
                 }
             }
         }
@@ -227,6 +228,7 @@ internal fun RuntimePanel(
 @Composable
 private fun EffortSlider(levels: List<String?>, index: Int, busy: Boolean, change: (String?) -> Unit) {
     val onChange by rememberUpdatedState(change)
+    val colors = MaterialTheme.colorScheme
     val last = levels.lastIndex
     Box(Modifier.fillMaxWidth(.56f).fillMaxHeight().semantics {
         contentDescription = "推理强度"
@@ -255,13 +257,13 @@ private fun EffortSlider(levels: List<String?>, index: Int, busy: Boolean, chang
             val stride = (size.width - radius * 2) / last
             val center = androidx.compose.ui.geometry.Offset(radius + stride * index, radius)
             val corner = androidx.compose.ui.geometry.CornerRadius(radius)
-            drawRoundRect(Color(0xFF343434), cornerRadius = corner)
-            drawRoundRect(Color(0xFFEAEAEA), size = size.copy(width = center.x + radius), cornerRadius = corner)
+            drawRoundRect(colors.outlineVariant, cornerRadius = corner)
+            drawRoundRect(colors.onSurface, size = size.copy(width = center.x + radius), cornerRadius = corner)
             for (i in levels.indices) {
-                drawCircle(if (i < index) Color.DarkGray else muted, 1.8.dp.toPx(), center.copy(x = radius + stride * i))
+                drawCircle(if (i < index) colors.surface else colors.onSurfaceVariant, 1.8.dp.toPx(), center.copy(x = radius + stride * i))
             }
             drawCircle(Color.Gray, 9.dp.toPx(), center)
-            drawCircle(Color(0xFF191919), 8.dp.toPx(), center)
+            drawCircle(colors.surface, 8.dp.toPx(), center)
         }
     }
 }

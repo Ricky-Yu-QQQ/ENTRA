@@ -1,10 +1,23 @@
 package dev.entra.entra_client
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.util.Locale
@@ -46,18 +59,22 @@ internal fun OutcomesPage(model: Workbench, bot: Bot? = null, recordId: String? 
             var linkedRule by remember(owner, id) { mutableStateOf<String?>(null) }
             PhoneCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("目标详情", style = MaterialTheme.typography.labelMedium)
-                    Text(goal.text("title"), style = MaterialTheme.typography.titleMedium)
-                    Text("达成条件", style = MaterialTheme.typography.labelMedium)
-                    Text(goal.strings("needs").joinToString("\n").ifBlank { goal.text("aim") })
-                    if (tasks.isNotEmpty() || rules.isNotEmpty()) Text("关联工作", style = MaterialTheme.typography.labelMedium)
+                    Text("目标详情", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(goal.text("title"), style = MaterialTheme.typography.titleLarge)
+                    Text("达成条件", style = MaterialTheme.typography.titleMedium)
+                    Text(goal.strings("needs").joinToString("\n").ifBlank { goal.text("aim") }, style = MaterialTheme.typography.bodyMedium)
+                    if (tasks.isNotEmpty() || rules.isNotEmpty()) Text("关联工作", style = MaterialTheme.typography.titleMedium)
                     tasks.forEach { task -> DetailRow("任务 · " + task.text("title"), statusText(task.text("status"))) { linkedTask = task.text("id") } }
                     rules.forEach { rule -> DetailRow("自动化 · " + rule.text("title"), scheduleLabel(rule)) { linkedRule = rule.text("id") } }
                     if (goal.strings("results").isNotEmpty()) {
-                        Text("已记录成果", style = MaterialTheme.typography.labelMedium)
-                        goal.strings("results").forEach { Text(it) }
+                        Text("已记录成果", style = MaterialTheme.typography.titleMedium)
+                        goal.strings("results").forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     }
-                    TextButton({ editing = true }) { Text("编辑目标") }
+                    OutlinedButton({ editing = true }, colors = neutralOutlineColors()) {
+                        MobileIcon(R.drawable.ic_edit_goal, 16.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("编辑目标")
+                    }
                 }
             }
             val open = { target: String, message: String? -> openChat(owner, target, message) }
@@ -127,7 +144,7 @@ private fun OutcomeSheet(model: Workbench, bot: Bot?, goal: JSONObject?, openCha
             else bot?.let { body.put("agentId", it.id) }
             model.mutate(if (id == null) "api/outcomes" else "api/outcomes/$id", body,
                 if (id == null) "POST" else "PATCH", done = { busy = false }, onError = { error = it }) { close() }
-        }, enabled = !busy && title.isNotBlank() && aim.isNotBlank()) { Text("保存") }
+        }, enabled = !busy && title.isNotBlank() && aim.isNotBlank(), colors = inverseButtonColors()) { Text("保存") }
     }
 }
 
@@ -151,38 +168,91 @@ internal fun compactTokenCount(count: Long): String = when {
 private fun compactTokenUnit(value: Double, unit: String) =
     String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.') + unit
 
+internal fun usageCalendar(until: String, totals: Map<String, Long>): List<Long> {
+    val end = try { LocalDate.parse(until) } catch (_: DateTimeParseException) { return emptyList() }
+    return List(365) { totals[end.minusDays(365L - it).toString()] ?: 0L }
+}
+
+internal fun usageLevel(count: Long, peak: Long): Int =
+    if (count <= 0L) 0 else kotlin.math.ceil(4.0 * count / peak.coerceAtLeast(1L)).toInt().coerceIn(1, 4)
+
+@Composable
+private fun UsageCalendar(report: JSONObject) {
+    val days = remember(report) {
+        val grouped = report.objects("usage").groupBy { it.text("day") }
+        usageCalendar(report.text("until"), grouped.mapValues { mobileTokenTotals(it.value).total })
+    }
+    if (days.isEmpty()) return
+    val peak = days.max()
+    val active = days.count { it > 0 }
+    val green = Color(0xFF18C964)
+    val levels = listOf(MaterialTheme.colorScheme.outlineVariant, green.copy(alpha = .25f),
+        green.copy(alpha = .5f), green.copy(alpha = .75f), green)
+    val colors = MaterialTheme.colorScheme
+    PhoneCard {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("过去一年用量 · $active 天有记录", style = MaterialTheme.typography.labelMedium)
+            Canvas(Modifier.fillMaxWidth().aspectRatio(53f / 7f).semantics {
+                contentDescription = "按 UTC 日期统计，过去一年有 $active 天使用，单日最高 $peak Token"
+            }) {
+                val step = size.width / 53
+                val cell = Size(step * .82f, step * .82f)
+                days.forEachIndexed { index, count ->
+                    drawRoundRect(levels[usageLevel(count, peak)], Offset(index / 7 * step, index % 7 * step),
+                        cell, CornerRadius(2.dp.toPx()))
+                }
+            }
+            Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("少", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                levels.forEach { Box(Modifier.size(10.dp).background(it, RoundedCornerShape(2.dp))) }
+                Text("多", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun MobileUsage(model: Workbench) {
     var days by rememberSaveable { mutableStateOf("30") }
     var dimension by rememberSaveable { mutableStateOf("agentId") }
-    val data = rememberResource(model, "api/usage", query = mapOf("days" to days))
+    val year = rememberResource(model, "api/usage", query = mapOf("days" to "365"))
+    val data = if (days == "365") year else rememberResource(model, "api/usage", query = mapOf("days" to days))
+    val hitColor = if (MaterialTheme.colorScheme.surface.luminance() < .5f) Color(0xFF18C964) else Color(0xFF08763B)
     val rows = data.data?.objects("usage").orEmpty()
     val totals = mobileTokenTotals(rows)
     val groups = rows.groupBy { it.text(dimension) }.mapValues { (_, records) -> mobileTokenTotals(records) }
     val number = remember { NumberFormat.getIntegerInstance() }
     val owner = model.creationWorkbench
     RecordList {
-        CompactTabs(listOf("7", "30", "90").map { WorkbenchEntry(it, "$it 天") }, days, { days = it })
-        ResourceFeedback(data)
-        if (data.data != null && rows.isEmpty()) EmptyState("暂无用量记录", "")
-        if (rows.isNotEmpty()) {
+        CompactTabs(listOf("7", "30", "90", "365").map { WorkbenchEntry(it, "$it 天") }, days, { days = it })
+        ResourceFeedback(data.copy(retry = {
+            data.retry()
+            if (data !== year && year.error != null) year.retry()
+        }))
+        if (data.data != null && rows.isEmpty()) EmptyState("暂无用量记录", "", R.drawable.kubai_activity)
+        if (data.data != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { UsageMetric("$days 日总消耗", compactTokenCount(totals.total)) }
-                Box(Modifier.weight(1f)) { UsageMetric("缓存命中率", totals.hitRate) }
+                Box(Modifier.weight(1f)) { UsageMetric("缓存命中率", totals.hitRate, hitColor) }
             }
-            CompactTabs(listOf(WorkbenchEntry("agentId", "按助手"), WorkbenchEntry("conversationId", "按会话"),
-                WorkbenchEntry("day", "按日期")), dimension, { dimension = it })
-            PhoneCard {
-                val entries = if (dimension == "day") groups.entries.sortedByDescending { it.key }
-                else groups.entries.sortedByDescending { it.value.total }
-                for ((index, entry) in entries.withIndex()) {
-                    if (index > 0) PanelDivider()
-                    val label = when (dimension) {
-                        "agentId" -> owner.bots.find { it.id == entry.key }?.name
-                        "conversationId" -> owner.threads.find { it.id == entry.key }?.title
-                        else -> entry.key
+            if (year !== data && data.error == null) ResourceFeedback(year)
+            year.data?.let { UsageCalendar(it) }
+            if (rows.isNotEmpty()) {
+                CompactTabs(listOf(WorkbenchEntry("agentId", "按助手"), WorkbenchEntry("conversationId", "按会话"),
+                    WorkbenchEntry("day", "按日期")), dimension, { dimension = it })
+                PhoneCard {
+                    val entries = if (dimension == "day") groups.entries.sortedByDescending { it.key }
+                    else groups.entries.sortedByDescending { it.value.total }
+                    for ((index, entry) in entries.withIndex()) {
+                        if (index > 0) PanelDivider()
+                        val label = when (dimension) {
+                            "agentId" -> owner.bots.find { it.id == entry.key }?.name
+                            "conversationId" -> owner.threads.find { it.id == entry.key }?.title
+                            else -> entry.key
+                        }
+                        PhoneRow(label ?: entry.key, value = "${compactTokenCount(entry.value.total)} · ${entry.value.hitRate}")
                     }
-                    PhoneRow(label ?: entry.key, value = "${compactTokenCount(entry.value.total)} · ${entry.value.hitRate}")
                 }
             }
             PhoneSection("Token 明细") {
@@ -197,11 +267,11 @@ internal fun MobileUsage(model: Workbench) {
 }
 
 @Composable
-private fun UsageMetric(label: String, value: String) {
+private fun UsageMetric(label: String, value: String, color: Color = MaterialTheme.colorScheme.onSurface) {
     PhoneCard {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.titleLarge.copy(fontFamily = LocalEntraMono.current,
+            Text(value, color = color, style = MaterialTheme.typography.titleLarge.copy(fontFamily = LocalEntraMono.current,
                 fontFeatureSettings = "tnum"))
         }
     }

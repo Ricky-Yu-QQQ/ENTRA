@@ -45,6 +45,8 @@ val syncDesktopBrand = tasks.register<Sync>("syncDesktopBrand") {
 android {
     namespace = "dev.entra.entra_client"
     compileSdk = 36
+    // NativeActivity uses Chinese resources even on English systems.
+    bundle.language.enableSplit = false
     ndkVersion = "27.1.12297006"
 
     defaultConfig {

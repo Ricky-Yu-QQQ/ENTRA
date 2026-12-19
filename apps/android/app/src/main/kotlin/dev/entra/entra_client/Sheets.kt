@@ -133,12 +133,12 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
             if (action != null) Button({
                 inFlight = true
                 model.mutate("api/tasks/$id/${action.first}", JSONObject(), done = { inFlight = false })
-            }, enabled = !inFlight) { Text(action.second) }
+            }, enabled = !inFlight, colors = inverseButtonColors()) { Text(action.second) }
             if (status in setOf("CREATED", "QUEUED", "RUNNING", "WAITING_USER", "WAITING_APPROVAL", "WAITING_EXTERNAL", "RETRYING")) {
                 OutlinedButton({
                     inFlight = true
                     model.mutate("api/tasks/$id/cancel", JSONObject(), done = { inFlight = false })
-                }, enabled = !inFlight) { Text("取消任务") }
+                }, enabled = !inFlight, colors = neutralOutlineColors()) { Text("取消任务") }
             }
         }
     }
@@ -223,7 +223,7 @@ internal fun ApprovalSheet(model: Workbench, item: Pending, close: () -> Unit, s
                 } catch (_: IllegalArgumentException) {
                     error = "无法打开登录地址"
                 }
-            }, enabled = canSend) { Text("打开登录") }
+            }, enabled = canSend, colors = neutralOutlineColors()) { Text("打开登录") }
         }
         if (source != null) SheetLink("回到原会话") { source() }
         for (field in form?.fields.orEmpty()) ApprovalFieldInput(field, values[field.id], canSend) { values[field.id] = it }
@@ -235,7 +235,7 @@ internal fun ApprovalSheet(model: Workbench, item: Pending, close: () -> Unit, s
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton({ submit(false) }, enabled = canSend) { Text(if (question || login != null) "取消请求" else "拒绝") }
-            if (blocked == null) Button({ submit(true) }, enabled = canApprove) {
+            if (blocked == null) Button({ submit(true) }, enabled = canApprove, colors = inverseButtonColors()) {
                 Text(if (sending) "提交中…" else if (question) "提交回答" else if (login != null) "继续" else "批准")
             }
         }
@@ -295,7 +295,7 @@ internal fun CreateTaskSheet(model: Workbench, bot: Bot, close: () -> Unit) {
             sending = true
             model.mutate("api/tasks", json("agentId" to bot.id, "title" to title.trim(), "description" to description.trim()),
                 done = { sending = false }, onError = { error = it }) { close() }
-        }, enabled = title.isNotBlank() && description.isNotBlank() && !sending) { Text("创建任务") }
+        }, enabled = title.isNotBlank() && description.isNotBlank() && !sending, colors = inverseButtonColors()) { Text("创建任务") }
     }
 }
 
@@ -306,7 +306,7 @@ internal fun Choice(label: String, options: List<Pair<String, String>>, value: S
     val choice = options.find { it.first == value }?.second
     Box(contentAlignment = Alignment.CenterEnd) {
         if (asRow) PhoneRow(label, value = choice, compact = true, enabled = options.isNotEmpty()) { open = true }
-        else OutlinedButton({ open = true }, enabled = options.isNotEmpty()) {
+        else OutlinedButton({ open = true }, enabled = options.isNotEmpty(), colors = neutralOutlineColors()) {
             Text(choice ?: label)
             MobileIcon(R.drawable.kubai_chevron_right, 24.dp)
         }

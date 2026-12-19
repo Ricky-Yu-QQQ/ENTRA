@@ -930,9 +930,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           <div class="workspace-settings-layout">
             <nav aria-label={t("设置分类", "Settings sections")}>
               <h2>{t("设置", "Settings")}</h2>
-              <For each={settingsPages.filter((item) => item !== "a2ui")}>{(item) => (
+              <For each={settingsPages}>{(item) => (
                 <button type="button" class="nav-row" classList={{ chosen: current().page === item }}
-                  aria-label={pageLabel(item)} data-hint={pageLabel(item)}
+                  aria-label={pageLabel(item)} autofocus={current().page === item}
                   aria-current={current().page === item ? "page" : undefined} onClick={() => route(item)}>
                   <Dynamic component={pages[item]} size={18} aria-hidden="true" /><span>{settingsLabel(item)}</span>
                   <Show when={

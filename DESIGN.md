@@ -13,6 +13,7 @@ The palette pairs cool obsidian dark surfaces with high-saturation, mid-luminanc
 
 - **Dual-Role Primary & Brand Gradient:** Functional `primary` remains Electric Blue (`#1D8CFF`) for text links, focus rings, toggles, and active states so small UI controls stay legible on dark surfaces. Warm Tangerine (`#FF6B1A`) serves as `brand-accent`, and the **Blue-to-Orange brand gradient** (`linear-gradient(135deg, #1D8CFF 0%, #FF6B1A 100%)`) is reserved for high-emphasis hero moments—the Personal Hub / Grok-Bot icon (`images/grok_bot_zoomed_rim_only.jpg`), primary CTA highlights, and active entry rings.
 - Bot replies sit directly on the chat canvas by default. The local `Bot 回复底色` preference restores reply bubbles while preserving user bubbles and workspace attribution.
+- Show user messages as typed, including Markdown punctuation and line breaks. Preserve inline mentions, text selection and copying. Render Markdown for assistant replies.
 - **Canvas & Surfaces:** Deep `#0B0B0C` sidebar, `#111112` main chat canvas, `#1B1B1E` elevated cards and floating input, optional `#1E1E20` bot reply bubbles, and `#232327` hover states.
 - **Bot Avatar Palette:** Pure White (`#FFFFFF`), Coral Red (`#FF3B4E`), Tangerine (`#FF6B1A`), Amber Gold (`#FFB017`), Emerald (`#18C964`), Teal (`#14C6B4`), Electric Blue (`#1D8CFF`), Vivid Purple (`#9B6BFF`), and Hot Pink (`#FF3B9A`).
 - **Selection Ring:** Selected bot avatars use a restrained `1px` translucent white ring (`rgba(255, 255, 255, 0.35)`) with a `2px` offset gap rather than a thick pure-white border.
@@ -127,7 +128,7 @@ typography:
 
 ## Layout & Spacing
 
-A three-column desktop shell with a fixed `260px` left bot/thread sidebar, a fluid centered chat column (message stream and floating pill input share a `760px` max-width column with at least `16px` horizontal breathing room), and a `320px` collapsible right inspector drawer (`助手资料` / `后台任务`).
+A three-column desktop shell with a fixed `256px` left bot/thread sidebar, a fluid centered chat column (message stream and floating pill input share a `760px` max-width column with at least `16px` horizontal breathing room), and a `320px` collapsible right inspector drawer (`助手资料` / `后台任务`).
 
 ```yaml
 spacing:
@@ -144,13 +145,13 @@ spacing:
 
 Hierarchy is conveyed through subtle tonal steps (`#0B0B0C` → `#111112` → `#1B1B1E` → `#232327`), `1px` translucent hairline borders (`rgba(255, 255, 255, 0.06)`), and soft top/bottom edge gradient fades (`#111112` to transparent) behind the sticky floating header pill and suspended input capsule. No heavy drop shadows or harsh solid gray borders.
 
-- **Floating Settings Modal:** Settings open as a centered floating dialog (`max-w-5xl`, `bg-surface-container`, `border-white/10`, dimmed `bg-black/55 backdrop-blur-sm` scrim) over the 3-column workspace rather than replacing the full screen. The modal sidebar holds 5 tabs (`外观`, `运行时`, `设备与配对`, `用量`, `桌面更新`) with no bottom-left workspace/version footer.
-- **Usage Analytics & Heatmap:** Token usage views always break down all 5 metrics (`输入`, `缓存输入`, `输出`, `总 Token`, `缓存命中`) with `按助手`, `按助手会话`, and `按运行时` dimensions, paired with a full-width GitHub-style **square** (`2px` radius) daily activity heatmap and compact square `少/多` legend.
+- **Floating Settings Modal:** Settings open as a centered floating dialog (`max-w-5xl`, `bg-surface-container`, `border-white/10`, dimmed `bg-black/55 backdrop-blur-sm` scrim) over the 3-column workspace rather than replacing the full screen. The modal sidebar uses the settings entries in `packages/contracts/workbench.json` and adds `桌面更新` only in Tauri with no bottom-left workspace/version footer.
+- **Usage Analytics & Heatmap:** Token usage views always break down all 5 metrics (`输入`, `缓存输入`, `输出`, `总 Token`, `缓存命中`) with `按助手`, `按助手会话`, and `按运行时` dimensions, paired with a full-width GitHub-style **square** (`2px` radius) daily activity heatmap and compact square `少/多` legend. Calculate cache hit rate from summed cached input and summed input. Ignore zero-token rows for availability. Show — for zero input or unreliable active counters.
 - **Message Actions:** Message overflow menus stay focused on `创建分支` and `编辑` (omitting `委派` and `删除`), while attachments (files, images, videos) appear as dedicated structured blocks separate from code diff previews.
 
 ## Shapes
 
-Generous, modern capsule and squircle radii: `24px` / `9999px` for the floating header pill, segmented tabs, and suspended input bar; `18px` for message bubbles (`6px` on consecutive grouped corners); `12px` for sidebar list items and inspector cards; `44px` circular or squircle containers for sidebar bot avatars; and a `28px` rounded-square (`8px` radius) Personal Hub / Grok-Bot icon (`images/grok_bot_zoomed_rim_only.jpg`) anchored at the bottom-left `本地工作区` entry.
+Generous, modern capsule and squircle radii: `24px` / `9999px` for the floating header pill, segmented tabs, and suspended input bar; `18px` for message bubbles (`6px` on consecutive grouped corners); `12px` for sidebar list items and inspector cards; `44px` circular or squircle containers for sidebar bot avatars; and a `24px` workspace icon with a `6px` radius beside the ENTRA wordmark.
 
 ```yaml
 rounded:
@@ -192,3 +193,10 @@ Component implementations live as individual HTML sticker sheet files in
 - **Button** → `@components/button.html` — `button-primary`, `button-icon`, `button-with-icon`
 - **Card** → `@components/card.html` — `card-elevated`, `card-action`, `card-interactive`, `card-interactive-2`
 - **Tabs** → `@components/tabs.html` — `tabs-horizontal`, `tabs-with-icon`
+
+
+## Workspace interaction states
+
+Use the shared workspace image in both themes. Settings follow `packages/contracts/workbench.json`. Desktop updates require Tauri. The group library remains reserved until a library view is available. A white field on white requires an outline or a #F7F7F8 fill.
+
+Keep the keyboard focus ring on interactive controls. Use the same neutral focus border for chat and group composers. Empty send is muted, direct chat uses the assistant tone when enabled and group chat uses inverse fill. A stop glyph replaces the arrow during generation. Primary actions and retry use inverse pills. Errors use a tinted, outlined container with a single retry action. Small text uploads insert editable content. Supported image uploads show removable chips.

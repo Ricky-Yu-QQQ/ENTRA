@@ -135,12 +135,12 @@ export function CreateAgentPane(p: {
   }
 
   return (
-    <Modal class="agent-create-modal" title={t("创建新 Bot", "Create a Bot")} close={close} open={p.visible}>
+    <Modal class="agent-create-modal" title={t("新建助手", "Create an agent")} close={close} open={p.visible}>
       <form class="agent-create-form" onSubmit={(event) => void submit(event)}>
         <CreateAvatarPicker design={draft.design} color={draft.color} disabled={locked()}
           changeDesign={(design) => update({ design })} changeColor={(color) => update({ color })}
           name={<input class="agent-create-name" aria-label={t("助手名称", "Agent name")} value={draft.name}
-            placeholder={t("Bot 名称", "Bot name")} required maxLength={100} disabled={locked()}
+            placeholder={t("助手名称", "Agent name")} required maxLength={100} disabled={locked()}
             onInput={(e) => update({ name: e.currentTarget.value })} />} />
         <div class="agent-create-runtime">
           <div class="agent-create-host">
@@ -164,7 +164,7 @@ export function CreateAgentPane(p: {
         <div class="agent-create-actions">
           <button type="button" class="agent-create-cancel" disabled={busy()} onClick={close}>{draft.requestId ? t("关闭", "Close") : t("取消", "Cancel")}</button>
           <button type="submit" class="primary" aria-label={draft.requestId && !busy() ? t("重试创建", "Retry creation") : t("创建助手", "Create agent")}
-            disabled={busy() || offline() || reserved()}>
+            disabled={busy() || offline() || reserved() || !draft.name.trim()}>
             {busy() ? t("正在创建…", "Creating…") : draft.requestId ? t("重试创建", "Retry creation") : t("创建", "Create")}
           </button>
         </div>

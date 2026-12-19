@@ -1110,6 +1110,7 @@ table {
   font-weight: 550;
   color: var(--muted);
 }
+.context-head h2[tabindex="-1"]:focus { outline: none; }
 .context-summary-head {
   justify-content: flex-end;
   min-height: 48px;
@@ -1959,6 +1960,7 @@ dialog::backdrop {
   color: var(--text);
   font-size: 15px;
 }
+.workspace-search-field input::-webkit-search-cancel-button { appearance: none; }
 .workspace-search-field input::placeholder {
   color: var(--text-secondary);
   opacity: 1;

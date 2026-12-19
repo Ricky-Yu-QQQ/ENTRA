@@ -36,17 +36,19 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   tokens[i].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, i, opts);
 };
-export function Markdown(p: { text: string; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
+export function Markdown(p: { text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
   let root!: HTMLDivElement;
-  if (p.decorate) createEffect(() => {
-    root.innerHTML = md.render(p.text);
-    onCleanup(p.decorate!(root));
+  if (p.decorate || p.literal) createEffect(() => {
+    if (p.literal) root.textContent = p.text;
+    else root.innerHTML = md.render(p.text);
+    if (p.decorate) onCleanup(p.decorate(root));
   });
   return (
     <div
       class="markdown"
+      style={{ "white-space": p.literal ? "pre-wrap" : undefined }}
       ref={root}
-      innerHTML={p.decorate ? "" : md.render(p.text)}
+      innerHTML={p.decorate || p.literal ? "" : md.render(p.text)}
       onKeyDown={e => {
         if (e.target instanceof HTMLElement && e.target.matches(".markdown-file-reference") && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();

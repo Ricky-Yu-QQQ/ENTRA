@@ -143,10 +143,10 @@ internal fun AvatarPicker(look: BotLook, creating: Boolean = false, change: (Bot
         var expanded by rememberSaveable { mutableStateOf(false) }
         val selected = look.tricks ?: avatarTricks.keys.toList()
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ expanded = !expanded }) {
+            TextButton({ expanded = !expanded }, colors = neutralTextColors()) {
                 Text("动作库  ${selected.size} / ${avatarTricks.size}  " + if (expanded) "收起" else "展开")
             }
-            if (expanded) TextButton({ change(look.copy(tricks = if (selected.isEmpty()) null else emptyList())) }) {
+            if (expanded) TextButton({ change(look.copy(tricks = if (selected.isEmpty()) null else emptyList())) }, colors = neutralTextColors()) {
                 Text(if (selected.isEmpty()) "全选" else "清空")
             }
         }
@@ -182,7 +182,7 @@ internal fun BotAppearanceSheet(model: Workbench, bot: Bot, close: () -> Unit) {
                 model.acceptBot(it)
                 close()
             }
-        }, enabled = !busy) { Text("保存形象") }
+        }, enabled = !busy, colors = inverseButtonColors()) { Text("保存形象") }
     }
 }
 

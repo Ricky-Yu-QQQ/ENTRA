@@ -151,7 +151,7 @@ private fun AvatarColorDialog(initial: Color, creating: Boolean, close: () -> Un
                 if (reserved) Text("灰色用于表示离线，请换一种颜色。", style = MaterialTheme.typography.bodySmall, color = colors.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(close) { Text("取消") }
+                    TextButton(close, colors = neutralTextColors()) { Text("取消") }
                     PhoneAction("确定", ::confirm, enabled = complete && !reserved)
                 }
             }

@@ -29,7 +29,7 @@ internal fun CreationMenu(hasAssistants: Boolean, close: () -> Unit, choose: (Bo
             PhoneCard {
                 PhoneRow("新建助手", icon = R.drawable.kubai_bot, click = { choose(false) })
                 PanelDivider()
-                PhoneRow("新建群聊", icon = R.drawable.kubai_messages,
+                PhoneRow("创建群聊", icon = R.drawable.kubai_messages,
                     detail = if (hasAssistants) null else "创建助手后即可发起群聊", enabled = hasAssistants, click = { choose(true) })
             }
         }
@@ -72,7 +72,7 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val canCreate = host?.connected == true && name.isNotBlank() &&
         runtime.provider.isNotBlank() && runtime.model.isNotBlank() && !look.reservedGray && !sending
-    PhoneForm("创建新 Bot", back, close = true, action = {
+    PhoneForm("新建助手", back, close = true, action = {
         PhoneAction(if (sending) "创建中…" else "创建", {
             if (host != null && canCreate) {
                 sending = true
@@ -93,15 +93,15 @@ internal fun NewAssistantPage(model: Workbench, close: () -> Unit) {
                 BotAvatar(look.color, look.design(), 80.dp, animate = true)
             }
             TextButton({ editAppearance = true }, enabled = !sending,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), colors = neutralTextColors()) {
                 Text("更多形象选项", style = MaterialTheme.typography.labelMedium)
                 MobileIcon(R.drawable.kubai_chevron_right, 15.dp)
             }
         }
         OutlinedTextField(name, { name = it.take(160) }, modifier = Modifier.fillMaxWidth()
-            .semantics { contentDescription = "Bot 名称" }, singleLine = true, enabled = !sending,
+            .semantics { contentDescription = "助手名称" }, singleLine = true, enabled = !sending,
             textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center),
-            placeholder = { Text("输入 Bot 名称", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            placeholder = { Text("输入助手名称", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodyMedium) },
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -186,22 +186,12 @@ private fun CompactAvatarPicker(look: BotLook, enabled: Boolean, change: (BotLoo
 
 @Composable
 private fun ReasoningIndicator(effort: String?) {
-    val colors = MaterialTheme.colorScheme
-    val fill = when (effort) {
-        "minimal" -> .19f
-        "low" -> .35f
-        "medium" -> .55f
-        "high" -> .75f
-        "xhigh" -> 1f
-        else -> 0f
-    }
-    Box(Modifier.width(116.dp).height(24.dp).background(colors.surfaceContainerHigh, CircleShape).padding(2.dp),
-        contentAlignment = Alignment.CenterStart) {
-        if (fill > 0f) Box(Modifier.fillMaxWidth(fill).fillMaxHeight().background(colors.primary, CircleShape))
-        Text(effort?.let(::reasoningLabel) ?: "默认", Modifier.align(Alignment.CenterEnd).padding(horizontal = 6.dp),
-            style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
-    }
+    Text(effort?.let(::reasoningLabel) ?: "默认", style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurface)
 }
+
+internal fun channelTitle(input: String, names: List<String>) =
+    input.trim().ifEmpty { names.joinToString("、") }.take(160).trimEnd { it.isHighSurrogate() }
 
 @Composable
 internal fun NewChannelPage(model: Workbench, close: () -> Unit) {
@@ -219,26 +209,20 @@ internal fun NewChannelPage(model: Workbench, close: () -> Unit) {
         else if (!sending) close()
     }
     BackHandler(onBack = back)
-    PhoneForm("新建群聊", back, action = {
+    PhoneForm("创建群聊", back, action = {
         PhoneAction(if (sending) "创建中…" else "创建", {
             val owner = activeLead ?: return@PhoneAction
             sending = true
             issue = null
-            model.mutate("api/channels", json("title" to name.trim(), "instructions" to description.trim(),
+            model.mutate("api/channels", json("title" to channelTitle(name, members.map { it.name }), "instructions" to description.trim(),
                 "leadAgentId" to owner, "memberIds" to JSONArray(memberIds)), done = { sending = false }, onError = { issue = it }) {
                 close()
                 model.open(ChatKey(it.getJSONObject("channel").getString("id"), group = true))
             }
-        }, enabled = model.connected && name.isNotBlank() && activeLead != null && !sending)
+        }, enabled = model.connected && members.any { it.id == activeLead } && !sending)
     }) {
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             GroupAvatar(members, 90.dp)
-        }
-        FieldGroup("群聊名称") {
-            PhoneField(name, { name = it.take(160) }, "为群聊取名", enabled = !sending)
-        }
-        FieldGroup("群聊说明") {
-            PhoneField(description, { description = it.take(4000) }, "可选", singleLine = false, enabled = !sending)
         }
         PhoneSection("成员") {
             PhoneRow("添加成员", detail = members.takeIf { it.isNotEmpty() }?.joinToString("、") { it.name },
@@ -248,6 +232,12 @@ internal fun NewChannelPage(model: Workbench, close: () -> Unit) {
                 PhoneRow("负责人", value = members.find { it.id == activeLead }?.name,
                     enabled = !sending, click = { pick = "lead" })
             }
+        }
+        FieldGroup("群聊名称") {
+            PhoneField(name, { name = it.take(160) }, "可选，默认使用成员名称", enabled = !sending)
+        }
+        FieldGroup("群聊说明") {
+            PhoneField(description, { description = it.take(4000) }, "可选", singleLine = false, enabled = !sending)
         }
         issue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }

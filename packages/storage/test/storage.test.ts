@@ -240,6 +240,9 @@ describe("EntraDatabase", () => {
       { ...ids, providerId: null, replies: 1, inputTokens: 100, cachedInputTokens: 25, outputTokens: 30 },
       { ...ids, providerId: provider.id, replies: 2, inputTokens: 200, cachedInputTokens: 50, outputTokens: 60 },
     ]);
+    db.upsertMessage({ ...message, id: "idle", traceMetrics: { ...traceMetrics,
+      inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cacheHitUnavailable: true } });
+    expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")[1].cacheHitUnavailable).toBeFalsy();
     db.upsertMessage({ ...message, id: "exclusive", traceMetrics: { ...traceMetrics, inputTokens: 10, cachedInputTokens: 11 } });
     db.upsertMessage({ ...message, id: "legacy", runId: null, traceMetrics: { ...traceMetrics, cacheHitUnavailable: true } });
     expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")).toMatchObject([

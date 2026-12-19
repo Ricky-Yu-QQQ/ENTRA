@@ -9,6 +9,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatPresentationTest {
+    @Test fun userTextKeepsMarkdownAndMentions() {
+        val raw = "**读书会**\n- @小蓝"
+        val block = markdownBlocks(raw, literal = true).single()
+        val rendered = markdownText(block, FontFamily.Monospace, Color.Gray, Color.Blue,
+            Regex("小蓝"), mapOf("小蓝" to Color.Blue), false)
+        assertEquals(raw, rendered.text)
+        assertEquals(1, rendered.getStringAnnotations("member", 0, raw.length).size)
+        assertEquals("读书会", render("**读书会**").text)
+    }
+
     @Test fun taskPreviewKeepsReadableLabelsWithoutFilePaths() {
         assertEquals("核对报告。", taskSummary("**核对[报告](./docs/report.md)。**\n- 验证签名"))
         assertEquals("Published.", taskSummary("Published. Check the log."))

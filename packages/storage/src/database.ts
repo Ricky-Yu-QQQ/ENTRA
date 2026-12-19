@@ -790,7 +790,13 @@ export class EntraDatabase {
         sum(coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0)) AS inputTokens,
         sum(coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0)) AS outputTokens,
         sum(coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0)) AS cachedInputTokens,
-        max(CASE WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
+        max(CASE
+          WHEN coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) = 0
+            AND coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) = 0
+            AND coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) = 0 THEN 0
+          WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
+          OR json_extract(m.trace_metrics, '$.cachedInputTokens') < 0
+          OR json_extract(m.trace_metrics, '$.inputTokens') < 0
           OR json_extract(m.trace_metrics, '$.cachedInputTokens') IS NULL
           OR json_extract(m.trace_metrics, '$.inputTokens') IS NULL
           OR json_extract(m.trace_metrics, '$.cachedInputTokens') > json_extract(m.trace_metrics, '$.inputTokens')
