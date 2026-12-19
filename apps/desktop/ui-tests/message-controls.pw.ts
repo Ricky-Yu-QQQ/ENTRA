@@ -59,7 +59,7 @@ test("supports keyboard transcript actions and preserves a file draft across a f
   });
   await bubble.click({ button: "right" });
   await menu.getByRole("menuitem", { name: "复制消息" }).click();
-  await expect(page.getByRole("alert")).toHaveText("无法访问剪贴板");
+  await expect(page.getByRole("alert")).toHaveText("复制失败，请检查剪贴板权限后重试。也可以选中文字手动复制。");
   await page.getByRole("button", { name: "关闭提示" }).click();
   await bubble.click({ button: "right" });
   await menu.getByRole("menuitem", { name: "复制消息" }).click();
