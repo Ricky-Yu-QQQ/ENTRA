@@ -846,6 +846,12 @@ if (agyUsage) {
             } });
             break;
           }
+          if (channel.request.content === "Fixture group scroll") {
+            const speaker = channel.members.findIndex(member => member.id === channel.agentId);
+            const content = "**Group reply** with `code`.\n\n".repeat(20) + "Final group marker " + speaker;
+            void call("send_to_user", { content }).then(() => complete("Done"));
+            break;
+          }
           if (channel.request.content === "Fixture group approval") {
             askForApproval("Check group files", result => {
               if (result?.decision !== "accept") return complete("Declined");

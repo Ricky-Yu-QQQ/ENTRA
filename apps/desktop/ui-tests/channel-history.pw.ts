@@ -684,3 +684,49 @@ test("retains authorized offline rooms and clears their local notice after recov
   await expect(external).toHaveCount(0);
   await expect(feed).toHaveCount(0);
 });
+
+test("follows two speakers through delayed layout and preserves the reading anchor", async ({page, request}, info) => {
+  const post = async (path: string, data: object) => (await request.post("/api/" + path, {data})).json();
+  const memberIds = [];
+  for (const name of ["Alpha", "Beta"]) memberIds.push((await post("agents", {name, providerId:"codex-app-server"})).agent.id);
+  const {channel} = await post("channels", {title:"Scroll check", memberIds});
+  const path = "channels/" + channel.id;
+  const send = async (content: string) => {
+    await post(path + "/messages", {content, broadcast:true});
+    await expect.poll(async () => (await (await request.get("/api/" + path)).json()).pending).toBe(0);
+  };
+  await send("Older history\n".repeat(85));
+  await page.goto("/#channels/" + channel.id);
+  const view = page.locator(".channel-feed");
+  const rows = view.locator("article[data-message-id]");
+  const gap = () => view.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect(rows).toHaveCount(3);
+  await send("Confirm receipt");
+  await expect(rows).toHaveCount(6);
+  await expect.poll(gap).toBeLessThan(2);
+  await rows.last().evaluate(el => el.style.paddingBottom = "260px");
+  await expect.poll(gap).toBeLessThan(2);
+  await view.hover();
+  await page.mouse.wheel(0, -240);
+  await expect.poll(gap).toBeGreaterThan(180);
+  const top = () => rows.nth(2).evaluate(el => el.getBoundingClientRect().top);
+  const offset = await top();
+  await rows.first().evaluate(el => el.style.paddingBottom = "160px");
+  await expect.poll(top).toBeCloseTo(offset, 0);
+  await send("Second check");
+  await expect(rows).toHaveCount(9);
+  await expect.poll(top).toBeCloseTo(offset, 0);
+  await page.mouse.wheel(0, 5000);
+  await expect.poll(gap).toBeLessThan(2);
+  await rows.last().evaluate(el => el.style.paddingBottom = "150px");
+  await expect.poll(gap).toBeLessThan(2);
+  await send("Fixture group scroll");
+  await expect(rows).toHaveCount(12);
+  await expect(rows.last().getByText(/Final group marker/)).toBeInViewport();
+  for (const n of [10, 11]) {
+    await expect(rows.nth(n).locator("strong")).toHaveCount(20);
+    await expect(rows.nth(n).locator("code")).toHaveCount(20);
+  }
+  await expect.poll(gap).toBeLessThan(2);
+  await page.screenshot({path: info.outputPath("channel-follow.png")});
+});

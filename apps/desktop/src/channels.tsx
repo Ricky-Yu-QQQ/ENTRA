@@ -1,3 +1,4 @@
+import { createChatScroll } from "./chat-scroll";
 import { taskActivityLabel } from "./task-activity";
 import { channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
 import { connectorPreview } from "./approval-preview";
@@ -127,7 +128,8 @@ export function ChannelsPage(p: {
   const [olderError, setOlderError] = createSignal("");
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const unread = () => p.w.messageMarks.unread(id());
-  let transcript: HTMLDivElement | undefined, detailsTrigger: HTMLButtonElement | undefined, following = true;
+  let transcript: HTMLDivElement | undefined, detailsTrigger: HTMLButtonElement | undefined;
+  const scrolling = createChatScroll(() => transcript, () => p.active);
   function agent(agentId: string | null) {
     return p.w.agents().find((one) => one.id === agentId);
   }
@@ -335,7 +337,7 @@ export function ChannelsPage(p: {
     if (id() && drafts()[id()] === undefined) {
       try { writeDraft(sessionStorage.getItem(storageKey(id())) ?? ""); } catch { /* memory only */ }
     }
-    following = true;
+    scrolling.reset();
     setPreview(undefined);
     setDraftPreview(undefined);
     setDetailsOpen(false);
@@ -348,7 +350,7 @@ export function ChannelsPage(p: {
   }));
   createEffect(on([() => detail()?.messages.at(-1)?.id, () => approvalIds().join(","), () => detail()?.taskActivities?.at(-1)?.id, detailsOpen], () => {
     const frame = requestAnimationFrame(() => {
-      if (p.active && transcript && following) transcript.scrollTop = transcript.scrollHeight;
+      if (p.active && scrolling.state.follow) scrolling.toEnd();
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }));
@@ -375,8 +377,13 @@ export function ChannelsPage(p: {
   }
   async function jump(messageId: string) {
     const selected = id();
-    while (selected === id() && !jumpToMessage(transcript, messageId) && cursor()) {
-      if (!await loadOlder()) break;
+    while (selected === id()) {
+      if (jumpToMessage(transcript, messageId)) {
+        scrolling.state.follow = false;
+        scrolling.remember();
+        return;
+      }
+      if (!cursor() || !await loadOlder()) break;
     }
   }
   const expectedReaders = () => {
@@ -421,7 +428,7 @@ export function ChannelsPage(p: {
       for (const file of selected) p.w.removeAttachment(file, key);
 
       if (channelId === id()) {
-        following = true;
+        scrolling.reset();
         setReply(undefined);
       }
       await refetchDetail();
@@ -478,11 +485,10 @@ export function ChannelsPage(p: {
                 </button>
               </header>
               <div ref={transcript} class="channel-feed" role="log" aria-label={t("群聊消息", "Channel messages")}
-                onScroll={(event) => {
-                  const view = event.currentTarget;
-                  following = view.scrollHeight - view.scrollTop - view.clientHeight < 80;
+              >
+                <div class="channel-feed-content" ref={content => {
+                  createEffect(() => scrolling.observe(transcript!, content));
                 }}>
-                <div class="channel-feed-content">
                 <Show when={cursor()}>
                   <Show when={olderError()}><div role="alert" class="error">{olderError()}</div></Show>
                   <button type="button" class="compact" disabled={loadingOlder()} onClick={() => void loadOlder()}>{t("更早的消息", "Earlier messages")}</button>

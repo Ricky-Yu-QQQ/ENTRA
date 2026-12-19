@@ -1,3 +1,4 @@
+import { createChatScroll } from "./chat-scroll";
 import { taskActivityLabel } from "./task-activity";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
@@ -143,11 +144,7 @@ export function Chat(p: {
     return { memories, tasks };
   });
   let scroll!: HTMLDivElement, feed!: HTMLDivElement, editor!: HTMLTextAreaElement, picker!: HTMLInputElement;
-  let follow = true,
-    lastId = "",
-    lastOffset = 0,
-    scrollInputUntil = 0,
-    scrollingDown = false,
+  let lastId = "",
     unreadOnOpen: string | undefined,
     composing = false;
   const [artifact, setArtifact] = createSignal<ArtifactRef>();
@@ -155,11 +152,14 @@ export function Chat(p: {
   const [historyExpanded, setHistoryExpanded] = createSignal(false);
   const imageMode = () => !!previewImage();
   const historyVisible = () => !imageMode() || historyExpanded();
+  const scrolling = createChatScroll(() => scroll, () => p.active && historyVisible(), () => {
+    if (w.hasOlder() && !w.loadingOlder() && !w.olderFailed()) void earlier();
+  });
   const historyToggle = () => historyExpanded() ? t("收起聊天记录", "Collapse chat history") : t("展开聊天记录", "Expand chat history");
 
   function openImage(image: NonNullable<ReturnType<typeof previewImage>>) {
     if (!imageMode()) {
-      lastOffset = scroll.scrollTop;
+      scrolling.remember();
       setHistoryExpanded(false);
     }
     setPreviewImage(image);
@@ -171,8 +171,8 @@ export function Chat(p: {
   createEffect(on(historyVisible, (visible) => {
     if (!visible) return;
     const frame = requestAnimationFrame(() => {
-      if (follow) scrollToEnd();
-      else scrollToOffset(lastOffset);
+      if (scrolling.state.follow) scrolling.toEnd();
+      else scrolling.toOffset(scrolling.state.lastOffset);
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
@@ -209,7 +209,7 @@ export function Chat(p: {
       }
     } else {
       e.preventDefault();
-      follow = true;
+      scrolling.state.follow = true;
       mentions.dismiss();
       void w.send(p.chatStarted, sendMode(e.ctrlKey));
     }
@@ -382,8 +382,8 @@ export function Chat(p: {
     const height = scroll.scrollHeight;
     const offset = scroll.scrollTop;
     if (!await w.loadOlder() || w.id() !== current || !scroll.isConnected) return false;
-    follow = false;
-    scrollToOffset(offset + scroll.scrollHeight - height);
+    scrolling.state.follow = false;
+    scrolling.toOffset(offset + scroll.scrollHeight - height);
     return true;
   }
   async function jump(messageId: string, partIndex?: number) {
@@ -391,22 +391,9 @@ export function Chat(p: {
       if (!await earlier()) return;
     }
     if (jumpToMessage(scroll, messageId, partIndex)) {
-      follow = false;
-      lastOffset = scroll.scrollTop;
+      scrolling.state.follow = false;
+      scrolling.remember();
     }
-  }
-  function scrollToOffset(offset: number) {
-    scroll.scrollTop = offset;
-    lastOffset = scroll.scrollTop;
-  }
-  function scrollToEnd() {
-    // Do not dismiss an open message menu by scrolling the transcript underneath it.
-    if (scroll.querySelector('.message-menu-trigger[aria-expanded="true"]')) return;
-    scrollToOffset(scroll.scrollHeight - scroll.clientHeight);
-  }
-  function allowReadingScroll(down = false) {
-    scrollingDown = down;
-    scrollInputUntil = performance.now() + 250;
   }
   function taskLink(task: Task) {
     return (
@@ -516,20 +503,18 @@ export function Chat(p: {
       ([active], previous) => {
         if (lastId !== w.id()) {
           lastId = w.id();
-          follow = true;
-          lastOffset = 0;
-          scrollInputUntil = 0;
+          scrolling.reset();
           unreadOnOpen = unread();
         }
-        if (!active || !historyVisible() || (!follow && previous?.[0])) return;
+        if (!active || !historyVisible() || (!scrolling.state.follow && previous?.[0])) return;
         const frame = requestAnimationFrame(() => {
           if (!p.active) return;
           if (unreadOnOpen && jumpToMessage(scroll, unreadOnOpen)) {
             unreadOnOpen = undefined;
-            follow = false;
-            lastOffset = scroll.scrollTop;
-          } else if (follow) scrollToEnd();
-          else scrollToOffset(lastOffset);
+            scrolling.state.follow = false;
+            scrolling.remember();
+          } else if (scrolling.state.follow) scrolling.toEnd();
+          else scrolling.toOffset(scrolling.state.lastOffset);
         });
         onCleanup(() => cancelAnimationFrame(frame));
       },
@@ -557,22 +542,15 @@ export function Chat(p: {
     }
     const frame = requestAnimationFrame(() => {
       if (jumpToMessage(scroll, match.id)) {
-        follow = false;
+        scrolling.state.follow = false;
         unreadOnOpen = undefined;
-        lastOffset = scroll.scrollTop;
+        scrolling.remember();
         p.clearFocus();
       }
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
-  createEffect(() => {
-    const observer = new ResizeObserver(() => {
-      if (p.active && historyVisible() && follow) scrollToEnd();
-    });
-    observer.observe(feed);
-    observer.observe(scroll);
-    onCleanup(() => observer.disconnect());
-  });
+  createEffect(() => scrolling.observe(scroll, feed));
   return (
     <div class="chat-panel">
     <main class="chat-main" aria-hidden={assistantChat() ? "true" : undefined}
@@ -605,7 +583,7 @@ export function Chat(p: {
       <Show when={imageMode()}>
         <button class="chat-image-history" type="button" aria-label={historyToggle()} aria-expanded={historyExpanded()}
           onClick={() => {
-            if (historyExpanded()) lastOffset = scroll.scrollTop;
+            if (historyExpanded()) scrolling.remember();
             setHistoryExpanded(!historyExpanded());
           }}>
           <span><Show when={w.chat()} fallback={w.agent()?.name}>{(conversation) => w.chatTitle(conversation())}</Show></span>
@@ -620,40 +598,10 @@ export function Chat(p: {
           // Its placeholder and lazy output can resize the feed on separate frames.
           if (!(event.target instanceof Element && event.target.closest(".run-process button"))) return;
           if (scroll.scrollHeight > scroll.clientHeight) {
-            follow = false;
-            lastOffset = scroll.scrollTop;
-            scrollInputUntil = 0;
+            scrolling.state.follow = false;
+            scrolling.remember();
+            scrolling.state.scrollInputUntil = 0;
           }
-        }}
-        onWheel={event => { if (event.deltaY) allowReadingScroll(event.deltaY > 0); }}
-        onTouchMove={() => allowReadingScroll()}
-        onFocusIn={(event) => {
-          // A control losing focus on removal can scroll WebKit to an older anchor.
-          if (event.target instanceof Element && event.target.matches(":focus-visible") && !event.target.closest(".chat-approval")) {
-            allowReadingScroll();
-          }
-        }}
-        onPointerDown={(event) => { if (event.target === scroll) allowReadingScroll(); }}
-        onKeyDown={(event) => {
-          const control = event.target instanceof Element && event.target.closest(
-            "button, input, select, textarea, summary, [contenteditable], [role=menuitem]",
-          );
-          if (!control && ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) {
-            allowReadingScroll();
-          }
-        }}
-        onScroll={() => {
-          if (!p.active || !historyVisible() || lastOffset === scroll.scrollTop) return;
-          const end = scroll.scrollHeight - scroll.clientHeight;
-          // The stream-to-saved swap can reposition WebKit even after layout has settled.
-          // Only reading input or an explicit jump should replace the current anchor.
-          // WebKit can also clamp the offset while replacing Markdown during a wheel gesture.
-          if (performance.now() >= scrollInputUntil || (scrollingDown && scroll.scrollTop < lastOffset)) {
-            return scrollToOffset(follow ? end : lastOffset);
-          }
-          lastOffset = scroll.scrollTop;
-          follow = end - lastOffset < 70;
-          if (lastOffset < 96 && !scrollingDown && w.hasOlder() && !w.loadingOlder() && !w.olderFailed()) void earlier();
         }}
       >
         <div ref={feed} class="feed" data-workbench={workbench() || undefined}>
@@ -1078,8 +1026,8 @@ export function Chat(p: {
         classList={{ "composer-stacked": !!w.replyTo() || w.attachments().length > 0 }}
         onSubmit={(e) => {
           e.preventDefault();
-          follow = true;
-          scrollInputUntil = 0;
+          scrolling.state.follow = true;
+          scrolling.state.scrollInputUntil = 0;
           mentions.dismiss();
           void w.send(p.chatStarted, sendMode());
         }}
