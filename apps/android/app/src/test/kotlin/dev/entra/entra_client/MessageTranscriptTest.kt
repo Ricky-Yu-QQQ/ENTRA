@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessageTranscriptTest {
+    @Test fun remoteMemberNameSurvivesCache() {
+        val history = json("members" to JSONArray().put(json("agentId" to "peer~a", "name" to "dots")),
+            "messages" to JSONArray().put(json("id" to "m", "authorAgentId" to "peer~a", "content" to "hello")))
+        val rows = transcriptMessages(history, true)
+        assertEquals("dots", rows.single().authorName)
+        assertEquals("dots", Transcript(rows).cacheSnapshot().cachedTranscript(true).messages.single().authorName)
+    }
+
     @Test fun composerTracksOnlyActiveStepsAndMessagesFromThisRun() {
         val messages = listOf(
             Message("request", "整理\n  本周周报", mine = true, run = "current"),

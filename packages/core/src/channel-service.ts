@@ -399,6 +399,7 @@ export class ChannelService {
     const channel = this.requireChannel(id);
     const page = this.database.listChannelMessages(channel.id, 101, before);
     const messages = page.slice(-100).map((row) => this.visible(row));
+    const names = new Map(this.roster(channel).map(({ id, name }) => [id, name]));
     return {
       channel,
       messages,
@@ -422,7 +423,7 @@ export class ChannelService {
           this.database.sqlite.prepare("SELECT created_at FROM channel_messages WHERE channel_id=? AND seq=?")
             .get(id,before)?.created_at ?? "9999") : [],
       nextBefore: page.length > messages.length ? messages[0].seq : null,
-      members: this.database.channelMemberThreads(id),
+      members: this.database.channelMemberThreads(id).map(member => ({ ...member, name: names.get(member.agentId) })),
       // Only link approvals to prompts. Details come from the user's private approval stream.
       approvalRefs: this.database.sqlite.prepare(`
         WITH relevant(task_id) AS (

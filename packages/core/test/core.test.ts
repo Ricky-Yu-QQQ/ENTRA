@@ -645,7 +645,8 @@ describe("ConversationService", () => {
   it("checks a background summary against the transcript and remaps its references for a branch", async () => {
     const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
     const agent = agents.listAgents()[0];
-    const parent = conversations.createConversation(agent.id, "Release");
+    const main = conversations.createConversation(agent.id, "Main");
+    const parent = conversations.createSideThread(main.id, "Release").conversation;
     const first = conversations.startPromptRun(parent.id, "Use the signed installation package.");
     await waitForEvent(journal, first.runId, "run_finished");
     // Let the run's scheduled compaction process the short transcript before seeding the test history.

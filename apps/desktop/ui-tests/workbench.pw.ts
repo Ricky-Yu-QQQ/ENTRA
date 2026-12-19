@@ -689,7 +689,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await screenshot(page, info, "main-chat-with-running-workspace");
 
   const started = feed.getByRole("button", { name: "派发任务 安装包验收", exact: true });
-  const progress = feed.getByRole("button", { name: /收到任务更新.*安装包验收/ }).first();
+  const progress = feed.getByRole("button", { name: /收到任务进度.*安装包验收/ }).first();
   const task = page.locator(".context .context-record");
   const openWorkspace = async () => {
     await openChatPicker(page);
@@ -709,7 +709,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
   await expect(task.getByRole("heading", { name: "安装包验收", exact: true })).toBeVisible();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
-  await expect(task.getByRole("button", { name: "更新任务", exact: true })).toHaveCount(0);
+  await expect(task.getByRole("button", { name: "补充任务要求", exact: true })).toHaveCount(0);
   await screenshot(page, info, "task-detail-awaiting-approval");
   await page.keyboard.press("Escape");
   const history = async (id: string) => (await (await request.get(`/api/conversations/${id}/messages`)).json()).messages;
@@ -813,7 +813,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await main.click();
   await editor.fill("Fixture update a workspace");
   await editor.press("Enter");
-  const updated = feed.getByRole("button", { name: "更新任务 安装包验收", exact: true });
+  const updated = feed.getByRole("button", { name: "补充任务要求 安装包验收", exact: true });
   await expectCentered(updated);
   await expect(feed.getByText("我把补充说明发过去了。", { exact: true })).toBeVisible();
   await expect(feed.getByText("复核校验和。", { exact: true })).toHaveCount(0);
@@ -889,7 +889,7 @@ test("preserves live workspace message order after saving and quotes the task bo
   const between = "主聊天下发后的片段。";
   const after = "主聊天补充后的片段。";
   const assigned = "派发任务";
-  const updated = "更新任务";
+  const updated = "补充任务要求";
   const task = "交错验收需要等待补充。";
   const update = "交错验收的补充正文。";
   const early = "工作区收到补充前的片段。";
@@ -967,7 +967,7 @@ test("preserves live workspace message order after saving and quotes the task bo
   await expect(taskBody(update)).toBeFocused();
   await screenshot(page, info, "quoted-workspace-update");
   await feed.getByRole("button", { name: "查看发起消息", exact: true }).last().click();
-  await expect(feed.getByRole("button", { name: "更新任务 交错验收", exact: true }).locator("../..")).toBeFocused();
+  await expect(feed.getByRole("button", { name: "补充任务要求 交错验收", exact: true }).locator("../..")).toBeFocused();
 });
 
 test("approves and rejects workbench requests from the main Bot chat and restores their decisions", async ({ page, request }, info) => {
@@ -2063,7 +2063,7 @@ test("opens the two-Bot chat from a private message and returns to its actions",
     await mobileReply.hover();
     await expect(mobileReply.locator(".message-actions")).toHaveCSS("opacity", "1");
     await mobileTrigger.click();
-    await expect(mobile.getByRole("menuitem", { name: "从这条消息创建工作区" })).toBeVisible();
+    await expect(mobile.getByRole("menuitem", { name: "从这条消息创建工作区" })).toHaveCount(0);
     await expect(mobile.locator(".message-menu")).toHaveCSS("animation-name", "none");
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await screenshot(mobile, info, "message-actions-mobile");
@@ -2497,6 +2497,20 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(page.locator(".transcript .run-process")).toHaveCount(0);
   await source.getByRole("button", { name: "消息操作" }).click();
   await expect(page.getByRole("menuitem", { name: "查看 Trace" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "从这条消息创建工作区" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const parent = await post(`conversations/${conversation.id}/side-threads`, { title: "验收工作区" });
+  await openChatPicker(page);
+  await conversationTab(page, parent.thread.id).click();
+  await expectSelectedChat(page, page.getByRole("tab", { name: "验收工作区" }));
+  await expect(source).toHaveCount(0);
+  await editor.fill("Fixture reply: 保留这条验收决定。");
+  await editor.press("Enter");
+  await expect(source).toBeVisible();
+  await editor.fill("Fixture reply: 不带入后续决定。");
+  await editor.press("Enter");
+  await expect(page.locator("article.turn.assistant").last()).toContainText("不带入后续决定。");
+  await source.getByRole("button", { name: "消息操作" }).click();
   await page.getByRole("menuitem", { name: "从这条消息创建工作区" }).click();
   const branch = page.getByRole("dialog", { name: "从这条消息创建工作区" });
   await branch.getByRole("textbox", { name: "名称" }).fill("备选发布");
@@ -2505,6 +2519,7 @@ test("branches a conversation and manages a channel with directed messages from 
   await expectSelectedChat(page, page.getByRole("tab", { name: "备选发布" }));
   await expect(source).toBeVisible();
   await expect(page).not.toHaveURL(new RegExp(`#chat/${conversation.id}$`));
+  await expect(page.locator(".transcript")).not.toContainText("不带入后续决定。");
   await screenshot(page, info, "side-thread");
   await expect(page.getByRole("button", { name: "归档工作区", exact: true })).toBeVisible();
   const sideTab = page.getByRole("tab", { name: "备选发布" });

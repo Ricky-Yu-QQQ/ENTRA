@@ -880,7 +880,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await writeFile(auth, '{"fixture":true}', { mode: 0o600 });
       await app.ready();
       const { agent } = await api("POST", "/api/agents", { name: "Fork tester", providerId }, 201);
-      const { conversation } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
+      const { conversation: main } = await api("POST", "/api/conversations", { agentId: agent.id, title: "Main" }, 201);
+      const { conversation } = await api("POST", `/api/conversations/${main.id}/side-threads`, { title: "Source" }, 201);
       const path = `/api/conversations/${conversation.id}`;
       await submit(conversation.id, "Opening message.");
       const parentServer = fresh.mock.lastCall?.[0].mcpServers?.[0];

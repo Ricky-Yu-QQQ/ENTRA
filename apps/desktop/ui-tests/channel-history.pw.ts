@@ -548,6 +548,7 @@ test("shows public handoff progress and opens the receiving Bot's workspace", as
   await post(path + "/messages", { content: "Fixture coordinate", targetAgentIds: [memberIds[0]] });
   const row = page.locator(".group-task").filter({ hasText: "Checked two files" });
   await expect(row).toContainText("Review handoff", { timeout: 12000 });
+  await expect(row).toContainText("收到任务进度");
   await expect(row.locator(".member-name")).toHaveText("QA");
   const snapshot = await (await request.get("/api/" + path)).json();
   expect(JSON.stringify(snapshot)).not.toContain("Private audit details");
@@ -564,7 +565,7 @@ test("shows only the member and task reference for a channel workspace", async (
   await page.goto("/#"+path);
   await post(path+"/messages",{content:"Fixture channel workspace",targetAgentIds:[agent.id]});
   const tasks=page.locator(".group-task");
-  for (const action of ["派发任务","更新任务","完成任务"]) {
+  for (const action of ["派发任务","补充任务要求","完成任务"]) {
     const row=tasks.filter({hasText:action}).first();
     await expect(row).toContainText("整理发布说明",{timeout:12000});
     await expect(row.locator(".member-name")).toHaveText("发布助手");
@@ -582,6 +583,23 @@ test("shows only the member and task reference for a channel workspace", async (
   await page.screenshot({path:info.outputPath("group-workspace.png")});
   await assigned.locator("button").click();
   await expect(page).toHaveURL(new RegExp("#chat/"+snapshot.taskActivities[0].workspaceId+"$"));
+});
+
+test("uses the owning host's member name when dots is absent from the local directory", async ({ page, request }) => {
+  const post = async (path: string, data: object) => (await request.post("/api/" + path, { data })).json();
+  const { agent } = await post("agents", { name: "本机", providerId: "codex-app-server" });
+  const { channel } = await post("channels", { title: "远端成员", memberIds: [agent.id] });
+  const { message } = await post("channels/" + channel.id + "/messages", { content: "Silent group" });
+  const owner = "b".repeat(64);
+  const dot = owner + "~" + agent.id;
+  const remote = { ...channel, id: owner + "~" + channel.id, memberIds: [dot] };
+  await page.route("**/api/channels?previews=1", route => route.fulfill({ json: { channels: [remote] } }));
+  await page.route("**/api/channels/" + remote.id, route => route.fulfill({ json: {
+    channel: remote, members: [{ agentId: dot, threadId: "thread", name: "dots" }],
+    messages: [{ ...message, authorAgentId: dot, content: "Hello" }], pending: 0,
+  } }));
+  await page.goto("/#channels/" + remote.id);
+  await expect(page.locator(".channel-author")).toHaveText("dots");
 });
 
 test("retains authorized offline rooms and clears their local notice after recovery", async ({ page, request }, info) => {

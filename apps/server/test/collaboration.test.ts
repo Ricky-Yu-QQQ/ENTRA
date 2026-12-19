@@ -30,17 +30,22 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
       id: other.conversation.id, kind: "side", spaceId: first.thread.spaceId,
       parentThreadId: first.thread.id, branchMessageId: null,
     });
-    const root = `/api/conversations/${first.conversation.id}`;
+    const main = `/api/conversations/${first.conversation.id}`;
+    const root = `/api/conversations/${other.conversation.id}`;
     const finish = async (id: string, count: number) => {
       await vi.waitFor(async () => expect((await api("GET", `/api/conversations/${id}/messages`)).messages)
         .toHaveLength(count), { timeout: 5000 });
     };
     await api("POST", `${root}/prompt`, { content: "Agreement before branch." }, 202);
-    await finish(first.conversation.id, 2);
+    await finish(other.conversation.id, 2);
     const original = (await api("GET", `${root}/messages`)).messages;
     await api("POST", `${root}/prompt`, { content: "Later plan for the main thread only." }, 202);
-    await finish(first.conversation.id, 4);
-    const blank = await api("POST", `${root}/side-threads`, { title: "Start another topic" }, 201);
+    await finish(other.conversation.id, 4);
+    await api("POST", `${main}/prompt`, { content: "Main only" }, 202);
+    await finish(first.conversation.id, 2);
+    const point = (await api("GET", `${main}/messages`)).messages[0];
+    await api("POST", `${main}/side-threads`, { title: "Forbidden", branchMessageId: point.id }, 409);
+    const blank = await api("POST", `${main}/side-threads`, { title: "Start another topic" }, 201);
     expect(blank.thread).toMatchObject({ kind: "side", parentThreadId: first.thread.id, branchMessageId: null });
     expect((await api("GET", `/api/conversations/${blank.thread.id}/messages`)).messages).toEqual([]);
     await api("POST", `/api/conversations/${blank.thread.id}/prompt`, { content: "Investigate a separate question." }, 202);
@@ -50,7 +55,7 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
 
     const branch = await api("POST", `${root}/side-threads`, { title: "Alternative", branchMessageId: original[1].id }, 201);
     expect(branch.thread).toMatchObject({
-      kind: "side", spaceId: first.thread.spaceId, parentThreadId: first.thread.id, branchMessageId: original[1].id,
+      kind: "side", spaceId: first.thread.spaceId, parentThreadId: other.thread.id, branchMessageId: original[1].id,
     });
     const path = `/api/conversations/${branch.conversation.id}`;
     const snapshot = (await api("GET", `${path}/messages`)).messages;
@@ -71,7 +76,7 @@ it("isolates a snapshot branch and keeps the same thread when reopening it", asy
     expect(prompts.mock.lastCall?.[1].text).toContain("Agreement before branch.");
     expect(prompts.mock.lastCall?.[1].text).not.toContain("Later plan for the main thread only.");
     expect((await api("GET", `${root}/messages`)).messages).toHaveLength(4);
-    await api("PATCH", `${root}/archive`, { archived: true }, 409);
+    await api("PATCH", `${main}/archive`, { archived: true }, 409);
     expect(await api("PATCH", `${path}/archive`, { archived: true })).toMatchObject({ thread: { archivedAt: expect.any(String) } });
     await api("POST", `${path}/prompt`, { content: "Try while archived" }, 409);
     await app.close();

@@ -34,7 +34,7 @@ type ChannelSnapshot = {
   taskActivities?: ChannelTaskActivity[];
   channel: Channel;
   messages: ChannelMessage[];
-  members: { agentId: string; threadId: string }[];
+  members: { agentId: string; threadId: string; name?: string }[];
   approvalRefs?: { id: string; prompt: string; seq: number; expired: number; agentId: string; status: "pending" | "approved" | "rejected" }[];
   failed?: {prompt:string;agentId:string;attempts:number}[];
   retryStates?: {prompt:string;agentId:string;state:string}[];
@@ -131,7 +131,9 @@ export function ChannelsPage(p: {
   function agent(agentId: string | null) {
     return p.w.agents().find((one) => one.id === agentId);
   }
-  const roster = () => (detail()?.channel.memberIds ?? []).map(id => ({id,name:agent(id)?.name ?? id}));
+  const memberName = (key: string | null) => agent(key)?.name
+    ?? detail()?.members.find(member => member.agentId === key)?.name;
+  const roster = () => (detail()?.channel.memberIds ?? []).map(id => ({id,name:memberName(id) ?? id}));
   const storageKey = (channel: string) => "entra.channelDraft." + channel;
   function writeDraft(value: string, channel = id()) {
     if (value !== drafts()[channel]) {
@@ -163,7 +165,7 @@ export function ChannelsPage(p: {
           onClick={()=>{sync(); const start=editor.value.indexOf(hit[0]); if(start<0)return; editor.setRangeText("",start,start+hit[0].length,"end"); writeDraft(editor.value);}}>
           <Show when={key!=="*"}>
             <Avatar agent={agent(key) ?? {id:key}} size="tiny" /></Show>
-          {key==="*" ? "@"+everyone().name : agent(key)?.name ?? t("已离群","Removed")}
+          {key==="*" ? "@"+everyone().name : memberName(key) ?? t("已离群","Removed")}
         </span> as HTMLElement});
       start=hit.index+hit[0].length;
     }
@@ -305,7 +307,7 @@ export function ChannelsPage(p: {
     const prefix = targets.filter(member => !inline.has(member.id)).map(member => "@" + member.name);
     return [...prefix, message.content].filter(Boolean).join(" ");
   }
-  const author = (message: ChannelMessage) => agent(message.authorAgentId)?.name
+  const author = (message: ChannelMessage) => memberName(message.authorAgentId)
     ?? (message.authorAgentId ? t("助手", "Assistant") : t("你", "You"));
   const runFor = (runId?: string | null) => runId ? detail()?.runs?.[runId] ?? olderRuns()[runId] : undefined;
   const [feed, updateFeed] = createStore<{ messages: ChannelMessage[] }>({ messages: [] });
@@ -391,7 +393,7 @@ export function ChannelsPage(p: {
       // Keep explicit chips parseable next to Latin text without changing ordinary email addresses.
       const left = /[\w.+-]/u.test(draft[index - 1] ?? "") ? " " : "";
       const right = /[\w-]/u.test(draft[index + token.length] ?? "") ? " " : "";
-      return left + "@" + (key === "*" ? everyone().name : agent(key)?.name ?? "") + right;
+      return left + "@" + (key === "*" ? everyone().name : memberName(key) ?? "") + right;
     }).trim();
     const selected = files(), key = fileKey(), replyToMessageId = reply()?.id;
     const audience = recipientPreview();
@@ -557,7 +559,7 @@ export function ChannelsPage(p: {
                     <Show when={room().channel.memberIds.includes(p.w.dotActivity()?.agentId ?? "")}>
                       <DotReceipt group state={p.w.dotActivity()} target={id()} id={message.id} />
                     </Show>
-                    <DeliveryNotices room={room()} prompt={message.id} agentName={key=>agent(key)?.name}
+                    <DeliveryNotices room={room()} prompt={message.id} agentName={key=>memberName(key)}
                       refresh={refetchDetail} />
                     <For each={activities().get(message.id)}>{item =>
                       <article class="message-activity group-task">
@@ -569,7 +571,7 @@ export function ChannelsPage(p: {
                             }}>
                             <Avatar agent={agent(item.agentId) ?? {id:item.agentId}} state={p.w.avatarStateFor(item.agentId)} size="tiny" />
                             <span class="timeline-name member-name" style={{"--tag":memberColor(item.agentId)}}>
-                              {agent(item.agentId)?.name ?? t("群成员","Member")}
+                              {memberName(item.agentId) ?? t("群成员","Member")}
                             </span>
                             <ListChecks size={14} aria-hidden="true" />
                             <span>{taskActivityLabel(item)}</span>
@@ -582,7 +584,7 @@ export function ChannelsPage(p: {
                     }</For>
                     <For each={room().approvalRefs?.filter(a => a.prompt === message.id && a.status !== "pending")}>{item =>
                       <div class="channel-approval-result muted" role="status">
-                        {agent(item.agentId)?.name ?? t("群成员", "Member")} · {item.status === "approved" ? t("已批准", "Approved")
+                        {memberName(item.agentId) ?? t("群成员", "Member")} · {item.status === "approved" ? t("已批准", "Approved")
                           : item.expired ? t("审批已失效", "Approval expired") : t("已拒绝", "Rejected")}
                       </div>
                     }</For>
@@ -605,7 +607,7 @@ export function ChannelsPage(p: {
                     <section class="channel-approval" aria-label={t("群聊审批", "Group approval")}>
                       <details>
                         <summary>
-                          <strong>{agent(item().agentId)?.name ?? t("群成员", "Member")}</strong>
+                          <strong>{memberName(item().agentId) ?? t("群成员", "Member")}</strong>
                           <span>{description()}</span>
                           <span>{t("查看审批","Review")} <ChevronRight size={13} /></span>
                         </summary>
@@ -687,7 +689,7 @@ export function ChannelsPage(p: {
               <ChannelDetails hostFor={p.w.hostFor} expected={expectedReaders()} usage={room().messages.flatMap(m => {
                 const stats = room().stats?.[m.id];
                 return stats ? [{ ...stats, seq:m.seq, readers:m.audience?.targets.length }] : [];
-              })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members}
+              })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members} memberName={memberName}
                 changed={channelChanged} close={closeDetails} />
             </Show>
           </>}
