@@ -522,6 +522,15 @@ it("bounds public exchanges and stops without cancelling the next human request"
     expect((await settled()).messages.at(-1).content).toBe("Remembered");
     await send("Fixture coordinate", [members[0]]);
     expect((await settled()).messages.at(-1)).toMatchObject({ authorAgentId: members[1], content: "Review started" });
+    for (const [content, authorAgentId] of [["Review verified", members[1]], ["Review and update verified", members[0]]]) {
+      if (authorAgentId === members[0]) await send("Fixture channel workspace", [authorAgentId]);
+      await vi.waitFor(async () => {
+        const snapshot = (await request(app, room)).json();
+        expect(snapshot.messages.filter((m: { content: string }) => m.content === content))
+          .toEqual([expect.objectContaining({ authorAgentId })]);
+        expect(snapshot.pending).toBe(0);
+      }, { timeout: 5000 });
+    }
     const recall = "channels/" + (await request(app, "channels", "POST", { title: "Recall", memberIds: members })).json().channel.id;
     await request(app, recall + "/messages", "POST", { content: "Fixture recall", targetAgentIds: [members[1]] });
     await vi.waitFor(async () => {

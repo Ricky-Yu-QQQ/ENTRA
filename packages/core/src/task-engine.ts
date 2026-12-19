@@ -114,7 +114,9 @@ export class TaskEngine {
       const request = reply.assistantInteraction?.requestId;
       const sent = request ? this.database.getAssistantMessage(request) : undefined;
       // Tracked legacy delegations are collected on the next user turn.
-      const runId = sourceRunId ?? (sent?.route === "message" ? sent.senderRunId : undefined);
+      const ownResult = sent?.route === "task" && sent.recipientAgentId === agent.id &&
+        reply.assistantInteraction?.workspaceActivity === "completed";
+      const runId = sourceRunId ?? (sent?.route === "message" || ownResult ? sent.senderRunId : undefined);
       const source = runId && this.database.getTaskRun(runId);
       if (source && source.conversationId === conversation.id && source.agentId === agent.id) this.channels?.resumeForReply(source);
       return;
