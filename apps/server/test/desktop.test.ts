@@ -964,6 +964,7 @@ it.each([
   const root = await mkdtemp(join(tmpdir(), "entra-assistant-message-"));
   const fixture = await nativeRunnerFixture(root);
   let app = createEntraServer(fixture.options);
+  const originalMount = LocalRunMcp.prototype.mount;
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
   const inputs = new Map<string, string>();
   const hold = new Map(["Hold recipient", "Ask for signature verification", "Signature work", "Queue restart request",
@@ -1032,7 +1033,19 @@ it.each([
     const { conversation: normalChat } = await api("POST", "/api/conversations", { agentId: recipient.id, title: "Acceptance" }, 201);
     const { conversation: unrelated } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Unrelated" }, 201);
     await start(normalChat.id, "Hold recipient");
+    let attempts = 0;
+    mounts.mockImplementationOnce(function (this: LocalRunMcp, context) {
+      return originalMount.call(this, { ...context, publishUser(...args) {
+        if (++attempts === 1) throw new Error("Temporary write failure");
+        return context.publishUser!(...args);
+      } });
+    });
     const sourceRunId = await start(origin.id, "Ask for signature verification. Sender-only detail.");
+    const ack = { kind: "ack", content: "收到，我来核对签名。", requestId: randomUUID() };
+    await tool(sourceRunId, "send_to_user", ack);
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect((await tool(sourceRunId, "send_to_user", ack)).messageId).toBeTruthy();
+    expect((await messages(origin.id)).filter((m: Message) => m.content === ack.content)).toHaveLength(1);
 
     const artifactId = randomUUID();
     const database = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
@@ -1820,7 +1833,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         "## Private and shared memory", "agent.private", "project.shared", "user.public", "remember", "forget_memory",
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
         "send_to_agent", "## Tasks and results", "send_to_user", "start_task", "update_task", "list_tasks", "task_status",
-        "give the update after the tool succeeds", "one short, natural sentence", "One input can combine",
+        "before business tools", "without repeating your acknowledgement", "One input can combine",
         "even when it takes seconds", "filing or updating issues", "check for duplicates before writing",
         "read back the saved issue", "explicitly asks to do the work in this chat", "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {
         expect(firstPrefix).toContain(text);

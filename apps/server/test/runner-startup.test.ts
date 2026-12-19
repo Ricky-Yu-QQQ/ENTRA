@@ -522,6 +522,12 @@ it("bounds public exchanges and stops without cancelling the next human request"
     expect((await settled()).messages.at(-1).content).toBe("Remembered");
     await send("Fixture coordinate", [members[0]]);
     expect((await settled()).messages.at(-1)).toMatchObject({ authorAgentId: members[1], content: "Review started" });
+    const accepted = (await settled()).messages.at(-1).createdAt;
+    await vi.waitFor(async () => {
+      const snapshot = (await request(app, room)).json();
+      const start = snapshot.taskActivities.find((item: { taskTitle: string }) => item.taskTitle === "Review handoff");
+      expect(Date.parse(start.createdAt)).toBeGreaterThan(Date.parse(accepted));
+    });
     const recall = "channels/" + (await request(app, "channels", "POST", { title: "Recall", memberIds: members })).json().channel.id;
     await request(app, recall + "/messages", "POST", { content: "Fixture recall", targetAgentIds: [members[1]] });
     await vi.waitFor(async () => {
