@@ -198,8 +198,9 @@ test("Codex action summaries survive completion and reload without fetching tool
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(await request.post(endpoint + "/prompt", { data: { content: "Fixture command actions" } })).toBeOK();
   const toggle = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
-  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await page.reload();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.click();
   const groups = page.locator(".process-group");
   await expect(groups).toHaveCount(3);
