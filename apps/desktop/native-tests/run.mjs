@@ -681,7 +681,9 @@ test("macOS batches two workspace reports without splitting the active main answ
   assert.doesNotMatch(before, /evidence END|internal process only|均已核对|回报不完整/);
   await win.screenshot("native-workspace-reports-queued");
   await win.click("批准", { root: ".chat-approval" });
-  await win.text(".transcript", "两个工作台的结果均已核对。");
+  // The live stream can already contain the text before the saved bubble replaces it.
+  await waitFor("saved workspace summary", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant .bubble")].some(el => el.innerText.trim() === "两个工作台的结果均已核对。")));
   const bubbles = await win.evaluate(() => [...document.querySelectorAll(".transcript article.assistant .bubble")].map(el => el.innerText.trim()));
   assert.deepEqual(bubbles.slice(-2), ["我在核对你的问题。", "两个工作台的结果均已核对。"]);
   await win.screenshot("native-workspace-reports-finished");
