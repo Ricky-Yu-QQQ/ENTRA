@@ -100,8 +100,9 @@ export function MessageActions(p: {
       setCopied(true);
       window.clearTimeout(copiedTimer);
       copiedTimer = window.setTimeout(() => setCopied(false), 1800);
-    } catch (error) {
-      p.report(error);
+    } catch {
+      setCopied(false);
+      p.report(new Error(t("复制失败，请检查剪贴板权限后重试。也可以选中文字手动复制。", "Copy failed. Check clipboard access and retry, or select the text to copy manually.")));
     }
   }
   const actions: { label(): string; enabled?(): boolean; run(): void }[] = [

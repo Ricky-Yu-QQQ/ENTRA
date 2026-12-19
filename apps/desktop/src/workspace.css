@@ -1893,7 +1893,11 @@ th {
 .workspace-alert > span { max-height: 24dvh; overflow: auto; }
 .shell > .workspace-alert {
   position: fixed;
-  inset: calc(48px + env(safe-area-inset-top)) 0 auto;
+  top: calc(48px + env(safe-area-inset-top));
+  left: 50vw;
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - 24px));
+  margin: 0;
   z-index: 100;
 }
 .workspace-settings-layout > .workspace-alert {
