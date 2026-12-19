@@ -140,7 +140,7 @@ internal fun Transcript.cacheSnapshot(): JSONObject {
 
 private fun Message.cacheRow() = json(
     "id" to id, "content" to content, "role" to if (mine) "user" else "assistant",
-    "authorAgentId" to author, "runId" to run, "createdAt" to createdAt, "seq" to sequence,
+    "authorAgentId" to author, "authorName" to authorName, "runId" to run, "createdAt" to createdAt, "seq" to sequence,
     "artifacts" to JSONArray(artifacts), "a2uiSurfaces" to JSONArray(surfaces),
     "partIndex" to partIndex, "replyToMessageId" to quote?.target?.id,
     "replyToPart" to quote?.target?.partIndex?.let { index -> json("index" to index, "content" to quote.content) },
@@ -148,7 +148,7 @@ private fun Message.cacheRow() = json(
 )
 
 internal fun JSONObject.cachedTranscript(group: Boolean) = Transcript(
-    messages = objects("messages").map { Message(it, group).copy(partIndex = (it.opt("partIndex") as? Int)) },
+    messages = objects("messages").map { Message(it, group).copy(authorName = it.string("authorName"), partIndex = (it.opt("partIndex") as? Int)) },
     before = (opt("before") as? Number)?.toLong(),
     loaded = true,
     canReplyToParts = optBoolean("canReplyToParts"),

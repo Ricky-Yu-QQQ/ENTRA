@@ -971,7 +971,7 @@ private fun MessageBubble(
             if (showAuthor && !message.mine) {
                 val accent = memberColors[author?.name]
                 val nameColor = if (accent == null) colors.onSurfaceVariant else if (dark) accent else colors.onSurface
-                Text(author?.name ?: "助手", Modifier.padding(horizontal = 4.dp),
+                Text(author?.name ?: message.authorName ?: "助手", Modifier.padding(horizontal = 4.dp),
                     style = MaterialTheme.typography.labelSmall, color = nameColor)
             }
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
