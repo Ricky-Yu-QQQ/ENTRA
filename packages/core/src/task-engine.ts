@@ -480,6 +480,11 @@ export class TaskEngine {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED" || this.blocked(task)) return;
       if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
+      const uncertain = this.assistantMessaging?.interruptedSteer(task);
+      if (uncertain) {
+        this.saveTask(append, { ...task, status: "FAILED", errorMessage: uncertain, updatedAt: new Date().toISOString() });
+        return;
+      }
       // Both direct auto-start and queue draining come through here. A bot receipt can
       // also have source "chat", so only an actual queued user prompt gets priority.
       if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&

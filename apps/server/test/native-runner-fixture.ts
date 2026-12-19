@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { EntraDatabase } from "@entra/storage";
 import { vi } from "vitest";
 
-export async function nativeRunnerFixture(root: string, { supportsForks = false, isolated = true } = {}) {
+export async function nativeRunnerFixture(root: string, { supportsForks = false, isolated = true, antigravity = false } = {}) {
   const dataDir = join(root, "data");
   const bin = join(root, "bin");
   const fixture = await readFile(new URL("./fixtures/runner-device-login.cjs", import.meta.url), "utf8");
@@ -12,6 +12,7 @@ export async function nativeRunnerFixture(root: string, { supportsForks = false,
   const drivers = [
     { id: "codex-app-server", command: "codex", args: ["app-server"] },
     { id: "grok-acp", command: "grok", args: ["agent", "stdio"] },
+    ...(antigravity ? [{ id: "antigravity-acp", command: "agy", args: ["acp", "--include-default-customizations=false"] } as const] : []),
   ] as const;
   await mkdir(bin);
   if (isolated) {

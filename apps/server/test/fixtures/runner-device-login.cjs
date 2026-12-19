@@ -12,7 +12,7 @@ const grok = basename(process.argv[1]) === "grok";
 const openCode = basename(process.argv[1]) === "opencode";
 const home = grok ? process.env.GROK_HOME || join(homedir(), ".grok")
   : process.env.CODEX_HOME || join(homedir(), ".codex");
-const auth = agy ? join(process.env.XDG_DATA_HOME, "agy-fixture.json") : join(home, "auth.json");
+const auth = agy && existsSync(process.argv[1] + ".fixture") ? process.argv[1] + ".fixture" : agy ? join(process.env.XDG_DATA_HOME, "agy-fixture.json") : join(home, "auth.json");
 const nativeForks = typeof fixtureSupportsForks !== "undefined" && fixtureSupportsForks;
 
 function readTurns(sessionId) {
@@ -206,6 +206,16 @@ if (agyUsage) {
         break;
       case "session/new":
       case "session/load": {
+        if (agy && existsSync(auth + ".require-tools")) {
+          const server = params.mcpServers.find(s => s.name === "entra");
+          if (!server?.command) { fail(); break; }
+          const probe = require("node:child_process").spawnSync(server.command, server.args, {
+            env: Object.fromEntries(server.env.map(({name,value}) => [name,value])),
+            input: JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list",params:{}})+"\n",
+            encoding:"utf8", timeout:3000,
+          });
+          if (!probe.stdout?.includes('"send_to_agent"')) { fail(); break; }
+        }
         runtimeMode = agy ? process.argv.at(-1) : grok ? [params._meta?.autoMode, params._meta?.yoloMode].join("/")
           : process.env.OPENCODE_CONFIG_CONTENT ?? "native";
         if (agy && params._meta && !params._meta.antigravity?.systemPrompt?.append) { fail(); break; }
@@ -296,7 +306,7 @@ if (agyUsage) {
         }
         const text = review ? "请确认这次发布的版本和范围。"
           : turn.text.includes('"name":"confirm_release"') ? "已收到发布信息。"
-          : [selectedModel, selectedEffort].filter(Boolean).join(":") || "Grok fixture reply.";
+          : agy && auth.endsWith(".fixture") ? "Antigravity fixture reply." : [selectedModel, selectedEffort].filter(Boolean).join(":") || "Grok fixture reply.";
         update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
         reply({ stopReason: "end_turn", ...(nativeForks && { _meta: { promptId: turn.id } }) });
         break;

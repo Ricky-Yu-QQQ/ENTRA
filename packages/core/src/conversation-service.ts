@@ -1001,7 +1001,7 @@ export class ExecutionCoordinator {
       content: interaction ? `← ${interaction.peerName}\n${content}` : content,
       createdAt: queued?.createdAt ?? run.startedAt, artifacts: artifacts ?? queued?.artifacts,
       replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
-      assistantInteraction: interaction,
+      assistantInteraction: queued?.assistantInteraction ?? interaction,
     });
   }
 
@@ -1024,7 +1024,7 @@ export class ExecutionCoordinator {
         !this.canUseRun(execution, execution.historyScope.key, true)) return;
     await execution.provider.steer(execution.handle.id, {
       runId: execution.run.id,
-      text: `A follow-up to the current delegated task. Treat it as part of the same request.\n${encodePromptData({ requestId, message })}`,
+      text: `Update to the active task. Before the next affected action, apply the new constraint and acknowledge what changed. Report actions already completed. Do not repeat work.\n${encodePromptData({ requestId, message })}`,
     });
     return execution.run.id;
   }
@@ -1194,7 +1194,7 @@ export class ExecutionCoordinator {
       const profile = this.database.getProvider(provider.id);
       const localNative = profile?.isolationMode !== "l3-docker" &&
         (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
-      const bindLocalTools = localNative && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
+      const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
       const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
       const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
       const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
@@ -1370,6 +1370,7 @@ export class ExecutionCoordinator {
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });
+      this.options.assistantMessaging?.recordInput(run, execution.assistantRequest, inbox?.deliveredReplyIds);
     } catch (error) {
       if (!execution.completion) this.fail(execution, error);
     }
@@ -1759,6 +1760,7 @@ export class ExecutionCoordinator {
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
         artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
       });
+      if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append);
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;
       const scope = execution.historyScope;
