@@ -32,6 +32,13 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     if (!el || el.querySelector('.message-menu-trigger[aria-expanded="true"]')) return;
     toOffset(el.scrollHeight - el.clientHeight);
   }
+  // Expanding a process row moves the next message, but not the clicked button.
+  function holdOffset() {
+    state.follow = false;
+    state.scrollInputUntil = 0;
+    state.lastOffset = view()?.scrollTop ?? 0;
+    anchor = undefined;
+  }
   function restore() {
     const el = view();
     if (!el || !active()) return;
@@ -40,7 +47,10 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     if (row && anchor) {
       const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
       if (Math.abs(delta) >= 0.5) toOffset(el.scrollTop + delta);
-    } else toOffset(state.lastOffset);
+    } else {
+      el.scrollTop = state.lastOffset;
+      state.lastOffset = el.scrollTop;
+    }
   }
   function allow(scrollingDown = false) {
     down = scrollingDown;
@@ -82,5 +92,5 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     state.lastOffset = state.scrollInputUntil = 0;
     anchor = undefined;
   }
-  return { state, observe, remember, toEnd, toOffset, reset };
+  return { state, observe, remember, holdOffset, toEnd, toOffset, reset };
 }

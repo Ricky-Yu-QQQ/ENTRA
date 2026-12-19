@@ -597,11 +597,7 @@ export function Chat(p: {
           // Pause bottom following before Solid's delegated click opens a row.
           // Its placeholder and lazy output can resize the feed on separate frames.
           if (!(event.target instanceof Element && event.target.closest(".run-process button"))) return;
-          if (scroll.scrollHeight > scroll.clientHeight) {
-            scrolling.state.follow = false;
-            scrolling.remember();
-            scrolling.state.scrollInputUntil = 0;
-          }
+          if (scroll.scrollHeight > scroll.clientHeight) scrolling.holdOffset();
         }}
       >
         <div ref={feed} class="feed" data-workbench={workbench() || undefined}>
