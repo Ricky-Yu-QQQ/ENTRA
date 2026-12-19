@@ -547,6 +547,9 @@ it("keeps direct phone chats and peer delegations working across outages and res
     }, 201)).channel;
     const address = workspaceItemId(firstId, shared.id);
     const thread = "channels/" + address;
+    for (const view of [await api(first, "channels/" + shared.id), await api(initialSecond, thread)]) {
+      expect(view.members).toContainEqual(expect.objectContaining({ agentId: recipient, name: thirdBot.agent.name }));
+    }
     const ambiguous = {requestId:randomUUID(), content:"First delivery", targetAgentIds:[recipient]};
     const originalCall = WorkspaceWire.prototype.call;
     const interrupt = vi.spyOn(WorkspaceWire.prototype,"call").mockImplementation(async function(this:WorkspaceWire,input) {

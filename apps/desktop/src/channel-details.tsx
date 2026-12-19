@@ -20,6 +20,7 @@ export function ChannelDetails(p: {
   agents: Agent[];
   stateFor: Workspace["avatarStateFor"];
   hostFor: Workspace["hostFor"];
+  memberName(id: string): string | undefined;
   memberThreads: { agentId: string; threadId: string }[];
   changed(channel: Channel): Promise<void>;
   close(): void;
@@ -158,12 +159,12 @@ export function ChannelDetails(p: {
               return <li class="channel-member">
                 <Dynamic component={thread() ? "a" : "span"} class="channel-member-thread"
                   href={thread() ? `#chat/${encodeURIComponent(thread()!)}` : undefined}>
-                  <Avatar agent={member() ?? { id }} state={p.stateFor(id)} size="tiny" /><span>{member()?.name ?? id}</span>
+                  <Avatar agent={member() ?? { id }} state={p.stateFor(id)} size="tiny" /><span>{p.memberName(id) ?? id}</span>
                   <Show when={p.hostFor(id)?.online === false}><small>{t("离线", "Offline")}</small></Show>
                 </Dynamic>
                 <Show when={p.channel.memberIds.length > 1}>
                   <button type="button" class="channel-remove-member" disabled={busy()} onClick={() => removeMember(id)}
-                    aria-label={t(`移除 ${member()?.name ?? id}`, `Remove ${member()?.name ?? id}`)}>{t("移除", "Remove")}</button>
+                    aria-label={t(`移除 ${p.memberName(id) ?? id}`, `Remove ${p.memberName(id) ?? id}`)}>{t("移除", "Remove")}</button>
                 </Show>
               </li>;
             }}</For>
