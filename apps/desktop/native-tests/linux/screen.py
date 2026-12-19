@@ -447,8 +447,8 @@ def trace_load(desktop, bot, conversation_id):
                      and "Load 149" in (node.get_name() or "")), None)
 
     def live_step_visible():
-        # The last page contains calls 100–149. The group label itself is Load 149.
-        return any(node.get_role() == Atspi.Role.PUSH_BUTTON and "Load 100" in (node.get_name() or "")
+        # Continuous history starts with Load 0. The live group label is Load 149.
+        return any(node.get_role() == Atspi.Role.PUSH_BUTTON and "Load 0" in (node.get_name() or "")
                    and visible(node) for node in descendants(desktop.window))
 
     def expanded_and_stable(trigger, streaming):

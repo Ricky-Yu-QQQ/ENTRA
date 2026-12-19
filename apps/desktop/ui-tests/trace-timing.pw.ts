@@ -88,6 +88,8 @@ test("workspace stays interactive during tool bursts and collapses on completion
   }
   await expect(group).toContainText("Load 149", {timeout:15000});
   await group.click();
+  await expect(page.locator(".trace-step")).toHaveCount(150);
+  for (const n of [0, 49, 50, 84, 98, 100, 149]) await expect(page.locator(".trace-step").nth(n)).toContainText("Load " + n);
   await page.locator(".trace-step").last().click();
   await expect(page.locator(".trace-step-detail pre")).toHaveText("ok");
   await page.screenshot({ path: info.outputPath("workspace-live.png") });
