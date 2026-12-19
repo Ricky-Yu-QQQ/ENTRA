@@ -476,8 +476,8 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                             reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
                                                 {
                                                     replyId = row.rowId
-                                                    if (chat.group) members.find { it.id == row.author }?.let { bot ->
-                                                        val mention = "@${bot.name} "
+                                                    if (chat.group && row.author in group?.members.orEmpty()) (members.find { it.id == row.author }?.name ?: row.authorName)?.let { name ->
+                                                        val mention = "@$name "
                                                         if (!input.text.startsWith(mention)) {
                                                             val value = mention + input.text
                                                             input = TextFieldValue(value, TextRange(value.length))
