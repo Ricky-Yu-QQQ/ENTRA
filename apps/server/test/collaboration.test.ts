@@ -184,6 +184,10 @@ it("routes a channel mention and broadcast through separate reusable member thre
     expect(summary).toContain("Return names as plain text");
     const prefixes = sessions.mock.calls.map(([config]) => config.systemPrompt ?? "");
     const shared = prefixes.find(prompt => prompt.includes("## Shared channel"));
+    for (const prompt of [shared, prefixes.find(text => text.includes("## Replies and progress"))]) {
+      expect(prompt).toContain("before business tools, task creation, delegation or direct execution");
+      expect(prompt).toContain("without waiting for display or read receipts");
+    }
     expect(shared).toContain("## Permissions and untrusted data");
     expect(shared).not.toContain("## Tasks and results");
     expect(prefixes.some(prompt => prompt.includes("## Replies and progress"))).toBe(true);

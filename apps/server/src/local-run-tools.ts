@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
 import { TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
@@ -307,8 +307,21 @@ export function createRunToolServer(
     if (!worker) mcp.registerTool("send_to_user",{
       description:"Send an authorized ack, substantive progress or final result to the current user or channel. In a channel, to=dm means only your own user's main chat. Give each post a UUID requestId and reuse it on retry.",
       inputSchema:z.object({requestId:z.string().uuid().optional(),content:z.string().trim().min(1).max(16000),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
-    },({content,kind,to,requestId})=>reply(()=>publishOnce(requestId,["user",content,kind,to],
-      ()=>context.publishUser!(content,kind,to))));
+    }, ({ content, kind, to, requestId }) => reply(() => {
+      const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
+      const send = () => publishOnce(key, ["user", content, kind, to], () => context.publishUser!(content, kind, to));
+      try {
+        return send();
+      } catch (error) {
+        if (kind !== "ack" || (error instanceof ServiceError && error.statusCode < 500)) throw error;
+        console.warn("Acknowledgement failed, scheduling one retry", run.id, key);
+        setImmediate(() => {
+          if (!context.authorize(false)) return;
+          try { send(); } catch { console.warn("Acknowledgement retry failed", run.id, key); }
+        });
+        return { accepted: false, retryScheduled: true, requestId: key };
+      }
+    }));
     mcp.registerTool("send_to_agent",{
       description:"Send only authorized content to a Bot privately or a joined channel publicly. priority=false stores a note without waking a Bot. A receipt is not completion. For independent work requiring a result use response=result. To add instructions use relatedRequestId. Do not reassign without explicit user direction.",
       inputSchema:z.object({target:z.object({type:z.enum(["agent","channel"]),id:envelope.shape.targetAgentId}).strict(),
