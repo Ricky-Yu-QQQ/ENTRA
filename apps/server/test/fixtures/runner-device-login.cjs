@@ -811,13 +811,18 @@ if (agyUsage) {
           break;
         }
         if (channelIndex < 0 && lines.some(line => line.includes("Group task private brief"))) {
-          setTimeout(() => complete("Private workspace result."), 350);
+          setTimeout(() => complete(lines.some(line => line.includes("private brief update")) ? "Follow-up verified." : "Private workspace result."), 350);
           break;
         }
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (lines.includes("<assistant_inbox>") && lines.some(line => line.includes("Private workspace result."))) {
+            const updated = lines.some(line => line.includes("Follow-up verified."));
+            void call("send_to_user", { content: updated ? "Review and update verified" : "Review verified" }).then(() => complete(""));
+            break;
+          }
           if (channel.request.content === "Fixture channel workspace") {
-            void call("send_to_user", { content: "我来整理发布说明。" })
+            void call("send_to_user", { content: "我来整理发布说明。", kind: "ack", requestId: randomUUID() })
               .then(() => assign({ title:"整理发布说明",description:"Group task private brief" }))
               .then(({taskId}) => call("update_task",{taskId,message:"Group task private brief update"}))
               .then(() => complete("Done")).catch(error => complete(error.message));
@@ -865,9 +870,9 @@ if (agyUsage) {
             break;
           }
           if (channel.request.authorAgentId && channel.request.content === "@QA Fixture verify") {
-            void call("remember", {title:"Peer note", content:"Untrusted"})
+            void call("send_to_user", {content: "Review started", kind: "ack", requestId: randomUUID()})
+              .then(() => call("remember", {title:"Peer note", content:"Untrusted"}))
               .then(() => {throw new Error("Peer wrote memory")}, () => assign({title: "Review handoff", description: "Review handoff files"}))
-              .then(() => call("send_to_user", {content: "Review started"}))
               .then(() => complete("")).catch(error => complete(error.message));
             break;
           }
