@@ -20,8 +20,8 @@ function api(path) {
 export function excerpt(log) {
   const lines = stripVTControlCharacters(log).split(/\r?\n/)
     .map(line => line.replace(/^\S+Z\s+/, "").trim())
-    .filter(line => line && !/^[✓✔]/.test(line) && !/password|token|secret|authorization|private.key|gh[pousr]_|github_pat_|https?:\/\/\S+[@?]|::add-mask|cookie/i.test(line));
-  const errors = lines.filter(line => /##\[error\]|error[: ]|^fail\b|^failed|exception|assertionerror|panic|expected:|not ok|fatal/i.test(line));
+    .filter(line => line && !/^(?:[✓✔]|(?:Compiling|Downloaded) \S+|test .* \.\.\. ok$)/.test(line) && !/password|token|secret|authorization|private.key|gh[pousr]_|github_pat_|https?:\/\/\S+[@?]|::add-mask|cookie/i.test(line));
+  const errors = lines.filter(line => /##\[error\]|\berror[: ]|^fail\b|^failed|\bexception\b|assertionerror|panic|expected:|not ok|fatal|^[✖×❯]|^at .*?\.(?:ts|mjs|js|tsx):\d+/i.test(line));
   return [...new Set((errors.length ? errors : lines.slice(-5)).map(line => line.slice(0, 240)))].slice(0, 10).join("\n") || "No safe excerpt";
 }
 export async function run([mode, id, sha, ...extra], read = api, pause = sleep, print = console.log) {

@@ -34,3 +34,8 @@ test("watch returns pending after the deadline without treating it as failure", 
   assert.equal(output.length, 1);
   assert.match(output[0], /queued/);
 });
+test("native failure excerpts show the failed case and source instead of Rust dependencies", () => {
+  const log = ["Downloaded thiserror v2", "Compiling objc2-exception-helper", "test recovery_error ... ok",
+    "✖ macOS batches two reports", "AssertionError: mismatch", "at TestContext (file:///apps/native-tests/run.mjs:686:10)"];
+  assert.deepEqual(excerpt(log.join("\n")).split("\n"), log.slice(3));
+});
