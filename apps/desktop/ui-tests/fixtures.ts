@@ -18,7 +18,30 @@ export function returningTab() {
   sessionStorage.setItem("entra.launched", "1");
 }
 
-export const test = playwright.extend({
+async function withDaemon(use: (url: string) => Promise<void>) {
+  const daemon = fork(fileURLToPath(new URL("./server.mts", import.meta.url)), {
+    execArgv: ["--import", "tsx"],
+    env: { ...process.env, ENTRA_UI_TEST_PORT: "0" },
+  });
+  const exited = once(daemon, "exit");
+  try {
+    const url = await Promise.race([
+      once(daemon, "message").then(([message]) => {
+        if (typeof message !== "string") throw new Error("Invalid isolated UI daemon address");
+        return message;
+      }),
+      exited.then(([code]) => { throw new Error(`Isolated UI daemon stopped during startup (${code})`); }),
+    ]);
+    await use(url);
+  } finally {
+    daemon.kill("SIGTERM");
+    await exited;
+  }
+}
+
+// Each worker owns its workspace. Tests that need a clean database still opt in separately.
+export const test = playwright.extend<{}, { workerURL: string }>({
+  workerURL: [async ({}, use) => withDaemon(use), { scope: "worker" }],
   context: async ({ context }, use, info) => {
     // Most scenarios exercise a workspace after its first launch in this tab.
     if (!info.tags.includes("@launch")) {
@@ -26,27 +49,9 @@ export const test = playwright.extend({
     }
     await use(context);
   },
-  baseURL: async ({ baseURL }, use, info) => {
-    if (!info.tags.includes("@fresh-daemon")) return use(baseURL);
-
-    const daemon = fork(fileURLToPath(new URL("./server.mts", import.meta.url)), {
-      execArgv: ["--import", "tsx"],
-      env: { ...process.env, ENTRA_UI_TEST_PORT: "0" },
-    });
-    const exited = once(daemon, "exit");
-    try {
-      const url = await Promise.race([
-        once(daemon, "message").then(([message]) => {
-          if (typeof message !== "string") throw new Error("Invalid isolated UI daemon address");
-          return message;
-        }),
-        exited.then(([code]) => { throw new Error(`Isolated UI daemon stopped during startup (${code})`); }),
-      ]);
-      await use(url);
-    } finally {
-      daemon.kill("SIGTERM");
-      await exited;
-    }
+  baseURL: async ({ workerURL }, use, info) => {
+    if (info.tags.includes("@fresh-daemon")) return withDaemon(use);
+    await use(workerURL);
   },
   browser: [async ({ browser }, use) => {
     const directory = process.env.ENTRA_UI_V8_DIRECTORY;

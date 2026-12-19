@@ -2,6 +2,10 @@
 
 原生 Android 工作台使用 Kotlin、Jetpack Compose 和 Material 3。首页以无分割线列表呈现助手与群聊，搜索与设置移到底栏。点顶栏品牌打开工作区抽屉，进入目标和自动化。聊天右上角菜单可以切换、新建和归档单助手工作台，也能进入模型设置和助手能力。深浅主题与布局见 [Stitch 手机端设计](../../DESIGN.android.md)，栏目与桌面共用 [工作台清单](../../packages/contracts/workbench.json)。
 
+## 与桌面对齐
+
+桌面和网页共用 SolidJS，Android 使用 Compose。修改共用功能时，先核对工作台清单和共享资源，再分别验证两端的操作入口、加载、离线、失败重试和切换会话。单聊的上下文用量在手机右上角「更多操作 → 上下文用量」中查看，使用与桌面相同的会话接口。旧版守护进程缺少该接口时，面板会提示更新。
+
 ## 构建与安装
 
 安装 JDK 17 或更新版本、Android SDK 36 和 Android NDK。先在仓库根目录用 Node 24 执行 `npm ci`。Gradle 会把桌面端共用的 Three.js 头像渲染器打包为离线资源。在 Android Studio 打开本目录，或设置 `JAVA_HOME`、`ANDROID_HOME` 后从本目录执行。构建会准备内置 Tailnet 库，并可复用本机 Go 1.27.4 或更新版本。
@@ -25,6 +29,8 @@ node apps/android/scripts/generate-icons.mjs --check
 ```
 
 ## 差分 OTA
+
+桌面 GitHub Release 不会发布 Android 预览包。预览版通过指定工作区的守护进程分发，只有连接该工作区的设备才能获取更新。需要与桌面显示相同版本号时，发布命令可传入 `--version-name`，升级顺序仍由 Android 的 `versionCode` 决定。
 
 手机先覆盖安装一次支持 OTA 的 APK，再从「设置 → 更新与守护进程」安装后续版本。在线时通过工作区连接收到更新提示，打开应用时也会检查。允许安装应用的权限和最终安装确认使用 Android 系统界面。
 

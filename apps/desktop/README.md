@@ -159,6 +159,8 @@ npm test -- --maxWorkers=1 && npm run test:desktop-ui:coverage
 
 ### Chromium
 
+CI 将 TypeScript 测试与 Chromium 覆盖率分开并行运行，两项结果汇总到原有的必需检查。Chromium 在 CI 默认使用两个 Playwright 工作进程，本地默认一个。每个进程独立启动临时守护进程，标记 `@fresh-daemon` 的用例另起空工作区。用 `CI=true npm run test:desktop-ui:coverage` 在本地复现并行配置。
+
 只跑界面用例时，在根目录运行 `npm run test:desktop-ui`。也可设置 `ENTRA_UI_CHROME_CHANNEL=chrome` 使用已安装的 Chrome。测试使用临时工作区和本地协议样本，覆盖表单恢复、模型档位、聊天草稿、浅色和深色下拉，以及渐变边框。截图保存在 `apps/desktop/build/ui-review/browser-regression`。
 
 在仓库根目录运行 `npm run test:desktop-ui:coverage`，用 Chromium 的执行记录统计 `apps/desktop/src` 下的运行时代码。门槛按 Istanbul 的可执行行和分支计算，明细写入 `coverage/entra-desktop-ui/coverage-summary.json` 和 `lcov.info`。同目录的 `index.html` 展示 V8 源码覆盖情况，把部分执行的源码行单独标出。

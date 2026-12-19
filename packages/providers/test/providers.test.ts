@@ -1241,6 +1241,14 @@ describe("Generic ACP provider", () => {
 describe("Docker sandbox executor", () => {
   const dockerOptions = () => ({ workspacePath: workspace, image: "alpine:3.22", command: "printf", args: ["%s", "a b"] });
 
+  // Launch the newly written executable before measuring command timeouts or
+  // reconciling containers. A slow first launch can otherwise look like missing Docker.
+  async function readyDocker(path: string) {
+    const docker = new DockerSandboxExecutor({ dockerCommand: path });
+    await vi.waitFor(async () => expect(await docker.isAvailable()).toBe(true), { timeout: 8_000 });
+    return docker;
+  }
+
   async function fakeDocker() {
     const path = join(root, "docker.cjs");
     await writeFile(path, "#!" + process.execPath + "\n" + String.raw`
@@ -1254,7 +1262,7 @@ if (args[0] === "run") {
   else process.stdout.write(JSON.stringify(args));
 }
 `, { mode: 0o700 });
-    return new DockerSandboxExecutor({ dockerCommand: path });
+    return readyDocker(path);
   }
 
   it("sets hardened argv, canonicalizes the bind mount and forwards explicit values", async () => {
@@ -1315,7 +1323,7 @@ if (args[0] === "run") {
       .map((line) => JSON.parse(line) as string[]);
     const running = docker.runCommand({ ...dockerOptions(), command: "hang", signal: controller.signal });
     const aborted = expect(running).rejects.toMatchObject({ name: "AbortError" });
-    await vi.waitFor(async () => expect((await log()).filter(([verb]) => verb === "run")).toHaveLength(2));
+    await vi.waitFor(async () => expect((await log()).filter(([verb]) => verb === "run")).toHaveLength(2), { timeout: 5000 });
     controller.abort();
     await aborted;
     const commands = await log();
@@ -1367,14 +1375,14 @@ if (args[0] === "rm") {
 `, { mode: 0o700 });
     const file = join(root, "containers.json");
     await writeFile(file, JSON.stringify({ [stale]: { failures: 1 }, [active]: { failures: 0, owner: process.pid } }));
-    const docker = new DockerSandboxExecutor({ dockerCommand: path });
+    const docker = await readyDocker(path);
     await docker.reconcileContainers();
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ [active]: { failures: 0, owner: process.pid } });
 
     const controller = new AbortController();
     const command = docker.runCommand({ ...dockerOptions(), signal: controller.signal });
     const rejection = expect(command).rejects.toMatchObject({ name: "AbortError" });
-    await vi.waitFor(async () => expect(JSON.parse(await readFile(file, "utf8"))).toHaveProperty(runId));
+    await vi.waitFor(async () => expect(JSON.parse(await readFile(file, "utf8"))).toHaveProperty(runId), { timeout: 5000 });
     controller.abort();
     await rejection;
     expect(await readFile(join(root, "removals"), "utf8")).toBe([stale, stale, runId, runId, ""].join("\n"));

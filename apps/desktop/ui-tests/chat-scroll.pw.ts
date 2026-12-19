@@ -221,9 +221,13 @@ test("shows Gmail fields and only saves an explicit persistent decision", async 
   await page.screenshot({path:info.outputPath("gmail-approval.png")});
   const resolve = "**/api/approvals/*/resolve";
   await page.route(resolve, route => route.fulfill({json:{approval:{...approval,status:"approved"}}}));
-  const decision = page.waitForRequest(resolve);
+  const decision = page.waitForResponse(resolve);
   await card.getByRole("button",{name:"允许并保存规则"}).click();
-  expect((await decision).postDataJSON()).toEqual({approved:true,rememberConnector:true});
+  const response = await decision;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toEqual({approved:true,rememberConnector:true});
+  // The decision can trigger a messages refresh while its route is still fetching.
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("previews GitHub write targets and separates connector decisions from runtime commands", async ({ page, request }, info) => {
