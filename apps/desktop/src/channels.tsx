@@ -25,7 +25,7 @@ import { Avatar, fitChatEditor } from "./ui";
 import type { Workspace } from "./workspace";
 
 type ChannelRun = { conversationId: string; requestId: string; durationMs: number | null };
-type ChannelTaskActivity = Pick<AssistantInteraction, "workspaceActivity"> & {
+type ChannelTaskActivity = Pick<AssistantInteraction, "workspaceActivity" | "channelSummary"> & {
   id: string; agentId: string; createdAt: string; taskId: string; taskTitle: string; workspaceId?: string;
 };
 type ChannelSnapshot = {
@@ -569,6 +569,7 @@ export function ChannelsPage(p: {
                             <ChevronRight size={14} aria-hidden="true" />
                           </button>
                         </div>
+                        <Show when={item.channelSummary}><div class="group-task-summary">{item.channelSummary}</div></Show>
                       </article>
                     }</For>
                     <For each={room().approvalRefs?.filter(a => a.prompt === message.id && a.status !== "pending")}>{item =>

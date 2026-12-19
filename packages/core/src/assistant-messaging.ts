@@ -66,7 +66,7 @@ export interface AssistantMessageTools {
   messageWorkspace?(threadId: string, message: string, taskId?: string): { taskId: string; threadId: string; trackedTaskId?: string };
   reopenWorkspace?(threadId: string): ConversationThread;
   archiveWorkspace?(threadId: string): ConversationThread;
-  reportWorkspaceProgress?(message: string, needsUserInput?: boolean, needsCoordination?: boolean): { reported: true };
+  reportWorkspaceProgress?(message: string, needsUserInput?: boolean, needsCoordination?: boolean, channelSummary?: string): { reported: true };
   listTasks(limit: number, offset: number, status?: Task["status"]): {
     tasks: ReturnType<typeof taskProgress>[]; nextOffset: number | null;
   };
@@ -459,7 +459,7 @@ export class AssistantMessaging {
         },
       }),
       ...(background && {
-        reportWorkspaceProgress: (message: string, needsUserInput = false, needsCoordination = false) => this.journal.commit((append) => {
+        reportWorkspaceProgress: (message: string, needsUserInput = false, needsCoordination = false, channelSummary?: string) => this.journal.commit((append) => {
           const { sender, origin } = this.requireOrigin(run);
           const parent = this.database.getTaskRun(background.senderRunId);
           const main = background.promptMessageId ? this.workspacePromptOrigin(origin)
@@ -482,7 +482,18 @@ export class AssistantMessaging {
             traceRunId: needsCoordination ? run.id : undefined,
             taskNeedsUserInput: needsUserInput || undefined,
           }, message, now, { id: progressId });
+          // Escalations stay in the private main chat. Only an explicit public summary belongs in the group.
+          const channel = channelSummary && parent && this.database.getThread(parent.conversationId)?.kind === "channel"
+            ? this.database.getConversation(parent.conversationId) : undefined;
+          if (channelSummary && channel && channel.id !== main.id && channel.agentId === sender.id &&
+              channel.workspacePath === origin.workspacePath && (channel.projectId ?? null) === (origin.projectId ?? null)) {
+            this.publishMessage(append, channel, {
+              requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
+              workspaceActivity: "progress", peerConversationId: origin.id, ...task, channelSummary,
+            }, channelSummary, now);
+          }
           const notice = this.publishMessage(append, main, {
+            ...(channel?.id === main.id && { channelSummary }),
             requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
             workspaceActivity: "progress", workspaceTitle: origin.title, peerConversationId: origin.id, peerMessageId: progress.id,
             traceRunId: needsCoordination ? run.id : undefined,

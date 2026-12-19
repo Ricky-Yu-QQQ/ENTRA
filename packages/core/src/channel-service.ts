@@ -408,6 +408,7 @@ export class ChannelService {
         SELECT n.id, n.created_at AS createdAt, m.agent_id AS agentId,
           json_extract(n.assistant_interaction,'$.workspaceActivity') AS workspaceActivity,
           json_extract(n.assistant_interaction,'$.taskId') AS taskId,
+          json_extract(n.assistant_interaction,'$.channelSummary') AS channelSummary,
           json_extract(n.assistant_interaction,'$.taskTitle') AS taskTitle,
           json_extract(n.assistant_interaction,'$.peerConversationId') AS workspaceId
         FROM channel_members m JOIN messages n ON n.conversation_id=m.thread_id

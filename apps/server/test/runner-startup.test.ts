@@ -522,6 +522,16 @@ it("bounds public exchanges and stops without cancelling the next human request"
     expect((await settled()).messages.at(-1).content).toBe("Remembered");
     await send("Fixture coordinate", [members[0]]);
     expect((await settled()).messages.at(-1)).toMatchObject({ authorAgentId: members[1], content: "Review started" });
+    await vi.waitFor(async () => {
+      const snapshot = (await request(app, room)).json();
+      const handoff = snapshot.taskActivities.filter((a: { taskTitle: string }) => a.taskTitle === "Review handoff");
+      expect(handoff.filter((a: { workspaceActivity: string }) => a.workspaceActivity === "started")).toHaveLength(1);
+      expect(handoff).toContainEqual(expect.objectContaining({
+        agentId: members[1], workspaceActivity: "progress", channelSummary: "Checked two files",
+        taskId: handoff[0].taskId, workspaceId: handoff[0].workspaceId,
+      }));
+      expect(JSON.stringify(snapshot)).not.toContain("Private audit details");
+    }, { timeout: 5000 });
     const recall = "channels/" + (await request(app, "channels", "POST", { title: "Recall", memberIds: members })).json().channel.id;
     await request(app, recall + "/messages", "POST", { content: "Fixture recall", targetAgentIds: [members[1]] });
     await vi.waitFor(async () => {

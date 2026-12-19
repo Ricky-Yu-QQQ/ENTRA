@@ -929,6 +929,7 @@ class AssistantInteractionModel {
   final String? workspaceTitle;
   final String? workspaceActivity;
   final String? taskId;
+  final String? channelSummary;
   final String? taskTitle;
   final bool? taskUpdateByUser;
   final bool? taskNeedsUserInput;
@@ -949,6 +950,7 @@ class AssistantInteractionModel {
     this.workspaceTitle,
     this.workspaceActivity,
     this.taskId,
+    this.channelSummary,
     this.taskTitle,
     this.taskUpdateByUser,
     this.taskNeedsUserInput,
@@ -971,6 +973,7 @@ class AssistantInteractionModel {
       workspaceTitle: json['workspaceTitle'] as String?,
       workspaceActivity: json['workspaceActivity'] as String?,
       taskId: json['taskId'] as String?,
+      channelSummary: json['channelSummary'] as String?,
       taskTitle: json['taskTitle'] as String?,
       taskUpdateByUser: json['taskUpdateByUser'] as bool?,
       taskNeedsUserInput: json['taskNeedsUserInput'] as bool?,
@@ -994,6 +997,7 @@ class AssistantInteractionModel {
       'workspaceTitle': workspaceTitle,
       'workspaceActivity': workspaceActivity,
       'taskId': taskId,
+      'channelSummary': channelSummary,
       'taskTitle': taskTitle,
       'taskUpdateByUser': taskUpdateByUser,
       'taskNeedsUserInput': taskNeedsUserInput,

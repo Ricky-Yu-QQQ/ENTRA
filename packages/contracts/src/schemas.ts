@@ -333,6 +333,7 @@ export const AssistantInteractionSchema = z.object({
   workspaceTitle: z.string().optional(),
   workspaceActivity: z.enum(["started", "updated", "progress", "completed", "failed", "cancelled"]).optional(),
   taskId: z.string().optional(),
+  channelSummary: z.string().trim().min(1).max(160).optional(),
   taskTitle: z.string().optional(),
   taskUpdateByUser: z.boolean().optional(),
   taskNeedsUserInput: z.boolean().optional(),
