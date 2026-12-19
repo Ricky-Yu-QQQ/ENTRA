@@ -511,11 +511,24 @@ it.each(["codex-app-server", "grok-acp"] as const)(
           expect(steering).toHaveBeenCalledTimes(1);
           expect(steering.mock.calls[0][1].text).toContain(correction.message);
           expect(await state(receipt.executionId)).toBe("COMPLETED");
+          steering.mockRejectedValueOnce(new Error("Lost receipt"));
+          const ambiguous = { taskId: work.taskId, message: "Confirm all checks before publishing" };
+          const lost = await callTool(followUp, "update_task", ambiguous);
+          expect(lost).toMatchObject({ delivery: "unconfirmed" });
+          expect(await callTool(followUp, "update_task", ambiguous)).toEqual(lost);
+          expect(steering).toHaveBeenCalledTimes(2);
+          expect(await state(lost.executionId)).toBe("FAILED");
         } finally { steering.mockRestore(); }
       }
       const note = { threadId: work.threadId, message: "Check only the desktop packages" };
-      const queued = await callTool(followUp, "message_workspace", note);
-      expect(await callTool(followUp, "message_workspace", note)).toEqual(queued);
+      const sendNote = async () => {
+        if (providerId === "codex-app-server") return callTool(followUp, "message_workspace", note);
+        const result = await callTool(followUp, "update_task", { taskId: work.taskId, message: note.message });
+        expect(result).toMatchObject({ delivery: "queued", guidance: expect.stringContaining("Warn the user") });
+        return { taskId: result.executionId };
+      };
+      const queued = await sendNote();
+      expect(await sendNote()).toEqual(queued);
       expect(await state(queued.taskId)).toBe("QUEUED");
       expect((await history(main.id)).find(m => m.content.includes(note.message))?.assistantInteraction)
         .toMatchObject({ workspaceDelivery: "queued" });
@@ -535,7 +548,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await state(queued.taskId)).toBe("RUNNING");
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
-        expect(activities).toHaveLength(3);
+        expect(activities).toHaveLength(providerId === "codex-app-server" ? 4 : 3);
         expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
       });
       await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));

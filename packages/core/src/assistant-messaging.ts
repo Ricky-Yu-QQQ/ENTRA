@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { posix, relative, sep } from "node:path";
+import { SteerUnavailableError } from "@entra/providers";
 import { encodePromptData } from "@entra/cognition";
 import {
   parseWorkspaceItemId, type Agent, type Approval, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
@@ -85,6 +86,9 @@ export type AssistantInboxItem = {
   artifactIds: string[]; messageId?: string;
 };
 type InboxItem = AssistantInboxItem;
+const steeringCheckpoint = JSON.stringify({ type: "pending-workspace-steer" });
+const unconfirmedSteer = "Delivery to the running task is unconfirmed. Check its result before retrying.";
+
 type SteerTask = (taskId: string, requestId: string, message: string) => Promise<string | undefined>;
 
 export function interactionMessageId(conversationId: string, requestId: string, kind: "sent" | "received", sourceHost?: string): string {
@@ -410,8 +414,11 @@ export class AssistantMessaging {
           const dedupeKey = createHash("sha256").update(JSON.stringify(["update", running ?? run.id, taskId, message])).digest("hex");
           const receipt = (executionId: string) => {
             const runId = this.database.findAssistantMessage({ taskId: executionId })?.steeredRunId;
+            const saved = this.database.getTask(executionId);
+            const uncertain = saved?.checkpointJson === steeringCheckpoint;
             return { taskId, executionId, threadId: task.conversationId ?? undefined,
               ...(runId ? { delivery: "steered", runId, guidance: "Delivered to the running turn. Application is not confirmed." }
+                : uncertain ? { delivery: "unconfirmed", guidance: unconfirmedSteer }
                 : { delivery: "queued", guidance: "Not confirmed in the running turn. Warn the user now that earlier actions may continue." }) };
           };
           const previous = this.taskForDelivery(dedupeKey);
@@ -799,6 +806,12 @@ export class AssistantMessaging {
     });
   }
 
+  // A restarted daemon cannot tell a lost acknowledgement from a lost
+  // request. Never replay that correction as a separate execution.
+  interruptedSteer(task: Task) {
+    return task.checkpointJson === steeringCheckpoint ? unconfirmedSteer : undefined;
+  }
+
   isRouting(taskId: string): boolean {
     return this.routing.has(taskId);
   }
@@ -812,8 +825,34 @@ export class AssistantMessaging {
       setImmediate(() => {
         const forward = async () => {
           if (!steer || !steers || !record.targetTaskId) return;
-          const runId = await steer(record.targetTaskId, record.id, record.body);
-          if (!runId) return;
+          const workspace = record.route === "task";
+          if (workspace) {
+            const queued = this.database.getTask(task.id);
+            if (queued?.status !== "QUEUED") return;
+            this.database.upsertTask({ ...queued, checkpointJson: steeringCheckpoint });
+          }
+          let runId: string | undefined;
+          try {
+            runId = await steer(record.targetTaskId, record.id, record.body);
+          } catch (error) {
+            if (!workspace) throw error;
+            if (!(error instanceof SteerUnavailableError)) {
+              this.journal.commit(append => {
+                const queued = this.database.getTask(task.id);
+                if (queued?.status !== "QUEUED") return;
+                const failed = this.database.upsertTask({ ...queued, status: "FAILED",
+                  errorMessage: unconfirmedSteer, updatedAt: new Date().toISOString() });
+                append(taskUpdatedEvent(failed));
+                this.settle(failed, append);
+              });
+              return;
+            }
+          }
+          if (!runId) {
+            const queued = this.database.getTask(task.id);
+            if (workspace && queued?.status === "QUEUED") this.database.upsertTask({ ...queued, checkpointJson: null });
+            return;
+          }
           this.journal.commit((append) => {
             const queued = this.database.getTask(task.id);
             const conversation = this.database.getConversation(thread.id);
@@ -822,7 +861,7 @@ export class AssistantMessaging {
             const now = new Date().toISOString();
             this.updateDelivery(interactionMessageId(thread.id, record.id, "received"),
               { workspaceDelivery: "context", contextRunId: runId }, append);
-            const saved = this.database.upsertTask({ ...queued, status: "COMPLETED", updatedAt: now });
+            const saved = this.database.upsertTask({ ...queued, checkpointJson: null, status: "COMPLETED", updatedAt: now });
             append(taskUpdatedEvent(saved, runId));
             const sender = this.database.getTaskRun(record.senderRunId);
             if (sender && record.route !== "task") this.publishMessage(append, conversation, {
@@ -1206,7 +1245,7 @@ export class AssistantMessaging {
       ? group.filter(item => !item.request.steeredRunId && (channelWorkspace ||
           item.request.replyMessageId !== workspaceResultId(item.task.id, item.request.replyAttempt))).map(({ request: memberRequest, task: member }) => {
         const outcome = member.id === task.id ? { status, content } : this.taskOutcome(member);
-        const result = outcome.content.trim() || (isTerminalTask(outcome.status) ? terminalReplies[outcome.status] : "");
+        const result = outcome.content.trim() || this.interruptedSteer(member) || (isTerminalTask(outcome.status) ? terminalReplies[outcome.status] : "");
         return `${outcome.status} · ${memberRequest.body.slice(0, 400)}\n${channelWorkspace ? result : result.slice(0, 2400)}`;
       }).join("\n\n") : undefined;
     const groupStatus = group.some(({ task: member }) => member.status === "FAILED") ? "FAILED"
