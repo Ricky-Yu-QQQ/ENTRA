@@ -1100,6 +1100,7 @@ details[open].timeline-tasks > .timeline-link {
 .channel-details-toggle > .channel-avatar { --channel-avatar-size: var(--chat-title-avatar-size); }
 .channel-details-toggle[aria-expanded="false"] > .bot-details-hint { display: block; }
 .channel-feed {
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
   overflow: auto;

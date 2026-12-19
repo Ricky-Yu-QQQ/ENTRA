@@ -1,0 +1,96 @@
+import { onCleanup } from "solid-js";
+
+// A stream-to-saved swap can reposition WebKit even after layout has settled.
+// Only reading input or an explicit jump may replace the current position.
+export function createChatScroll(view: () => HTMLElement | undefined, active: () => boolean, nearStart?: () => void) {
+  const state = { follow: true, lastOffset: 0, scrollInputUntil: 0 };
+  let down = false;
+  let anchor: { id: string; top: number } | undefined;
+
+  function remember() {
+    const el = view();
+    anchor = undefined;
+    if (!el) return;
+    state.lastOffset = el.scrollTop;
+    if (state.follow) return;
+    const top = el.getBoundingClientRect().top;
+    for (const row of el.querySelectorAll<HTMLElement>("[data-message-id]")) {
+      const y = row.getBoundingClientRect().top - top;
+      if (y < 0) continue;
+      if (y < el.clientHeight) anchor = { id: row.dataset.messageId!, top: y };
+      break;
+    }
+  }
+  function toOffset(offset: number) {
+    const el = view();
+    if (!el) return;
+    el.scrollTop = offset;
+    remember();
+  }
+  function toEnd() {
+    const el = view();
+    if (!el || el.querySelector('.message-menu-trigger[aria-expanded="true"]')) return;
+    toOffset(el.scrollHeight - el.clientHeight);
+  }
+  // Expanding a process row moves the next message, but not the clicked button.
+  function holdOffset() {
+    state.follow = false;
+    state.scrollInputUntil = 0;
+    state.lastOffset = view()?.scrollTop ?? 0;
+    anchor = undefined;
+  }
+  function restore() {
+    const el = view();
+    if (!el || !active()) return;
+    if (state.follow) return toEnd();
+    const row = anchor && el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.id)}"]`);
+    if (row && anchor) {
+      const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) >= 0.5) toOffset(el.scrollTop + delta);
+    } else {
+      el.scrollTop = state.lastOffset;
+      state.lastOffset = el.scrollTop;
+    }
+  }
+  function allow(scrollingDown = false) {
+    down = scrollingDown;
+    state.scrollInputUntil = performance.now() + 250;
+  }
+  function observe(el: HTMLElement, content: HTMLElement) {
+    const observer = new ResizeObserver(restore);
+    observer.observe(content);
+    observer.observe(el);
+    const controller = new AbortController();
+    const options = { signal: controller.signal, passive: true };
+    el.addEventListener("wheel", e => { if (e.deltaY) allow(e.deltaY > 0); }, options);
+    el.addEventListener("touchmove", () => allow(), options);
+    el.addEventListener("pointerdown", e => { if (e.target === el) allow(); }, options);
+    el.addEventListener("focusin", e => {
+      if (e.target instanceof Element && e.target.matches(":focus-visible") && !e.target.closest(".chat-approval")) allow();
+    }, options);
+    el.addEventListener("keydown", e => {
+      const control = e.target instanceof Element && e.target.closest(
+        "button, input, select, textarea, summary, [contenteditable], [role=menuitem]",
+      );
+      if (!control && ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(e.key)) allow();
+    }, options);
+    el.addEventListener("scroll", () => {
+      if (!active() || state.lastOffset === el.scrollTop) return;
+      // WebKit can clamp the offset while replacing Markdown during a downward gesture.
+      if (performance.now() >= state.scrollInputUntil || (down && el.scrollTop < state.lastOffset)) return restore();
+      state.follow = el.scrollHeight - el.clientHeight - el.scrollTop < 70;
+      remember();
+      if (state.lastOffset < 96 && !down) nearStart?.();
+    }, options);
+    onCleanup(() => {
+      controller.abort();
+      observer.disconnect();
+    });
+  }
+  function reset() {
+    state.follow = true;
+    state.lastOffset = state.scrollInputUntil = 0;
+    anchor = undefined;
+  }
+  return { state, observe, remember, holdOffset, toEnd, toOffset, reset };
+}

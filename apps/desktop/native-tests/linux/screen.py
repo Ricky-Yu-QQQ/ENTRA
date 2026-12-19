@@ -510,7 +510,7 @@ def trace_load(desktop, bot, conversation_id):
     desktop.wait_for("editor accepts typing", lambda: "responsive" in read_text(editor))
 
 
-def local_stream_scroll(desktop, bot, conversation_id):
+def local_stream_scroll(desktop, bot, conversation_id, channel_id):
     desktop.click(desktop.control(bot))
     editor = desktop.control("消息", Atspi.Role.ENTRY)
     messages_url = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/conversations/{conversation_id}/messages"
@@ -541,6 +541,30 @@ def local_stream_scroll(desktop, bot, conversation_id):
     approved_phrase = "Final approval scroll marker"
     desktop.wait_for("the approved reply to be committed", lambda: saved_reply(approved_phrase))
     wait_for_latest_reply(desktop, editor, approved_phrase, "03-latest-approved-reply.png")
+
+    desktop.click(desktop.control("Linux Scroll Room"))
+    desktop.click(desktop.control("知道了"))
+    composer = desktop.control("发送群聊消息")
+    room_url = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/channels/{channel_id}"
+
+    def send_group(content):
+        data = json.dumps({"content": content, "broadcast": True}).encode()
+        with urlopen(Request(room_url + "/messages", data=data, headers={"Content-Type": "application/json"}), timeout=5):
+            pass
+
+    def group_marker(count):
+        with urlopen(room_url, timeout=2) as response:
+            room = json.load(response)
+        if not room["pending"] and len(room["messages"]) == count:
+            return room["messages"][-1]["content"].splitlines()[-1]
+
+    send_group("Older group history.\n" * 65)
+    initial = desktop.wait_for("group history", lambda: group_marker(3))
+    wait_for_latest_reply(desktop, composer, initial, "04-group-history.png")
+    send_group("Fixture group scroll")
+    latest = desktop.wait_for("both group replies", lambda: group_marker(6))
+    assert latest.startswith("Final group marker")
+    wait_for_latest_reply(desktop, composer, latest, "05-latest-group-reply.png")
 
 
 def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):
