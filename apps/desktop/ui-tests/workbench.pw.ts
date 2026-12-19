@@ -671,7 +671,7 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
 
 test("keeps chatting while a Bot workspace runs and opens its result and archive", async ({ page, request }, info) => {
   await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
-  const agentName = "后台验收助手";
+  const agentName = "后台验收助手" + info.repeatEachIndex;
   const created = await request.post("/api/agents", { data: {
     name: agentName, providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -787,10 +787,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByRole("button", { name: /查看任务结果/ })).toHaveCount(0);
   await completed.hover();
   await expect(page.getByRole("tooltip")).toHaveText("安装包验收");
-  await completed.click();
-  await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
-  await openChatPicker(page);
-  await main.click();
+  // Completion goes directly to the original reply. Use progress for the task timeline.
   await progress.click();
   const section = (name: string) => task.locator("section").filter({ has: page.getByRole("heading", { name, exact: true }) });
   const jump = (name: string) => section(name).getByRole("button", {
@@ -818,13 +815,13 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.locator(`[data-message-id="${start.assistantInteraction.peerMessageId}"]`)).toBeFocused();
   await openChatPicker(page);
   await main.click();
-  await completed.click();
+  await progress.click();
   await jump("任务更新");
   await expect(feed.locator(".message-activity:focus")).toContainText("上报任务进度");
   await expect(feed).not.toContainText("已核对安装包清单。");
   await openChatPicker(page);
   await main.click();
-  await completed.click();
+  await progress.click();
   await jump("任务完成");
   await expect(feed.locator(".message-turn:focus")).toContainText("测试操作已批准。");
   await page.keyboard.press("Escape");
