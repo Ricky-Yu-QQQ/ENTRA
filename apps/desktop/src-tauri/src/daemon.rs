@@ -63,12 +63,26 @@ impl Daemon {
         config_dir: PathBuf,
         launch: Option<DaemonLaunch>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let port = env::var("ENTRA_DESKTOP_PORT").ok();
+        let development = cfg!(debug_assertions) && env::var_os("ENTRA_DESKTOP_DEV_NODE").is_some();
         Self::with_environment(
-            config_dir,
+            Self::connection_config(config_dir, development, port.as_deref()),
             launch,
-            env::var("ENTRA_DESKTOP_PORT").ok().as_deref(),
+            port.as_deref(),
             env::var_os("ENTRA_DATA_DIR").map(PathBuf::from),
         )
+    }
+
+    // Tauri dev and the installed app share an identifier. A preview must never
+    // read or replace the installed app's last successful connection.
+    fn connection_config(root: PathBuf, development: bool, port: Option<&str>) -> PathBuf {
+        if !development {
+            return root;
+        }
+        let port = port
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(3192);
+        root.join("development").join(port.to_string())
     }
 
     fn with_environment(

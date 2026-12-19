@@ -27,7 +27,7 @@ Tauri 2 在系统 WebView 中运行 SolidJS 工作台。macOS 使用 WKWebView�
 ENTRA_DESKTOP_PORT=3299 ENTRA_DATA_DIR=/path/to/entra-data npm run dev:desktop
 ```
 
-原生层根据所选数据目录验证守护进程签名，仅在认证模式下读取本地令牌。应用记住成功连接的端口与数据目录。连接页输入的令牌只在本次进程中使用。桌面自动启动的守护进程将日志写到数据目录下的 `daemon.log`。
+原生层根据所选数据目录验证守护进程签名，仅在认证模式下读取本地令牌。应用记住成功连接的端口与数据目录。通过 `npm run dev:desktop` 启动的开发版按启动端口单独保存连接设置，使用 `development/<端口>/workspace.json`。测试时仍需指定独立数据目录和空闲端口。连接页输入的令牌只在本次进程中使用。桌面自动启动的守护进程将日志写到数据目录下的 `daemon.log`。
 
 ## 打包和浏览器入口
 
