@@ -277,6 +277,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "workspaceTitle", type: "String", nullable: true },
       { name: "workspaceActivity", type: "String", nullable: true },
       { name: "taskId", type: "String", nullable: true },
+      { name: "channelSummary", type: "String", nullable: true },
       { name: "taskTitle", type: "String", nullable: true },
       { name: "taskUpdateByUser", type: "bool", nullable: true },
       { name: "taskNeedsUserInput", type: "bool", nullable: true },

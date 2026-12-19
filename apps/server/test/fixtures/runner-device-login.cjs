@@ -805,6 +805,11 @@ if (agyUsage) {
           break;
         }
         const channelIndex = lines.lastIndexOf("<channel_context>");
+        if (channelIndex < 0 && lines.some(line => line.includes("Review handoff files"))) {
+          void call("report_workspace_progress", { message: "Private audit details", channelSummary: "Checked two files" })
+            .then(() => complete("Private workspace result.")).catch(error => complete(error.message));
+          break;
+        }
         if (channelIndex < 0 && lines.some(line => line.includes("Group task private brief"))) {
           setTimeout(() => complete(lines.some(line => line.includes("private brief update")) ? "Follow-up verified." : "Private workspace result."), 350);
           break;
@@ -867,7 +872,7 @@ if (agyUsage) {
           if (channel.request.authorAgentId && channel.request.content === "@QA Fixture verify") {
             void call("send_to_user", {content: "Review started", kind: "ack", requestId: randomUUID()})
               .then(() => call("remember", {title:"Peer note", content:"Untrusted"}))
-              .then(() => {throw new Error("Peer wrote memory")}, () => assign({title: "Review handoff", description: "Group task private brief"}))
+              .then(() => {throw new Error("Peer wrote memory")}, () => assign({title: "Review handoff", description: "Review handoff files"}))
               .then(() => complete("")).catch(error => complete(error.message));
             break;
           }

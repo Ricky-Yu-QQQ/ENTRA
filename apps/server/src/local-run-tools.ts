@@ -427,11 +427,11 @@ export function createRunToolServer(
 
     const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
     if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: "Report a milestone or blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
-      inputSchema: z.object({ message: z.string().trim().min(1).max(2000), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict()
+      description: "For group work include channelSummary, a short public update without logs, paths or private details. Report a milestone or blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
+      inputSchema: z.object({ message: z.string().trim().min(1).max(2000), channelSummary: z.string().trim().min(1).max(160).optional(), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict()
         .refine(input => !(input.needsUserInput && input.needsCoordination), "Choose one escalation target."),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    }, ({ message, needsUserInput, needsCoordination }) => reply(() => reportWorkspaceProgress(message, needsUserInput, needsCoordination)));
+    }, ({ message, needsUserInput, needsCoordination, channelSummary }) => reply(() => reportWorkspaceProgress(message, needsUserInput, needsCoordination, channelSummary)));
 
     mcp.registerTool("list_tasks", {
       description: worker ? "List the assignment for this workspace. Limit: integer 1–12, default 5." : "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",

@@ -535,6 +535,27 @@ test("群聊按成员处理审批，刷新后可以继续，其他端处理后�
   await expect(page.locator(".channel-approval-result").filter({hasText:"审批已失效"})).toHaveCount(1);
 });
 
+test("shows public handoff progress and opens the receiving Bot's workspace", async ({ page, request }, info) => {
+  const post = async (path: string, data: object) => (await request.post("/api/" + path, { data })).json();
+  const memberIds = [];
+  for (const name of ["Lead", "QA"]) {
+    const { agent } = await post("agents", { name, providerId: "codex-app-server", modelName: "codex-fast" });
+    memberIds.push(agent.id);
+  }
+  const { channel } = await post("channels", { title: "Handoff", memberIds });
+  const path = "channels/" + channel.id;
+  await page.goto("/#" + path);
+  await post(path + "/messages", { content: "Fixture coordinate", targetAgentIds: [memberIds[0]] });
+  const row = page.locator(".group-task").filter({ hasText: "Checked two files" });
+  await expect(row).toContainText("Review handoff", { timeout: 12000 });
+  await expect(row.locator(".member-name")).toHaveText("QA");
+  const snapshot = await (await request.get("/api/" + path)).json();
+  expect(JSON.stringify(snapshot)).not.toContain("Private audit details");
+  await page.screenshot({ path: info.outputPath("handoff-progress.png") });
+  await page.locator(".group-task").filter({ hasText: "派发任务" }).locator("button").click();
+  await expect(page).toHaveURL(new RegExp("#chat/" + snapshot.taskActivities[0].workspaceId + "$"));
+});
+
 test("shows only the member and task reference for a channel workspace", async ({page,request}, info)=>{
   const post=async (path:string,data:object)=>(await request.post("/api/"+path,{data})).json();
   const {agent}=await post("agents",{name:"发布助手",avatarId:"jade",providerId:"codex-app-server",modelName:"codex-fast"});
