@@ -684,3 +684,42 @@ test("retains authorized offline rooms and clears their local notice after recov
   await expect(external).toHaveCount(0);
   await expect(feed).toHaveCount(0);
 });
+
+test("copies both channel mentions and centers clipboard failures on resize", async ({ page, request, context }, info) => {
+  const post = async (path: string, data: object) => (await request.post("/api/" + path, { data })).json();
+  const ids = [];
+  for (const name of ["设计", "开发"]) ids.push((await post("agents", { name, providerId: "codex-app-server" })).agent.id);
+  const { channel } = await post("channels", { title: "复制", memberIds: ids });
+  const content = "@开发 @设计 请核对\n第二行";
+  await post("channels/" + channel.id + "/messages", { content });
+  await page.goto("/#channels/" + channel.id);
+  const row = page.locator(".channel-user").first();
+  const copy = async () => {
+    await row.getByRole("button", { name: "消息操作" }).click();
+    await page.getByRole("menuitem", { name: "复制消息" }).click();
+  };
+  await expect(row.locator(".channel-tag")).toHaveCount(2);
+  const session = await context.newCDPSession(page);
+  const { targetInfo } = await session.send("Target.getTargetInfo");
+  await session.send("Browser.setPermission", { permission: { name: "clipboard-write" }, setting: "denied",
+    origin: new URL(page.url()).origin, browserContextId: targetInfo.browserContextId });
+  await copy();
+  const alert = page.locator(".workspace-alert");
+  await expect(alert).toContainText("复制失败");
+  await expect(row.locator(".copied")).toHaveCount(0);
+  for (const width of [1836, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect.poll(() => alert.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return Math.abs(box.left + box.right - innerWidth);
+    })).toBeLessThan(2);
+    expect(await alert.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath("clipboard-" + width + ".png") });
+  }
+  await alert.getByRole("button", { name: "关闭提示" }).click();
+  await session.send("Browser.setPermission", { permission: { name: "clipboard-write" }, setting: "granted",
+    origin: new URL(page.url()).origin, browserContextId: targetInfo.browserContextId });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await copy();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(content);
+});
