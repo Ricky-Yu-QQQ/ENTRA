@@ -194,16 +194,19 @@ it("routes a channel mention and broadcast through separate reusable member thre
     expect(context).not.toHaveProperty("leadAgentId");
     expect(context).not.toHaveProperty("contributions");
     await api("POST", path + "/messages", { content: "@不存在 不应广播" }, 400);
-    const ordinary = await api("POST", path + "/messages", { content: "普通问题" }, 202);
+    const quote = (await api("GET",path)).messages[1];
+    const ordinary = await api("POST", path + "/messages", { content: "普通问题", replyToMessageId: quote.id }, 202);
+    expect(ordinary.message.audience.kind).toBe("open");
     expect(ordinary.taskIds).toHaveLength(2);
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
-    const quote = (await api("GET",path)).messages[1];
-    const both = await api("POST", path + "/messages", { content: "@"+lead.name+"帮忙", replyToMessageId:quote.id }, 202);
-    expect(both.taskIds).toHaveLength(2);
+    const review = await api("POST", path + "/messages", { content: "@"+lead.name+"帮忙", replyToMessageId:quote.id }, 202);
+    expect(review.taskIds).toHaveLength(1);
+    expect(review.message.audience.targets).toMatchObject([{ id: lead.id }]);
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
 
     const quoted = JSON.parse(/<channel_context>\n([^\n]+)/u.exec(lastUserPrompt()!)![1]);
-    expect(quoted.request.quote.seq).toBe(quote.seq);
+    expect(quoted.agentId).toBe(lead.id);
+    expect(quoted.request.quote).toMatchObject({ seq: quote.seq, authorAgentId: quote.authorAgentId, content: quote.content });
     expect(quoted.recent.some((item: { seq: number }) => item.seq === quote.seq)).toBe(false);
 
     await api("POST", path + "/messages", { content: "x".repeat(8000), targetAgentIds: [lead.id] }, 202);

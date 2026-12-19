@@ -177,7 +177,7 @@ export function ChannelsPage(p: {
     [everyone(), ...roster()].filter(m => m.name.toLowerCase().includes(search()?.query ?? "")));
   const selecting = () => !!search() && candidates().length > 0;
   const recipientPreview = () => {
-    const raw = channelAudience(roster(), body(), {quoted:reply()?.authorAgentId});
+    const raw = channelAudience(roster(), body());
     if (!picked().length || raw.invalid) return raw;
     if (picked().some(key=>key!=="*" && !roster().some(m=>m.id===key))) return {...raw,invalid:true,targets:[]};
     if (picked().includes("*")) return channelAudience(roster(),"",{broadcast:true});
@@ -380,7 +380,7 @@ export function ChannelsPage(p: {
   const expectedReaders = () => {
     const { kind, invalid, targets } = recipientPreview();
     if (invalid || !current().trim() && !files().length) return;
-    if (kind !== "open" || !detail()?.channel.filterOpen || reply() || files().length) return targets.length;
+    if (kind !== "open" || !detail()?.channel.filterOpen || files().length) return targets.length;
     return filterOpenRecipients(targets, body(), key => key.includes("~") || id().includes("~") ? undefined : agent(key)?.role).length;
   };
   async function send() {
@@ -538,7 +538,15 @@ export function ChannelsPage(p: {
                               location.hash = `chat/${enc(run()!.conversationId)}`;
                             } : undefined}
                             jumpToReply={message.authorAgentId && message.replyToMessageId ? () => void jump(message.replyToMessageId!) : undefined}
+                            quote={!room().channel.archivedAt ? () => {
+                              setReply(message);
+                              focusComposer();
+                            } : undefined}
                             reply={!room().channel.archivedAt ? () => {
+                              const authorId = message.authorAgentId;
+                              if (authorId && roster().some(m => m.id === authorId) && !picked().includes(authorId)) {
+                                writeDraft(token(authorId) + current());
+                              }
                               setReply(message);
                               focusComposer();
                             } : undefined}

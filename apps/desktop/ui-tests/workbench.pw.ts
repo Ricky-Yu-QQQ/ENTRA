@@ -2575,9 +2575,16 @@ test("branches a conversation and manages a channel with directed messages from 
       && (await response.json()).channel.instructions === "确认验收结果");
   await expect(await request.patch(`/api/channels/${channelId}`, { data: { instructions: "确认验收结果" } })).toBeOK();
   await refresh;
+  await page.getByRole("menuitem", { name: "引用", exact: true }).click();
+  await expect(channelComposer.locator(".channel-tag")).toHaveCount(0);
+  await expect(channelComposer.locator(".message-reply")).toContainText("Codex fixture reply.");
+  await botMessage.getByRole("button", { name: "消息操作" }).click();
   await page.getByRole("menuitem", { name: "回复", exact: true }).click();
+  await expect(channelComposer.locator(".channel-tag")).toHaveText("群聊验收");
+  await channelComposer.locator(".channel-tag").click();
+  await expect(channelComposer.locator(".channel-tag")).toHaveCount(0);
   await expect(page.locator(".channel-compose .message-reply")).toContainText("Codex fixture reply.");
-  await input.fill("收到群聊验收结果。");
+  await input.fill("@分支策划 收到群聊验收结果。");
   await input.press("Enter");
   await expect(feed.locator("article").filter({ hasText: "收到群聊验收结果。" }).first().locator(".message-reply")).toContainText("Codex fixture reply.");
   // The quoted text is visible before the Bot responds. A late reply would

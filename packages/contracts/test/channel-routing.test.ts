@@ -14,7 +14,7 @@ it("resolves adjacent mentions, quotes, self, aliases and explicit scopes", () =
     expect(channelAudience(roster, text, { sender: "qa" }).targets).toEqual([roster[0], roster[2]]);
     expect(channelAudience(roster, text, { targetAgentIds: ["qa"] }).targets).toEqual([roster[1]]);
   }
-  expect(channelAudience(roster, "@测试", { quoted: "dev" }).targets).toEqual(roster.slice(0, 2));
+  expect(channelAudience(roster, "@测试").targets).toEqual([roster[1]]);
   expect(channelAudience(roster, "@测试", { sender: "qa" }).targets).toEqual([]);
   expect(channelAudience(roster, "a@example.com `@dev`\n> @qa\n```@all```").kind).toBe("open");
   expect(channelAudience(roster, "@没有").invalid).toBe(true);

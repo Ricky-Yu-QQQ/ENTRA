@@ -22,6 +22,9 @@ const request = z
         kind: z.enum(["direct", "broadcast", "open"]),
         depth: z.number().int().min(0).max(3),
         members: z.array(z.object({ id: z.string().max(193), name: z.string().max(256) })).max(32),
+        quote: z.object({
+          seq: z.number().int().positive(), authorAgentId: z.string().max(193).nullable(), content: z.string().max(16000),
+        }).optional(),
         recent: z
           .array(
             z.object({
