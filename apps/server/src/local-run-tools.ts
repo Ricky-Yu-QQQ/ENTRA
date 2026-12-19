@@ -484,5 +484,6 @@ export function createRunToolServer(
     database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
   if (!writable || (context.fromAssistant && !userPost)) remember.disable();
   if (!writable || context.fromAssistant) forgetMemory.disable();
+  context.waits?.register(mcp, context, reply);
   return mcp;
 }

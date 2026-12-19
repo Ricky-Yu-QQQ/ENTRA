@@ -627,6 +627,17 @@ export class AssistantMessaging {
         this.database.getThread(origin.id)?.spaceId === this.database.getThread(target.id)?.spaceId) return origin;
   }
 
+  reserveWorkspaceWake(source: TaskRun, id: string, tasks: TaskEngine) {
+    const request = this.database.findAssistantMessage({ taskId: source.taskId });
+    if (!request || request.route !== "task") return;
+    const root = this.database.getTask(request.targetTaskId ?? source.taskId);
+    const context = root && this.taskUpdateContext(root);
+    if (!root || !context || context.target.id !== source.conversationId || context.origin.id === context.target.id) return;
+    const task = tasks.createTask({ agentId: source.agentId, title: root.title, conversationId: source.conversationId,
+      description: "Waiting for a background result", autoStart: true, source: "chat" }, { id, deferStart: true });
+    this.recordTaskUpdate(context.run, context.sender, task, "background:" + id, true, root.id);
+  }
+
   linkWorkspacePrompt(task: Task, root: Task, promptMessageId: string, fallbackRun?: TaskRun): void {
     const context = this.taskUpdateContext(root);
     const run = context?.run ?? fallbackRun;
@@ -1241,6 +1252,8 @@ export class AssistantMessaging {
       ? this.workspaceGroup(origin.id, target.id, groupId) : [];
     const outstanding = group.filter(({ task: member }) => !isTerminalTask(member.status));
     const pending = outstanding.length > 0;
+    // An armed continuation is part of the assignment. Do not announce completion between stages.
+    if (outstanding.some(({ request }) => request.dedupeKey.startsWith("background:"))) return;
     const resultId = workspaceResultId(task.id, attemptCount);
     const report = request.promptMessageId
       ? `${status} · ${request.body.slice(0, 400)}\n${(errorMessage || text).slice(0, 2400)}`

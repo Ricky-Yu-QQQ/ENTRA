@@ -938,6 +938,7 @@ class AssistantInteractionModel {
   final String? workspaceDelivery;
   final String? contextRunId;
   final String? reportMessageId;
+  final bool? backgroundNotice;
   final bool? workspaceStage;
   final String? workspaceActivity;
   final String? taskId;
@@ -963,6 +964,7 @@ class AssistantInteractionModel {
     this.workspaceDelivery,
     this.contextRunId,
     this.reportMessageId,
+    this.backgroundNotice,
     this.workspaceStage,
     this.workspaceActivity,
     this.taskId,
@@ -990,6 +992,7 @@ class AssistantInteractionModel {
       workspaceDelivery: json['workspaceDelivery'] as String?,
       contextRunId: json['contextRunId'] as String?,
       reportMessageId: json['reportMessageId'] as String?,
+      backgroundNotice: json['backgroundNotice'] as bool?,
       workspaceStage: json['workspaceStage'] as bool?,
       workspaceActivity: json['workspaceActivity'] as String?,
       taskId: json['taskId'] as String?,
@@ -1018,6 +1021,7 @@ class AssistantInteractionModel {
       'workspaceDelivery': workspaceDelivery,
       'contextRunId': contextRunId,
       'reportMessageId': reportMessageId,
+      'backgroundNotice': backgroundNotice,
       'workspaceStage': workspaceStage,
       'workspaceActivity': workspaceActivity,
       'taskId': taskId,

@@ -841,6 +841,10 @@ export function Chat(p: {
                         activity(<><span>{t("已创建自动化", "Automation created")}</span><strong class="timeline-name">{body()}</strong></>,
                           () => p.go("automations", id()))
                       }</Match>
+                      <Match when={interaction().backgroundNotice}>
+                        <div class="activity-line">{t("后台等待结束", "Background wait ended")}</div>
+                        {row(body)}
+                      </Match>
                       <Match when={!own()}>
                         {activity(<>
                           <span>{interaction().kind !== "sent" ? t("消息来自", "Message from")

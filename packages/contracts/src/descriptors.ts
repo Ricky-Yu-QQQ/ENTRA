@@ -280,6 +280,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "workspaceDelivery", type: "String", nullable: true },
       { name: "contextRunId", type: "String", nullable: true },
       { name: "reportMessageId", type: "String", nullable: true },
+      { name: "backgroundNotice", type: "bool", nullable: true },
       { name: "workspaceStage", type: "bool", nullable: true },
       { name: "workspaceActivity", type: "String", nullable: true },
       { name: "taskId", type: "String", nullable: true },

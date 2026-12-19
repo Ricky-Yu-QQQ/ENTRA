@@ -336,6 +336,7 @@ export const AssistantInteractionSchema = z.object({
   workspaceDelivery: z.enum(["recorded", "queued", "context", "reported"]).optional(),
   contextRunId: z.string().optional(),
   reportMessageId: z.string().optional(),
+  backgroundNotice: z.boolean().optional(),
   workspaceStage: z.boolean().optional(),
   workspaceActivity: z.enum(["started", "updated", "progress", "completed", "failed", "cancelled"]).optional(),
   taskId: z.string().optional(),

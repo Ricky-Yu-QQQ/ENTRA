@@ -946,6 +946,28 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 37,
+    sql: `
+      CREATE TABLE IF NOT EXISTS background_waits (
+        id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE, spec TEXT NOT NULL,
+        deadline INTEGER NOT NULL, next_check INTEGER NOT NULL, state TEXT NOT NULL, result TEXT
+      );
+      CREATE INDEX IF NOT EXISTS waits_due ON background_waits(state,next_check);
+      CREATE INDEX IF NOT EXISTS waits_owner ON background_waits(conversation_id,state);
+    `,
+  },
+  {
+    version: 38,
+    sql: `
+      CREATE TABLE IF NOT EXISTS workspace_inbox (
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        wake_id TEXT NOT NULL, result TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS workspace_inbox_wake ON workspace_inbox(wake_id);
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {
