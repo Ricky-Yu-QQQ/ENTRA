@@ -48,6 +48,36 @@ fn proof(request: &Request, key: &[u8; 32]) -> Value {
     json!({"nonce": nonce, "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes())})
 }
 
+#[tokio::test]
+async fn preview_connection_does_not_replace_installed_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_owned();
+    let installed = root.join("workspace.json");
+    let original = json!({"port": 3192, "data_dir": root.join("regular")}).to_string();
+    fs::write(&installed, &original).unwrap();
+    let server = Loopback::serve(|_| HttpReply::json(200, json!({"agents": []}))).await;
+    let preview = Daemon::connection_config(root.clone(), true, Some(&server.port.to_string()));
+    let client = daemon(&preview, server.port, None);
+    client.connect(server.port, None).await.unwrap();
+    assert!(preview.join("workspace.json").is_file());
+    assert_eq!(fs::read_to_string(installed).unwrap(), original);
+    let config = Daemon::connection_config(root.clone(), false, None);
+    let reopened = Daemon::with_environment(config, None, None, None).unwrap();
+    assert_eq!(reopened.connection_info(), (3192, true));
+    let defaults = Daemon::connection_config(root.clone(), true, None);
+    assert_eq!(defaults, root.join("development/3192"));
+    assert_eq!(
+        defaults,
+        Daemon::connection_config(root.clone(), true, Some("3192"))
+    );
+    let other = Daemon::connection_config(root.clone(), true, Some("3299"));
+    assert_eq!(other, root.join("development/3299"));
+    assert_eq!(
+        Daemon::connection_config(root, false, Some("3299")),
+        temp.path()
+    );
+}
+
 #[test]
 fn loads_workspace_configuration_and_applies_host_overrides() {
     let temp = tempfile::tempdir().unwrap();
