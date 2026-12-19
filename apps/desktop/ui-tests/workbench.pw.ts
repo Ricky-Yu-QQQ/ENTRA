@@ -2063,7 +2063,7 @@ test("opens the two-Bot chat from a private message and returns to its actions",
     await mobileReply.hover();
     await expect(mobileReply.locator(".message-actions")).toHaveCSS("opacity", "1");
     await mobileTrigger.click();
-    await expect(mobile.getByRole("menuitem", { name: "从这条消息创建工作区" })).toBeVisible();
+    await expect(mobile.getByRole("menuitem", { name: "从这条消息创建工作区" })).toHaveCount(0);
     await expect(mobile.locator(".message-menu")).toHaveCSS("animation-name", "none");
     expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await screenshot(mobile, info, "message-actions-mobile");
@@ -2497,6 +2497,20 @@ test("branches a conversation and manages a channel with directed messages from 
   await expect(page.locator(".transcript .run-process")).toHaveCount(0);
   await source.getByRole("button", { name: "消息操作" }).click();
   await expect(page.getByRole("menuitem", { name: "查看 Trace" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "从这条消息创建工作区" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const parent = await post(`conversations/${conversation.id}/side-threads`, { title: "验收工作区" });
+  await openChatPicker(page);
+  await conversationTab(page, parent.thread.id).click();
+  await expectSelectedChat(page, page.getByRole("tab", { name: "验收工作区" }));
+  await expect(source).toHaveCount(0);
+  await editor.fill("Fixture reply: 保留这条验收决定。");
+  await editor.press("Enter");
+  await expect(source).toBeVisible();
+  await editor.fill("Fixture reply: 不带入后续决定。");
+  await editor.press("Enter");
+  await expect(page.locator("article.turn.assistant").last()).toContainText("不带入后续决定。");
+  await source.getByRole("button", { name: "消息操作" }).click();
   await page.getByRole("menuitem", { name: "从这条消息创建工作区" }).click();
   const branch = page.getByRole("dialog", { name: "从这条消息创建工作区" });
   await branch.getByRole("textbox", { name: "名称" }).fill("备选发布");
@@ -2505,6 +2519,7 @@ test("branches a conversation and manages a channel with directed messages from 
   await expectSelectedChat(page, page.getByRole("tab", { name: "备选发布" }));
   await expect(source).toBeVisible();
   await expect(page).not.toHaveURL(new RegExp(`#chat/${conversation.id}$`));
+  await expect(page.locator(".transcript")).not.toContainText("不带入后续决定。");
   await screenshot(page, info, "side-thread");
   await expect(page.getByRole("button", { name: "归档工作区", exact: true })).toBeVisible();
   const sideTab = page.getByRole("tab", { name: "备选发布" });

@@ -353,7 +353,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     const parent = branchMessageId ? w.chat() : mainChat();
     if (!parent) return;
     const thread = w.threadFor(parent.id);
-    if (thread?.kind === "channel" || branchMessageId && thread?.archivedAt) return;
+    if (thread?.kind === "channel" || branchMessageId && (thread?.kind !== "side" || thread.archivedAt)) return;
     setSideThreadForm({
       title: branchMessageId ? t("从这条消息创建工作区", "Fork workspace from message") : t("新建工作区", "New workspace"),
       fields: [textField("title", t("名称", "Name"))],

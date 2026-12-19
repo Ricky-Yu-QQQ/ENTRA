@@ -517,7 +517,7 @@ describe("M4 API", () => {
     }));
     expect((await messages(unrelated.id)).approvals).toBeUndefined();
     const { conversation: fork } = await http(201, {
-      method: "POST", url: `/api/conversations/${main.id}/side-threads`, payload: { title: "Fork", branchMessageId: notice.id },
+      method: "POST", url: `/api/conversations/${workspace.id}/side-threads`, payload: { title: "Fork", branchMessageId: notice.assistantInteraction.peerMessageId },
     });
     expect((await messages(fork.id)).approvals).toBeUndefined();
 
