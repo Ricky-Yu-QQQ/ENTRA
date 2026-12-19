@@ -1226,18 +1226,16 @@ export class AssistantMessaging {
     });
   }
 
-  recordReport(id: string, message: Message, append: AppendEvent) {
+  recordReport(id: string, message: Message, append: AppendEvent, inboxReplyIds?: ReadonlySet<string>) {
     if (message.role !== "assistant" || message.replyToMessageId !== id || !message.content.trim() ||
         this.database.getMessage(id)?.conversationId !== message.conversationId) return;
     const evidence = { workspaceDelivery: "reported" as const, contextRunId: message.runId ?? undefined, reportMessageId: message.id };
     this.updateDelivery(id, evidence, append);
-    if (!message.runId) return;
-    const wakeId = this.database.getTaskRun(message.runId)?.taskId;
-    if (!wakeId) return;
-    for (const row of this.database.sqlite.prepare("SELECT message_id FROM workspace_inbox WHERE wake_id=?").all(wakeId)) {
-      const sibling = this.database.getMessage(String(row.message_id));
-      if (sibling?.id !== id && sibling?.assistantInteraction?.contextRunId === message.runId)
-        this.updateDelivery(sibling.id, evidence, append);
+    // A provider can finish before prompt() acknowledges input. Use the actual prompt
+    // snapshot so a late receipt cannot leave part of the batch unreported.
+    for (const siblingId of inboxReplyIds ?? []) {
+      if (siblingId !== id && this.database.getMessage(siblingId)?.conversationId === message.conversationId)
+        this.updateDelivery(siblingId, evidence, append);
     }
   }
 

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AssistantMessaging } from "@entra/core";
 import { CodexAppServerDriver } from "@entra/providers";
 import { EntraDatabase } from "@entra/storage";
 import { expect, it, vi } from "vitest";
@@ -19,6 +20,14 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
     const hold = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    // Force a final response before the provider's input acknowledgement is recorded.
+    const record = AssistantMessaging.prototype.recordInput;
+    const delayed: Array<() => void> = [];
+    const receiptsSpy = vi.spyOn(AssistantMessaging.prototype, "recordInput").mockImplementation(function (run, request, ids) {
+      const apply = () => record.call(this, run, request, ids);
+      if (mode === "cancel wait" && ids && ids.size > 1) delayed.push(apply);
+      else apply();
+    });
     const prompt = CodexAppServerDriver.prototype.prompt;
     const stub = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (session, input) {
       inputs.set(input.runId, input.text);
@@ -144,6 +153,10 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       hold.resolve();
       await vi.waitFor(() => expect(wakes()).toHaveLength(1), { timeout: 6000 });
       await idle();
+      if (mode === "cancel wait") {
+        expect(delayed).toHaveLength(1);
+        delayed[0]();
+      }
       await vi.waitFor(async () => {
         expect(reports()).toHaveLength(mode === "wait_for all" ? 2 : 1);
         const rows = await receipts();
@@ -176,6 +189,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       side.resolve();
       hold.resolve();
       await app.close();
+      receiptsSpy.mockRestore();
       stub.mockRestore();
       mounts.mockRestore();
       vi.unstubAllEnvs();

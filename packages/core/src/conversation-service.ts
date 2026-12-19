@@ -208,6 +208,7 @@ interface Execution {
   hasCommentary?: boolean;
   commentary?: Map<string,string>;
   disposeAssistantInbox?: () => void;
+  inboxReplyIds?: ReadonlySet<string>;
 }
 
 interface PromptBaseline {
@@ -1358,6 +1359,7 @@ export class ExecutionCoordinator {
       const inbox = this.options.assistantMessaging?.preparePrompt(run, conversation, historyAfterSeq, home,
         userInput, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
+      execution.inboxReplyIds = inbox?.deliveredReplyIds;
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
         ...composeInput, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
         previousMemories, relatedMemories, skills: promptSkills.references,
@@ -1764,7 +1766,7 @@ export class ExecutionCoordinator {
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
         artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
       });
-      if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append);
+      if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append, execution.inboxReplyIds);
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;
       const scope = execution.historyScope;
