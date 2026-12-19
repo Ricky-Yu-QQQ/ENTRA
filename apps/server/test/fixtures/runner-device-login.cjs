@@ -806,11 +806,16 @@ if (agyUsage) {
         }
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex < 0 && lines.some(line => line.includes("Group task private brief"))) {
-          setTimeout(() => complete("Private workspace result."), 350);
+          setTimeout(() => complete(lines.some(line => line.includes("private brief update")) ? "Follow-up verified." : "Private workspace result."), 350);
           break;
         }
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (lines.includes("<assistant_inbox>") && lines.some(line => line.includes("Private workspace result."))) {
+            const updated = lines.some(line => line.includes("Follow-up verified."));
+            void call("send_to_user", { content: updated ? "Review and update verified" : "Review verified" }).then(() => complete(""));
+            break;
+          }
           if (channel.request.content === "Fixture channel workspace") {
             void call("send_to_user", { content: "我来整理发布说明。" })
               .then(() => assign({ title:"整理发布说明",description:"Group task private brief" }))
