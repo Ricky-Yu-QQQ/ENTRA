@@ -130,7 +130,7 @@ private fun PairingStatusPage(
             if (progress is PairingProgress.Login) {
                 PhoneAction("打开 Tailscale 登录", { open(progress.url) }, Modifier.fillMaxWidth())
             }
-            if (progress != PairingProgress.Redeeming) TextButton(cancel) { Text("取消配对") }
+            if (progress != PairingProgress.Redeeming) TextButton(cancel, colors = neutralTextColors()) { Text("取消配对") }
         }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
@@ -204,6 +204,6 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
         confirmButton = { TextButton({
             confirm = false
             model.unpair()
-        }) { Text("撤销授权") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+        }, colors = neutralTextColors()) { Text("撤销授权", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton({ confirm = false }, colors = neutralTextColors()) { Text("取消") } })
 }

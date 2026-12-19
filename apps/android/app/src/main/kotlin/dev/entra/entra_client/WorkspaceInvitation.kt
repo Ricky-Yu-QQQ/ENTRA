@@ -58,10 +58,10 @@ internal fun WorkspaceInvitationSheet(model: Workbench, close: () -> Unit) {
     Sheet(title, close) {
         val current = invitation
         if (current == null) {
-            Button({ generate("host") }, enabled = !busy && model.canInviteWorkspace, modifier = Modifier.fillMaxWidth()) {
+            Button({ generate("host") }, enabled = !busy && model.canInviteWorkspace, modifier = Modifier.fillMaxWidth(), colors = inverseButtonColors()) {
                 Text(stringResource(R.string.workspace_invite_computer))
             }
-            OutlinedButton({ generate("device") }, enabled = !busy && model.canInviteWorkspace, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton({ generate("device") }, enabled = !busy && model.canInviteWorkspace, modifier = Modifier.fillMaxWidth(), colors = neutralOutlineColors()) {
                 Text(stringResource(R.string.workspace_invite_phone))
             }
             if (busy) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(24.dp))
@@ -73,7 +73,7 @@ internal fun WorkspaceInvitationSheet(model: Workbench, close: () -> Unit) {
             Button({
                 val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, current.toString())
                 runCatching { context.startActivity(Intent.createChooser(share, title)) }.onFailure { error = it.localizedMessage }
-            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.workspace_share_invite)) }
+            }, modifier = Modifier.fillMaxWidth(), colors = inverseButtonColors()) { Text(stringResource(R.string.workspace_share_invite)) }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }

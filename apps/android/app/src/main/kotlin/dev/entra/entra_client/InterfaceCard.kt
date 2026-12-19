@@ -88,19 +88,19 @@ private fun Node(
             for (child in children) key(child.text("id")) {
                 Node(child, components, fields, enabled, send, parents + id, descendants, action)
             }
-            if (isForm && children.none { it.text("type") == "Button" }) Button({ send(id, action, descendants) }, enabled = enabled) {
+            if (isForm && children.none { it.text("type") == "Button" }) Button({ send(id, action, descendants) }, enabled = enabled, colors = inverseButtonColors()) {
                 Text(props.string("submitLabel") ?: "提交")
             }
         }
-        "Text", "Markdown" -> Text((props.string("text") ?: props.text("content")).take(16000))
+        "Text", "Markdown" -> Text((props.string("text") ?: props.text("content")).take(16000), style = MaterialTheme.typography.bodySmall)
         "Button" -> Button({
             val action = props.string("actionName") ?: formAction
             send(id, action, if (props.optBoolean("submit") || action == formAction) form else emptyList())
-        }, enabled = enabled) { Text(props.string("label") ?: "提交") }
+        }, enabled = enabled, colors = inverseButtonColors()) { Text(props.string("label") ?: "提交") }
         "Input" -> {
             val name = item.fieldName()
-            OutlinedTextField(fields[name] ?: props.text("initialValue"), { fields[name] = it },
-                Modifier.fillMaxWidth(), label = { Text(props.string("label") ?: name) }, enabled = enabled)
+            OutlinedTextField(fields[name] ?: props.text("initialValue"), { fields[name] = it }, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(), label = { Text(props.string("label") ?: name) }, enabled = enabled)
         }
         "Select" -> {
             val name = item.fieldName()
@@ -122,7 +122,7 @@ private fun Node(
             props.string("commandOrArgs")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton({ send(id, "reject", emptyList()) }, enabled = enabled) { Text("拒绝") }
-                Button({ send(id, "approve", emptyList()) }, enabled = enabled) { Text("批准") }
+                Button({ send(id, "approve", emptyList()) }, enabled = enabled, colors = inverseButtonColors()) { Text("批准") }
             }
         }
         "Progress" -> {

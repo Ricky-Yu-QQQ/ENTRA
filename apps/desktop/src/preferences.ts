@@ -23,6 +23,6 @@ export function stamp(date: string) {
   return new Date(date).toLocaleTimeString(language(), { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 export const [theme, setTheme] = createSignal(read("theme") || "dark");
-export const [replyBackground, setReplyBackground] = createSignal(read("replyBackground") !== "0");
+export const [replyBackground, setReplyBackground] = createSignal(read("replyBackground") === "1");
 export const [queueOnEnter, setQueueOnEnter] = createSignal(read("queueOnEnter") !== "0");
 export const [reduceMotion, setReduceMotion] = createSignal(read("reduceMotion") === "1");

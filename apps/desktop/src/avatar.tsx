@@ -130,7 +130,8 @@ function StudioPortrait(p: {
   const state = createMemo(() => p.state ?? "idle");
   const preview = () => p.classes["avatar-preview"];
   const [dark, setDark] = createSignal(matchMedia("(prefers-color-scheme: dark)").matches);
-  const color = () => p.color === "white" && (theme() === "light" || (theme() === "system" && !dark())) ? "#111112" : avatarColors[p.color];
+  const lightEyes = () => theme() === "light" || (theme() === "system" && !dark());
+  const color = () => p.color === "white" && lightEyes() ? "#111112" : avatarColors[p.color];
   const pixels = () => {
     if (preview()) return 320;
     if (p.classes["avatar-thumbnail"] && !p.classes["avatar-silhouette"]) return 256;
@@ -203,7 +204,7 @@ function StudioPortrait(p: {
     });
   });
 
-  const config = createMemo(() => JSON.stringify([p.design, color(), p.classes["avatar-silhouette"], pixels()]));
+  const config = createMemo(() => JSON.stringify([p.design, color(), lightEyes(), p.classes["avatar-silhouette"], pixels()]));
   let portrait: Portrait | undefined;
   let previous = "";
   createEffect(() => {
@@ -237,7 +238,7 @@ function StudioPortrait(p: {
     // The create dialog can show the same animated preview twice.
     const group = animate && large ? "preview:" + key
       : animate && p.agentId && current !== "idle" && current !== "sleep"
-        ? JSON.stringify([p.agentId, p.design, color(), current]) : undefined;
+        ? JSON.stringify([p.agentId, p.design, color(), lightEyes(), current]) : undefined;
     let unfollow: (() => void) | undefined;
     onCleanup(() => {
       disposed = true;
@@ -248,7 +249,7 @@ function StudioPortrait(p: {
     (renderer ??= import("../tools/bot-motion/portrait.js")).then(async ({ Portrait }) => {
       if (disposed) return;
       if (group) {
-        const model = new Portrait(p.design, color());
+        const model = new Portrait(p.design, color(), false, lightEyes());
         await model.firstPaint(() => {
           if (disposed) return;
           sizePortrait(canvas, size, model.frameScale);
@@ -257,7 +258,7 @@ function StudioPortrait(p: {
         return;
       }
       if (!portrait || key !== previous) {
-        portrait = new Portrait(p.design, color(), p.classes["avatar-silhouette"]);
+        portrait = new Portrait(p.design, color(), p.classes["avatar-silhouette"], lightEyes());
         previous = key;
       }
       const model = portrait;

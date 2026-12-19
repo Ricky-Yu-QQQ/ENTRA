@@ -460,7 +460,7 @@ test("creates on the selected host and retries a lost confirmation without dupli
       await tab.getByRole("button", { name: "新建助手", exact: true }).click();
     };
     await openForm();
-    const form = tab.getByRole("dialog", { name: "创建新 Bot" });
+    const form = tab.getByRole("dialog", { name: "新建助手" });
     const name = form.getByRole("textbox", { name: "助手名称" });
     await name.fill("远端创建验收");
     const host = form.getByRole("combobox", { name: "所在主机" });

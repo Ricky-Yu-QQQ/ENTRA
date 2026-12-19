@@ -48,7 +48,7 @@ private val thumbnails = Semaphore(3)
 internal fun MessageAttachment(model: Workbench, file: JSONObject, open: (JSONObject) -> Unit, compact: Boolean = false) {
     val name = file.string("displayName") ?: file.text("name")
     if (!file.previewImage()) {
-        TextButton({ open(file) }) { Text(name) }
+        TextButton({ open(file) }, colors = neutralTextColors()) { Text(name) }
         return
     }
     val id = file.text("id")
@@ -98,7 +98,7 @@ internal fun AttachmentViewer(model: Workbench, file: JSONObject, save: () -> Un
             Column(Modifier.safeDrawingPadding().padding(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(close) { Text("关闭") }
+                    TextButton(close, colors = neutralTextColors()) { Text("关闭") }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
                     val width = constraints.maxWidth
@@ -121,8 +121,8 @@ internal fun AttachmentViewer(model: Workbench, file: JSONObject, save: () -> Un
                     } ?: if (loading) CircularProgressIndicator() else Text("无法预览图片，可保存后查看")
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton({ zoom = 1f; offset = Offset.Zero }, enabled = zoom != 1f) { Text("适应窗口") }
-                    TextButton(save) { Text("保存图片") }
+                    TextButton({ zoom = 1f; offset = Offset.Zero }, enabled = zoom != 1f, colors = neutralTextColors()) { Text("适应窗口") }
+                    TextButton(save, colors = neutralTextColors()) { Text("保存图片") }
                 }
             }
         }

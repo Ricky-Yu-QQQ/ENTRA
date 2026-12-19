@@ -31,7 +31,12 @@ const shortDate = (value: string) =>
   });
 const empty = (): Totals => ({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, replies: 0 });
 function add(total: Totals, v: Totals) {
-  if (v.cacheHitUnavailable || v.cachedInputTokens == null || v.cachedInputTokens > v.inputTokens) total.cacheHitUnavailable = true;
+  // Unmetered replies still count as replies, but contribute no cache denominator.
+  const idle = v.inputTokens === 0 && v.outputTokens === 0 && (v.cachedInputTokens ?? 0) === 0;
+  if (!idle && (v.cacheHitUnavailable || v.cachedInputTokens == null || v.inputTokens == null ||
+    v.inputTokens < 0 || v.cachedInputTokens < 0 || v.cachedInputTokens > v.inputTokens)) {
+    total.cacheHitUnavailable = true;
+  }
   total.inputTokens += v.inputTokens;
   total.cachedInputTokens += v.cachedInputTokens ?? 0;
   total.outputTokens += v.outputTokens;
@@ -338,7 +343,7 @@ export function UsagePage(p: WorkbenchProps) {
   return (
     <>
       <PageHeading title={t("用量", "Usage")}>
-        <IconButton icon={RefreshCw} label={t("刷新用量", "Refresh usage")} onClick={() => quota() ? refreshQuota((n) => n + 1) : p.w.changed()} />
+        <IconButton class="usage-refresh" icon={RefreshCw} label={t("刷新用量", "Refresh usage")} onClick={() => quota() ? refreshQuota((n) => n + 1) : p.w.changed()} />
         <Show when={!quota()}>
           <Select class="period-select" label={t("统计周期", "Reporting period")} value={String(days())}
             options={[7, 30, 90].map((n) => ({ value: String(n), label: t(`近 ${n} 天`, `Last ${n} days`) }))}

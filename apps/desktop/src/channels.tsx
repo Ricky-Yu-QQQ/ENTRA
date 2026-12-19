@@ -299,7 +299,7 @@ export function ChannelsPage(p: {
   }
   function copyContent(message: ChannelMessage) {
     // Leading picks live only in the audience. Inline mentions already exist
-    // in the Markdown source and must not be prefixed a second time.
+    // in the original message and must not be prefixed a second time.
     const targets = tags(message);
     if (!targets.length) return message.content;
     const inline = new Set<string>();
@@ -524,7 +524,7 @@ export function ChannelsPage(p: {
                           </Show>
                           <div class="channel-bubble">
                             <Show when={message.content || tags(message).length}>
-                              <Markdown text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
+                              <Markdown literal={!message.authorAgentId} text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
                             </Show>
                             <Show when={message.artifacts?.length}>
                               <div class="message-artifacts"><For each={message.artifacts}>{item =>

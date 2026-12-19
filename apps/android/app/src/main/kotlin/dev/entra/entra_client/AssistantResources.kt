@@ -17,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -49,7 +48,7 @@ internal fun PlanningPage(title: String, bot: Bot?, summary: String, back: () ->
         Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             HeaderButton("返回", R.drawable.kubai_arrow_left, back)
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             HeaderButton("新建" + title.substringBefore(" ("), create, enabled = enabled) {
                 MobileIcon(R.drawable.kubai_plus, tint = if (enabled) colors.onSurface else colors.onSurfaceVariant)
             }
@@ -78,7 +77,8 @@ internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, sele
         .clickable(onClick = click).padding(10.dp, 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         when (item.text("status")) {
-            "RUNNING", "RETRYING", "active" -> WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
+            "active" -> Unit
+            "RUNNING", "RETRYING" -> WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
             "COMPLETED", "completed" -> Box(Modifier.size(8.dp).background(Color(0xff18c964), CircleShape))
             else -> Box(Modifier.size(8.dp).background(colors.onSurfaceVariant, CircleShape))
         }
@@ -87,7 +87,10 @@ internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, sele
             if (!preview.isNullOrBlank()) Text(preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        Text(state, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        if (item.text("status") == "active") {
+            Text(state, Modifier.background(colors.primaryContainer, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall, color = if (LocalDarkAppearance.current) Color(0xFF92C4FF) else Color(0xFF165CAA))
+        } else Text(state, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         Box(Modifier.rotate(if (selected) 180f else 0f)) { MobileIcon(R.drawable.kubai_chevron_down, 16.dp, colors.onSurfaceVariant) }
     }
 }
@@ -299,7 +302,7 @@ internal fun RoutineSheet(model: Workbench, bot: Bot?, routine: JSONObject?, ope
                     onError = { error = it }) { close() }
             }, enabled = !busy && !agentId.isNullOrBlank() && title.isNotBlank() && prompt.isNotBlank() &&
                 (kind != "interval" || (minutes ?: 0) > 0) &&
-                (kind != "weekly" || Regex("(?:[01]\\d|2[0-3]):[0-5]\\d").matches(time))) {
+                (kind != "weekly" || Regex("(?:[01]\\d|2[0-3]):[0-5]\\d").matches(time)), colors = inverseButtonColors()) {
                 Text("保存")
             }
             if (id != null) OutlinedButton({
@@ -309,7 +312,7 @@ internal fun RoutineSheet(model: Workbench, bot: Bot?, routine: JSONObject?, ope
                     model.report("已启动自动化")
                     runs.retry()
                 }
-            }, enabled = !busy) { Text("立即运行") }
+            }, enabled = !busy, colors = neutralOutlineColors()) { Text("立即运行") }
         }
         if (id != null) {
             Text("运行历史", style = MaterialTheme.typography.titleMedium)
@@ -333,7 +336,7 @@ private fun RunHistory(runs: Resource, openChat: (String, String?) -> Unit) {
         }
         (result?.string("summary")?.takeIf(String::isNotBlank) ?: task?.string("errorMessage"))?.let { Text(it) }
         (result?.string("conversationId") ?: task?.string("conversationId"))?.let { target ->
-            TextButton({ openChat(target, result?.string("messageId")) }) { Text(if (result == null) "打开运行会话" else "查看结果") }
+            TextButton({ openChat(target, result?.string("messageId")) }, colors = neutralTextColors()) { Text(if (result == null) "打开运行会话" else "查看结果") }
         }
     }
 }
@@ -374,7 +377,7 @@ private fun AssistantMemory(model: Workbench, bot: Bot) {
                 model.mutate("api/memories/$id", json("title" to title.trim(), "content" to content.trim(),
                     "agentId" to bot.id, "expectedVersion" to expected), method = "PATCH",
                     done = { busy = false }, onError = { error = it }) { selected = null }
-            }, enabled = !busy && title.isNotBlank() && content.isNotBlank()) { Text("保存") }
+            }, enabled = !busy && title.isNotBlank() && content.isNotBlank(), colors = inverseButtonColors()) { Text("保存") }
         } else {
             SelectionContainer { Text(item.text("content")) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -383,11 +386,11 @@ private fun AssistantMemory(model: Workbench, bot: Bot) {
                     content = item.text("content")
                     expected = item.optLong("version")
                     editing = true
-                }) { Text("编辑") }
+                }, colors = neutralTextColors()) { Text("编辑") }
                 TextButton({
                     expected = item.optLong("version")
                     deleting = true
-                }) { Text("删除") }
+                }, colors = neutralTextColors()) { Text("删除") }
             }
         }
     }
@@ -401,8 +404,8 @@ private fun AssistantMemory(model: Workbench, bot: Bot) {
                     onError = { error = it }, query = query + ("expectedVersion" to expected.toString())) {
                     selected = null
                 }
-            }) { Text("删除") }
-        }, dismissButton = { TextButton({ deleting = false }) { Text("取消") } })
+            }, colors = neutralTextColors()) { Text("删除") }
+        }, dismissButton = { TextButton({ deleting = false }, colors = neutralTextColors()) { Text("取消") } })
 }
 
 @Composable
@@ -425,7 +428,7 @@ private fun MemoryConsolidation(model: Workbench, bot: Bot) {
             busy = true
             error = null
             model.mutate(path, json("background" to true), done = { busy = false }, onError = { error = it })
-        }, enabled = !busy && !data.loading && data.error == null && !running) {
+        }, enabled = !busy && !data.loading && data.error == null && !running, colors = inverseButtonColors()) {
             Text("开始整理")
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -485,7 +488,7 @@ private fun AssistantSkills(model: Workbench, bot: Bot) {
             error = null
             model.mutate("$path/$id/installation", JSONObject(), if (installed) "DELETE" else "POST",
                 done = { busy = false }, onError = { error = it })
-        }, enabled = !busy && !data.loading) { Text(if (installed) "卸载技能" else "安装技能") }
+        }, enabled = !busy && !data.loading, colors = neutralOutlineColors()) { Text(if (installed) "卸载技能" else "安装技能") }
     }
 }
 
@@ -500,7 +503,7 @@ private fun AssistantInstructions(model: Workbench, bot: Bot) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     RecordList {
-        Text("AGENTS.md", style = MaterialTheme.typography.titleLarge)
+        PhoneCard { PhoneRow("AGENTS.md", icon = R.drawable.kubai_folder, detail = "助手指令") }
         if (data.status == 403) {
             Text("请在工作区主机的助手资料中查看和编辑 AGENTS.md。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else ResourceFeedback(data)
@@ -514,8 +517,8 @@ private fun AssistantInstructions(model: Workbench, bot: Bot) {
                         error = null
                         model.mutate(path, json("content" to value, "expectedVersion" to version), method = "PATCH",
                             done = { busy = false }, onError = { error = it }) { editing = false }
-                    }, enabled = !busy) { Text("保存") }
-                    TextButton({ editing = false }, enabled = !busy) { Text("取消") }
+                    }, enabled = !busy, colors = inverseButtonColors()) { Text("保存") }
+                    TextButton({ editing = false }, enabled = !busy, colors = neutralTextColors()) { Text("取消") }
                 }
             } else {
                 SelectionContainer { Text(record.text("content").ifBlank { "暂无指令" }) }
@@ -523,7 +526,7 @@ private fun AssistantInstructions(model: Workbench, bot: Bot) {
                     value = record.text("content")
                     version = record.string("version")
                     editing = true
-                }) { Text("编辑指令") }
+                }, colors = neutralTextColors()) { Text("编辑指令") }
             }
         }
     }

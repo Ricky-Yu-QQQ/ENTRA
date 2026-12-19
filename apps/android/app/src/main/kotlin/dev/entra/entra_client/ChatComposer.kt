@@ -1,5 +1,8 @@
 package dev.entra.entra_client
 
+internal fun sendHighlighted(enabled: Boolean, stopping: Boolean, sending: Boolean) =
+    enabled || stopping || sending
+
 private val summaryWhitespace = Regex("\\s+")
 
 internal fun executionLabel(state: String, runId: String?, step: String?, messages: List<Message>): String? {

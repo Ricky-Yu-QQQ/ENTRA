@@ -67,6 +67,12 @@ class NativeActivity : ComponentActivity() {
         super.onPause()
     }
 
+    // The workbench currently has a single Simplified Chinese interface.
+    override fun attachBaseContext(base: android.content.Context) {
+        val locale = android.content.res.Configuration().apply { setLocale(java.util.Locale.SIMPLIFIED_CHINESE) }
+        super.attachBaseContext(base.createConfigurationContext(locale))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val diagnostics = (application as EntraApplication).startupDiagnostics
@@ -180,18 +186,22 @@ internal val LocalDarkAppearance = staticCompositionLocalOf { true }
 internal fun EntraTheme(dark: Boolean, content: @Composable () -> Unit) {
     val primary = Color(0xFF1D8CFF)
     val colors = if (dark) darkColorScheme(
-        primary = primary, onPrimary = Color.White,
+        primary = primary, onPrimary = Color(0xFF111112),
+        error = Color(0xFFFF596A), onError = Color(0xFF111112),
+        errorContainer = Color(0xFF381D23), onErrorContainer = Color(0xFFFFC4CA),
         primaryContainer = Color(0xFF172E49), onPrimaryContainer = Color(0xFFEAF4FF),
-        secondaryContainer = Color(0xFF27272B), onSecondaryContainer = Color(0xFFF4F4F5),
+        secondaryContainer = Color(0xFF27272B), onSecondaryContainer = Color(0xFFF2F2F4),
         background = Color(0xFF111112), surface = Color(0xFF111112),
-        onBackground = Color(0xFFF4F4F5), tertiary = Color(0xFFFFB017),
-        surfaceContainerLow = Color(0xFF18181B), surfaceContainer = Color(0xFF1E1E22),
+        onBackground = Color(0xFFF2F2F4), tertiary = Color(0xFFFFB017),
+        surfaceContainerLow = Color(0xFF0B0B0C), surfaceContainer = Color(0xFF1B1B1E),
         surfaceContainerHigh = Color(0xFF27272B), surfaceContainerHighest = Color(0xFF303035),
-        onSurface = Color(0xFFF4F4F5), onSurfaceVariant = Color(0xFFA1A1AA),
+        onSurface = Color(0xFFF2F2F4), onSurfaceVariant = Color(0xFF98989E),
         outline = Color(0xFF38383D), outlineVariant = Color(0xFF2A2A2E),
         inverseSurface = Color.White, inverseOnSurface = Color(0xFF111112),
     ) else lightColorScheme(
-        primary = primary, onPrimary = Color.White,
+        primary = primary, onPrimary = Color(0xFF111112),
+        error = Color(0xFFB42335), onError = Color.White,
+        errorContainer = Color(0xFFFFECEE), onErrorContainer = Color(0xFF861B2B),
         primaryContainer = Color(0xFFE7F2FF), onPrimaryContainer = Color(0xFF114A85),
         secondaryContainer = Color(0xFFF2F2F4), onSecondaryContainer = Color(0xFF141416),
         background = Color.White, surface = Color.White,

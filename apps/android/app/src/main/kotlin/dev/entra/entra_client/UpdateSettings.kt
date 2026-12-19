@@ -71,7 +71,7 @@ internal fun UpdateSettings(model: Workbench) {
             }
             PhoneAction(stringResource(label), { updates.download() }, Modifier.fillMaxWidth(), enabled = progress == null)
         }
-        TextButton({ updates.check(manual = true) }, Modifier.fillMaxWidth(), enabled = !updates.checking && progress == null) {
+        TextButton({ updates.check(manual = true) }, Modifier.fillMaxWidth(), enabled = !updates.checking && progress == null, colors = neutralTextColors()) {
             Text(stringResource(R.string.update_check))
         }
     }

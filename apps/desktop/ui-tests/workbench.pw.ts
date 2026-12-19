@@ -85,8 +85,9 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await page.keyboard.press("Escape");
 
   await chooseCreate(page, "新建助手");
-  await expect(page.getByRole("dialog", { name: "创建新 Bot" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "新建助手" })).toBeVisible();
   const name = form(page).getByRole("textbox", { name: "助手名称" });
+  await expect(form(page).getByRole("button", { name: "创建助手", exact: true })).toBeDisabled();
   await name.fill("已取消草稿");
   await form(page).getByRole("button", { name: "取消", exact: true }).click();
   await chooseCreate(page, "新建助手");
@@ -507,7 +508,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(editor).toHaveValue("写作搭档的草稿");
   await expect(writerBot).not.toHaveAttribute("aria-description", /有未读会话/);
   expect(await bubbleBackground(myBubble)).not.toBe(researchColor);
-  await expect(botBubble).toHaveCSS("background-color", /^rgb\((30, 30, 32|242, 242, 244)\)$/u);
+  await expect(botBubble).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 
   await page.getByRole("button", { name: "快速查找", exact: true }).click();
   const searchDialog = page.getByRole("dialog", { name: "快速查找", exact: true });
@@ -623,7 +624,8 @@ test("scrolls the workspace picker and keeps the selected chat visible when pinn
   await expect(trigger).toBeFocused();
 });
 
-test("switches Bot reply backgrounds and preserves the preference across reloads", async ({ page, request }, info) => {
+test("switches Bot reply backgrounds and preserves the preference across reloads @fresh-daemon", async ({ page, request }, info) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
   const bot = await request.post("/api/agents", { data: {
     name: "小蓝", providerId: "codex-app-server", avatarId: "ocean", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -637,21 +639,38 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
   const user = page.locator(".transcript .user .bubble").last();
   await expect(reply).toContainText("验收通过。");
   const userColor = await user.evaluate(row => getComputedStyle(row).backgroundColor);
-  for (const background of [true, false]) {
-    if (!background) {
+  for (const background of [false, true]) {
+    if (background) {
       await openSettings(page);
-      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).uncheck();
+      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).check();
       await page.keyboard.press("Escape");
       await page.reload();
     }
     if (background) await expect(reply).toHaveCSS("background-color", /^rgb\((30, 30, 32|242, 242, 244)\)$/u);
     else await expect(reply).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(user).toHaveCSS("background-color", userColor);
+    const faces = page.locator(".avatar canvas:visible");
+    await expect.poll(() => faces.evaluateAll(nodes => nodes.length >= 2 && nodes.every(node => {
+      const canvas = node as HTMLCanvasElement;
+      return canvas.dataset.ready === "true" && canvas.getContext("2d")!
+        .getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[3] > 0;
+    }))).toBe(true);
     await screenshot(page, info, background ? "chat-bubbles" : "chat-plain");
+  }
+  const face = page.locator(".sidebar .avatar canvas[data-ready]").first();
+  const pixels = () => face.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+  const original = await pixels();
+  for (const theme of ["浅色", "深色"]) {
+    await openSettings(page);
+    await settings(page).getByRole("button", { name: "外观", exact: true }).click();
+    await page.getByRole("radio", { name: theme }).check();
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await pixels()) === original).toBe(theme === "深色");
   }
 });
 
 test("keeps chatting while a Bot workspace runs and opens its result and archive", async ({ page, request }, info) => {
+  await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
   const agentName = "后台验收助手";
   const created = await request.post("/api/agents", { data: {
     name: agentName, providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
@@ -1913,6 +1932,7 @@ test("keeps cached model choices available during background refresh and retries
 });
 
 test("opens the two-Bot chat from a private message and returns to its actions", async ({ page, context, request }, info) => {
+  await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
   const setup = async (path: string, data: Record<string, string>) => {
     const response = await request.post(`/api/${path}`, { data });
     await expect(response).toBeOK();
@@ -2469,6 +2489,7 @@ test("keeps live approvals and stop controls available in the transcript", async
 });
 
 test("branches a conversation and manages a channel with directed messages from its title", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+  await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
   const post = async (path: string, data: object) => {
     const response = await request.post(`/api/${path}`, { data });
     await expect(response).toBeOK();

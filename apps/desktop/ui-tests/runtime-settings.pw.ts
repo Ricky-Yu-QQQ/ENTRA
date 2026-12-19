@@ -216,7 +216,13 @@ test("checks Antigravity and completes Google authorization", { tag: "@fresh-dae
   }));
 });
 
-test("keeps Codex details at the same scroll position when a workspace event refreshes linked agents", async ({ page, request }) => {
+test("keeps Codex details at the same scroll position when a workspace event refreshes linked agents", { tag: "@fresh-daemon" }, async ({ page, request }) => {
+  // Ensure the panel overflows even when the test runs alone.
+  for (let index = 0; index < 10; index++) {
+    await expect(await request.post("/api/agents", { data: {
+      name: `滚动检查助手${index}`, providerId: "codex-app-server", modelName: "codex-fast",
+    } })).toBeOK();
+  }
   const created = await request.post("/api/agents", { data: {
     name: "运行时刷新检查", providerId: "codex-app-server", greetingLanguage: "zh-CN",
   } });

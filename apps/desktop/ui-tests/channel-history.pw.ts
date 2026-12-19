@@ -152,7 +152,7 @@ test("keeps neutral bubbles and distinguishes speakers by name in both themes", 
   const { channel } = await post("channels", { title: "配色验证", memberIds: [blue.id, green.id], leadAgentId: blue.id });
   const resource = `channels/${channel.id}`;
   for (const speaker of [blue, green]) {
-    await post(`${resource}/messages`, { content: `@${speaker.name} 请检查文档` });
+    await post(`${resource}/messages`, { content: `@${speaker.name} **请检查文档**` });
     await expect.poll(async () => (await (await request.get(`/api/${resource}`)).json()).pending).toBe(0);
   }
   await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
@@ -160,6 +160,7 @@ test("keeps neutral bubbles and distinguishes speakers by name in both themes", 
   for (const theme of ["dark", "light"]) {
     await page.evaluate(value => localStorage.setItem("entra.theme", value), theme);
     await page.reload();
+    await expect(page.locator(".channel-user .channel-bubble").first()).toContainText("**请检查文档**");
     const bubbles = page.locator(".channel-message:not(.channel-user) .channel-bubble");
     await expect(bubbles).toHaveCount(2);
     await expect(page.locator(".channel-message .channel-author")).toHaveText([blue.name, green.name]);

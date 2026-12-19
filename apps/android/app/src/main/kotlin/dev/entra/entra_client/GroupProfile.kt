@@ -90,7 +90,7 @@ internal fun ColumnScope.GroupProfile(
                     model.acceptGroup(it)
                     edit = false
                 }
-            }, enabled = !changing && title.isNotBlank() && lead in group.members) { Text("保存") }
+            }, enabled = !changing && title.isNotBlank() && lead in group.members, colors = inverseButtonColors()) { Text("保存") }
         }
     }
 }
@@ -122,7 +122,6 @@ private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: (
     val members = model.groupMembers(group)
     val colors = MaterialTheme.colorScheme
     val dark = LocalDarkAppearance.current
-    val red = LocalWorkbenchNavigation.current.avatarColors.getValue("coral")
     val border = if (dark) Color.White.copy(alpha = .05f) else colors.outlineVariant
     val available = model.bots.filterNot { it.id in group.members }
     var adding by rememberSaveable(group.id) { mutableStateOf(false) }
@@ -160,7 +159,7 @@ private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: (
     if (showHeader || adding) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (adding) GroupMemberControl("返回成员列表", R.drawable.kubai_arrow_left, back, enabled = !changing)
-        Text(if (adding) "添加成员" else "群聊成员 (${group.members.size + 1})", Modifier.weight(1f),
+        Text(if (adding) "添加成员" else "群聊成员 (${members.size})", Modifier.weight(1f),
             style = MaterialTheme.typography.titleMedium)
         if (showHeader) GroupMemberControl("关闭成员面板", R.drawable.kubai_x, close)
     }
@@ -208,13 +207,19 @@ private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: (
                                 modifier = if (member.id == group.lead) Modifier.semantics { contentDescription = "\${member.name}，负责人" }
                                     else Modifier)
                         }
-                        if (group.members.size > 1) Box(Modifier.clip(CircleShape)
-                            .background(red.copy(alpha = if (dark) .20f else .15f))
-                            .border(1.dp, red.copy(alpha = .40f), CircleShape)
-                            .clickable(enabled = model.connected && !changing, role = Role.Button) {
-                                changeMembers(group.members - member.id)
-                            }.padding(horizontal = 12.dp, vertical = 2.dp)) {
-                            Text("移除", style = MaterialTheme.typography.labelSmall, color = if (dark) colors.onSurface else red)
+                        if (group.members.size > 1) {
+                            var confirm by remember(group.id, member.id) { mutableStateOf(false) }
+                            TextButton({ confirm = true }, enabled = model.connected && !changing, colors = neutralTextColors()) {
+                                Text("移除", color = colors.onSurfaceVariant)
+                            }
+                            if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+                                title = { Text("从群聊移除「${member.name}」？") },
+                                confirmButton = {
+                                    TextButton({
+                                        confirm = false
+                                        changeMembers(group.members - member.id)
+                                    }, enabled = model.connected && !changing, colors = neutralTextColors()) { Text("移除", color = colors.error) }
+                                }, dismissButton = { TextButton({ confirm = false }, colors = neutralTextColors()) { Text("取消") } })
                         }
                     }
                 }

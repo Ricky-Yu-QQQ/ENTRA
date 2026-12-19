@@ -136,14 +136,14 @@ internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: 
             Row(Modifier.fillMaxSize()) {
                 Scaffold(
                     modifier = (if (splitChat) Modifier.width(332.dp) else Modifier.weight(1f)).imePadding(),
-                    containerColor = if (page == "chat") colors.surfaceContainerLow else colors.surface,
+                    containerColor = colors.surface,
                     snackbarHost = { if (active == null) SnackbarHost(snackbar) },
                     topBar = {
                         if (page == "chat") {
                             HomeHeader(openDrawer) { newMenu = true }
                         } else if (page !in setOf("routines", "outcomes")) {
                             val title = when (page) {
-                                "a2ui" -> navigation.settings.first { it.id == "a2ui" }.label
+                                "github" -> "连接器 · GitHub"
                                 else -> navigation.workspace.find { it.id == page }?.label.orEmpty()
                             }
                             MobilePageHeader(title, pageBack)
@@ -163,7 +163,7 @@ internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: 
                         savedPages.SaveableStateProvider(page) {
                             when (page) {
                                 "chat" -> AssistantList(model, active, search.trim())
-                                "a2ui" -> MobileInterfaceCatalog()
+                                "github" -> GitHubSettings(model)
                                 "routines" -> RoutinesPage(model, back = pageBack, openChat = openPlanningResult)
                                 "outcomes" -> OutcomesPage(model, back = pageBack, openChat = openPlanningResult)
                                 else -> EmptyState("此页面不可用", "")
@@ -197,7 +197,7 @@ private fun HomeHeader(openWorkspace: () -> Unit, create: () -> Unit) {
             EntraWordmark()
         }
         Spacer(Modifier.weight(1f))
-        HeaderButton("新建会话", R.drawable.kubai_plus, create, accent = true)
+        HeaderButton("新建会话", R.drawable.kubai_plus, create, accent = false)
     }
 }
 
@@ -312,7 +312,7 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
 
 @Composable
 internal fun GroupAvatar(members: List<Bot>, size: Dp = 46.dp) {
-    Box(Modifier.size(size).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+    Box(Modifier.size(size),
         contentAlignment = Alignment.Center) {
         when (members.size) {
             0 -> MobileIcon(R.drawable.kubai_messages, size * .44f, tint = MaterialTheme.colorScheme.onSecondaryContainer)
@@ -348,9 +348,10 @@ internal fun StatusLabel(status: String) {
 }
 
 @Composable
-internal fun EmptyState(title: String, detail: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
+internal fun EmptyState(title: String, detail: String, icon: Int = R.drawable.kubai_grid) {
+    Column(Modifier.fillMaxWidth().padding(16.dp).background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(16.dp)).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MobileIcon(icon, 24.dp, MaterialTheme.colorScheme.onSurfaceVariant)
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -370,7 +371,7 @@ internal fun WorkspaceConnectionRow(state: WorkspaceConnection, retry: () -> Uni
             Text(stringResource(state.label), Modifier.weight(1f), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall)
             if (state == WorkspaceConnection.Offline) {
-                TextButton(retry) { Text(stringResource(R.string.workspace_reconnect)) }
+                TextButton(retry, colors = neutralTextColors()) { Text(stringResource(R.string.workspace_reconnect)) }
             }
         }
     }
@@ -378,10 +379,12 @@ internal fun WorkspaceConnectionRow(state: WorkspaceConnection, retry: () -> Uni
 
 @Composable
 internal fun RetryRow(detail: String, button: String, retry: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.errorContainer) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(Modifier.padding(8.dp), shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = .45f)),
+        color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(detail, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-            TextButton(retry) { Text(button) }
+            Button(retry, colors = inverseButtonColors()) { Text(button) }
         }
     }
 }

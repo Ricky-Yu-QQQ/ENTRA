@@ -50,7 +50,7 @@ internal fun PhoneToolbar(
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         HeaderButton(if (close) "关闭" else "返回", if (close) R.drawable.kubai_x else R.drawable.kubai_arrow_left, back)
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         trailing?.invoke()
     }
@@ -108,9 +108,8 @@ internal fun PhoneForm(
 
 @Composable
 internal fun PhoneAction(text: String, click: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val colors = MaterialTheme.colorScheme
     Button(click, modifier.heightIn(min = 44.dp), enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = colors.inverseSurface, contentColor = colors.inverseOnSurface),
+        colors = inverseButtonColors(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
         Text(text, style = MaterialTheme.typography.labelLarge)
     }
@@ -216,10 +215,22 @@ internal fun PhoneField(
     modifier: Modifier = Modifier, singleLine: Boolean = true, enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    TextField(value, change, modifier.fillMaxWidth(), placeholder = { Text(hint) }, singleLine = singleLine,
+    TextField(value, change, modifier.fillMaxWidth().border(1.dp, colors.outline, RoundedCornerShape(14.dp)), placeholder = { Text(hint) }, singleLine = singleLine,
         minLines = if (singleLine) 1 else 3, enabled = enabled, shape = RoundedCornerShape(14.dp),
         colors = TextFieldDefaults.colors(focusedContainerColor = colors.surfaceContainerHigh,
-            unfocusedContainerColor = colors.surfaceContainer, disabledContainerColor = colors.surfaceContainer,
+            unfocusedContainerColor = colors.surfaceContainerLow, disabledContainerColor = colors.surfaceContainerLow,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent))
 }
+
+@Composable
+internal fun inverseButtonColors() = ButtonDefaults.buttonColors(
+    containerColor = MaterialTheme.colorScheme.inverseSurface,
+    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+)
+
+@Composable
+internal fun neutralTextColors() = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+
+@Composable
+internal fun neutralOutlineColors() = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)

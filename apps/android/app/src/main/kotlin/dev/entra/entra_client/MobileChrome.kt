@@ -176,7 +176,6 @@ internal fun WorkspaceDrawer(
                 Text(stringResource(model.workspaceConnection.label), style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
             }
-            HeaderButton("设置", R.drawable.kubai_settings, { goTo("preferences") })
         }
         Spacer(Modifier.height(20.dp))
         Panel {
@@ -187,7 +186,7 @@ internal fun WorkspaceDrawer(
                 }
             }
             PanelDivider()
-            DetailRow(navigation.settings.first { it.id == "a2ui" }.label, icon = R.drawable.kubai_grid) { goTo("a2ui") }
+            DetailRow("连接器 · GitHub", icon = R.drawable.kubai_grid) { goTo("github") }
         }
     }
 }

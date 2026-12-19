@@ -277,12 +277,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("此工作台已归档", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                TextButton({ model.setWorkspaceArchive(chat, archived = false) }, enabled = model.connected) { Text("恢复工作台") }
+                                TextButton({ model.setWorkspaceArchive(chat, archived = false) }, enabled = model.connected, colors = neutralTextColors()) { Text("恢复工作台") }
                             }
                         } else {
                             if (requests.isNotEmpty()) {
                                 val item = requests.first()
-                                TextButton({ selectedPending = item.id }) {
+                                TextButton({ selectedPending = item.id }, colors = neutralTextColors()) {
                                     Text("${requests.size} 项待处理 · ${item.summary}", maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -305,7 +305,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             val shape = RoundedCornerShape(24.dp)
                             val elevation = if (LocalDarkAppearance.current) 0.dp else 2.dp
                             Column(Modifier.fillMaxWidth().shadow(elevation, shape)
-                                .border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
+                                .border(1.dp, if (focused) colors.onSurfaceVariant else colors.outlineVariant, shape)
                                 .background(colors.surfaceContainer, shape).padding(6.dp)) {
                                 if (replyId != null) {
                                     val quoted = reply?.content.orEmpty()
@@ -321,9 +321,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         ComposerButton("添加附件或工具", enabled = true, highlighted = false, { addMenu = true }) {
                                             MobileIcon(R.drawable.kubai_plus, 18.dp)
                                         }
-                                        DropdownMenu(addMenu, { addMenu = false }) {
-                                            DropdownMenuItem(text = { Text("附件") }, onClick = { addMenu = false; sheet = "attachment" })
-                                            if (!chat.group) DropdownMenuItem(text = { Text("技能") }, onClick = {
+                                        DropdownMenu(addMenu, { addMenu = false }, shape = RoundedCornerShape(14.dp), containerColor = colors.surfaceContainer) {
+                                            DropdownMenuItem(leadingIcon = { MobileIcon(R.drawable.kubai_plus) }, text = { Text("附件") }, onClick = { addMenu = false; sheet = "attachment" })
+                                            if (!chat.group) DropdownMenuItem(leadingIcon = { MobileIcon(R.drawable.kubai_sparkles) }, text = { Text("技能") }, onClick = {
                                                 addMenu = false
                                                 sheet = "skills"
                                             })
@@ -331,10 +331,10 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     }
                                     val hint = when {
                                         !model.connected -> stringResource(R.string.workspace_draft_placeholder)
-                                        chat.group -> "给群聊发消息（@ 提及助手）"
+                                        chat.group -> "输入消息，可用 @ 点名"
                                         workspace != null && rows.isEmpty() -> "输入指令开始工作台任务"
                                         workspace != null -> "在工作区中继续发消息"
-                                        else -> "给 ${model.title(chat)} 发消息"
+                                        else -> "发消息给 ${model.title(chat)}"
                                     }
                                     BasicTextField(
                                         value = input,
@@ -378,13 +378,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         else -> "发送消息"
                                     }
                                     ComposerButton(label, if (canStop) !stopBusy && model.connected else sendEnabled,
-                                        highlighted = true, action = { if (canStop) model.stop(chat) else submit() }) {
+                                        highlighted = sendHighlighted(sendEnabled, canStop, sending), action = { if (canStop) model.stop(chat) else submit() }) {
                                         when {
                                             stopBusy || sending && !canStop ->
                                                 CircularProgressIndicator(Modifier.size(16.dp), color = colors.inverseOnSurface, strokeWidth = 2.dp)
                                             canStop -> MobileIcon(R.drawable.kubai_square, 14.dp, colors.inverseOnSurface)
                                             else -> MobileIcon(R.drawable.kubai_arrow_up, 19.dp,
-                                                tint = colors.inverseOnSurface.copy(alpha = if (sendEnabled) 1f else .55f))
+                                                tint = if (sendEnabled) colors.inverseOnSurface else colors.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -498,7 +498,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             }
                             if (transcript.before != null) item("earlier") {
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    TextButton({ model.load(chat, earlier = true) }, enabled = model.connected && !transcript.working) {
+                                    TextButton({ model.load(chat, earlier = true) }, enabled = model.connected && !transcript.working, colors = neutralTextColors()) {
                                         Text(if (transcript.working) "正在加载" else "加载更早消息")
                                     }
                                 }
@@ -530,7 +530,6 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     }
                 }
             }
-            if (moreMenu) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .45f)))
             ChatHeader(model, chat, workspace, parentChat != null, running, back,
                 inspect = {
                     focus.clearFocus()
@@ -557,7 +556,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     moreMenu = false
                     sheet = "runtime"
                 }
-                ChatMenuItem(if (group == null) "工作区与能力" else "群聊资料", R.drawable.kubai_settings, navigate = true) {
+                ChatMenuItem(if (group == null) "助手资料" else "群聊资料", R.drawable.kubai_settings, navigate = true) {
                     moreMenu = false
                     sheet = "profile"
                 }
@@ -570,6 +569,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     }
                 }
             }
+            if (moreMenu) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .45f)))
         }
         if (membersOpen) GroupMembersOverlay(model, group) { sheet = null }
     }
@@ -596,7 +596,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     error?.let { Text(it, color = colors.error) }
                 }
             },
-            dismissButton = { TextButton({ editing = null }, enabled = !busy) { Text("取消") } },
+            dismissButton = { TextButton({ editing = null }, enabled = !busy, colors = neutralTextColors()) { Text("取消") } },
             confirmButton = {
                 TextButton({
                     busy = true
@@ -605,17 +605,17 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         editing = null
                         scope.launch { lazy.scrollToItem(0) }
                     }
-                }, enabled = !busy && text.isNotBlank() && model.connected) { Text("重新处理") }
+                }, enabled = !busy && text.isNotBlank() && model.connected, colors = neutralTextColors()) { Text("重新处理") }
             })
     }
     branchId?.let { source ->
         var name by rememberSaveable(source) { mutableStateOf("") }
         AlertDialog(onDismissRequest = { branchId = null }, title = { Text("从这条消息创建工作区") },
             text = { OutlinedTextField(name, { name = it.take(160) }, label = { Text("工作区名称") }, singleLine = true) },
-            dismissButton = { TextButton({ branchId = null }) { Text("取消") } },
+            dismissButton = { TextButton({ branchId = null }, colors = neutralTextColors()) { Text("取消") } },
             confirmButton = {
                 TextButton({ model.createWorkspace(chat, name.trim(), source); branchId = null },
-                    enabled = model.connected && name.isNotBlank()) { Text("创建工作区") }
+                    enabled = model.connected && name.isNotBlank(), colors = neutralTextColors()) { Text("创建工作区") }
             })
     }
     val selectedApproval = selectedPending?.let { model.pendingApproval(it, transcript.approvals[it]) }
@@ -643,7 +643,7 @@ private fun ColumnScope.ChatConnectionNotice(state: WorkspaceConnection, retry: 
             Text(stringResource(state.label), style = MaterialTheme.typography.labelMedium)
             if (offline) {
                 Box(Modifier.width(1.dp).height(14.dp).background(colors.outline))
-                Text(stringResource(R.string.workspace_reconnect), color = colors.primary, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.workspace_reconnect), color = colors.onSurface, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -687,7 +687,7 @@ private fun ChatHeader(
                 Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (chat.group) GroupAvatar(members, 24.dp) else BotAvatar(model.bot(chat), 24.dp, model.avatarState(model.bot(chat)), animate = true)
-                    val title = if (chat.group && members.isNotEmpty()) (listOf("你") + members.map(Bot::name)).joinToString("、")
+                    val title = if (chat.group) model.title(chat)
                         else model.bot(chat)?.name ?: model.title(chat)
                     Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -749,7 +749,7 @@ private fun ChatFade(modifier: Modifier, top: Boolean) {
 
 @Composable
 internal fun ChatReplyColor(): Color =
-    if (LocalDarkAppearance.current) Color(0xFF1B1B1E) else Color(0xFFF2F2F4)
+    if (LocalDarkAppearance.current) Color(0xFF1E1E20) else Color(0xFFF2F2F4)
 
 @Composable
 private fun AssistantExchange(
@@ -804,7 +804,7 @@ private fun AssistantExchange(
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 if (error == null) CircularProgressIndicator() else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(error.orEmpty())
-                    TextButton({ attempt++ }) { Text("重试") }
+                    TextButton({ attempt++ }, colors = neutralTextColors()) { Text("重试") }
                 }
             }
         } else Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -867,7 +867,7 @@ private fun LiveMessages(
             verticalAlignment = Alignment.CenterVertically) {
             Text(if (bot != null) "${bot.name} · 运行中…" else "运行中…",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (stop != null) TextButton(stop) { Text("停止此助手") }
+            if (stop != null) TextButton(stop, colors = neutralTextColors()) { Text("停止此助手") }
         }
     }
 }
@@ -968,7 +968,7 @@ private fun MessageBubble(
         }
     }
     val dark = LocalDarkAppearance.current
-    val userColor = if (dark) colors.surfaceContainerHigh else Color(0xFF1C1C1E)
+    val userColor = if (dark) Color(0xFF494D59) else Color(0xFF1C1C1E)
     val plainReply = !message.mine && (interaction == null || kind == "reply") && !model.replyBackground
     val groupReply = !message.mine && (chat.group || showAuthor)
     val author = model.bots.find { it.id == message.author }
@@ -1005,7 +1005,7 @@ private fun MessageBubble(
                     ) {
                         Column(if (plainReply) Modifier.padding(vertical = 4.dp)
                             else Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
-                            if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors) }
+                            if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors, literal = message.mine) }
                             for (file in message.artifacts) MessageAttachment(model, file, download)
                             for (surface in message.surfaces) key(surface.text("surfaceId")) {
                                 InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
@@ -1036,7 +1036,7 @@ private fun ApprovalMessage(message: Message, status: String?, canReview: Boolea
             else -> "审批请求"
         }, style = MaterialTheme.typography.titleSmall)
         Text(summary, style = MaterialTheme.typography.bodySmall)
-        if (status == "pending") TextButton(review, enabled = canReview) { Text("处理审批") }
+        if (status == "pending") TextButton(review, enabled = canReview, colors = neutralTextColors()) { Text("处理审批") }
     }
 }
 
@@ -1064,7 +1064,7 @@ private fun RowScope.ActivityBot(bot: Bot?, name: String) {
 }
 
 @Composable
-internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap()) {
+internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap(), literal: Boolean = false) {
     val dark = LocalDarkAppearance.current
     val names = remember(memberColors) {
         memberColors.keys.filter(String::isNotBlank).sortedByDescending(String::length)
@@ -1076,10 +1076,10 @@ internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyM
     val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
     val linkColor = if (dark) Color(0xFF92C4FF) else Color(0xFF165CAA)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (block in remember(text) { markdownBlocks(text) }) {
+        for (block in remember(text, literal) { markdownBlocks(text, literal) }) {
             if (block !is org.commonmark.node.FencedCodeBlock) {
-                val paragraph = remember(block, mono, codeBackground, linkColor, names, memberColors) {
-                    markdownText(block, mono, codeBackground, linkColor, names, memberColors, dark)
+                val paragraph = remember(block, mono, codeBackground, linkColor, names, memberColors, dark, literal) {
+                    markdownText(block, mono, codeBackground, linkColor, names, memberColors, dark && !literal)
                 }
                 if (paragraph.isNotEmpty()) {
                     val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
@@ -1108,7 +1108,7 @@ internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyM
                 val language = block.info.orEmpty().ifBlank { "代码" }
                 Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
                     Column(Modifier.padding(8.dp)) {
-                        TextButton({ expanded = !expanded }) { Text(if (expanded) "收起 $language" else "展开 $language") }
+                        TextButton({ expanded = !expanded }, colors = neutralTextColors()) { Text(if (expanded) "收起 $language" else "展开 $language") }
                         if (expanded) Text(part, style = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalEntraMono.current))
                     }
                 }
@@ -1169,6 +1169,6 @@ private fun ComposerTag(text: String, remove: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(remove) { Text("移除") }
+        TextButton(remove, colors = neutralTextColors()) { Text("移除") }
     }
 }

@@ -37,7 +37,7 @@ internal fun GitHubSettings(model: Workbench) {
         else {
             ResourceFeedback(resource)
             if (grants.isEmpty() && !resource.loading && resource.error == null)
-                Text("暂无共享仓库。可在桌面端 GitHub 连接器的 Bot 权限中开启设备共享。")
+                EmptyState("暂无共享仓库", "在桌面端 GitHub 连接器的助手权限中开启设备共享。")
             for (grant in grants) {
                 PhoneSection(grant.text("name")) {
                     gitHubAccess(grant).forEachIndexed { index, entry ->
@@ -55,19 +55,19 @@ internal fun GitHubSettings(model: Workbench) {
                     }
                 }
             }
-            TextButton(onClick = resource.retry, enabled = !resource.loading) { Text("刷新") }
+            TextButton(onClick = resource.retry, enabled = !resource.loading, colors = neutralTextColors()) { Text("刷新") }
         }
     }
     selected?.let { entry ->
         AlertDialog(onDismissRequest = { selected = null }, title = { Text("撤销仓库授权？") },
             text = { Text(entry.name + " 将无法再通过此连接器访问 " + entry.repository + "，相关自动化也会停止触发。") },
-            dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { selected = null }, colors = neutralTextColors()) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
                     selected = null
                     pending = true
                     model.mutate("api/connectors/github/mobile/revoke", entry.removal(), done = { pending = false })
-                }) { Text("撤销") }
+                }, colors = neutralTextColors()) { Text("撤销") }
             })
     }
 }

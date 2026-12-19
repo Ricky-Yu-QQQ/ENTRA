@@ -334,8 +334,24 @@ progress::-moz-progress-bar {
 }
 .cached-offline button:hover { background: var(--control); }
 .load-error {
-  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--danger) 9%, var(--canvas));
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--danger) 50%, var(--line));
 }
+.load-error button {
+  flex: none;
+  background: var(--inverse);
+  color: var(--on-inverse);
+  border-radius: 999px;
+  padding: 7px 16px;
+}
+.page-content:has(.load-error) .usage-refresh { display: none; }
 .standalone-catalog {
   height: 100%;
   overflow: auto;

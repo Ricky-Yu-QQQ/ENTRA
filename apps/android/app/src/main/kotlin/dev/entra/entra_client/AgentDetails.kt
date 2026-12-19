@@ -63,7 +63,7 @@ internal fun ProfilePage(
         if (capability != null) capability = null else close()
     }
     val detailScroll = rememberScrollState()
-    val title = capability ?: if (chat.group) "群聊资料" else "助手工作区"
+    val title = capability ?: if (chat.group) "群聊资料" else "助手资料"
     val selectedEntries = assistantCapabilities.firstOrNull { it.first == capability }?.second
     val canChangeRuntime = bot != null && model.connected && !model.assistantRunning(bot.id)
     val planning = capability in listOf("任务", "目标", "自动化")
@@ -192,6 +192,8 @@ private fun AssistantInfo(
     PhoneSection("环境与模型") {
         PhoneRow("所在主机", value = model.displayHost ?: "等待同步", compact = true)
         PanelDivider()
+        PhoneRow("运行时", value = providerLabel(bot.provider), leading = { RuntimeBadge(bot.provider) })
+        PanelDivider()
         PhoneRow("默认模型", value = bot.model.ifBlank { "默认" }, enabled = canChangeRuntime, compact = true, click = openRuntime)
         if (bot.role.isNotBlank() && bot.role != "Assistant") {
             PanelDivider()
@@ -289,7 +291,7 @@ private fun Directories(paths: List<String>, defaultPath: String) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SelectionContainer { Text(path, style = MaterialTheme.typography.bodyMedium) }
             }
-            TextButton({ clipboard.setText(AnnotatedString(path)) }, Modifier.semantics { contentDescription = "复制路径" }) {
+            TextButton({ clipboard.setText(AnnotatedString(path)) }, Modifier.semantics { contentDescription = "复制路径" }, colors = neutralTextColors()) {
                 Text("复制")
             }
         }

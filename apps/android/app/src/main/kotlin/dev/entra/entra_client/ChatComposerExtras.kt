@@ -64,22 +64,22 @@ internal fun TextAttachmentDialog(initial: DraftAttachment?, close: () -> Unit, 
             }
         }
     }
-    AlertDialog(
+    AlertDialog(shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
         onDismissRequest = close, title = { Text("添加文本附件") },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ picker.launch(arrayOf("*/*")) }, enabled = !loading) { Text("选择文件") }
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("附件名称") }, singleLine = true)
-                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("内容") }, minLines = 3, maxLines = 7)
+                OutlinedButton({ picker.launch(arrayOf("*/*")) }, enabled = !loading, colors = neutralOutlineColors()) { Text("选择文件") }
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), label = { Text("附件名称") }, singleLine = true)
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), label = { Text("内容") }, minLines = 3, maxLines = 7)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
-        dismissButton = { TextButton(close) { Text("取消") } },
+        dismissButton = { TextButton(close, colors = neutralTextColors()) { Text("取消") } },
         confirmButton = {
             TextButton({
                 if (text.encodeToByteArray().size > maxAttachmentBytes || '\u0000' in text) error = "文本附件不能超过 64 KB。"
                 else attach(DraftAttachment(name.trim(), text))
-            }, enabled = !loading && name.isNotBlank() && text.isNotBlank()) { Text("添加") }
+            }, enabled = !loading && name.isNotBlank() && text.isNotBlank(), colors = neutralTextColors()) { Text("添加") }
         },
     )
 }
@@ -95,7 +95,7 @@ internal fun ChatSkillSheet(model: Workbench, agentId: String?, close: () -> Uni
         if (skills.data != null && rows.isEmpty()) Text("暂无可用技能")
         for (skill in rows) {
             val slug = skill.text("slug")
-            if (slug.isNotBlank()) TextButton({ select(slug) }) { Text(skill.text("name").ifBlank { slug }) }
+            if (slug.isNotBlank()) TextButton({ select(slug) }, colors = neutralTextColors()) { Text(skill.text("name").ifBlank { slug }) }
         }
     }
 }

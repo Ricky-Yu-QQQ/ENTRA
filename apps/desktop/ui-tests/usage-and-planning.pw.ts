@@ -130,6 +130,26 @@ test("shows metered replies by date and navigates usage grouped by chat, bot and
   await expect(page.getByRole("tabpanel", { name: agent.name })).toContainText("用量核对完成");
 });
 
+test("ignores idle cache counters but preserves active uncertainty", async ({ page, request }) => {
+  const { conversation, agent } = await seedChat(request, "缓存测试", "合计");
+  const row = { day: "2026-12-01", conversationId: conversation.id, agentId: agent.id, providerId: null, replies: 1 };
+  const idle = { ...row, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cacheHitUnavailable: true };
+  const valid = { ...row, inputTokens: 240, cachedInputTokens: 60, outputTokens: 80 };
+  let usage: object[] = [idle, valid];
+  await page.route("**/api/usage?*", route => route.fulfill({ json: { from: "2026-01-01", until: "2026-12-02", usage } }));
+  for (const [rows, expected] of [
+    [[idle, valid], "25%"], [[idle], "—"], [[valid, { ...valid, cachedInputTokens: undefined }], "—"],
+    [[valid, { ...valid, cachedInputTokens: 241 }], "—"], [[valid, { ...valid, cacheHitUnavailable: true }], "—"],
+    [[valid, { ...valid, inputTokens: 60, cachedInputTokens: 0 }], "20%"],
+  ] as const) {
+    usage = [...rows];
+    await page.goto("/#chat/" + conversation.id);
+    await page.reload();
+    const panel = await openUsage(page);
+    await expect(panel.locator(".usage-totals .usage-cache-hit")).toHaveText(expected);
+  }
+});
+
 test("marks incompatible cache counters unavailable before mixing providers", async ({ page, request }) => {
   const { conversation, agent } = await seedChat(request, "混合计量", "缓存口径");
   await page.route("**/api/usage?*", route => {
@@ -259,8 +279,12 @@ test("recovers a failed report and groups historical messages without a runtime 
   const usage = await openUsage(page);
   const alert = usage.getByRole("alert");
   await expect(alert).toContainText("用量服务暂时不可用");
+  const retry = alert.getByRole("button", { name: "重试", exact: true });
+  await expect(usage.getByRole("button", { name: "刷新用量" })).toBeHidden();
+  await expect(retry).not.toHaveCSS("color", await alert.evaluate(el => getComputedStyle(el).color));
   recovered = true;
-  await alert.getByRole("button", { name: "重试", exact: true }).click();
+  await retry.click();
+  await expect(usage.getByRole("button", { name: "刷新用量" })).toBeVisible();
   await expect(usage.getByRole("row", { name: /旧版用量助手/u })).toContainText("320");
   await expect(usage.getByRole("group", { name: "按 UTC 日期查看用量" }).getByRole("button")).toHaveCount(365);
   await usage.getByRole("button", { name: "按运行时", exact: true }).click();
