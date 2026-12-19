@@ -716,6 +716,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   };
   await expectCentered(started);
   await expectCentered(progress);
+  await expect(progress.locator("../..")).toContainText("已记录到主聊天");
   await expect(started).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(feed.getByText("已核对安装包清单。", { exact: true })).toHaveCount(0);
   await expect(feed.getByRole("button", { name: "打开工作台消息", exact: true })).toHaveCount(0);
@@ -752,7 +753,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(source.locator(".avatar")).toHaveCount(0);
   await expect(feed.getByRole("button", { name: /消息来自.*后台验收助手/ })).toHaveCount(0);
   await screenshot(page, info, "workspace-message-origin");
-  const outgoingUpdate = feed.getByRole("button", { name: "已向主聊天更新", exact: true });
+  const outgoingUpdate = feed.getByRole("button", { name: "上报任务进度", exact: true });
   await expectCentered(outgoingUpdate);
   await expect(feed).not.toContainText("已核对安装包清单。");
   await outgoingUpdate.click();
@@ -815,7 +816,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await main.click();
   await completed.click();
   await jump("任务更新");
-  await expect(feed.locator(".message-activity:focus")).toContainText("已向主聊天更新");
+  await expect(feed.locator(".message-activity:focus")).toContainText("上报任务进度");
   await expect(feed).not.toContainText("已核对安装包清单。");
   await openChatPicker(page);
   await main.click();

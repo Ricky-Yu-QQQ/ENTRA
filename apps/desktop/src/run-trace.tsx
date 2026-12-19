@@ -85,7 +85,7 @@ export type ReplyTrace = {
 };
 type Page = { steps: Step[]; total: number };
 type Chunk = { detail: string; next: number | null };
-const pageSize = 50;
+
 
 function toolLabel(step: Step) {
   if (!step.actions?.length) return actionLabel(step.label, step.kind);
@@ -251,21 +251,21 @@ function keepLiveHeight(button: HTMLButtonElement, rolling: () => boolean) {
   });
 }
 
-function Stage(p: { group: Group; rolling: boolean; resource?: string; base: number; toggle(open: boolean): void; report(error: unknown): void }) {
+function Stage(p: { group: Group; rolling: boolean; resource?: string; report(error: unknown): void }) {
   const [open, setOpen] = createSignal(false);
   const items = () => p.group.items;
   const first = () => items()[0];
   const compact = () => operation(first()) === "compact";
   const available = () => !compact() || !!first().detail || !!first().hasDetail;
   const detailUrl = (step: Step, i: number) => p.resource && !step.detail
-    ? p.resource + "&step=" + (p.base + p.group.start + i) : undefined;
+    ? p.resource + "&step=" + (p.group.start + i) : undefined;
   const status = () => items().find(s => s.status === "failed")?.status ??
     items().find(s => s.status !== "completed")?.status ?? "completed";
   return <Show when={items()[0].kind !== "commentary"} fallback={
     <div class="process-comment"><Markdown text={items()[0].detail ?? ""} report={p.report} /></div>
   }>
     <button ref={button => keepLiveHeight(button, () => p.rolling)} type="button" class="process-toggle" classList={{ "process-compact": compact(), "process-group": !compact() }}
-      disabled={!available()} aria-expanded={available() ? open() : undefined} data-status={status()} onClick={() => { p.toggle(!open()); setOpen(!open()); }}>
+      disabled={!available()} aria-expanded={available() ? open() : undefined} data-status={status()} onClick={() => { setOpen(!open()); }}>
       <OperationIcon step={items().find(step => step.status === "running") ?? (p.rolling ? items().at(-1)! : first())}
         parallel={items().filter(step => step.status === "running").length > 1} />
       <span>{groupLabel(items(), p.rolling)}</span>
@@ -299,64 +299,40 @@ function Stage(p: { group: Group; rolling: boolean; resource?: string; base: num
 }
 
 function ProcessBody(p: { reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
-  const [selected, select] = createSignal<number>();
-  const total = () => p.reply.count ?? p.reply.steps.length;
-  const last = () => Math.max(0, Math.ceil(total() / pageSize) - 1);
-  // Keep the current page stable while the user inspects live output across a page boundary.
-  const [pinned, pin] = createSignal<number>();
-  let expanded = 0;
-  function toggle(open: boolean) {
-    expanded += open ? 1 : -1;
-    pin(expanded ? page() : undefined);
-  }
-  function go(index?: number) {
-    expanded = 0;
-    select(index);
-    pin(undefined);
-  }
-  const page = createMemo(() => Math.min(selected() ?? pinned() ?? (p.live ? last() : 0), last()));
-  const start = () => page() * pageSize;
   const [result, { refetch }] = lazyRead(
-    () => !p.live && p.reply.resource ? p.reply.resource + "&page=" + page() : undefined,
-    (url, signal) => api<Page & { traceSteps?: Step[] }>(url, "GET", undefined, false, signal),
+    () => !p.live ? p.reply.resource : undefined,
+    async (url, signal) => {
+      const rows: Step[] = [];
+      for (let page = 0; ; page++) {
+        const data = await api<Page & { traceSteps?: Step[] }>(url + "&page=" + page, "GET", undefined, false, signal);
+        if (data.traceSteps) return data.traceSteps;
+        rows.push(...data.steps);
+        if (rows.length >= data.total) return rows;
+        if (!data.steps.length) throw new Error(t("执行过程不完整", "Incomplete process history"));
+      }
+    },
   );
-  const rows = createMemo(() => {
-    if (p.live || !p.reply.resource) return p.reply.steps.slice(start(), start() + pageSize);
-    const data = result()?.data;
-    return data?.steps ?? data?.traceSteps?.slice(start(), start() + pageSize) ?? [];
-  });
-  const stages = createMemo(() => groups(rows()));
+  const stages = createMemo(() => groups(p.live || !p.reply.resource ? p.reply.steps : result()?.data ?? []));
   return <>
-    <Show when={last() > 0}>
-      <nav class="trace-pages" aria-label={t("执行过程分页", "Process pages")}>
-        <button type="button" disabled={!page()} onClick={() => go(0)}>{t("首页", "First")}</button>
-        <button type="button" disabled={!page()} onClick={() => go(page() - 1)}>{t("上一页", "Previous")}</button>
-        <span>{page()+1} / {last()+1}</span>
-        <button type="button" disabled={page() === last()} onClick={() => go(page()+1)}>{t("下一页", "Next")}</button>
-        <button type="button" disabled={page() === last()} onClick={() => go(p.live ? undefined : last())}>{t("最后一页", "Last")}</button>
-      </nav>
-    </Show>
     <Show when={result.loading}>{t("正在加载…", "Loading…")}</Show>
     <Show when={result()?.error}>{error => <Retry error={error()} retry={() => void refetch()} />}</Show>
-    <Show when={!result.loading && String(page())} keyed>
+    <Show when={!result.loading}>
       <Index each={stages()}>{(group, i) => <Stage group={group()}
-        rolling={!!p.live && page() === last() && i === stages().length - 1}
-        resource={p.reply.resource} base={start()} toggle={toggle} report={p.report} />}</Index>
+        rolling={!!p.live && i === stages().length - 1}
+        resource={p.reply.resource} report={p.report} />}</Index>
     </Show>
     <Show when={p.reply.metrics}>{m => <TraceMetricsList metrics={m()} />}</Show>
   </>;
 }
 
 export function RunProcess(p: { reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
-  const [expanded, setExpanded] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(!!p.live);
   return <section class="run-process" aria-label={t("执行过程", "Execution process")}>
-    <Show when={!p.live}>
       <button type="button" class="process-toggle" aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
         <Clock3 size={14} aria-hidden="true" />
         <span>{p.reply.durationMs !== undefined ? t("用时 ", "Took ") + elapsedLabel(p.reply.durationMs) : t("执行过程", "Execution process")}</span>
         <ChevronRight class="trace-chevron" size={14} />
       </button>
-    </Show>
-    <Show when={p.live || expanded()}><ProcessBody {...p} /></Show>
+    <Show when={expanded()}><ProcessBody {...p} /></Show>
   </section>;
 }

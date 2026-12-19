@@ -1,4 +1,4 @@
-import { taskActivityLabel } from "./task-activity";
+import { deliveryLabel, taskActivityLabel } from "./task-activity";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
@@ -278,7 +278,7 @@ export function Chat(p: {
     let lastSeq = 0;
     const rows = w.messages().filter(message => {
       const activity = message.assistantInteraction;
-      return !(workbench() && activity?.workspaceActivity === "completed" && !messageText(message).trim() && !message.artifacts.length);
+      return !(workbench() && activity?.workspaceActivity === "completed" && !activity.workspaceDelivery && !messageText(message).trim() && !message.artifacts.length);
     }).map((message) => {
       lastSeq = message.seq ?? lastSeq;
       const position = w.replyPosition(message.id);
@@ -848,6 +848,13 @@ export function Chat(p: {
                         </button>
                         <Show when={!linkOnly}>{actions()}</Show>
                       </div>
+                      <Show when={peer()?.workspaceDelivery && peer()}>{item =>
+                        <Show when={item().reportMessageId} fallback={<span class="workspace-delivery">{deliveryLabel(item())}</span>}>
+                          {id => <button class="workspace-delivery" type="button" onClick={() => p.openMessage({
+                            conversationId: workbench() ? item().peerConversationId! : m.conversationId, messageId: id(), requestId: item().requestId, kind: "reply",
+                          })}>{deliveryLabel(item())}</button>}
+                        </Show>
+                      }</Show>
                     </article>
                   </>
                 );
@@ -913,9 +920,12 @@ export function Chat(p: {
                         {row(body, undefined, "origin")}
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
+                        <Show when={interaction().workspaceActivity === "completed" && interaction().workspaceDelivery}>
+                          {activity(<span>{t("执行结果", "Execution result")}</span>, openLinkedMessage)}
+                        </Show>
                         <Show when={interaction().workspaceActivity !== "completed"}>
                           {activity(<span>{interaction().workspaceActivity === "progress"
-                            ? t("已向主聊天更新", "Updated the main chat")
+                            ? interaction().workspaceStage ? t("阶段完成", "Stage finished") : t("上报任务进度", "Task progress sent")
                             : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
                         </Show>
                         <Show when={body() && (interaction().workspaceActivity !== "progress" ||
@@ -926,7 +936,7 @@ export function Chat(p: {
                       <Match when={interaction().taskId}>{(id) =>
                         activity(<>
                           <ListChecks size={14} aria-hidden="true" />
-                          <span>{taskActivityLabel(interaction())}</span>
+                          <span>{interaction().workspaceStage ? t("阶段完成", "Stage finished") : taskActivityLabel(interaction())}</span>
                           <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
                         </>, () => {
                           if (interaction().workspaceActivity !== "started") return p.go("tasks", id());
