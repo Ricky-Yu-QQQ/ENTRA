@@ -567,6 +567,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect((await history(main.id)).find(m => m.id === result.id)?.assistantInteraction)
         .toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
+      expect((await history(work.threadId)).find(m => m.assistantInteraction?.peerMessageId === result.id)?.assistantInteraction)
+        .toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
       const summary = summaryInputs()[0][1].text;
       expect(summary).not.toContain("COMPLETED · Verify the release artifacts");
       expect(summary).toContain("FAILED · Check only the desktop packages");

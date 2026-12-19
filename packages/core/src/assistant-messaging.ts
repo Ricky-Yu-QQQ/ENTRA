@@ -99,6 +99,10 @@ function coordinationId(runId: string) {
   return createHash("sha256").update(JSON.stringify(["coordination", runId])).digest("hex");
 }
 
+function workspaceMirrorId(id: string) {
+  return createHash("sha256").update(JSON.stringify(["workspace-mirror", id])).digest("hex");
+}
+
 function workspaceResultId(taskId: string, attempt?: number | null): string {
   // The final notice also serves as the automatic response task's durable ID.
   return createHash("sha256").update(JSON.stringify(["workspace-result", taskId, ...(attempt == null ? [] : [attempt])])).digest("hex");
@@ -1110,7 +1114,8 @@ export class AssistantMessaging {
     const original = this.database.getMessage(id);
     const link = original?.assistantInteraction;
     if (!original || !link?.workspaceDelivery) return;
-    const other = link.peerMessageId && this.database.getMessage(link.peerMessageId);
+    const other = this.database.getMessage(workspaceMirrorId(id)) ??
+      (link.peerMessageId && this.database.getMessage(link.peerMessageId));
     const pair = other && other.conversationId === link.peerConversationId &&
       other.assistantInteraction?.requestId === link.requestId && other.assistantInteraction.peerMessageId === id;
     for (const message of pair ? [original, other] : [original]) {
@@ -1221,13 +1226,13 @@ export class AssistantMessaging {
       durationMs: run?.finishedAt ? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined,
     }, report ?? text, now, { artifacts, id: report !== undefined ? resultId : undefined });
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attemptCount, replyDeliveredRunId: null });
-    if (report !== undefined || status === "COMPLETED" && sender.agentId !== request.recipientAgentId && request.route !== "legacy") {
-      this.scheduleNotice(reply, append);
-    }
     if (ownWorkspace) this.publishMessage(append, target, {
       requestId: request.id, kind: "reply", peerAgentId: sender.agentId, peerName: recipient?.name ?? "Assistant",
       peerConversationId: origin.id, peerMessageId: reply.id, traceRunId: run?.id, workspaceActivity, workspaceStage: reply.assistantInteraction?.workspaceStage,
-    }, messageId ? "" : text, now);
+    }, messageId ? "" : text, now, { id: workspaceMirrorId(reply.id) });
+    if (report !== undefined || status === "COMPLETED" && sender.agentId !== request.recipientAgentId && request.route !== "legacy") {
+      this.scheduleNotice(reply, append);
+    }
   }
 
   private claimInbox(run: TaskRun, conversation: Conversation, historyAfterSeq: number, includeNotes: boolean): InboxItem[] {

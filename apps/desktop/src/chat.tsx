@@ -278,7 +278,7 @@ export function Chat(p: {
     let lastSeq = 0;
     const rows = w.messages().filter(message => {
       const activity = message.assistantInteraction;
-      return !(workbench() && activity?.workspaceActivity === "completed" && !messageText(message).trim() && !message.artifacts.length);
+      return !(workbench() && activity?.workspaceActivity === "completed" && !activity.workspaceDelivery && !messageText(message).trim() && !message.artifacts.length);
     }).map((message) => {
       lastSeq = message.seq ?? lastSeq;
       const position = w.replyPosition(message.id);
@@ -920,6 +920,9 @@ export function Chat(p: {
                         {row(body, undefined, "origin")}
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
+                        <Show when={interaction().workspaceActivity === "completed" && interaction().workspaceDelivery}>
+                          {activity(<span>{t("执行结果", "Execution result")}</span>, openLinkedMessage)}
+                        </Show>
                         <Show when={interaction().workspaceActivity !== "completed"}>
                           {activity(<span>{interaction().workspaceActivity === "progress"
                             ? interaction().workspaceStage ? t("阶段完成", "Stage finished") : t("上报任务进度", "Task progress sent")
