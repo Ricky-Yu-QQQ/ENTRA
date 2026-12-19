@@ -837,10 +837,18 @@ test("macOS shows the latest context beside send and in the conversation picker"
 
   await win.text(".transcript", "已完成回归检查。");
   await waitFor("native context data", () => win.evaluate(() => document.querySelector(".composer .usage-ring")?.getAttribute("aria-label")?.includes("85.0%")));
-  await win.evaluate(() => document.querySelector(".composer .usage-ring").focus());
-  await win.screenshot("native-context-usage");
+  // A background WKWebView can ignore focus(). Verify hit testing and use the
+  // button's activation path. Playwright covers keyboard focus and Escape.
+  await waitFor("context meter hit target", () => win.evaluate(() => {
+    const ring = document.querySelector(".composer .usage-ring");
+    if (!ring) return false;
+    const r = ring.getBoundingClientRect();
+    return ring.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }));
+  await win.evaluate(() => document.querySelector(".composer .usage-ring").click());
   await win.text(".usage-tip", "850");
   await win.text(".usage-tip", "75%");
+  await win.screenshot("native-context-usage");
   await win.evaluate(() => document.querySelector(".conversation-switcher > button").click());
   await waitFor("per-thread meters", () => win.evaluate(() =>
     document.querySelectorAll(".conversation-option-row .usage-ring").length === 2));

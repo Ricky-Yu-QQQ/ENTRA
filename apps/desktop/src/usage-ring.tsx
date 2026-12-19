@@ -19,11 +19,16 @@ export function UsageRing(p: { id: string; running: boolean; updated?: string })
     observer.observe(button);
     onCleanup(() => observer.disconnect());
   });
+  let currentId: string | undefined;
   createEffect(() => {
     const id = p.id;
-    setData(undefined);
-    setPosition(undefined);
-    if (!visible() || !id) return;
+    const shown = visible();
+    if (currentId !== id || !shown) {
+      currentId = id;
+      setData(undefined);
+      setPosition(undefined);
+    }
+    if (!shown || !id) return;
     const running = p.running;
     if (!running) void p.updated;
     let disposed = false, timer: number | undefined;
