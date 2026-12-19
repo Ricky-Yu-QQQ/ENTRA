@@ -123,13 +123,19 @@ try {
   if (!values.case || values.case === "local-stream-scroll") {
     const local = { url: await startFixture("server") };
     const name = "Linux Local Scroll Bot";
-    const { conversation } = await (await request(local, "agents", {
+    const { conversation, agent } = await (await request(local, "agents", {
       name, providerId: "codex-app-server", greetingLanguage: "zh-CN",
     })).json();
     await request(local, `conversations/${conversation.id}/prompt`, {
       content: "Fixture reply: History seeded\n\n" + "Earlier message for scroll history.\n\n".repeat(32),
     });
-    await runScreen("local-stream-scroll", local, name, conversation.id);
+    const second = await (await request(local, "agents", {
+      name: "Linux Second Bot", providerId: "codex-app-server",
+    })).json();
+    const { channel } = await (await request(local, "channels", {
+      title: "Linux Scroll Room", memberIds: [agent.id, second.agent.id],
+    })).json();
+    await runScreen("local-stream-scroll", local, name, conversation.id, channel.id);
   }
   if (!values.case || values.case === "remote-profile") {
     const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);
