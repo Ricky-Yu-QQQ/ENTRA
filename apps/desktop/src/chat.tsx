@@ -1,3 +1,4 @@
+import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
 import { deliveryLabel, taskActivityLabel } from "./task-activity";
 import { DotConnection, DotReceipt } from "./dot-activity";
@@ -840,6 +841,10 @@ export function Chat(p: {
                         activity(<><span>{t("已创建自动化", "Automation created")}</span><strong class="timeline-name">{body()}</strong></>,
                           () => p.go("automations", id()))
                       }</Match>
+                      <Match when={interaction().backgroundNotice}>
+                        <div class="activity-line">{t("后台等待结束", "Background wait ended")}</div>
+                        {row(body)}
+                      </Match>
                       <Match when={!own()}>
                         {activity(<>
                           <span>{interaction().kind !== "sent" ? t("消息来自", "Message from")
@@ -883,6 +888,8 @@ export function Chat(p: {
                           <span>{interaction().workspaceStage ? t("阶段完成", "Stage finished") : taskActivityLabel(interaction())}</span>
                           <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
                         </>, () => {
+                          if (!workbench() && interaction().workspaceActivity === "completed" && linkedThread() && linkedThread() !== w.id() && interaction().peerMessageId)
+                            return openLinkedMessage();
                           if (interaction().workspaceActivity !== "started") return p.go("tasks", id());
                           if (!linkedThread() || linkedThread() === w.id()) {
                             return w.report(new Error(t("找不到派发消息对应的工作台", "Dispatch workspace unavailable")));
@@ -1099,6 +1106,7 @@ export function Chat(p: {
               </Show>
             </button>
           </Show>
+          <Show when={w.id() && !dot() && !offlineHost()}><UsageRing id={w.id()} running={w.running()} updated={w.chat()?.updatedAt} /></Show>
         </div>
       </form>
       </Show>

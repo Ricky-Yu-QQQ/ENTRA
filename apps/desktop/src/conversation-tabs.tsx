@@ -1,3 +1,4 @@
+import { UsageRing } from "./usage-ring";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Agent, Conversation } from "@entra/contracts";
 import { Archive, Check, Pin, Plus, Search, Waypoints } from "./icons";
@@ -153,6 +154,7 @@ export function ConversationTabs(p: {
           <span class="conversation-running">{activityLabel(entry().activity)}</span>
         </Show>
       </button>
+      <Show when={id}><UsageRing id={id} running={entry().activity === "running"} /></Show>
       <Show when={id && !entry().archivedAt}>
         <IconButton icon={Pin} class="conversation-pin" active={entry().pinned}
           label={current() ? (entry().pinned ? t("取消置顶当前对话", "Unpin chat") : t("置顶当前对话", "Pin chat"))

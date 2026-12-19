@@ -464,7 +464,9 @@
 .inline-draft .message-bot-mention:not(.channel-tag) { display: inline-block; max-width: 100%; }
 .assistant-chat-bubble .markdown > :first-child { margin-block-start: 0; }
 .assistant-chat-bubble .markdown > :last-child { margin-block-end: 0; }
-.composer-toolbar > :is(.send, .stop) { grid-area: 2 / 3; }
+.composer:has(.usage-ring) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.composer-toolbar > .usage-ring { grid-area: 2 / 3; align-self: center; }
+.composer-toolbar > :is(.send, .stop) { grid-area: 2 / -2; }
 
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop) { background: var(--chat-send-fill); color: var(--chat-send-ink); }
 :is(.composer-toolbar, .channel-composer-row) > :is(.send, .stop):not(:disabled):hover { background: var(--chat-send-fill); filter: brightness(1.15); }
@@ -1544,3 +1546,15 @@ details[open].timeline-tasks > .timeline-link {
   font-size: 12px;
 }
 button.workspace-delivery { cursor: pointer; text-decoration: underline; }
+
+.usage-ring { flex: none; display: grid; place-items: center; width: 26px; height: 28px; padding: 0; color: var(--text-secondary); border: none; border-radius: 50%; background: transparent; }
+.usage-ring:hover, .usage-ring:focus-visible { color: var(--text); background: var(--bg-surface-hover); }
+.usage-tip { position: fixed; pointer-events: none; z-index: 9999; width: min(280px, 96vw); background: var(--bg-surface); color: var(--text); box-shadow: 0 6px 30px #0002; border: 1px solid var(--border-subtle); border-radius: 14px; padding: 14px 16px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.usage-tip div { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--text-secondary); }
+.usage-tip div:nth-child(2) { border-bottom: 1px solid var(--border-subtle); padding-bottom: 10px; }
+.usage-tip b { font-weight: 500; color: var(--text); }
+.composer-stacked .composer-toolbar > :is(.send, .stop) { order: 1; }
+@media (max-width: 440px) {
+  .composer:has(.usage-ring) { column-gap: 2px; padding-inline: 4px; }
+  .composer .usage-ring { width: 20px; }
+}

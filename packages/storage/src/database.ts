@@ -561,6 +561,8 @@ export class EntraDatabase {
 
   shouldSummarizeWorkspace(run: Pick<TaskRun, "id" | "conversationId" | "taskId">): boolean {
     return this.hasUserPrompt(run) || !!this.sqlite.prepare(
+      "SELECT 1 FROM workspace_inbox WHERE wake_id=? LIMIT 1"
+    ).get(run.taskId) || !!this.sqlite.prepare(
       "SELECT 1 FROM workspace_incoming WHERE task_id = ? AND coalesce(json_extract(request, '$.expectsReply'), 1) = 1"
     ).get(run.taskId);
   }
@@ -780,6 +782,25 @@ export class EntraDatabase {
 
   markChannelPosted(taskId: string, messageId: string): void {
     this.channelDeliveries.update(eq(schema.channelDeliveries.id, taskId), { publicMessageId: messageId });
+  }
+
+  conversationUsage(id: string) {
+    // Per-run snapshots are cumulative. Message bubbles may split or share a single run.
+    const totals = this.sqlite.prepare(`
+      WITH usage AS (
+        SELECT json_extract(trace_metrics,'$.inputTokens') AS i, json_extract(trace_metrics,'$.outputTokens') AS o,
+          json_extract(trace_metrics,'$.cachedInputTokens') AS c, json_extract(trace_metrics,'$.cacheHitUnavailable') AS unknown
+        FROM task_runs WHERE conversation_id=? AND trace_metrics IS NOT NULL
+      )
+      SELECT sum(i) AS inputTokens, sum(o) AS outputTokens, sum(c) AS cachedInputTokens,
+        max(CASE WHEN i>0 AND (unknown OR c IS NULL OR c<0 OR c>i) THEN 1 ELSE 0 END) AS unavailable FROM usage
+    `).get(id)!;
+    const latest = this.sqlite.prepare(`
+      SELECT json_extract(trace_metrics,'$.contextUsed') AS contextUsed, json_extract(trace_metrics,'$.contextWindow') AS contextWindow
+      FROM task_runs WHERE conversation_id=? AND trace_metrics IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1
+    `).get(id);
+    return { inputTokens: totals.inputTokens, outputTokens: totals.outputTokens, cachedInputTokens: totals.cachedInputTokens,
+      cacheHitUnavailable: !!totals.unavailable, ...latest };
   }
 
   listDailyTokenUsage(from: string, until: string): DailyTokenUsage[] {

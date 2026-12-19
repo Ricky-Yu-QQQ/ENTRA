@@ -593,8 +593,8 @@ if (agyUsage) {
         const usagePrompt = "Fixture metered reply: ";
         const metered = lines.findLast((line) => line.startsWith(usagePrompt));
         if (metered) {
-          const { reply: message, ...last } = JSON.parse(metered.slice(usagePrompt.length));
-          notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: turn.id, tokenUsage: { last } });
+          const { reply: message, modelContextWindow, ...last } = JSON.parse(metered.slice(usagePrompt.length));
+          notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: turn.id, tokenUsage: { last, modelContextWindow } });
           complete(message);
           break;
         }
@@ -674,6 +674,24 @@ if (agyUsage) {
             emitDelta("，汇总完成。", "summary");
             complete(pending === "只处理新要求" ? "新要求已单独记录" : pending, "next-answer");
           });
+          break;
+        }
+        if (lines.includes("Fixture simultaneous reports")) {
+          emitDelta("我在核对", "stream");
+          void Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title })))
+            .then(() => askForApproval("Finish main answer", () => complete("你的问题。", "stream")))
+            .catch(() => complete("派发失败。"));
+          break;
+        }
+        if (results.includes("Alpha evidence END") || results.includes("Beta evidence END")) {
+          complete(results.includes("Alpha evidence END") && results.includes("Beta evidence END") &&
+            !results.includes("internal process only") ? "两个工作台的结果均已核对。" : "回报不完整。");
+          break;
+        }
+        const parallel = lines.join("\n").match(/"body":"Parallel check (Alpha|Beta)"/);
+        if (parallel) {
+          emitDelta("internal process only", "progress");
+          complete("Result\n\n" + "details ".repeat(620) + parallel[1] + " evidence END", "final");
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {

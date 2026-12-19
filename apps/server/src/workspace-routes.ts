@@ -36,6 +36,7 @@ const cursor = z.object({
 const getRoutes = [
   /^channels(?:\/[\w.-]+)?$/u,
   /^usage$/u,
+  /^conversations\/[\w.-]+\/usage$/u,
   /^conversations(?:\/[\w.-]+\/messages(?:\/[\w.-]+\/(?:assistant-chat|trace))?)?$/u,
   /^agents(?:\/[\w.-]+\/(?:artifacts|instructions|skills|dream\/runs))?$/u,
   /^tasks(?:\/[\w.-]+(?:\/events)?)?$/u,

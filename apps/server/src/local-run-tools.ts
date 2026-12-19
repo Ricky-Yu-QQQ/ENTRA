@@ -459,6 +459,11 @@ export function createRunToolServer(
       return { tasks: tasks.slice(offset, offset + limit), nextOffset: local.nextOffset !== null || tasks.length > offset + limit ? offset + limit : null };
     }));
 
+    if (assistantTools.taskResult) mcp.registerTool("task_result", {
+      description: "Read the bounded result of your own assignment. Use history_read for details with threadId and messageId.",
+      inputSchema: z.object({ taskId: id }).strict(), annotations: readOnly,
+    }, ({ taskId }) => reply(() => context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskResult!(taskId)));
+
     mcp.registerTool("task_status", {
       description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, send_to_agent, or list_tasks.",
       inputSchema: z.object({ taskId: id }).strict(),
@@ -484,5 +489,6 @@ export function createRunToolServer(
     database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
   if (!writable || (context.fromAssistant && !userPost)) remember.disable();
   if (!writable || context.fromAssistant) forgetMemory.disable();
+  context.waits?.register(mcp, context, reply);
   return mcp;
 }

@@ -32,6 +32,7 @@ import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import serverPackage from "../package.json" with { type: "json" };
+import { BackgroundWaits } from "./background-waits.js";
 import { A2uiActionJournal } from "./a2ui-actions.js";
 import { registerAndroidUpdateRoutes } from "./android-updates.js";
 import { ConnectorOAuth, configuredConnectorOAuth, OAuthApplicationSchema, type ConnectorOAuthOptions } from "./connector-auth.js";
@@ -379,6 +380,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let tasks: TaskEngine;
   let skills: SkillEngine;
   let outcomes: OutcomeManager;
+  let waits: BackgroundWaits;
   let routines: RoutineScheduler;
   const publishResource = (type: TaskEvent["type"], payload: TaskEvent["payload"]) => {
     journal.append({ id: randomUUID(), type, payload, createdAt: new Date().toISOString() });
@@ -522,7 +524,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
             database!.hasUserPrompt(context.run) && !context.fromAssistant
             ? { outcomes, tasks, routines, journal, messaging: assistantMessaging } : undefined,
-          workspace: workspaceDelegations,
+          waits, workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
             (taskId, requestId, message) => execution!.steerTask(taskId, requestId, message)),
           channelTools: channels.tools(context.run),
@@ -543,6 +545,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       mail.onReady=(route,body,bound,data)=>route.scope.startsWith("room:")
         ? peers.accept(route.peer,{...data,bound,thread:route.scope.slice(5),agentId:route.target,prompt:body.id,content:body.content})
         : workspaceDelegations.acceptMail(route.peer,route.scope.slice(5),route.target,body,bound,data);
+      waits = new BackgroundWaits(database, journal, assistantMessaging, tasks, workspaceDelegations, integrations);
       await mcp.listen();
       if (options.dotMcp) {
         if (localDebug || dot) throw Error("Dot MCP requires an authenticated daemon and a dedicated listener");
@@ -597,6 +600,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       channels.recover();
       tasks.drainQueued();
       tasks.startLeaseRecovery();
+      waits.start();
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
       if (Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647) {
         dreamTimer = setInterval(() => {
@@ -626,6 +630,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       try {
         link?.stop();
         await dot?.close();
+        waits?.stop();
         await localMcp?.close().catch(() => undefined);
         database?.close();
         database = undefined;
@@ -644,6 +649,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     await workspaceDelegations?.stop();
   });
   app.addHook("onClose", async () => {
+    waits?.stop();
     peers?.stop();
     channels?.stop();
     await login?.close();
@@ -1202,6 +1208,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (request.method === "DELETE") return agents.cancelRunnerLogin(id);
         return agents.runnerLogin(id);
       },
+    });
+    routes.get("/api/conversations/:id/usage", request => {
+      const { id } = parseBody(idParams, request.params);
+      if (!database!.getConversation(id)) throw new ServiceError(404, "Conversation unavailable.");
+      return database!.conversationUsage(id);
     });
     routes.get("/api/usage", (request) => {
       const { days } = parseBody(usageQuery, request.query);

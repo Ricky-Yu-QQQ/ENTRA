@@ -1,0 +1,3 @@
+interface:
+  display_name: "ENTRA 发版"
+  short_description: "通过 ENTRA 连接器核对 CI，等待构建并定位失败步骤，验证桌面稳定版"

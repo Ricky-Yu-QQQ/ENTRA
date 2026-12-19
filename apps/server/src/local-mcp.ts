@@ -11,7 +11,7 @@ import { createRunToolServer } from "./local-run-tools.js";
 import type { PlanningRunTools } from "./local-planning-tools.js";
 import type { WorkspaceDelegations } from "./workspace-delegations.js";
 
-type RunTools = RunMcpContext & { workspace?: WorkspaceDelegations; planning?: PlanningRunTools };
+type RunTools = RunMcpContext & { waits?: import("./background-waits.js").BackgroundWaits; workspace?: WorkspaceDelegations; planning?: PlanningRunTools };
 export type LocalRunMcpContext = RunTools & { connectorWrites: Map<string, Promise<unknown>> };
 
 export class LocalRunMcp {
@@ -64,7 +64,7 @@ export class LocalRunMcp {
       name: "entra", type: "http", optional: true, url: `${this.origin}/mcp`,
       headers: [{ name: "Authorization", value: `Bearer ${token}` }],
       currentChannelReply: !!context.channelTools,
-      approvalHandledTools: ["forget_memory", ...connectorHandledTools],
+      approvalHandledTools: ["forget_memory", "start_background", ...connectorHandledTools],
     };
     return { server, revoke: () => { this.runs.delete(token); } };
   }
