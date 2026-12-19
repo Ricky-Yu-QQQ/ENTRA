@@ -593,8 +593,8 @@ if (agyUsage) {
         const usagePrompt = "Fixture metered reply: ";
         const metered = lines.findLast((line) => line.startsWith(usagePrompt));
         if (metered) {
-          const { reply: message, ...last } = JSON.parse(metered.slice(usagePrompt.length));
-          notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: turn.id, tokenUsage: { last } });
+          const { reply: message, modelContextWindow, ...last } = JSON.parse(metered.slice(usagePrompt.length));
+          notify("thread/tokenUsage/updated", { threadId: params.threadId, turnId: turn.id, tokenUsage: { last, modelContextWindow } });
           complete(message);
           break;
         }

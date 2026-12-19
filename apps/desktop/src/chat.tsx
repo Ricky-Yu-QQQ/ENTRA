@@ -1,3 +1,4 @@
+import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
 import { deliveryLabel, taskActivityLabel } from "./task-activity";
 import { DotConnection, DotReceipt } from "./dot-activity";
@@ -1099,6 +1100,7 @@ export function Chat(p: {
               </Show>
             </button>
           </Show>
+          <Show when={w.id() && !dot() && !offlineHost()}><UsageRing id={w.id()} running={w.running()} updated={w.chat()?.updatedAt} /></Show>
         </div>
       </form>
       </Show>

@@ -788,3 +788,32 @@ test("macOS retains the remote channel while a peer restarts and recovers withou
     !!document.querySelector(".channel-compose") && !document.querySelector(".channel-offline, .workspace-alert")));
   await win.screenshot("native-channel-owner-recovered");
 });
+
+test("macOS shows the latest context beside send and in the conversation picker", async (t) => {
+  const host = await workspace(fixture, `${root}/context-meter`, "Mac context fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "用量回归", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await prompt(host, conversation, "Fixture metered reply: " + JSON.stringify({
+    reply: "已完成回归检查。", inputTokens: 800, cachedInputTokens: 600, outputTokens: 50, modelContextWindow: 1000,
+  }), "COMPLETED");
+  await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "回归工作台" } });
+  await win.text(".chat-list", agent.name);
+  await win.evaluate(id => { location.hash = "#chat/" + id; }, conversation.id);
+  const snapshot = await host.api("conversations/" + conversation.id + "/usage");
+  assert.equal(snapshot.contextUsed, 850);
+
+  await win.text(".transcript", "已完成回归检查。");
+  await waitFor("native context data", () => win.evaluate(() => document.querySelector(".composer .usage-ring")?.getAttribute("aria-label")?.includes("85.0%")));
+  await win.evaluate(() => document.querySelector(".composer .usage-ring").focus());
+  await win.screenshot("native-context-usage");
+  await win.text(".usage-tip", "850");
+  await win.text(".usage-tip", "75%");
+  await win.evaluate(() => document.querySelector(".conversation-switcher > button").click());
+  await waitFor("per-thread meters", () => win.evaluate(() =>
+    document.querySelectorAll(".conversation-option-row .usage-ring").length === 2));
+  await win.screenshot("native-context-picker");
+});

@@ -1570,6 +1570,10 @@ export class ExecutionCoordinator {
           this.scheduleCompaction(execution, true);
         }
         traceMetrics = {
+          ...(traceMetrics?.contextWindow && { contextWindow: traceMetrics.contextWindow, contextUsed: traceMetrics.contextUsed }),
+          ...(event.contextUsage && event.contextUsage.size > 0 && {
+            contextUsed: event.contextUsage.used, contextWindow: event.contextUsage.size,
+          }),
           ...event.metrics, cachedInputTokens: event.metrics.cachedInputTokens ?? 0,
           cacheHitRate: event.metrics.cacheHitRate ?? 0,
           ...(event.metrics.cacheHitRate === undefined && { cacheHitUnavailable: true }),

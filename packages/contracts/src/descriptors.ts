@@ -135,6 +135,8 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
     name: "TraceMetrics",
     fields: [
+      { name: "contextUsed", type: "int", nullable: true },
+      { name: "contextWindow", type: "int", nullable: true },
       { name: "ttftMs", type: "double" },
       { name: "outputTokensPerSec", type: "double" },
       { name: "inputTokens", type: "int" },

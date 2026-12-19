@@ -167,6 +167,8 @@ export const ArtifactRefSchema = z.object({
 export type ArtifactRef = z.infer<typeof ArtifactRefSchema>;
 
 export const TraceMetricsSchema = z.object({
+  contextUsed: z.number().int().nonnegative().nullish(),
+  contextWindow: z.number().int().positive().nullish(),
   ttftMs: z.number().nonnegative(),
   outputTokensPerSec: z.number().nonnegative(),
   inputTokens: z.number().int().nonnegative(),

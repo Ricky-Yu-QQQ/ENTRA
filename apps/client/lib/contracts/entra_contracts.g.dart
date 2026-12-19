@@ -435,6 +435,8 @@ class AgentModel {
 }
 
 class TraceMetrics {
+  final int? contextUsed;
+  final int? contextWindow;
   final double ttftMs;
   final double outputTokensPerSec;
   final int inputTokens;
@@ -445,6 +447,8 @@ class TraceMetrics {
   final double durationMs;
 
   const TraceMetrics({
+    this.contextUsed,
+    this.contextWindow,
     required this.ttftMs,
     required this.outputTokensPerSec,
     required this.inputTokens,
@@ -457,6 +461,8 @@ class TraceMetrics {
 
   factory TraceMetrics.fromJson(Map<String, dynamic> json) {
     return TraceMetrics(
+      contextUsed: (json['contextUsed'] as int?),
+      contextWindow: (json['contextWindow'] as int?),
       ttftMs: (json['ttftMs'] as num?)?.toDouble() ?? 0.0,
       outputTokensPerSec: (json['outputTokensPerSec'] as num?)?.toDouble() ?? 0.0,
       inputTokens: (json['inputTokens'] as int?) ?? 0,
@@ -470,6 +476,8 @@ class TraceMetrics {
 
   Map<String, dynamic> toJson() {
     return {
+      'contextUsed': contextUsed,
+      'contextWindow': contextWindow,
       'ttftMs': ttftMs,
       'outputTokensPerSec': outputTokensPerSec,
       'inputTokens': inputTokens,

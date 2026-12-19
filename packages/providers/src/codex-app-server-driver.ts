@@ -31,6 +31,8 @@ function isCurrentChannelReply(input: unknown) {
 }
 
 class CodexRun extends ProviderRun {
+  context?: { contextWindow: number; contextUsed: number };
+  override metrics() { return { ...super.metrics(), ...this.context }; }
   turnId?: string;
   started?: Promise<string>;
   interrupting?: Promise<void>;
@@ -584,6 +586,10 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     } else {
       run.updateUsage(last);
     }
+    const window = tokenCount(usage.modelContextWindow);
+    const snapshot = record(usage.last);
+    const used = tokenCount(snapshot.totalTokens) || last.inputTokens + last.outputTokens;
+    if (window && typeof snapshot.inputTokens === "number") run.context = { contextWindow: window, contextUsed: used };
     this.emit(session, run, { type: "trace_metrics", metrics: run.metrics() });
   }
 }

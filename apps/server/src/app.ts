@@ -1203,6 +1203,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return agents.runnerLogin(id);
       },
     });
+    routes.get("/api/conversations/:id/usage", request => {
+      const { id } = parseBody(idParams, request.params);
+      if (!database!.getConversation(id)) throw new ServiceError(404, "Conversation unavailable.");
+      return database!.conversationUsage(id);
+    });
     routes.get("/api/usage", (request) => {
       const { days } = parseBody(usageQuery, request.query);
       const end = new Date();
