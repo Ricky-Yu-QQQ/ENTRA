@@ -921,6 +921,8 @@ test("preserves live workspace message order after saving and quotes the task bo
   await editor.fill("Fixture interleaved workspace");
   await editor.press("Enter");
   await expect(approveUpdate).toBeVisible();
+  // The workspace approval scrolls the transcript and dismisses an open message menu.
+  await expect(feed.locator(".task-approval-notice").filter({ hasText: "继续交错验收" })).toBeVisible();
   await inOrder(before, assigned, between);
   const streamed = feed.locator(".message-turn").filter({ has: page.locator(".streaming").getByText(between, { exact: true }) });
   await streamed.hover();

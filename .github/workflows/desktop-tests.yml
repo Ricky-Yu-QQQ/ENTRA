@@ -29,10 +29,10 @@ jobs:
             echo "readme_only=true" >> "$GITHUB_OUTPUT"
           fi
 
-  chromium:
+  typescript:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
-    name: TypeScript and Chromium clicks
+    name: TypeScript tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -43,6 +43,20 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test -- --maxWorkers=1
+
+  chromium:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
+    name: Chromium clicks and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
       - run: npm exec -- playwright install --with-deps chromium
       - run: npm run test:desktop-ui:coverage
       - name: Upload Chromium chat screenshots
@@ -60,6 +74,21 @@ jobs:
             apps/desktop/build/ui-review/browser-coverage/**/large-image-chat-expanded.png
             apps/desktop/build/ui-review/browser-coverage/**/chat-followups-queued.png
             apps/desktop/build/ui-review/browser-coverage/**/session-runtime-*-anchor.png
+
+  web-checks:
+    name: TypeScript and Chromium clicks
+    needs: [changes, typescript, chromium]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check both results under the existing required check name
+        run: |
+          test "${{ needs.changes.result }}" = success
+          if [ "${{ needs.changes.outputs.readme_only }}" != true ]; then
+            test "${{ needs.typescript.result }}" = success
+            test "${{ needs.chromium.result }}" = success
+          fi
 
   linux:
     needs: changes
