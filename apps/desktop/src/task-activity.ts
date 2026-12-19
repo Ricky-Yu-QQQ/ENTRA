@@ -13,3 +13,13 @@ export function taskActivityLabel(interaction: Pick<AssistantInteraction, "works
     default: return t("查看任务", "View task");
   }
 }
+
+export function deliveryLabel(item: AssistantInteraction) {
+  const incoming = item.kind === "reply";
+  switch (item.workspaceDelivery) {
+    case "recorded": return incoming ? t("已记录到主聊天", "Recorded in main chat") : t("已记录到工作台", "Recorded in workspace");
+    case "queued": return incoming ? t("等待主 Bot 处理", "Queued for main Bot") : t("等待工作台执行", "Queued for workspace");
+    case "context": return incoming ? t("已送入主 Bot 上下文", "Sent to main Bot context") : t("已送入工作台执行上下文", "Sent to workspace context");
+    case "reported": return t("已向用户汇报", "Reported to user");
+  }
+}

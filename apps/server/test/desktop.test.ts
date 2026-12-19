@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { RuleAssistedDreamProvider, type AuditedDreamRun } from "@entra/cognition";
 import { AssistantChatSchema, MemoryItemSchema, RunnerLoginSchema, workspaceItemId, type Approval, type Message, type TaskEvent } from "@entra/contracts";
 import { TaskEngine } from "@entra/core";
-import { CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
+import { AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { expect, it, vi } from "vitest";
 import { StdioRpc } from "../../../packages/providers/src/stdio-rpc.js";
@@ -482,6 +482,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await callTool(worker[0], "report_workspace_progress", { message: "The package inventory is ready." })).toEqual({ reported: true });
       const update = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")!;
+      expect(update.assistantInteraction).toMatchObject({ workspaceDelivery: "recorded" });
       expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
       expect(await api("GET", `/api/tasks/${work.taskId}`)).toMatchObject({
         input: { conversationId: main.id, messageId: started.id },
@@ -500,14 +501,45 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const followUp = await send(main.id, "Send a note and archive when ready");
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
+      if (providerId === "codex-app-server") {
+        const steering = vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValue(undefined);
+        try {
+          const correction = { taskId: work.taskId, message: "Combine before publishing" };
+          const receipt = await callTool(followUp, "update_task", correction);
+          expect(receipt).toMatchObject({ delivery: "steered", runId: worker[0] });
+          expect(await callTool(followUp, "update_task", correction)).toEqual(receipt);
+          expect(steering).toHaveBeenCalledTimes(1);
+          expect(steering.mock.calls[0][1].text).toContain(correction.message);
+          expect(await state(receipt.executionId)).toBe("COMPLETED");
+          expect((await history(main.id)).find(m => m.content.includes(correction.message))?.assistantInteraction)
+            .toMatchObject({ workspaceDelivery: "context", contextRunId: worker[0] });
+          steering.mockRejectedValueOnce(new Error("Lost receipt"));
+          const ambiguous = { taskId: work.taskId, message: "Confirm all checks before publishing" };
+          const lost = await callTool(followUp, "update_task", ambiguous);
+          expect(lost).toMatchObject({ delivery: "unconfirmed" });
+          expect(await callTool(followUp, "update_task", ambiguous)).toEqual(lost);
+          expect(steering).toHaveBeenCalledTimes(2);
+          expect(await state(lost.executionId)).toBe("FAILED");
+        } finally { steering.mockRestore(); }
+      }
       const note = { threadId: work.threadId, message: "Check only the desktop packages" };
-      const queued = await callTool(followUp, "message_workspace", note);
-      expect(await callTool(followUp, "message_workspace", note)).toEqual(queued);
+      const sendNote = async () => {
+        if (providerId === "codex-app-server") return callTool(followUp, "message_workspace", note);
+        const result = await callTool(followUp, "update_task", { taskId: work.taskId, message: note.message });
+        expect(result).toMatchObject({ delivery: "queued", guidance: expect.stringContaining("Warn the user") });
+        return { taskId: result.executionId };
+      };
+      const queued = await sendNote();
+      expect(await sendNote()).toEqual(queued);
       expect(await state(queued.taskId)).toBe("QUEUED");
+      expect((await history(main.id)).find(m => m.content.includes(note.message))?.assistantInteraction)
+        .toMatchObject({ workspaceDelivery: "queued" });
       const cancelled = await callTool(followUp, "message_workspace", { threadId: work.threadId, message: "Check the mobile package" });
       await api("POST", `/api/tasks/${cancelled.taskId}/cancel`);
       expect(await state(cancelled.taskId)).toBe("CANCELLED");
-      const updated = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "updated")!;
+      const updated = (await history(main.id)).findLast(({ assistantInteraction, content }) => assistantInteraction?.workspaceActivity === "updated" && content.includes(note.message))!;
+      expect((await history(main.id)).find(m => m.content.includes("Check the mobile package") &&
+        m.assistantInteraction?.kind === "sent")?.assistantInteraction?.workspaceDelivery).toBe("recorded");
       expect((await history(work.threadId)).find(({ id }) => id === updated.assistantInteraction?.peerMessageId)?.content).toContain(note.message);
       expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ isError: true });
       followUpTurn.resolve();
@@ -515,12 +547,19 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       workerTurn.resolve();
       await vi.waitFor(async () => {
         expect(await state(work.taskId)).toBe("COMPLETED");
+        expect((await history(main.id)).find(m => m.id === started.id)?.assistantInteraction)
+          .toMatchObject({ workspaceDelivery: "context", contextRunId: worker[0] });
         expect(await state(queued.taskId)).toBe("RUNNING");
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
-        expect(activities).toHaveLength(3);
+        expect(activities).toHaveLength(providerId === "codex-app-server" ? 4 : 3);
         expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
       });
+      await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));
+      await waitForIdle(main.id);
+      const stages = (await history(main.id)).filter(m => m.assistantInteraction?.workspaceStage);
+      expect(stages).toHaveLength(1);
+      expect(stages[0].assistantInteraction).toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
       expect(summaryInputs()).toHaveLength(0);
       // Leave the durable summary in the queue, then exercise the daemon's normal startup drain.
       const createTask = TaskEngine.prototype.createTask;
@@ -546,8 +585,12 @@ it.each(["codex-app-server", "grok-acp"] as const)(
           expect.objectContaining({ content: expect.stringContaining("fixture reply.") }),
         ]);
       });
+      expect((await history(main.id)).find(m => m.id === result.id)?.assistantInteraction)
+        .toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
+      expect((await history(work.threadId)).find(m => m.assistantInteraction?.peerMessageId === result.id)?.assistantInteraction)
+        .toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
       const summary = summaryInputs()[0][1].text;
-      expect(summary).toContain("COMPLETED · Verify the release artifacts");
+      expect(summary).not.toContain("COMPLETED · Verify the release artifacts");
       expect(summary).toContain("FAILED · Check only the desktop packages");
       expect(summary).toContain("CANCELLED · Check the mobile package");
       await waitForIdle(main.id);
@@ -961,9 +1004,12 @@ it.each(["codex-app-server", "grok-acp"] as const)(
 it.each([
   ["codex-app-server", "grok-acp"],
   ["grok-acp", "codex-app-server"],
+  ["codex-app-server", "antigravity-acp"],
+  ["antigravity-acp", "codex-app-server"],
+  ["antigravity-acp", "antigravity-acp"],
 ] as const)("passes private assistant messages from %s to %s", async (senderProvider, recipientProvider) => {
   const root = await mkdtemp(join(tmpdir(), "entra-assistant-message-"));
-  const fixture = await nativeRunnerFixture(root);
+  const fixture = await nativeRunnerFixture(root, { antigravity: true });
   let app = createEntraServer(fixture.options);
   const originalMount = LocalRunMcp.prototype.mount;
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
@@ -972,7 +1018,7 @@ it.each([
     "Route explicit collaboration", '"body":"What model is in use?"', "Scoped delegation work", "Verification workspace output", "Hold a private check in the room",
     "Check another thread's task", "Check task scope after access changes"].map((text) =>
     [text, Promise.withResolvers<void>()]));
-  const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype].map((driver) => {
+  const spies = [CodexAppServerDriver.prototype, GrokAcpDriver.prototype, AntigravityAcpDriver.prototype].map((driver) => {
     const prompt = driver.prompt;
     return vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
       inputs.set(input.runId, input.text);
@@ -1022,14 +1068,16 @@ it.each([
     for (const { id, command } of fixture.drivers) {
       await fixture.install(command);
       const home = join(fixture.dataDir, "homes", id, ".profile");
-      await mkdir(home, { recursive: true });
+      await mkdir(join(home, ".data"), { recursive: true });
+      if (id === "antigravity-acp") await writeFile(join(root, "bin", "agy.fixture"), '{"fixture":true}');
       await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
     }
     await app.ready();
+    expect((await api("POST", "/api/providers/antigravity-acp/check")).provider.status).toBe("ready");
     const { agent: sender } = await api("POST", "/api/agents", {
-      name: "发布助手", providerId: senderProvider, memoryScopes: ["agent.private"],
+      name: "发布助手", providerId: senderProvider, ...(senderProvider === "antigravity-acp" && { modelName: "gemini-4-hydrogen", reasoningEffort: "high" }), memoryScopes: ["agent.private"],
     }, 201);
-    const { agent: recipient } = await api("POST", "/api/agents", { name: "验收助手", providerId: recipientProvider }, 201);
+    const { agent: recipient } = await api("POST", "/api/agents", { name: "验收助手", providerId: recipientProvider, ...(recipientProvider === "antigravity-acp" && { modelName: "gemini-4-hydrogen", reasoningEffort: "high" }) }, 201);
     const { conversation: origin } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Release" }, 201);
     const { conversation: normalChat } = await api("POST", "/api/conversations", { agentId: recipient.id, title: "Acceptance" }, 201);
     const { conversation: unrelated } = await api("POST", "/api/conversations", { agentId: sender.id, title: "Unrelated" }, 201);
@@ -1212,14 +1260,26 @@ it.each([
       expect(turn).toBeDefined();
       return turn![0];
     });
+    const receipt = { deliveryId: normal.requestId };
+    expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "pending" });
+    expect(await tool(receiving, "get_delivery", receipt)).toMatchObject({ isError: true });
     const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true});
     expect(await respond("Model answer")).toMatchObject({status:"delivered"});
     expect(await respond("Model answer")).toMatchObject({status:"duplicate"});
+    expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "delivered" });
     expect(await respond("Other answer")).toMatchObject({status:"rejected"});
     hold.get(questionKey)!.resolve();
     await waitForIdle(normalChat.id);
     expect((await messages(origin.id)).filter((m:Message)=>m.assistantInteraction?.kind==="reply" && m.assistantInteraction.requestId===normal.requestId)).toHaveLength(1);
     expect(await task(normal.taskId)).toBeUndefined();
+
+    if (recipientProvider === "antigravity-acp") {
+      const silent = await tool(routingRun, "send_to_agent", botEnvelope({ ...toRecipient, message: "Check without tool call" }));
+      await vi.waitFor(async () => expect(await tool(routingRun, "get_delivery", { deliveryId: silent.requestId }))
+        .toMatchObject({ execution: "COMPLETED", reply: "awaiting_explicit_reply" }));
+      expect((await messages(origin.id)).filter((m: Message) => m.assistantInteraction?.kind === "reply" &&
+        m.assistantInteraction.requestId === silent.requestId)).toHaveLength(0);
+    }
 
     const selfTask = await assign(routingRun, {
       title: "Prepare a verification checklist", description: "List two candidate verification steps.",

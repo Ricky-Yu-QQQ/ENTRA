@@ -230,6 +230,7 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
     const check = async () => (await request(app, "providers/antigravity-acp/check", "POST")).json().provider;
     expect(await check()).toMatchObject({ status: "auth_required", version: "1.5.4" });
     const auth = join(root, "host-xdg-data", "agy-fixture.json");
+    await mkdir(join(root, "host-xdg-data"), { recursive: true });
     const endpoint = "providers/antigravity-acp/login";
     const begin = async () => (await request(app, endpoint, "POST")).json();
     const first = await begin();
@@ -255,6 +256,7 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
       const { agent } = (await request(app, "agents", "POST", {
         name: "Probe " + reasoningEffort, providerId, modelName, reasoningEffort,
       })).json();
+      await writeFile(auth + ".require-tools", "1");
       const { conversation } = (await request(app, "conversations", "POST", { agentId: agent.id, title: "Probe" })).json();
       const path = "conversations/" + conversation.id;
       expect((await request(app, path + "/prompt", "POST", { content: "Report model" })).statusCode).toBe(202);
