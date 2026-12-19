@@ -660,6 +660,35 @@ test("macOS expands a workspace process without opening a trace dialog", async (
   await waitFor("released process details", () => win.evaluate(() => !document.querySelector(".trace-step-detail, .trace-timeline")));
 });
 
+test("macOS batches two workspace reports without splitting the active main answer", async (t) => {
+  const host = await workspace(fixture, root + "/reports", "Workspace reports", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent } = await host.api("agents", { body: {
+    name: "回报验证", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await win.click(agent.name, { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Fixture simultaneous reports");
+  await win.key("\r", 36);
+  await win.text(".chat-approval", "Finish main answer");
+  for (const label of ["Alpha", "Beta"]) await win.text(".transcript", label);
+  await waitFor("two completed activities", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("完成任务")).length === 2));
+  const before = await win.evaluate(() => document.querySelector(".transcript").innerText);
+  assert.match(before, /我在核对/);
+  assert.doesNotMatch(before, /evidence END|internal process only|均已核对|回报不完整/);
+  await win.screenshot("native-workspace-reports-queued");
+  await win.click("批准", { root: ".chat-approval" });
+  // The live stream can already contain the text before the saved bubble replaces it.
+  await waitFor("saved workspace summary", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant .bubble")].some(el => el.innerText.trim() === "两个工作台的结果均已核对。")));
+  const bubbles = await win.evaluate(() => [...document.querySelectorAll(".transcript article.assistant .bubble")].map(el => el.innerText.trim()));
+  assert.deepEqual(bubbles.slice(-2), ["我在核对你的问题。", "两个工作台的结果均已核对。"]);
+  await win.screenshot("native-workspace-reports-finished");
+});
+
 test("macOS keeps a streaming main reply intact while a message waits", async (t) => {
   const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true });
   t.after(host.dispose);
@@ -787,4 +816,41 @@ test("macOS retains the remote channel while a peer restarts and recovers withou
   await waitFor("notice to clear", () => win.evaluate(() =>
     !!document.querySelector(".channel-compose") && !document.querySelector(".channel-offline, .workspace-alert")));
   await win.screenshot("native-channel-owner-recovered");
+});
+
+test("macOS shows the latest context beside send and in the conversation picker", async (t) => {
+  const host = await workspace(fixture, `${root}/context-meter`, "Mac context fixture", { codex: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  await waitFor("bundled daemon", () => host.api("health"));
+  const { agent, conversation } = await host.api("agents", { body: {
+    name: "用量回归", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } });
+  await prompt(host, conversation, "Fixture metered reply: " + JSON.stringify({
+    reply: "已完成回归检查。", inputTokens: 800, cachedInputTokens: 600, outputTokens: 50, modelContextWindow: 1000,
+  }), "COMPLETED");
+  await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "回归工作台" } });
+  await win.text(".chat-list", agent.name);
+  await win.evaluate(id => { location.hash = "#chat/" + id; }, conversation.id);
+  const snapshot = await host.api("conversations/" + conversation.id + "/usage");
+  assert.equal(snapshot.contextUsed, 850);
+
+  await win.text(".transcript", "已完成回归检查。");
+  await waitFor("native context data", () => win.evaluate(() => document.querySelector(".composer .usage-ring")?.getAttribute("aria-label")?.includes("85.0%")));
+  // A background WKWebView can ignore focus(). Verify hit testing and use the
+  // button's activation path. Playwright covers keyboard focus and Escape.
+  await waitFor("context meter hit target", () => win.evaluate(() => {
+    const ring = document.querySelector(".composer .usage-ring");
+    if (!ring) return false;
+    const r = ring.getBoundingClientRect();
+    return ring.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  }));
+  await win.evaluate(() => document.querySelector(".composer .usage-ring").click());
+  await win.text(".usage-tip", "850");
+  await win.text(".usage-tip", "75%");
+  await win.screenshot("native-context-usage");
+  await win.evaluate(() => document.querySelector(".conversation-switcher > button").click());
+  await waitFor("per-thread meters", () => win.evaluate(() =>
+    document.querySelectorAll(".conversation-option-row .usage-ring").length === 2));
+  await win.screenshot("native-context-picker");
 });

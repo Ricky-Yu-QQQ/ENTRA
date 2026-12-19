@@ -1160,7 +1160,7 @@ it.each([
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
       "history_search", "history_read", "memory_search", "skill_search", "skill_read",
       "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
-      "list_tasks", "task_status",
+      "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
     ]);
     expect(await tool(recipientRunId, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     hold.get("Signature work")!.resolve();
@@ -1555,6 +1555,14 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
       case "api.github.com/repos/team/approved/contents/src/main.ts":
         return Response.json({ type: "file", name: "main.ts", path: "src/main.ts", sha: "e".repeat(40), size: 5,
           content: Buffer.from("hello").toString("base64"), encoding: "base64" });
+      case "api.github.com/repos/team/approved/actions/runs/50460387466":
+        return Response.json({ head_sha: "a".repeat(40), status: "completed", conclusion: "failure" });
+      case "api.github.com/repos/team/approved/actions/runs":
+        return Response.json({ total_count: 1, workflow_runs: [{ id: 50460387466, name: "Desktop release",
+          event: "push", run_attempt: 1, head_branch: "v1.3.20", head_sha: "a".repeat(40), status: "completed", conclusion: "failure", unrelated: "omit" }] });
+      case "api.github.com/repos/team/approved/actions/runs/50460387466/jobs":
+        return Response.json({ total_count: 1, jobs: [{ id: 155337538522, name: "linux", status: "completed", conclusion: "failure",
+          steps: [{ name: "Build", status: "completed", conclusion: "failure" }] }] });
       case "api.github.com/repos/team/approved/commits/main/check-runs":
         return Response.json({ total_count: 1, check_runs: [{ id: 42, name: "Build", status: "completed", conclusion: "success" }] });
       case "api.github.com/repos/team/approved/issues/8": return Response.json({ number: 8, pull_request: {}, state: "closed" });
@@ -1655,6 +1663,21 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     const target = { connectionId: github.id, repository: "team/approved" };
     expect(await call("github_repository", { ...target, action: "file", path: "../secret" })).toMatchObject({ isError: true });
     expect(await call("github_repository", { ...target, action: "file", path: "src/main.ts" })).toMatchObject({ text: "hello" });
+    expect(await call("github_repository", { ...target, action: "runs", ref: "v1.3.20", limit: 5 }))
+      .toEqual({ total_count: 1, workflow_runs: [{ id: 50460387466, name: "Desktop release",
+        event: "push", run_attempt: 1, head_branch: "v1.3.20", head_sha: "a".repeat(40), status: "completed", conclusion: "failure" }] });
+    expect(await call("github_repository", { ...target, action: "jobs", number: 50460387466 }))
+      .toMatchObject({ jobs: [{ id: 155337538522, steps: [{ name: "Build", conclusion: "failure" }] }] });
+    const watch = { type: "github_ci", ...target, runId: 50460387466, sha: "a".repeat(40) };
+    expect(await call("start_background", { job: { ...watch, repository: "team/other" } })).toMatchObject({ isError: true });
+    const ci = await call("start_background", { job: watch, onComplete: "silent" });
+    const mismatch = await call("start_background", { job: { ...watch, sha: "b".repeat(40) }, onComplete: "silent" });
+    await vi.waitFor(async () => {
+      expect(await call("background_waits", {})).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: ci.waitId, result: "CI 50460387466 · failure" }),
+        expect.objectContaining({ id: mismatch.waitId, result: "FAILED · CI SHA mismatch" }),
+      ]));
+    }, { timeout: 4000 });
     expect(await call("github_repository", { ...target, action: "checks", ref: "main" }))
       .toMatchObject({ check_runs: [{ conclusion: "success" }] });
     expect(wire.mock.calls).toContainEqual(expect.arrayContaining(["thread/start", expect.objectContaining({
@@ -1927,7 +1950,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
         "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
-        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_status",
+        "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
       expect(await tool(first, "skill_search", { query: "fixture" })).toMatchObject({ skills: [{ id: skill.id, version: skill.currentVersion }] });

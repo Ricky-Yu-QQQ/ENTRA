@@ -103,7 +103,9 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
             steps: z.array(z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() })).optional(),
           })) }).parse(await get("/actions/runs/" + args.number + "/jobs?" + paging));
         }
-        case "runs": return z.object({ total_count: z.number(), workflow_runs: z.array(check) })
+        case "runs": return z.object({ total_count: z.number(), workflow_runs: z.array(check.extend({
+          event: z.string(), run_attempt: number.optional(), head_branch: z.string().nullish(),
+        })) })
           .parse(await get("/actions/runs?" + paging + (ref ? "&branch=" + ref : "")));
         case "statuses":
         case "checks": {

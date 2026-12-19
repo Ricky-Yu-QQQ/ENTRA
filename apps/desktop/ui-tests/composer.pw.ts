@@ -39,10 +39,6 @@ test("keeps an automatic summary intact across a deferred steer and preserves li
   await page.getByRole("menuitem", { name: "回复", exact: true }).click();
   await expect(page.locator(".composer-reply")).toContainText("正在汇总原始证据");
   await feed.getByRole("button", { name: "完成任务 Linux 验收", exact: true }).click();
-  const entry = page.locator(".task-entry").filter({ hasText: "安装通过，启动通过，退出通过。" });
-  await expect(entry).not.toContainText("详细记录");
-  await expect(entry.getByRole("button", { name: "展开详情" })).toHaveCount(0);
-  await entry.getByRole("button", { name: "在工作台中查看消息" }).click();
   const result = feed.locator(".message-turn .markdown").filter({ hasText: "详细记录" });
   await expect(result.getByRole("link", { name: "报告" })).toHaveAttribute("href", "https://example.test/report");
   await result.getByRole("button", { name: "验收文件" }).click();
@@ -86,6 +82,8 @@ test("runs queued user input before an earlier workspace completion triggers its
   await editor.press("Enter");
   await expect(feed).toContainText("正在等待");
   await expect(feed.getByRole("button", { name: "完成任务 Linux 验收", exact: true })).toBeVisible();
+  await expect(feed).not.toContainText("详细记录");
+  await expect(feed).not.toContainText("正在汇总原始证据");
   await editor.fill("只处理新要求");
   await editor.press("Enter");
   await expect(page.locator(".queued-chat-prompts")).toContainText("只处理新要求");

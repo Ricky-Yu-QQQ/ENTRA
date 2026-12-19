@@ -107,7 +107,7 @@ const finish = (status = "completed", error) => update("turn/completed", { turn:
 const usage = (inputTokens, cachedInputTokens, outputTokens) => {
   const last = { inputTokens, cachedInputTokens, outputTokens };
   for (const name of Object.keys(last)) totals[name] += last[name];
-  update("thread/tokenUsage/updated", { tokenUsage: { total: totals, last } });
+  update("thread/tokenUsage/updated", { tokenUsage: { total: totals, last, modelContextWindow: 1000 } });
 };
 lines.on("line", report(({ id, method, params, result }) => {
   if (id === "mcp-approval" && !method) {
@@ -847,7 +847,7 @@ describe("Codex app-server", () => {
 
     await driver.prompt(session.id, { text: "image", runId: "next", attachments: [{ type: "image", data: "AA==", mimeType: "image/png" }] });
     await stream.next("run_finished", "next");
-    expect(stream.metrics("next")).toMatchObject({ inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
+    expect(stream.metrics("next")).toMatchObject({ contextWindow: 1000, contextUsed: 13, inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
     expect(stream.terminals("first")).toHaveLength(1);
   });
 
