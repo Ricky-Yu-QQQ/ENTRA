@@ -511,6 +511,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
           expect(steering).toHaveBeenCalledTimes(1);
           expect(steering.mock.calls[0][1].text).toContain(correction.message);
           expect(await state(receipt.executionId)).toBe("COMPLETED");
+          expect((await history(main.id)).find(m => m.content.includes(correction.message))?.assistantInteraction)
+            .toMatchObject({ workspaceDelivery: "context", contextRunId: worker[0] });
           steering.mockRejectedValueOnce(new Error("Lost receipt"));
           const ambiguous = { taskId: work.taskId, message: "Confirm all checks before publishing" };
           const lost = await callTool(followUp, "update_task", ambiguous);
@@ -536,6 +538,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await api("POST", `/api/tasks/${cancelled.taskId}/cancel`);
       expect(await state(cancelled.taskId)).toBe("CANCELLED");
       const updated = (await history(main.id)).findLast(({ assistantInteraction, content }) => assistantInteraction?.workspaceActivity === "updated" && content.includes(note.message))!;
+      expect((await history(main.id)).find(m => m.content.includes("Check the mobile package") &&
+        m.assistantInteraction?.kind === "sent")?.assistantInteraction?.workspaceDelivery).toBe("recorded");
       expect((await history(work.threadId)).find(({ id }) => id === updated.assistantInteraction?.peerMessageId)?.content).toContain(note.message);
       expect(await callTool(followUp, "archive_workspace", { threadId: work.threadId })).toMatchObject({ isError: true });
       followUpTurn.resolve();
@@ -553,6 +557,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));
       await waitForIdle(main.id);
+      const stages = (await history(main.id)).filter(m => m.assistantInteraction?.workspaceStage);
+      expect(stages).toHaveLength(1);
+      expect(stages[0].assistantInteraction).toMatchObject({ workspaceDelivery: "reported", reportMessageId: expect.any(String) });
       expect(summaryInputs()).toHaveLength(0);
       // Leave the durable summary in the queue, then exercise the daemon's normal startup drain.
       const createTask = TaskEngine.prototype.createTask;

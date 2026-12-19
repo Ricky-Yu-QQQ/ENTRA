@@ -1121,8 +1121,14 @@ export class AssistantMessaging {
   }
 
   settle(task: Task, append: AppendEvent): void {
-    if (!isTerminalTask(task.status)) return;
+    if (task.status !== "RUNNING" && !isTerminalTask(task.status)) return;
     const request = this.database.findAssistantMessage({ taskId: task.id });
+    // Leaving the queue alone is not evidence of a submitted prompt.
+    const id = request?.route === "task" && task.conversationId
+      ? interactionMessageId(task.conversationId, request.id, "received") : task.id;
+    if (this.database.getMessage(id)?.assistantInteraction?.workspaceDelivery === "queued")
+      this.updateDelivery(id, { workspaceDelivery: "recorded" }, append);
+    if (!isTerminalTask(task.status)) return;
     if (request) {
       this.deliverReply(request, task, append);
       // A main chat can finish its intake turn before the workspace finishes the assignment.
