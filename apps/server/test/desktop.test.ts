@@ -1273,6 +1273,14 @@ it.each([
     expect((await messages(origin.id)).filter((m:Message)=>m.assistantInteraction?.kind==="reply" && m.assistantInteraction.requestId===normal.requestId)).toHaveLength(1);
     expect(await task(normal.taskId)).toBeUndefined();
 
+    if (recipientProvider === "antigravity-acp") {
+      const silent = await tool(routingRun, "send_to_agent", botEnvelope({ ...toRecipient, message: "Check without tool call" }));
+      await vi.waitFor(async () => expect(await tool(routingRun, "get_delivery", { deliveryId: silent.requestId }))
+        .toMatchObject({ execution: "COMPLETED", reply: "awaiting_explicit_reply" }));
+      expect((await messages(origin.id)).filter((m: Message) => m.assistantInteraction?.kind === "reply" &&
+        m.assistantInteraction.requestId === silent.requestId)).toHaveLength(0);
+    }
+
     const selfTask = await assign(routingRun, {
       title: "Prepare a verification checklist", description: "List two candidate verification steps.",
     });
