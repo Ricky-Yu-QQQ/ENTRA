@@ -548,6 +548,7 @@ test("shows public handoff progress and opens the receiving Bot's workspace", as
   await post(path + "/messages", { content: "Fixture coordinate", targetAgentIds: [memberIds[0]] });
   const row = page.locator(".group-task").filter({ hasText: "Checked two files" });
   await expect(row).toContainText("Review handoff", { timeout: 12000 });
+  await expect(row).toContainText("收到任务进度");
   await expect(row.locator(".member-name")).toHaveText("QA");
   const snapshot = await (await request.get("/api/" + path)).json();
   expect(JSON.stringify(snapshot)).not.toContain("Private audit details");
@@ -564,7 +565,7 @@ test("shows only the member and task reference for a channel workspace", async (
   await page.goto("/#"+path);
   await post(path+"/messages",{content:"Fixture channel workspace",targetAgentIds:[agent.id]});
   const tasks=page.locator(".group-task");
-  for (const action of ["派发任务","更新任务","完成任务"]) {
+  for (const action of ["派发任务","补充任务要求","完成任务"]) {
     const row=tasks.filter({hasText:action}).first();
     await expect(row).toContainText("整理发布说明",{timeout:12000});
     await expect(row.locator(".member-name")).toHaveText("发布助手");
