@@ -734,7 +734,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   };
   await expectCentered(started);
   await expectCentered(progress);
-  await expect(progress.locator("../..")).toContainText("已记录到主聊天");
+  for (const link of [started, progress]) await expect(link.locator("../../*")).toHaveCount(1);
   await expect(started).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(feed.getByText("已核对安装包清单。", { exact: true })).toHaveCount(0);
   await expect(feed.getByRole("button", { name: "打开工作台消息", exact: true })).toHaveCount(0);
@@ -796,6 +796,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await main.click();
   const completed = feed.getByRole("button", { name: "完成任务 安装包验收", exact: true }).first();
   await expectCentered(completed);
+  await expect(completed.locator("../../*")).toHaveCount(1);
   await expect(feed.getByText("安装包验收结果已汇总。", { exact: true })).toHaveCount(1);
   await expect(feed.locator(".bubble").filter({ hasText: "安装包验收结果已汇总。" })).not.toContainText("验收记录已核对。");
   await expect(feed.getByText("验收记录已核对。", { exact: true })).toBeVisible();

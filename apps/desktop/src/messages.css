@@ -1538,14 +1538,6 @@ details[open].timeline-tasks > .timeline-link {
 .group-task .activity-line { max-width: 100%; }
 .group-task-summary { text-align: center; overflow-wrap: anywhere; font-size: 13px; }
 
-.workspace-delivery {
-  display: block;
-  margin: 0 auto 4px;
-  text-align: center;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-button.workspace-delivery { cursor: pointer; text-decoration: underline; }
 
 .usage-ring { flex: none; display: grid; place-items: center; width: 26px; height: 28px; padding: 0; color: var(--text-secondary); border: none; border-radius: 50%; background: transparent; }
 .usage-ring:hover, .usage-ring:focus-visible { color: var(--text); background: var(--bg-surface-hover); }
