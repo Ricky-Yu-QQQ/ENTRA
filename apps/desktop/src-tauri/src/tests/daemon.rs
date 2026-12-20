@@ -344,6 +344,9 @@ async fn carries_methods_bodies_and_auth_to_the_loopback_api_without_redirects()
                 200,
                 json!({"method": request.method, "body": String::from_utf8(request.body).unwrap()}),
             ),
+            "/api/workspace/hosts/test/relay" => {
+                HttpReply::json(503, json!({"message":"The host did not respond"}))
+            }
             "/api/redirect" => HttpReply {
                 extra_headers: "Location: /api/refused\r\n",
                 ..HttpReply::raw(302, "redirect")
@@ -403,6 +406,18 @@ async fn carries_methods_bodies_and_auth_to_the_loopback_api_without_redirects()
     assert_eq!(
         error(request("GET", "/api/short", None).await),
         "读取响应失败"
+    );
+    let remote = request("POST", "/api/workspace/hosts/test/relay", None)
+        .await
+        .unwrap();
+    assert_eq!(remote.status, 503);
+    assert!(remote.body.contains("The host did not respond"));
+    assert_eq!(
+        request("GET", "/api/resource?cursor=6", None)
+            .await
+            .unwrap()
+            .status,
+        200
     );
     drop(server);
     assert_eq!(

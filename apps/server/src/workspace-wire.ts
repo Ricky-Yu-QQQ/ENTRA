@@ -88,7 +88,7 @@ function streamable(call: WorkspaceCall) {
 type WorkspaceFrame = z.input<typeof frameSchema>;
 
 // Replay only observational calls. An unanswered write may already have committed.
-function replayable(call: WorkspaceCall) {
+export function replayable(call: WorkspaceCall) {
   if (["agents", "events", "directory", "status"].includes(call.action)) return true;
   const data = call.data;
   return call.action === "api" && !!data && typeof data === "object" && "method" in data && data.method === "GET" &&
@@ -98,7 +98,7 @@ function replayable(call: WorkspaceCall) {
 
 export type RpcDiagnostic = {
   rpc: string; action: WorkspaceCall["action"]; phase: "client" | "server"; outcome: string;
-  durationMs: number; pending: number; handlerMs?: number; chunks?: number;
+  durationMs: number; pending: number; handlerMs?: number; queueMs?: number; chunks?: number; stageAtTimeout?: "decode" | "chunks" | "response";
 };
 
 type PendingCall = {
@@ -127,7 +127,7 @@ export class WorkspaceWire {
   ) {}
 
   private record(id: string, action: WorkspaceCall["action"], phase: RpcDiagnostic["phase"], started: number,
-    outcome: string, detail?: Pick<RpcDiagnostic, "handlerMs" | "chunks">) {
+    outcome: string, detail?: Pick<RpcDiagnostic, "handlerMs" | "queueMs" | "chunks" | "stageAtTimeout">) {
     const durationMs = Math.round(performance.now() - started);
     // Keep the first burst on each new link, then slow/error calls and periodic recovery samples.
     if (this.diagnostic && (++this.samples <= 64 || outcome !== "ok" || durationMs >= 1000 || this.samples % 100 === 0))
@@ -135,12 +135,17 @@ export class WorkspaceWire {
         pending: phase === "client" ? this.pending.size : this.incoming, ...detail });
   }
 
-  async call(call: WorkspaceCall): Promise<unknown> {
-    return this.invoke(call);
+  async call(call: WorkspaceCall, retryDeadline?: number): Promise<unknown> {
+    return this.invoke(call, retryDeadline);
+  }
+
+  private pendingStage(id: string, chunks?: Buffer[]) {
+    return this.pending.get(id)?.decoding ? "decode" : chunks?.length ? "chunks" : "response";
   }
 
   private async invoke(call: WorkspaceCall, expires?: number): Promise<unknown> {
-    if (this.closed || this.pending.size >= 64) throw new ServiceError(503, "The host connection is unavailable");
+    // Keep a control slot even when all 64 data requests are stalled.
+    if (this.closed || this.pending.size >= (call.action === "ping" ? 65 : 64)) throw new ServiceError(503, "The host connection is unavailable");
     const id = crypto.randomUUID();
     const started = performance.now();
     // A quota read can start a CLI and wait for the provider's network response.
@@ -154,8 +159,10 @@ export class WorkspaceWire {
     return new Promise((resolve, reject) => {
       const streamed = this.chunks && streamable(call);
       const timer = setTimeout(() => {
+        this.record(id, call.action, "client", started, "timeout", {
+          chunks: chunks?.length, stageAtTimeout: this.pendingStage(id, chunks),
+        });
         this.pending.delete(id);
-        this.record(id, call.action, "client", started, "timeout");
         if (streamed) {
           try { this.write({ type: "cancel", id }); } catch { this.close(); }
         }
@@ -237,13 +244,16 @@ export class WorkspaceWire {
         }
       }
     };
-    if (this.incoming >= 64 || this.reads.has(frame.id)) {
+    if (this.incoming >= (frame.call.action === "ping" ? 65 : 64) || this.reads.has(frame.id)) {
+      this.record(frame.id, frame.call.action, "server", performance.now(), "capacity");
       respond({ type: "response", id: frame.id, error: { status: 503, message: "The host connection is busy" } });
       return;
     }
     this.incoming++;
     const started = performance.now();
     let handlerMs: number | undefined;
+    let waitingSince: number | undefined;
+    let queueMs: number | undefined;
     let outcome = "ok";
     const read = this.chunks && streamable(frame.call) ? new AbortController() : undefined;
     if (read) this.reads.set(frame.id, read);
@@ -262,6 +272,7 @@ export class WorkspaceWire {
         /^(?:conversations\/[\w.-]+\/messages|runs\/[\w.-]+\/trace$)/u.test(data.resource);
       const limit = interactive ? 6 : 4;
       while (this.transfers.size >= limit) {
+        waitingSince ??= performance.now();
         if (this.waiting.size >= 8) throw new ServiceError(503, "The host connection is busy");
         await new Promise<void>(resolve => {
           const resume = () => {
@@ -274,6 +285,7 @@ export class WorkspaceWire {
         });
         if (read.signal.aborted || this.closed) return;
       }
+      queueMs = waitingSince === undefined ? 0 : Math.round(performance.now() - waitingSince);
       await this.transfer(frame.id, text, read.signal, respond);
     }).catch((error: unknown) => {
       outcome = error instanceof ServiceError ? "error_" + error.statusCode : "error";
@@ -281,7 +293,8 @@ export class WorkspaceWire {
         ? { status: error.statusCode, message: error.message.slice(0, 1024) }
         : { status: 500, message: "The host could not complete the request" } });
     }).finally(() => {
-      this.record(frame.id, frame.call.action, "server", started, read?.signal.aborted ? "cancelled" : outcome, { handlerMs });
+      this.record(frame.id, frame.call.action, "server", started, read?.signal.aborted ? "cancelled" : outcome,
+        { handlerMs, queueMs: queueMs ?? (waitingSince === undefined ? undefined : Math.round(performance.now() - waitingSince)) });
       this.incoming--;
       this.reads.delete(frame.id);
     });
@@ -348,4 +361,36 @@ export function workspaceFrame(data: unknown): unknown {
   } catch {
     return;
   }
+}
+
+// The grace period is only for authenticated peers already reconnecting.
+// A replacement may still be handshaking when the old socket rejects its reads.
+export async function readAcrossReconnect(call: WorkspaceCall, ready: () => WorkspaceWire | undefined,
+  reconnecting: () => boolean): Promise<unknown> {
+  const started = performance.now();
+  const first = ready();
+  const offline = new ServiceError(503, "The target host is offline");
+  let failure: unknown = offline;
+  const safe = replayable(call);
+  if (first) {
+    // This wrapper owns the sole replay budget. Suppress wire-level migration
+    // for this call so two consecutive replacements cannot replay it twice.
+    try { return await first.call(call, safe ? started + 8000 : undefined); }
+    catch (error) {
+      if (!(error instanceof ServiceError) || error.statusCode !== 503 ||
+          !["The host connection closed", "The host connection is unavailable", "The host did not respond"].includes(error.message))
+        throw error;
+      failure = error;
+    }
+  }
+  if (!safe) throw failure;
+  const timedOut = failure instanceof ServiceError && failure.message === "The host did not respond";
+  const until = Math.min(started + 10500, performance.now() + 3000);
+  while (performance.now() < until) {
+    const wire = ready();
+    if (wire && (wire !== first || timedOut)) return wire.call(call, Math.min(started + 11000, performance.now() + 8000));
+    if (!reconnecting()) break;
+    await new Promise<void>(resolve => setTimeout(resolve, 75));
+  }
+  throw failure;
 }
