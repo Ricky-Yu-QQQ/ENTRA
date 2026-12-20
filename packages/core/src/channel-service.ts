@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { SteerUnavailableError } from "@entra/providers";
 import { encodePromptData } from "@entra/cognition";
 import type { RunArtifacts } from "./run-workspace.js";
 import {
@@ -66,6 +67,8 @@ export class ChannelService {
     private readonly artifacts: RunArtifacts,
   ) {}
 
+  appendToMember?: (taskId: string, threadId: string, text: string) => Promise<void> | undefined;
+
   remote?: {
     confirm?(thread:string,member:string,id:string):void;
     record?(thread:string,member:string,message:ChannelMessage,request:boolean):void;
@@ -95,6 +98,8 @@ export class ChannelService {
   recover() {
     this.journal.commit((append) => {
       const db = this.database.sqlite;
+      // A crash between the provider write and acknowledgement must not replay it.
+      db.prepare("UPDATE channel_wakes SET state='failed' WHERE state='steering'").run();
       db.prepare("UPDATE channel_wakes SET state='queued',attempts=max(0,attempts-1) WHERE state='remote'").run();
       for (const row of db
         .prepare(
@@ -345,7 +350,7 @@ export class ChannelService {
         )
         .all(id);
       db.prepare(
-        "UPDATE channel_wakes SET state='cancelled' WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('running','queued','sent','remote','failed')",
+        "UPDATE channel_wakes SET state='cancelled' WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('running','queued','steering','sent','remote','failed')",
       ).run(id);
       this.changed(append, id);
       return rows;
@@ -448,7 +453,7 @@ export class ChannelService {
         Number(
           this.database.sqlite
             .prepare(
-              "SELECT count(*) n FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE channel_id=? AND state IN ('remote','queued','sent')",
+              "SELECT count(*) n FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE channel_id=? AND state IN ('remote','queued','steering','sent')",
             )
             .get(id)?.n,
         ),
@@ -533,7 +538,7 @@ export class ChannelService {
         this.database.sqlite
           .prepare(
             `UPDATE channel_wakes SET state='cancelled'
-        WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('sent','queued','remote','failed')`,
+        WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('sent','queued','steering','remote','failed')`,
           )
           .run(id);
       for (const agentId of removed) this.database.removeChannelMember(id, agentId);
@@ -653,8 +658,14 @@ export class ChannelService {
       .prepare("SELECT shown FROM channel_progress WHERE thread=?")
       .get(run.conversationId);
     const shown = Number(state?.shown ?? 0);
+    // A directed delta was already delivered, but intervening public messages
+    // were not. Keep the history cursor and omit only those exact inputs.
+    const delivered = new Set(this.database.sqlite.prepare(`SELECT prompt FROM channel_wakes
+      WHERE thread=? AND bound>? AND bound<? AND state IN ('steered','reviewed')`)
+      .all(run.conversationId, shown, message.seq).map(row => row.prompt));
     const page = this.database
       .listChannelMessages(channel.id, turnLimit + 1, message.seq)
+      .filter(row => !delivered.has(row.id))
       .filter((row) => row.seq > shown);
     const excerpt = (row: ChannelMessage) => {
       const quote = row.replyToMessageId && this.database.getChannelMessage(row.replyToMessageId);
@@ -1034,13 +1045,76 @@ export class ChannelService {
       );
       const task = this.pump(channel, agentId, threadId);
       if (task) tasks.push(task);
+      else if (!depth && !message.authorAgentId && message.audience?.kind === "direct" && this.appendToMember) {
+        this.database.afterCommit(() => this.tryAppend(channel, agentId, threadId));
+      }
     }
     return tasks;
   }
 
+  memberReady(run: TaskRun, channelId: string) {
+    const room = this.database.getChannel(channelId);
+    if (room && !room.archivedAt && this.database.getConversation(run.conversationId)?.activeRunId === run.id)
+      this.tryAppend(room, run.agentId, run.conversationId);
+  }
+
+  private tryAppend(channel: Channel, agentId: string, thread: string) {
+    if (!this.appendToMember || this.stopped || parseWorkspaceItemId(agentId)) return;
+    const db = this.database.sqlite;
+    const running = db.prepare("SELECT active,ticket FROM channel_wakes WHERE thread=? AND state='running'").get(thread);
+    if (!running) return;
+    // Never pass an earlier user input, even if it has unsupported attachments.
+    const next = db.prepare(`SELECT ticket,prompt FROM channel_wakes
+      WHERE thread=? AND depth=0 AND state IN ('queued','steering') ORDER BY ticket LIMIT 1`).get(thread);
+    if (!next || Number(next.ticket) <= Number(running.ticket)) return;
+    const message = this.database.getChannelMessage(String(next.prompt));
+    if (!message || message.channelId !== channel.id || message.authorAgentId || message.artifacts.length ||
+        message.audience?.kind !== "direct" || !message.audience.targets.some(t => t.id === agentId)) return;
+    const quote = message.replyToMessageId && this.database.getChannelMessage(message.replyToMessageId);
+    const text = "New user input addressed to you in this channel. Reconsider pending actions. " +
+      "Use update_task with the matching task ID if needed. Do not repeat completed work.\n" +
+      encodePromptData({ id: message.id, seq: message.seq, content: message.content,
+        quote: quote && quote.channelId === channel.id ? { id: quote.id, content: quote.content } : undefined });
+    if (!db.prepare("UPDATE channel_wakes SET state='steering' WHERE ticket=? AND state='queued'").run(next.ticket).changes) return;
+    const settle = (state: "queued" | "steered" | "failed") => this.journal.commit(append => {
+      if (!db.prepare("UPDATE channel_wakes SET state=? WHERE ticket=? AND state='steering'").run(state, next.ticket).changes) return;
+      const room = this.database.getChannel(channel.id);
+      if (this.stopped || !room || room.archivedAt || !this.channelMember(room.id, agentId, thread)) return;
+      this.changed(append, room.id);
+      this.pump(room, agentId, thread);
+      if (state === "steered") this.database.afterCommit(() => this.tryAppend(room, agentId, thread));
+    });
+    let pending: Promise<void> | undefined;
+    try {
+      pending = this.appendToMember(String(running.active), thread, text);
+    } catch (error) {
+      return settle(error instanceof SteerUnavailableError ? "queued" : "failed");
+    }
+    if (!pending) return settle("queued");
+    void pending.then(() => settle("steered"), error => settle(error instanceof SteerUnavailableError ? "queued" : "failed"));
+  }
+
+  beforeDispatch(run: TaskRun) {
+    // This synchronous check and start_task run in the same JS turn. A tool result
+    // gives the model a chance to revise a call generated before the handoff.
+    const db = this.database.sqlite;
+    const newer = db.prepare(`SELECT w.ticket,w.state,m.id,m.content FROM channel_wakes current
+      JOIN channel_wakes w ON w.thread=current.thread AND w.ticket>current.ticket
+      JOIN channel_messages m ON m.id=w.prompt
+      WHERE current.active=? AND current.state='running' AND w.depth=0 AND w.state IN ('queued','steering','steered')
+      AND m.author_agent_id IS NULL AND json_extract(m.audience,'$.kind')='direct' ORDER BY w.ticket LIMIT 8`).all(run.taskId);
+    if (!newer.length) return;
+    if (newer.some(row => row.state !== "steered"))
+      throw new ServiceError(409, "No task created. A newer user message is pending. Defer dispatch until it is processed.");
+    db.prepare("UPDATE channel_wakes SET state='reviewed' WHERE ticket IN (SELECT value FROM json_each(?))")
+      .run(JSON.stringify(newer.map(row => row.ticket)));
+    throw new ServiceError(409, "No task created. Review these delivered inputs before deciding whether to dispatch: " +
+      encodePromptData(newer.map(({ id, content }) => ({ id, content }))));
+  }
+
   private pump(channel: Channel, agentId: string, threadId: string): string | undefined {
     const db = this.database.sqlite;
-    if (db.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state IN ('running','remote')").get(threadId))
+    if (db.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state IN ('running','remote','steering')").get(threadId))
       return;
     if (this.external?.id === agentId && this.external.sending(threadId)) return;
     const wake = db

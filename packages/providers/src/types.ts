@@ -46,6 +46,7 @@ export interface AgentSessionHandle {
   isolatedHomeDir: string;
   supportsResume: boolean;
   supportsMediaInput?: boolean;
+  supportsSteer?: boolean;
   /** Steering preserves the in-flight model response. */
   supportsDeferredSteer?: boolean;
   /** MCP servers included in the native session's accepted configuration. */

@@ -5,7 +5,7 @@ import { antigravityQuota } from "./quota.js";
 import { deviceLoginTimeoutMs, deviceLoginUrl } from "./device-login.js";
 import { AcpDriver } from "./acp-driver.js";
 import { record, RpcError, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
-import type { DeviceLogin, InitializeResult, SessionConfig, StdioProviderOptions } from "./types.js";
+import type { AgentInput, DeviceLogin, InitializeResult, SessionConfig, StdioProviderOptions } from "./types.js";
 
 export interface AntigravityLogin extends Omit<DeviceLogin, "userCode"> {
   submit(code: string): void;
@@ -21,6 +21,14 @@ export class AntigravityAcpDriver extends AcpDriver {
     super({ ...options, providerEnv: { ...options.providerEnv, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
       id: options.id ?? defaults.id, name: defaults.name,
       command: options.command ?? defaults.command, args: options.args ?? defaults.args });
+  }
+
+  protected override deferredPrompt(version?: string) {
+    return version === "1.5.30" || version === "1.6.1";
+  }
+
+  steer(sessionId: string, input: AgentInput) {
+    return this.appendPrompt(sessionId, input);
   }
 
   protected override sessionLaunch(config: SessionConfig) {

@@ -315,9 +315,17 @@ export class AssistantMessaging {
     };
   }
 
+  // The guard may record which new input was returned to the model. Keep
+  // that receipt outside the task transaction, even when it defers dispatch.
+  private checkedDispatch<T>(check: (() => void) | undefined, dispatch: () => T): T {
+    check?.();
+    return dispatch();
+  }
+
   tools(
     run: TaskRun, historyAfterSeq: number, conversations: WorkspaceConversations,
     tasks: Pick<TaskEngine, "createTask" | "dispatchTask" | "drainQueued" | "taskSummary" | "taskActionTarget">, steer?: SteerTask,
+    beforeDispatch?: () => void,
   ): AssistantMessageTools | undefined {
     const incoming = this.database.findAssistantMessage({ taskId: run.taskId });
     if (incoming?.route === "legacy" || (incoming?.route === "message" && !this.manual(incoming.id))) return;
@@ -356,7 +364,7 @@ export class AssistantMessaging {
       },
       send: (input) => this.send(run, historyAfterSeq, input, conversations, tasks, steer),
       ...((canManageWorkspaces || channelRequest) && {
-        startTask: (input: TaskStart) => this.journal.commit(append => {
+        startTask: (input: TaskStart) => this.checkedDispatch(beforeDispatch, () => this.journal.commit(append => {
           const { sender, origin } = this.requireOrigin(run);
           const { title, description, outcomeId, sourceTaskId, newWorkspace } = input;
           if (channelRequest && (input.threadId || input.outcomeId || !newWorkspace))
@@ -397,7 +405,7 @@ export class AssistantMessaging {
           const assigned = tasks.dispatchTask(taskId, threadId);
           return this.queueOwnTask(run, sender, origin, target, task.description, keyFor("dispatch", taskId), tasks,
             { assigned, append });
-        }),
+        })),
         updateTask: async (taskId: string, message: string) => this.journal.commit(append => {
           const { sender, origin } = this.requireOrigin(run);
           const task = requested(taskId);

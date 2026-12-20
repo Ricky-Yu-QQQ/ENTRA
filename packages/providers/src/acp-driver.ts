@@ -1,3 +1,4 @@
+import { SteerUnavailableError } from "./types.js";
 import { RuntimeModelSchema, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
 import { grokQuotaFailure, grokSpendingLimit } from "./grok-failure.js";
 import { A2uiTransport } from "./a2ui-transport.js";
@@ -10,6 +11,8 @@ import type { AcpAuthMethod, AgentInput, ContextUsage, InitializeResult, NativeF
 
 class AcpRun extends ProviderRun {
   cancelling = false;
+  pendingPrompts = 0;
+  handoff?: { resolve(): void; reject(error: unknown): void };
   readonly tools = new Map<string, ToolStatus>();
   readonly a2ui = new A2uiTransport();
 }
@@ -64,6 +67,10 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     }
   }
 
+  protected deferredPrompt(_version?: string): boolean {
+    return false;
+  }
+
   protected override async handshake(rpc: StdioRpc): Promise<ProviderCapabilities> {
     const response = record(await rpc.request("initialize", {
       protocolVersion: 1,
@@ -81,7 +88,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       nativeSystemPrompt: supportsInstructions,
       projectInstructions: supportsInstructions,
       supportsResume: agent.loadSession === true,
-      supportsSteer: false,
+      supportsSteer: this.deferredPrompt(this.negotiated.get(rpc)?.version),
       supportsMcp: true,
       supportsMediaInput: record(agent.promptCapabilities).image === true,
       reportsCacheMetrics: true,
@@ -196,7 +203,9 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         throw new Error(`${this.agentName} did not advertise a reasoning setting for the model`);
       }
     }
-    return { externalId: id, models, mcpServerNames: mcpServers.map(({ name }) => name), state: {
+    return { externalId: id, models,
+      supportsDeferredSteer: !!config.deferSteer && this.deferredPrompt(this.negotiated.get(rpc)?.version),
+      mcpServerNames: mcpServers.map(({ name }) => name), state: {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,
     } };
@@ -259,14 +268,47 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     if (session.state.promptInstructions) prompt.unshift({ type: "text", text: session.state.promptInstructions });
     const run = new AcpRun(input.runId);
     this.begin(session, run);
+    this.sendPrompt(session, run, prompt);
+  }
+
+  protected async appendPrompt(sessionId: string, input: AgentInput): Promise<void> {
+    const session = this.session(sessionId);
+    const run = session.run;
+    if (!session.handle.supportsSteer || !run || run.cancelling || run.id !== input.runId ||
+        run.handoff || run.pendingPrompts !== 1) {
+      throw new SteerUnavailableError("No available Antigravity turn");
+    }
+    const prompt = acpInput(input, session.state.supportsImages, this.agentName);
+    await new Promise<void>((resolve, reject) => {
+      // A lost handoff is ambiguous. Keep tracking both requests without resending.
+      const timer = setTimeout(() => reject(new Error("Antigravity prompt handoff unconfirmed")), 10000);
+      run.handoff = {
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: error => { clearTimeout(timer); reject(error); },
+      };
+      this.sendPrompt(session, run, prompt, true);
+    });
+  }
+
+  private sendPrompt(session: AcpSession, run: AcpRun, prompt: RpcRecord[], followUp = false): void {
+    run.pendingPrompts++;
     const started = Date.now();
     void session.rpc.request("session/prompt", { sessionId: session.handle.externalSessionId, prompt }, 0)
       .then(async (response) => {
+        run.pendingPrompts--;
         const result = record(response);
         const usage = getUsage(result);
         if (usage) run.updateUsage(usage);
         const stopReason = asString(result.stopReason);
-        if (stopReason === "cancelled") {
+        // agy completes the previous RPC on handoff, even mid-token or mid-tool.
+        // Only the last outstanding prompt owns the terminal event.
+        if (run.handoff) {
+          if (stopReason === "end_turn" && !run.cancelling) run.handoff.resolve();
+          else run.handoff.reject(new Error("Antigravity handoff interrupted"));
+          run.handoff = undefined;
+        }
+        if (run.pendingPrompts && stopReason === "end_turn") return;
+        if (stopReason === "cancelled" || run.cancelling) {
           this.finish(session, run, { type: "run_cancelled" });
         } else if (stopReason && ["end_turn", "max_tokens", "max_turn_requests", "refusal"].includes(stopReason)) {
           const nativeTurn = this.grokCompatibility && stopReason === "end_turn"
@@ -278,6 +320,11 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         }
       })
       .catch(async (error: unknown) => {
+        run.pendingPrompts--;
+        const refused = followUp && error instanceof RpcError && [-32601, -32602].includes(error.code);
+        run.handoff?.reject(refused ? new SteerUnavailableError(error.message) : error);
+        run.handoff = undefined;
+        if (followUp && run.pendingPrompts && !run.cancelling) return;
         let message = errorMessage(error);
         if (!run.cancelling && this.grokCompatibility && error instanceof RpcError) {
           const detail = [message, JSON.stringify(error.data)].join(" ");

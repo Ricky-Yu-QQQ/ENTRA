@@ -202,6 +202,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
         isolatedHomeDir: home,
         supportsResume: capabilities.supportsResume,
         supportsMediaInput: capabilities.supportsMediaInput,
+        supportsSteer: capabilities.supportsSteer,
         supportsDeferredSteer: native.supportsDeferredSteer,
         ...(native.mcpServerNames?.length ? { mcpServerNames: native.mcpServerNames } : {}),
         agentId: config.agentId,
