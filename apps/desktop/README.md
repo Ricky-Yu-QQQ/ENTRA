@@ -180,6 +180,8 @@ xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- npm run test:desktop
 
 ```sh
 WEBKIT_DISABLE_DMABUF_RENDERER=0 npm run test:desktop-linux -- --app /path/to/ENTRA.AppImage --case new-agent
+# 在支持 pidfd 的 Linux 测试机上模拟本次测试窗口的渲染进程退出，检查草稿恢复和取消。
+ENTRA_TEST_RENDERER_EXIT=1 npm run test:desktop-linux -- --case new-agent
 ```
 
 ### macOS 原生点击和 Rust 覆盖率

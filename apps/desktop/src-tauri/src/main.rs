@@ -119,6 +119,10 @@ fn main() {
             #[cfg(target_os = "macos")]
             manage_macos_quit(app.handle())?;
             #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                linux_paint::watch(&window)?;
+            }
+            #[cfg(target_os = "linux")]
             if let Err(error) = linux_launcher::refresh(app.handle()) {
                 eprintln!("Could not refresh the ENTRA launcher icon: {error}");
             }

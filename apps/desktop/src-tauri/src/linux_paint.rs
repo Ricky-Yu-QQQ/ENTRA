@@ -55,3 +55,61 @@ fn limits_workaround_to_primary_nvidia_x11() {
     assert!(!needs_cpu(Some("x11"), Some("wayland"), false, true, &root));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn reload_allowed(previous: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    previous.is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(60))
+}
+
+#[cfg(target_os = "linux")]
+pub fn watch(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use std::{cell::Cell, time::Instant};
+    use tauri_plugin_dialog::DialogExt;
+    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+    let parent = window.clone();
+    window.with_webview(move |platform| {
+        let last = Cell::new(None);
+        platform
+            .inner()
+            .connect_web_process_terminated(move |view, reason| {
+                eprintln!("WebKit renderer terminated: {reason:?}");
+                let now = Instant::now();
+                if reload_allowed(last.replace(Some(now)), now) {
+                    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+                        if let Some(settings) = view.settings() {
+                            settings.set_hardware_acceleration_policy(
+                                HardwareAccelerationPolicy::Never,
+                            );
+                        }
+                    }
+                    view.reload();
+                } else {
+                    let retry = parent.clone();
+                    parent
+                        .dialog()
+                        .message("页面进程连续退出。是否重新加载？恢复后请核对助手创建结果。")
+                        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+                        .title("ENTRA")
+                        .show(move |confirmed| {
+                            if confirmed {
+                                let _ = retry.reload();
+                            }
+                        });
+                }
+            });
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn renderer_recovery_requires_confirmation_on_repeated_crashes() {
+    let now = std::time::Instant::now();
+    assert!(reload_allowed(None, now));
+    assert!(!reload_allowed(
+        Some(now),
+        now + std::time::Duration::from_secs(5)
+    ));
+    assert!(reload_allowed(
+        Some(now),
+        now + std::time::Duration::from_secs(60)
+    ));
+}

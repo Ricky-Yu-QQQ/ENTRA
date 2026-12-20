@@ -67,7 +67,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   const { serverPubKey } = await (await request.get(`/api/pairing/identity?nonce=${crypto.randomUUID()}`)).json();
   await page.addInitScript((key) => {
     localStorage.setItem("entra.sidebar", "closed");
-    localStorage.setItem(key, "{");
+    if (!localStorage.getItem(key)) localStorage.setItem(key, "{");
   }, `entra.${serverPubKey}.newAgentDraft`);
   await page.goto("/#chat");
   expect((await codexCatalog).ok()).toBe(true);
@@ -178,7 +178,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(picker.getByText(/模拟运行时/)).toHaveCount(0);
   await picker.getByRole("button", { name: "Codex Fast", exact: true }).click();
   let rejected = false;
-  await page.route("**/api/agents", (route) => {
+  await page.route("**/api/agents/workspace-create", (route) => {
     const request = route.request();
     if (request.method() !== "POST" || rejected) return route.continue();
     rejected = true;
@@ -233,7 +233,24 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(effort).toHaveAttribute("aria-valuetext", "高");
   expect(modelReads.toSorted()).toEqual(["codex-app-server", "grok-acp", "opencode-acp"]);
 
+  // Simulate losing the response after the local daemon committed the creation.
+  let receipt = "";
+  await page.route("**/api/agents/workspace-create", async route => {
+    const id = route.request().postDataJSON().requestId;
+    if (receipt) {
+      expect(id).toBe(receipt);
+      return route.continue();
+    }
+    receipt = id;
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    await route.abort();
+  });
   await form(page).getByRole("button", { name: "创建助手", exact: true }).click();
+  await expect(form(page).getByText(/创建结果未确认/)).toBeVisible();
+  modelReads.length = 0;
+  await page.reload();
+  await form(page).getByRole("button", { name: "重试创建", exact: true }).click();
   const editor = composer(page).getByRole("textbox");
   await expect(editor).toBeVisible();
   await expect(composer(page)).toBeInViewport();
@@ -245,6 +262,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   const mainChat = page.url();
   await screenshot(page, info, "new-agent-greeting");
   const { agents } = await (await request.get("/api/agents")).json();
+  expect(agents).toHaveLength(1);
   expect(agents).toEqual(expect.arrayContaining([expect.objectContaining({
     name: "值班助手", providerId: "grok-acp", modelName: "grok-deep",
     reasoningEffort: "high", avatarId: "lagoon",
