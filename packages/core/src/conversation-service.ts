@@ -1265,7 +1265,7 @@ export class ExecutionCoordinator {
           `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
         }
       });
-      const deferSteer = thread?.kind === "side" ||
+      const deferSteer = (thread?.kind === "side" && provider.id === "antigravity-acp") ||
         (thread?.kind === "channel" && !!execution.channelDelivery && execution.channelDelivery.depth >= 0) ||
         (thread?.kind === "main" && !!(
           this.database.assistantReplyForTask(run.taskId) ||
