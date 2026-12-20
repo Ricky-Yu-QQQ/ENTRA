@@ -70,6 +70,18 @@ impl Fixture {
         fs::rename(temporary, self.workspace.join("fixture.json")).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn start_direct_bundle(&mut self, port: u16) -> ChildGuard {
+        let directory = self
+            .app_data
+            .join("Test ENTRA.app/Contents/Resources/daemon");
+        fs::create_dir_all(directory.parent().unwrap()).unwrap();
+        fs::rename(&self.resources, &directory).unwrap();
+        self.resources = directory;
+        fs::copy(&self.node, self.resources.join("node")).unwrap();
+        self.start_unmanaged(&self.resources, port).await
+    }
+
     pub(crate) async fn start_legacy(&self, port: u16) -> ChildGuard {
         let older = self.app_data.join("daemon-runtime").join(LEGACY_ID);
         fs::create_dir_all(&older).unwrap();
@@ -80,6 +92,10 @@ impl Fixture {
         )
         .unwrap();
         fs::copy(self.resources.join("server.mjs"), older.join("server.mjs")).unwrap();
+        self.start_unmanaged(&older, port).await
+    }
+
+    async fn start_unmanaged(&self, older: &Path, port: u16) -> ChildGuard {
         let child = Command::new(older.join("node"))
             .arg("--no-global-search-paths")
             .arg(older.join("server.mjs"))
@@ -89,10 +105,14 @@ impl Fixture {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let guard = ChildGuard(child);
+        let mut guard = ChildGuard(child);
         let client = Client::new();
-        time::timeout(Duration::from_secs(5), async {
+        // macOS can take several seconds to verify a freshly copied executable.
+        time::timeout(Duration::from_secs(15), async {
             loop {
+                if let Some(status) = guard.0.try_wait().unwrap() {
+                    panic!("fixture exited before readiness: {status}");
+                }
                 if health(&client, port)
                     .await
                     .is_ok_and(|response| response.status().is_success())

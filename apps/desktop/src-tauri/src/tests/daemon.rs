@@ -947,3 +947,87 @@ async fn preserves_an_authenticated_session_when_the_daemon_disconnects_during_r
         (server.port, Some("lost-fixture-token".into()))
     );
 }
+
+#[test]
+fn only_older_known_versions_are_candidates_for_replacement() {
+    assert!(is_older_daemon(Some("1.0.0")));
+    for version in [
+        None,
+        Some("dev"),
+        Some(env!("CARGO_PKG_VERSION")),
+        Some("99.0.0"),
+    ] {
+        assert!(!is_older_daemon(version));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn checks_the_actual_bundle_listener_and_reuses_the_current_version() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let mut fixture = Fixture::new(temp.path());
+    let port = unused_port().await;
+    let child = fixture.start_direct_bundle(port).await;
+    let launch = fixture.launch();
+    let owner = launch
+        .legacy_daemon(&fixture.workspace)
+        .expect("direct bundle owner");
+    assert!(owner.direct_bundle);
+    assert!(!daemon_launch::owns_listener(&owner, unused_port().await));
+    assert!(daemon_launch::owns_listener(&owner, port));
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(launch),
+        Some(&port.to_string()),
+        Some(fixture.workspace.clone()),
+    )
+    .unwrap();
+    fixture.configure(json!({"version":env!("CARGO_PKG_VERSION")}));
+    assert!(!daemon.connect(port, None).await.unwrap().can_restart);
+    assert!(daemon.lifecycle.lock().await.managed.is_none());
+    fixture.configure(json!({"version":"1.0.0","tasks":{"tasks":[{"status":"WAITING_EXTERNAL"}]}}));
+    assert_eq!(
+        daemon
+            .connect(port, None)
+            .await
+            .unwrap()
+            .restart_error
+            .as_deref(),
+        Some(DAEMON_BUSY)
+    );
+    fixture.configure(json!({"version":"1.2.0-fixture"}));
+    let status = daemon.connect(port, None).await.unwrap();
+    assert!(!status.can_restart, "{:?}", status.restart_error);
+    assert!(daemon.lifecycle.lock().await.managed.is_some());
+    drop(child);
+    daemon.prepare_exit().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn broken_replacement_preserves_the_original_listener() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(temp.path());
+    let port = unused_port().await;
+    let _child = fixture.start_legacy(port).await;
+    let launch = fixture.launch();
+    fs::write(fixture.resources.join("build-id"), "invalid").unwrap();
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(launch),
+        Some(&port.to_string()),
+        Some(fixture.workspace.clone()),
+    )
+    .unwrap();
+    let status = daemon.connect(port, None).await.unwrap();
+    assert!(status.can_restart);
+    assert!(status
+        .restart_error
+        .as_deref()
+        .unwrap()
+        .contains("原服务继续运行"));
+    assert_eq!(status.version.as_deref(), Some("1.2.0-fixture"));
+    assert!(daemon.lifecycle.lock().await.managed.is_none());
+}

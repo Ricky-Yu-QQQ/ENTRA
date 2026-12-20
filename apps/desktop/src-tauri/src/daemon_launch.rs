@@ -73,6 +73,7 @@ impl ManagedDaemon {
 pub(crate) struct LegacyDaemon {
     pid: i32,
     marker: PathBuf,
+    pub(crate) direct_bundle: bool,
 }
 
 pub(crate) struct DaemonLaunch {
@@ -276,8 +277,31 @@ impl DaemonLaunch {
         }
         let command = std::str::from_utf8(&process.stdout).ok()?.trim_end();
         let cache = self.app_data.join("daemon-runtime");
+        #[cfg(target_os = "macos")]
+        if let LaunchSource::Bundle(directory) = &self.source {
+            if bundle_command_matches(command, directory)
+                && bundle_process_matches(owner.pid, directory)
+            {
+                return Some(LegacyDaemon {
+                    direct_bundle: true,
+                    ..owner
+                });
+            }
+        }
         legacy_command_matches(command, &cache)?;
         Some(owner)
+    }
+
+    pub(crate) fn prepare_replacement(&self, workspace: &Path) -> Result<(), String> {
+        // Stage the current runtime before signalling a healthy existing service.
+        let command = self
+            .command(workspace)
+            .map_err(|err| format!("新版准备失败，原服务继续运行：{err}"))?;
+        let executable = Path::new(command.get_program());
+        if !executable.is_file() || !executable.with_file_name("server.mjs").is_file() {
+            return Err("新版文件不完整，原服务继续运行".into());
+        }
+        Ok(())
     }
 
     pub(crate) async fn stop_legacy(
@@ -356,6 +380,55 @@ unsafe fn expose_control_socket(source: RawFd, destination: RawFd) -> io::Result
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn bundle_command_matches(command: &str, directory: &Path) -> bool {
+    let node = directory.join("node");
+    let entry = directory.join("server.mjs");
+    directory.ends_with("Contents/Resources/daemon")
+        && [
+            format!("{} {}", node.display(), entry.display()),
+            format!(
+                "{} --no-global-search-paths {}",
+                node.display(),
+                entry.display()
+            ),
+        ]
+        .contains(&command.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_process_matches(pid: i32, directory: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    length > 0
+        && path.get(..length as usize) == Some(directory.join("node").as_os_str().as_bytes())
+        && fs::canonicalize(directory.join("node")).is_ok_and(|p| p == directory.join("node"))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn owns_listener(owner: &LegacyDaemon, port: u16) -> bool {
+    if !owner.direct_bundle {
+        return true;
+    }
+    let pid = owner.pid.to_string();
+    let uid = unsafe { libc::geteuid() }.to_string();
+    Command::new("/usr/sbin/lsof")
+        .args([
+            "-nP",
+            "-a",
+            "-p",
+            &pid,
+            "-u",
+            &uid,
+            &format!("-iTCP@127.0.0.1:{port}"),
+            "-sTCP:LISTEN",
+            "-t",
+        ])
+        .output()
+        .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == pid)
+}
+
 #[cfg(unix)]
 fn legacy_command_matches(command: &str, cache: &Path) -> Option<()> {
     let args = command.strip_prefix(cache.to_str()?)?.strip_prefix('/')?;
@@ -391,6 +464,7 @@ fn lock_owner(workspace: &Path) -> Option<LegacyDaemon> {
     (pid > 1).then(|| LegacyDaemon {
         pid,
         marker: entry.path(),
+        direct_bundle: false,
     })
 }
 

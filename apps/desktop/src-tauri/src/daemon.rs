@@ -174,10 +174,61 @@ impl Daemon {
         Ok(())
     }
 
-    fn legacy_daemon(&self, session: &Session) -> Option<LegacyDaemon> {
-        self.launch
+    async fn legacy_daemon(&self, session: &Session) -> Option<LegacyDaemon> {
+        let owner = self
+            .launch
             .as_ref()?
-            .legacy_daemon(session.workspace.data_dir.as_ref()?)
+            .legacy_daemon(session.workspace.data_dir.as_ref()?)?;
+        let status = self.daemon_status(session.workspace.port, None).await;
+        is_older_daemon(status.version.as_deref()).then_some(owner)
+    }
+
+    async fn start_replacement(
+        &self,
+        lifecycle: &mut Lifecycle,
+        session: &Session,
+    ) -> Result<(), String> {
+        let dir = session
+            .workspace
+            .data_dir
+            .as_deref()
+            .ok_or("缺少工作区目录")?;
+        let port = session.workspace.port;
+        if let Err(error) = self.start(lifecycle, &session.workspace).await {
+            if !daemon_launch::health(&self.client, port)
+                .await
+                .is_err_and(|err| err.is_connect())
+            {
+                return Err(format!("新版启动失败，端口状态未确认，未重复启动：{error}"));
+            }
+            self.start(lifecycle, &session.workspace)
+                .await
+                .map_err(|retry| {
+                    format!("旧服务已停止，新版启动和恢复重试均失败：{error}；{retry}")
+                })?;
+        }
+        verify_workspace(&self.client, port, dir).await?;
+        let mut request = self
+            .client
+            .get(format!("http://127.0.0.1:{port}/api/agents"))
+            .timeout(Duration::from_secs(5));
+        if let Some(token) = &session.token {
+            request = request.bearer_auth(token);
+        }
+        request
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| "新版已启动，但重新连接失败")?;
+        let status = self.daemon_status(port, None).await;
+        if status.version.is_none() {
+            return Err("新版已启动，无法确认服务版本".into());
+        }
+        #[cfg(not(debug_assertions))]
+        if status.version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+            return Err("已重新连接，但服务版本仍与安装版本不一致".into());
+        }
+        Ok(())
     }
 
     async fn stop_legacy(&self, session: &Session, owner: &LegacyDaemon) -> Result<(), String> {
@@ -188,6 +239,7 @@ impl Daemon {
             .as_ref()
             .ok_or("缺少工作区目录")?;
         let port = session.workspace.port;
+        launch.prepare_replacement(dir)?;
         verify_workspace(&self.client, port, dir).await?;
 
         // Released daemons expose their execution state through the regular authenticated APIs.
@@ -229,6 +281,10 @@ impl Daemon {
         }) {
             return Err(DAEMON_BUSY.into());
         }
+        #[cfg(target_os = "macos")]
+        if !daemon_launch::owns_listener(owner, port) {
+            return Err("无法核对内置服务端口归属，原服务继续运行".into());
+        }
         launch.stop_legacy(dir, owner).await
     }
 
@@ -268,7 +324,11 @@ impl Daemon {
             process.stop().await?;
             Some(workspace.clone())
         } else if session.connected {
-            if let Some(legacy) = self.legacy_daemon(&session) {
+            if let Some(legacy) = self
+                .legacy_daemon(&session)
+                .await
+                .filter(|owner| !owner.direct_bundle)
+            {
                 self.stop_legacy(&session, &legacy).await?;
                 Some(session.workspace)
             } else {
@@ -402,9 +462,9 @@ impl Daemon {
             token: secret,
         };
         let mut restart_error = None;
-        if let Some(legacy) = self.legacy_daemon(&session) {
+        if let Some(legacy) = self.legacy_daemon(&session).await {
             match self.stop_legacy(&session, &legacy).await {
-                Ok(()) => self.start(&mut lifecycle, &session.workspace).await?,
+                Ok(()) => self.start_replacement(&mut lifecycle, &session).await?,
                 Err(error) => restart_error = Some(error),
             }
         }
@@ -423,12 +483,10 @@ impl Daemon {
         if !session.connected {
             return Err("请先连接本地工作区".into());
         }
-        let directory = session
-            .workspace
-            .data_dir
-            .as_deref()
-            .ok_or("缺少工作区目录")?;
-        if let Some(legacy) = self.legacy_daemon(&session) {
+        if session.workspace.data_dir.is_none() {
+            return Err("缺少工作区目录".into());
+        }
+        if let Some(legacy) = self.legacy_daemon(&session).await {
             self.stop_legacy(&session, &legacy).await?;
         } else if !daemon_launch::health(&self.client, session.workspace.port)
             .await
@@ -436,8 +494,7 @@ impl Daemon {
         {
             return Err("当前端口没有需要替换的内置守护进程".into());
         }
-        self.start(&mut lifecycle, &session.workspace).await?;
-        verify_workspace(&self.client, session.workspace.port, directory).await?;
+        self.start_replacement(&mut lifecycle, &session).await?;
         Ok(self.daemon_status(session.workspace.port, None).await)
     }
 
@@ -534,6 +591,14 @@ struct Identity {
 struct Proof {
     nonce: String,
     signature: String,
+}
+
+fn is_older_daemon(version: Option<&str>) -> bool {
+    let Some(current) = version.and_then(|v| semver::Version::parse(v).ok()) else {
+        return false;
+    };
+    semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .is_ok_and(|installed| current.cmp_precedence(&installed).is_lt())
 }
 
 async fn verify_workspace(client: &Client, port: u16, dir: &Path) -> Result<(), String> {
