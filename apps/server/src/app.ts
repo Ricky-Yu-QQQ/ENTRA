@@ -490,7 +490,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const integrations = connectors = new ConnectorService(files, new ConnectorOAuth({
         ...configuredConnectorOAuth(), ...options.connectors,
       }));
-      const mcp = localMcp = new LocalRunMcp(database, memories, skills, integrations);
+      const mcp = localMcp = new LocalRunMcp(database, memories, skills, integrations,
+        rows => app.log.info({ tools: rows }, "ENTRA MCP input metrics"));
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
       assistantMessaging = new AssistantMessaging(database, journal, files, (reply) => tasks.respondToAssistantReply(reply));
       workspaceHosts = new WorkspaceHosts(database, pairing, {

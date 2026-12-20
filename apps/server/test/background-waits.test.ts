@@ -42,7 +42,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(response.statusCode, response.body).toBe(status);
       return response.json();
     }
-    async function callTool(runId: string, name: string, args: object) {
+    async function callTool(runId: string, name: string, args: object, schemas = false) {
       const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
       const server = mounts.mock.results[index]?.value?.server;
       if (!server || !("url" in server)) throw new Error("Missing run MCP listener");
@@ -52,6 +52,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (schemas) return Object.fromEntries(result.tools.map((t: { name: string; inputSchema: object }) => [t.name, t.inputSchema]));
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
     }
@@ -86,9 +87,27 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(await tool("task_result", { taskId: "foreign" })).toMatchObject({ isError: true });
       expect(await tool("wait_for", { condition: "message", requestId: "foreign" })).toMatchObject({ isError: true });
       expect(await tool("wait_for", { condition: "all", taskIds: ["foreign"] })).toMatchObject({ isError: true });
+      if (mode === "automatic") {
+        const tools = await callTool(origin, "", {}, true);
+        expect(Object.keys(tools.start_task.properties).sort()).toEqual(
+          ["dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
+        expect(tools.start_task.additionalProperties).toBe(false);
+        expect(tools.history_search.properties.limit).toMatchObject({ minimum: 1, maximum: 12, default: 5, type: "integer" });
+        for (const args of [{}, { title: "x", description: "y", channelSummary: "z" }, { taskId: "draft" },
+          { taskId: "draft", threadId: "thread", newWorkspace: "other" }])
+          expect(await tool("start_task", args)).toMatchObject({ isError: true });
+      }
       const { taskId, threadId } = await tool("start_task", { title: "Inventory", description: "Verify inventory", newWorkspace: "Inventory" });
       const sideRun = () => [...inputs].find(([, text]) => text.includes('"body":"Verify inventory"'))?.[0];
       await vi.waitFor(() => expect(sideRun()).toBeTruthy(), { timeout: 5000 });
+      if (mode === "automatic") {
+        const tools = await callTool(sideRun()!, "", {}, true);
+        expect(tools.report_workspace_progress).toMatchObject({ required: ["message"], additionalProperties: false,
+          properties: { message: { minLength: 1, maxLength: 2000 }, channelSummary: { maxLength: 160 },
+            needsCoordination: { type: "boolean" }, needsUserInput: { type: "boolean" } } });
+        for (const args of [{ summary: "x", evidence: "y" }, { message: "x", needsCoordination: true, needsUserInput: true }])
+          expect(await callTool(sideRun()!, "report_workspace_progress", args)).toMatchObject({ isError: true });
+      }
       const stage = await callTool(sideRun()!, "wait_for", { condition: "timer", timeout: 1, instruction: "Resume inventory" });
       expect(stage.waitId).toBeTruthy();
       side.resolve();
