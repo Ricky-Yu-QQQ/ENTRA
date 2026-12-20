@@ -175,6 +175,8 @@ interface Execution {
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
   acceptedMainInput?: boolean;
+  pendingDispatchInput?: string;
+  channelSteerDeclined?: boolean;
   replies: Map<string, { messageId: string; stepEnd: number; chunks: string[]; position: ReplyPosition }>;
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
@@ -475,6 +477,21 @@ export class ExecutionCoordinator {
     this.userId = options.userId ?? localUserId;
     this.skills = options.skills ?? new SkillEngine(database, agents.files);
     this.ownsSkills = !options.skills;
+    if (options.channels) {
+      options.channels.appendToMember = (taskId, threadId, text) => {
+        const id = this.database.getConversation(threadId)?.activeRunId;
+        const current = id && this.active.get(id);
+        if (!current || current.run.taskId !== taskId || !current.channelDelivery || current.channelSteerDeclined ||
+            !current.handle?.supportsDeferredSteer || !current.provider.steer || !current.historyScope ||
+            !this.canUseRun(current, current.historyScope.key, true)) return;
+        return current.provider.steer(current.handle.id, { runId: current.run.id, text }).catch(error => {
+          // A refused input keeps its queue position. A later message or a late
+          // prompt() resolution must not resubmit it to this same turn.
+          current.channelSteerDeclined = true;
+          throw error;
+        });
+      };
+    }
     database.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS cognition_prompt_baselines (
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -634,7 +651,7 @@ export class ExecutionCoordinator {
     if (this.database.getThread(conversationId)?.kind === "main") return;
     const id = this.database.getConversation(conversationId)?.activeRunId;
     const active = id && this.active.get(id);
-    return active && active.provider.steer && !active.cancellation && !active.completion ? active.run.id : undefined;
+    return active && active.handle?.supportsSteer !== false && active.provider.steer && !active.cancellation && !active.completion ? active.run.id : undefined;
   }
 
   steerQueuedPrompt(conversationId: string, requestId: string, runId: string) {
@@ -730,7 +747,7 @@ export class ExecutionCoordinator {
       const latest = Math.max(0, ...waiting().map(({ createdAt }) => Date.parse(createdAt)));
       const meta: QueuedPrompt = {
         type: "chat-prompt", artifacts: files,
-        steerUnsupported: !queueOnly && active && !active.provider.steer ? true : undefined, replyToMessageId: replyTo?.message.id,
+        steerUnsupported: !queueOnly && active && (!active.provider.steer || active.handle?.supportsSteer === false) ? true : undefined, replyToMessageId: replyTo?.message.id,
         replyToContent: replyTo?.message.content.slice(0, 4000), replyToPart: replyTo?.part,
       };
       const task = this.options.enqueueChatPrompt(current, content, {
@@ -746,7 +763,7 @@ export class ExecutionCoordinator {
       await active.startup;
     }
     if (active?.handle && active.historyScope && this.canUseRun(active, active.historyScope.key, true) &&
-        active.provider.steer && canAppend() && (!inputFiles.length || active.handle.supportsMediaInput &&
+        active.handle.supportsSteer !== false && active.provider.steer && canAppend() && (!inputFiles.length || active.handle.supportsMediaInput &&
         inputFiles.every(isSteerImage))) {
       if (promotion && this.database.getTask(requestId)?.status !== "QUEUED")
         throw new ServiceError(409, "The message has left the queue.");
@@ -765,7 +782,7 @@ export class ExecutionCoordinator {
           accepted = true;
         } catch (error) {
           if (!(error instanceof SteerUnavailableError)) {
-            throw new ServiceError(502, "Could not confirm the follow-up with the running provider. Try sending it again.");
+            throw new ServiceError(502, "Delivery to the running provider is unconfirmed. Check the result before retrying.");
           }
         }
         if (accepted) {
@@ -788,8 +805,10 @@ export class ExecutionCoordinator {
           });
           // A deferred steer can arrive halfway through a native item. Keep its
           // remaining deltas on the original bubble, including buffered events.
-          if (mainCanSteer) active.acceptedMainInput = true;
-          else active.replyBoundary = requestId;
+          if (mainCanSteer) {
+            active.acceptedMainInput = true;
+            active.pendingDispatchInput = requestId;
+          } else if (!active.handle.supportsDeferredSteer) active.replyBoundary = requestId;
           return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
         }
       } finally {
@@ -1019,9 +1038,22 @@ export class ExecutionCoordinator {
     });
   }
 
+  beforeDispatch(run: TaskRun) {
+    const current = this.active.get(run.id);
+    if (current?.channelDelivery) this.options.channels?.beforeDispatch(run);
+    else if (current?.steerEvents)
+      throw new ServiceError(409, "No task created. Wait for the incoming user input before dispatching.");
+    else if (current?.pendingDispatchInput) {
+      const message = this.database.getMessage(current.pendingDispatchInput);
+      current.pendingDispatchInput = undefined;
+      throw new ServiceError(409, "No task created. Review the incoming user input before dispatching: " +
+        encodePromptData({ id: message?.id, content: message?.content }));
+    }
+  }
+
   async steerTask(taskId: string, requestId: string, message: string): Promise<string | undefined> {
     const execution = [...this.active.values()].find(({ run }) => run.taskId === taskId);
-    if (!execution?.handle || !execution.provider.steer || !execution.historyScope ||
+    if (!execution?.handle || execution.handle.supportsSteer === false || !execution.provider.steer || !execution.historyScope ||
         !this.canUseRun(execution, execution.historyScope.key, true)) return;
     await execution.provider.steer(execution.handle.id, {
       runId: execution.run.id,
@@ -1233,11 +1265,13 @@ export class ExecutionCoordinator {
           `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
         }
       });
-      const deferSteer = thread?.kind === "main" && !!(
-        this.database.assistantReplyForTask(run.taskId) ||
-        (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
-        workspaceInbox?.request?.manual
-      );
+      const deferSteer = (thread?.kind === "side" && provider.id === "antigravity-acp") ||
+        (thread?.kind === "channel" && !!execution.channelDelivery && execution.channelDelivery.depth >= 0) ||
+        (thread?.kind === "main" && !!(
+          this.database.assistantReplyForTask(run.taskId) ||
+          (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
+          workspaceInbox?.request?.manual
+        ));
       const config: SessionConfig = {
         deferSteer,
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
@@ -1372,6 +1406,8 @@ export class ExecutionCoordinator {
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });
+      if (execution.channelDelivery && !execution.channelSteerDeclined && sessionHandle.supportsDeferredSteer)
+        this.options.channels?.memberReady(run, execution.channelDelivery.channelId);
       this.options.assistantMessaging?.recordInput(run, execution.assistantRequest, inbox?.deliveredReplyIds);
     } catch (error) {
       if (!execution.completion) this.fail(execution, error);

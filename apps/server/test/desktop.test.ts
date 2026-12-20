@@ -324,11 +324,14 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     expect(wire.mock.calls).toContainEqual(["session/set_config_option", expect.objectContaining({ configId: "model", value: "grok-deep" })]);
     expect(wire.mock.calls).toContainEqual(["session/set_config_option", expect.objectContaining({ configId: "reasoning_effort", value: "high" })]);
     expect((await change(independent.id, null)).conversation.runtimeOverride).toBeNull();
-    expect((await finish(await start(independent.id, "Continue using the Bot default."))).sessionId).not.toBe(second.sessionId);
+    const resumed = await finish(await start(independent.id, "Continue using the Bot default."));
+    expect(resumed.sessionId).not.toBe(second.sessionId);
     expect(wire.mock.calls.filter(([method]) => method === "thread/start").at(-1)?.[1]?.model).toBe("codex-deep");
     expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBe("medium");
-    expect(prompts.mock.lastCall?.[1].text).toContain("Keep the independent ledger green.");
-    expect(prompts.mock.lastCall?.[1].text).not.toContain("inherited ledger blue");
+    // The scheduled task can wake the main Bot after the workspace prompt.
+    const resumedInput = prompts.mock.calls.find(([, input]) => input.runId === resumed.id)?.[1].text;
+    expect(resumedInput).toContain("Keep the independent ledger green.");
+    expect(resumedInput).not.toContain("inherited ledger blue");
   } finally {
     held.resolve();
     await app.close();

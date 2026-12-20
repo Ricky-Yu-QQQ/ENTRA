@@ -18,7 +18,7 @@ import { connectorReply, connectorRequest } from "./connector-channel.js";
 import { WorkspaceReplica, workspaceReplicaState, type MeshValue } from "./workspace-replica.js";
 import {
   hostId, identityProof, isTailnetHost, provesIdentity, redeemWorkspacePath, workspaceEndpoint, workspaceFrame, workspacePayloadLimit,
-  workspaceSocketPath, WorkspaceWire, type RpcDiagnostic, type WorkspaceCall, type IdentityProof,
+  workspaceSocketPath, WorkspaceWire, readAcrossReconnect, replayable, type RpcDiagnostic, type WorkspaceCall, type IdentityProof,
 } from "./workspace-wire.js";
 
 const agentDirectory = z.array(AgentSchema).max(1000);
@@ -564,6 +564,13 @@ export class WorkspaceHosts {
     const host = this.replica.get("host", target);
     if (host?.revoked) throw new ServiceError(404, "Workspace host not found");
     const link = this.link(target);
+    if (host && origin === this.id && replayable(call) && (link || (!this.legacyPrimary() && this.reconnecting(target)))) {
+      const workspace = this.replica.id;
+      const authorized = () => !this.stopped && this.replica.id === workspace &&
+        this.replica.get("host", target)?.revoked === false && this.replica.get("host", this.id)?.revoked !== true;
+      return readAcrossReconnect({ ...call, originHostId: origin },
+        () => authorized() ? this.link(target)?.wire : undefined, () => authorized() && this.reconnecting(target));
+    }
     if (host && link) return link.wire.call({ ...call, originHostId: origin });
     const legacy = this.legacyPrimary();
     if (legacy && origin === this.id) return legacy.wire.call(call);
@@ -825,7 +832,11 @@ export class WorkspaceHosts {
       this.reconnectUntil.delete(id);
       this.diagnostic("handshake", link.mesh ? "mesh_ready" : "legacy_ready", started, { direction: "outbound", connection });
       heartbeat = setInterval(() => {
-        void link.wire?.call({ hostId: id, action: "ping", data: null }).catch(() => close("heartbeat_failed"));
+        void link.wire?.call({ hostId: id, action: "ping", data: null }).catch(() => {
+          if (this.outbound.get(id) !== link) return;
+          close("heartbeat_failed");
+          this.connectPeers();
+        });
       }, 15_000).unref();
       this.changedAndSync();
     });
@@ -857,7 +868,7 @@ export class WorkspaceHosts {
       const origin = call.originHostId;
       const forwarded = origin && id === this.bootstrapId && (!link.mesh || this.replica.get("host", origin)?.revoked === false);
       return this.handleLocal(call, forwarded ? origin : id);
-    }, chunks, (event: RpcDiagnostic) => this.options.diagnostic?.({ stage: "rpc", connection, ...event }));
+    }, chunks, (event: RpcDiagnostic) => this.options.diagnostic?.({ stage: "rpc", connection, direction: this.outbound.get(id) === link ? "outbound" : "inbound", ...event }));
   }
 
   private link(id: string): ReadyLink | undefined {

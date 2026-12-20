@@ -269,6 +269,36 @@ def new_agent_paints(desktop):
     if not has_name(read_pixels(closed.crop(closed_value))):
         raise AssertionError("Closing the runtime menu lost the painted name draft")
 
+    if os.environ.get("ENTRA_TEST_RENDERER_EXIT") == "1":
+        # Only terminate the renderer in this fixture's new process group.
+        # A pidfd prevents the selected PID being reused by an unrelated process.
+        def renderers():
+            result = []
+            for proc in Path("/proc").glob("[0-9]*"):
+                try:
+                    if os.getpgid(int(proc.name)) == desktop.process.pid and (proc / "exe").readlink().name == "WebKitWebProcess":
+                        result.append(int(proc.name))
+                except (OSError, ValueError):
+                    continue
+            return result
+
+        pid, = renderers()
+        fd = os.pidfd_open(pid)
+        try:
+            assert renderers() == [pid]
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+        desktop.wait_for("replacement WebKit process", lambda: any(other != pid for other in renderers()))
+        desktop.wait_for("draft restored after renderer exit", lambda:
+                         read_text(desktop.find("助手名称", Atspi.Role.ENTRY, exact=False)) == expected
+                         if desktop.find("助手名称", Atspi.Role.ENTRY, exact=False) else False, timeout=30)
+        desktop.frame().image.save(desktop.output / "06-recovered-draft.png")
+        desktop.click(desktop.control("取消"))
+        desktop.click(desktop.control("新建"))
+        desktop.click(desktop.control("新建助手"))
+        assert not read_text(desktop.control("助手名称", Atspi.Role.ENTRY, exact=False))
+
 
 def remote_profile_paints(desktop, renamed):
     desktop.click(desktop.control("Mac 开发 Bot"))

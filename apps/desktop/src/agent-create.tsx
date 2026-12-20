@@ -110,20 +110,20 @@ export function CreateAgentPane(p: {
     const hostId = draft.hostId;
     const previous = draft.requestId;
     const greetingLanguage = draft.greetingLanguage || t("zh-CN", "en");
-    const id = hostId && (previous || requestId());
+    const id = previous || requestId();
     const input = { name, providerId, modelName, avatarId: draft.color, avatarDesign: draft.design,
       reasoningEffort: reasoningEffort || undefined, greetingLanguage };
     setBusy(true);
     setError("");
-    if (id) update({ requestId: id, greetingLanguage });
+    update({ requestId: id, greetingLanguage });
     try {
-      const result = id
+      const result = hostId
         ? await apiAt<AgentCreation>(hostId, "agents/workspace-create", "POST", { ...input, requestId: id })
-        : await api<AgentCreation>("agents", "POST", input);
+        : await api<AgentCreation>("agents/workspace-create", "POST", { ...input, requestId: id });
       save(key, null);
       p.created(result);
     } catch (err) {
-      if (!id || !previous && err instanceof ApiError && err.status < 500) {
+      if (err instanceof ApiError && err.status < 500 && (!previous || [400, 410, 422].includes(err.status))) {
         update({ requestId: "", greetingLanguage: "" });
         const detail = err instanceof Error ? err.message : String(err);
         setError(detail === "This operation is outside the workspace connection"

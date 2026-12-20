@@ -25,12 +25,19 @@ test.describe("开屏", { tag: "@launch" }, () => {
 
   for (const via of ["点击", "Escape", "切换减少动态效果"]) {
     test(via + "可以提前结束开屏", async ({ page }) => {
+      // Keep autoplay from removing the button while Playwright checks click stability.
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 1000);
       await page.goto("/");
+      await page.clock.runFor(32);
       const skip = page.getByRole("button", { name: "跳过开屏动画" });
       await expect(skip).toBeVisible();
       if (via === "点击") await skip.click();
       else if (via === "Escape") await page.keyboard.press("Escape");
       else await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(skip).toHaveCount(0);
+      await page.clock.resume();
       await interactive(page);
     });
   }

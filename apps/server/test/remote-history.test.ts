@@ -9,7 +9,7 @@ import { PeerChatCache } from "@entra/storage";
 import { expect, it, vi } from "vitest";
 import { historyPage } from "../src/history-page.js";
 import { cachedTrace, rememberPeerRead } from "../src/peer-history.js";
-import { WorkspaceWire, type WorkspaceCall } from "../src/workspace-wire.js";
+import { WorkspaceWire, readAcrossReconnect, type WorkspaceCall } from "../src/workspace-wire.js";
 
 const hostId = "b".repeat(64);
 const conversationId = randomUUID();
@@ -230,4 +230,85 @@ it("serves simultaneous 5/9 request bursts after reconnect without rejecting que
     }
     left.close(); right.close();
   }
+});
+
+it("keeps ping responsive with 64 delayed reads and records the timeout phase", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const delayed = Promise.withResolvers<string>();
+    const metrics = vi.fn();
+    const client = new WorkspaceWire(body => peer.receive(JSON.parse(body)), () => null, true, metrics);
+    const peer = new WorkspaceWire(body => client.receive(JSON.parse(body)), call => call.action === "ping" || delayed.promise, true);
+    const reads = Promise.allSettled(Array.from({ length: 64 }, () => client.call(request)));
+    await expect(client.call({ hostId, action: "ping", data: null })).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(8001);
+    expect((await reads).filter(r => r.status === "rejected")).toHaveLength(64);
+    expect(metrics).toHaveBeenCalledWith(expect.objectContaining({ outcome: "timeout", stageAtTimeout: "response" }));
+    delayed.resolve("done");
+    await yieldTurn();
+    await expect(client.call(request)).resolves.toBe("done");
+    client.close(); peer.close();
+  } finally { vi.useRealTimers(); }
+});
+
+it("bridges a delayed handshake for reads but never repeats a write or waits indefinitely", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const old = new WorkspaceWire(() => {}, () => null);
+    let current: WorkspaceWire | undefined = old;
+    const calls: WorkspaceCall[] = [];
+    const read = (call: WorkspaceCall) => readAcrossReconnect(call, () => current, () => true);
+    const reads = Array.from({ length: 12 }, (_, i) => read(i % 2 ? request : { hostId, action: "events", data: {} }));
+    const write = expect(read({ hostId, action: "api", data: { method: "POST", resource: "agents" } })).rejects.toThrow("closed");
+    await vi.advanceTimersByTimeAsync(7000);
+    current = undefined;
+    old.close();
+    await write;
+    await vi.advanceTimersByTimeAsync(2000);
+    current = new WorkspaceWire(text => {
+      const frame = JSON.parse(text);
+      calls.push(frame.call);
+      current!.receive({ type: "response", id: frame.id, result: "restored" });
+    }, () => null);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await Promise.all(reads)).toEqual(Array(12).fill("restored"));
+    expect(calls).toHaveLength(12);
+    current.close();
+    current = undefined;
+    const timeout = expect(read(request)).rejects.toThrow("offline");
+    await vi.advanceTimersByTimeAsync(3100);
+    await timeout;
+  } finally { vi.useRealTimers(); }
+});
+
+it("retries a slow read once on the same live link and ignores a late original reply", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    let latency = 0;
+    let calls = 0;
+    const link = new WorkspaceWire(text => {
+      const { id } = JSON.parse(text);
+      const result = ++calls;
+      setTimeout(() => link.receive({ type: "response", id, result }), latency);
+    }, () => null);
+    const read = () => readAcrossReconnect(request, () => link, () => false);
+    for (const delay of [10, 2400, 5500]) {
+      latency = delay;
+      const response = read();
+      await vi.advanceTimersByTimeAsync(delay);
+      await expect(response).resolves.toBe(calls);
+    }
+    latency = 8500;
+    const slow = read();
+    await vi.advanceTimersByTimeAsync(7900);
+    latency = 100;
+    await vi.advanceTimersByTimeAsync(600);
+    await expect(slow).resolves.toBe(5);
+    latency = 15000;
+    const expired = expect(read()).rejects.toThrow("did not respond");
+    await vi.advanceTimersByTimeAsync(11001);
+    await expired;
+    expect(calls).toBe(7);
+    link.close();
+  } finally { vi.useRealTimers(); }
 });

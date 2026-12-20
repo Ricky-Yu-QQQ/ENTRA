@@ -176,6 +176,7 @@ async fn discovers_only_matching_legacy_process_and_lock_marker() {
     assert_eq!(owner.pid as u32, child.0.id());
     let prior_owner = LegacyDaemon {
         pid: owner.pid + 1,
+        direct_bundle: false,
         marker: owner.marker.clone(),
     };
     assert_eq!(

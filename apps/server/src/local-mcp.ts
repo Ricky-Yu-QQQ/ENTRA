@@ -7,19 +7,21 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import Fastify, { type FastifyRequest } from "fastify";
 import { connectorHandledTools } from "./connector-tools.js";
 import type { ConnectorService } from "./connectors.js";
+import { RunToolMetrics } from "./run-tool-metrics.js";
 import { createRunToolServer } from "./local-run-tools.js";
 import type { PlanningRunTools } from "./local-planning-tools.js";
 import type { WorkspaceDelegations } from "./workspace-delegations.js";
 
 type RunTools = RunMcpContext & { waits?: import("./background-waits.js").BackgroundWaits; workspace?: WorkspaceDelegations; planning?: PlanningRunTools };
-export type LocalRunMcpContext = RunTools & { connectorWrites: Map<string, Promise<unknown>> };
+export type LocalRunMcpContext = RunTools & { metrics?: RunToolMetrics; connectorWrites: Map<string, Promise<unknown>> };
 
 export class LocalRunMcp {
   private readonly listener = Fastify({ bodyLimit: 32 * 1024, requestTimeout: 15_000, forceCloseConnections: true });
   private readonly runs = new Map<string, LocalRunMcpContext>();
   private origin?: string;
 
-  constructor(database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService) {
+  constructor(database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService,
+    private readonly report?: (rows: ReturnType<RunToolMetrics["summary"]>) => void) {
     this.listener.route({
       method: ["GET", "POST", "DELETE"], url: "/mcp",
       onRequest: async (request, reply) => {
@@ -39,6 +41,7 @@ export class LocalRunMcp {
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         reply.hijack();
         try {
+          context.metrics?.observe(transport, request.body);
           await server.connect(transport);
           await transport.handleRequest(request.raw, reply.raw, request.body);
         } catch {
@@ -58,7 +61,8 @@ export class LocalRunMcp {
   mount(context: RunTools) {
     if (!this.origin) throw new Error("The ENTRA MCP listener is unavailable.");
     const token = randomBytes(32).toString("base64url");
-    this.runs.set(token, { ...context, connectorWrites: new Map(),
+    const metrics = new RunToolMetrics();
+    this.runs.set(token, { ...context, metrics, connectorWrites: new Map(),
       authorize: (call) => this.runs.has(token) && context.authorize(call) });
     const server: AcpMcpServer = {
       name: "entra", type: "http", optional: true, url: `${this.origin}/mcp`,
@@ -66,7 +70,11 @@ export class LocalRunMcp {
       currentChannelReply: !!context.channelTools,
       approvalHandledTools: ["forget_memory", "start_background", ...connectorHandledTools],
     };
-    return { server, revoke: () => { this.runs.delete(token); } };
+    return { server, revoke: () => {
+      if (!this.runs.delete(token)) return;
+      const rows = metrics.summary(context.run.providerId);
+      if (rows.length) this.report?.(rows);
+    } };
   }
 
   async close(): Promise<void> {

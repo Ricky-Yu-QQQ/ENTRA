@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SkillEngine } from "@entra/cognition";
 import type { Task, TaskEvent, TaskRun } from "@entra/contracts";
-import { ProviderRegistry, SimulatedProviderDriver } from "@entra/providers";
+import { ProviderRegistry, SimulatedProviderDriver, SteerUnavailableError, type AgentProvider } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AgentService, ChannelService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, TaskEngine, type TaskRunner, type TaskRunResult,
+  AgentService, AssistantMessaging, ChannelService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, TaskEngine, type TaskRunner, type TaskRunResult,
 } from "../src/index.js";
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -45,7 +45,7 @@ function setup(runner: TaskRunner = () => undefined) {
   return { db, journal, engine };
 }
 
-async function setupConversation() {
+async function setupConversation(withChannels = false) {
   const directory = mkdtempSync(join(tmpdir(), "entra-task-"));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const files = new LocalFileStore(join(directory, "data"));
@@ -58,8 +58,9 @@ async function setupConversation() {
     simulatedProviders: true, registry: new ProviderRegistry([driver]), trustedWorkspaces: [directory],
   });
   const journal = new EventJournal(db);
+  const channels = new ChannelService(db, journal, () => engine, new RunArtifacts(files));
   const execution = new ExecutionCoordinator(db, agents, journal, {
-    worktrees: false, onConversationReleased: (id) => engine.drainQueued(id),
+    channels: withChannels ? channels : undefined, worktrees: false, onConversationReleased: (id) => engine.drainQueued(id),
   });
   cleanups.push(() => execution.shutdown());
   await agents.initialize();
@@ -67,7 +68,7 @@ async function setupConversation() {
   const conversations = new ConversationService(db, agents, execution);
   const engine = new TaskEngine(db, journal, conversations);
   cleanups.push(() => engine.stop());
-  return { db, files, agents, driver, conversations, agent, engine, journal };
+  return { db, files, agents, driver, conversations, agent, engine, journal, channels, execution };
 }
 
 function waitForStatus(engine: TaskEngine, id: string, status: Task["status"]) {
@@ -271,6 +272,91 @@ describe("TaskEngine", () => {
     engine.retryTask(id);
     await waitForStatus(engine, id, "COMPLETED");
     expect(db.listTaskRuns(id)).toMatchObject([{ status: "FAILED", attempt: 1 }, { status: "COMPLETED", attempt: 2 }]);
+  });
+
+  it.each(["accepted", "rejected", "lost", "unsupported"])("routes only directed user deltas to a busy member (%s)", async outcome => {
+    const { db, channels, agent, conversations, driver, engine, files, journal, execution } = await setupConversation(true);
+    const channel = channels.create({ title: "Review", instructions: "", memberIds: [agent.id] }, conversations);
+    const release = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<void>();
+    const steer = vi.fn<NonNullable<AgentProvider["steer"]>>().mockImplementationOnce(() => ack.promise).mockResolvedValue(undefined);
+    Object.assign(driver, { steer });
+    const create = driver.createSession.bind(driver);
+    vi.spyOn(driver, "createSession").mockImplementation(async config => ({
+      ...await create(config), supportsDeferredSteer: config.deferSteer && outcome !== "unsupported",
+    }));
+    const original = driver.prompt.bind(driver);
+    const prompt = vi.spyOn(driver, "prompt").mockImplementationOnce(async (id, input) => {
+      await release.promise;
+      return original(id, input);
+    });
+    const { taskIds: [taskId] } = channels.send(channel.id, { content: "Original brief", broadcast: true });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    const run = db.listTaskRuns(taskId)[0];
+    const send = (content: string) => channels.send(channel.id, { content, targetAgentIds: [agent.id] });
+    try {
+      const first = send("Do not stop");
+      const tools = new AssistantMessaging(db, journal, files).tools(run, 0, conversations, engine, undefined,
+        () => execution.beforeDispatch(run));
+      const before = vi.spyOn(conversations, "createSideThread");
+      const dispatch = () => tools!.startTask!({ title: "Old plan", description: "old brief", newWorkspace: "stale" });
+      expect(dispatch).toThrow("No task created");
+      expect(before).not.toHaveBeenCalled();
+      if (outcome === "unsupported") {
+        expect(steer).not.toHaveBeenCalled();
+      } else {
+        expect(steer).toHaveBeenCalledOnce();
+        expect(steer.mock.calls[0][1].text).toContain("Do not stop");
+        expect(steer.mock.calls[0][1].text).not.toContain("Original brief");
+        if (outcome === "accepted") {
+          send("Stop");
+          expect(steer).toHaveBeenCalledOnce();
+          ack.resolve();
+          await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
+          expect(dispatch).toThrow("Do not stop");
+          expect(before).not.toHaveBeenCalled();
+          expect(() => channels.beforeDispatch(run)).not.toThrow();
+          channels.send(channel.id, { content: "everyone", broadcast: true });
+          expect(steer).toHaveBeenCalledTimes(2);
+        } else {
+          ack.reject(outcome === "lost" ? new Error("disconnect") : new SteerUnavailableError());
+          await vi.waitFor(() => expect(db.sqlite.prepare("SELECT state FROM channel_wakes WHERE prompt=?")
+            .get(first.message.id)?.state).toBe(outcome === "lost" ? "failed" : "queued"));
+        }
+      }
+    } finally {
+      release.resolve();
+    }
+    await waitForStatus(engine, taskId, "COMPLETED");
+    await vi.waitFor(() => expect(channels.read(channel.id).pending).toBe(0));
+    expect(prompt).toHaveBeenCalledTimes(outcome === "lost" ? 1 : 2);
+    if (outcome === "accepted") expect(prompt.mock.calls[1][1].text).not.toContain("Do not stop");
+  });
+
+  it("delivers a directed follow-up arriving during startup only to the addressed member", async () => {
+    const { db, channels, agent, agents, conversations, driver, engine } = await setupConversation(true);
+    const other = agents.createAgent({ name: "Other", providerId: "simulated", workspacePath: agent.workspacePath });
+    const room = channels.create({ title: "Review", instructions: "", memberIds: [agent.id, other.id] }, conversations);
+    const release = Promise.withResolvers<void>();
+    const create = driver.createSession.bind(driver);
+    const opening = vi.spyOn(driver, "createSession").mockImplementation(async config => {
+      await release.promise;
+      return { ...await create(config), supportsDeferredSteer: config.deferSteer };
+    });
+    const steer = vi.fn<NonNullable<AgentProvider["steer"]>>().mockResolvedValue(undefined);
+    Object.assign(driver, { steer });
+    const { taskIds } = channels.send(room.id, { content: "Read", broadcast: true });
+    await vi.waitFor(() => expect(opening).toHaveBeenCalledTimes(2));
+    const note = { requestId: "direct-startup", content: "Extra input", targetAgentIds: [agent.id] };
+    channels.send(room.id, note);
+    channels.send(room.id, note);
+    expect(steer).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all(taskIds.map(id => waitForStatus(engine, id, "COMPLETED")));
+    const target = taskIds.map(id => db.listTaskRuns(id)[0]).find(run => run.agentId === agent.id)!;
+    expect(steer).toHaveBeenCalledOnce();
+    expect(steer.mock.calls[0][1]).toMatchObject({ runId: target.id, text: expect.stringContaining(note.content) });
+    await vi.waitFor(() => expect(channels.read(room.id).pending).toBe(0), { timeout: 4000 });
   });
 
   it("stops a channel when a member finishes during provider cancellation", async () => {

@@ -1,6 +1,6 @@
 import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
-import { deliveryLabel, taskActivityLabel } from "./task-activity";
+import { taskActivityLabel } from "./task-activity";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
@@ -793,13 +793,6 @@ export function Chat(p: {
                         </button>
                         <Show when={!linkOnly}>{actions()}</Show>
                       </div>
-                      <Show when={peer()?.workspaceDelivery && peer()}>{item =>
-                        <Show when={item().reportMessageId} fallback={<span class="workspace-delivery">{deliveryLabel(item())}</span>}>
-                          {id => <button class="workspace-delivery" type="button" onClick={() => p.openMessage({
-                            conversationId: workbench() ? item().peerConversationId! : m.conversationId, messageId: id(), requestId: item().requestId, kind: "reply",
-                          })}>{deliveryLabel(item())}</button>}
-                        </Show>
-                      }</Show>
                     </article>
                   </>
                 );

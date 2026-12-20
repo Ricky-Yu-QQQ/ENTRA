@@ -17,6 +17,36 @@ const id = z.string().trim().min(1).max(128);
 const version = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const limit = z.number().int().min(1).max(12).default(5).describe("Integer 1–12, default 5.");
 const position = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const title = z.string().trim().min(1).max(160);
+const message = z.string().trim().min(1).max(4000);
+// Zod 3 wraps refined objects in ZodEffects. The SDK only exports object
+// fields, so keep cross-field checks separate from the published schemas.
+export const runSchemas = {
+  history_search: z.object({ query, beforeSeq: position.optional(), limit, threadId: id.optional(),
+      scope: z.enum(["current", "main", "channel", "workspace", "all"]).default("current"),
+      offset: position.default(0) }).strict(),
+  history_read: z.object({ messageId: id, offset: position.default(0), threadId: id.optional(),
+      before: z.number().int().min(0).max(4).default(0), after: z.number().int().min(0).max(4).default(0) }).strict(),
+  history_threads: z.object({ offset: position.default(0), limit }).strict(),
+  start_task: z.object({
+        title: title.optional(), description: message.optional(), taskId: id.optional(), outcomeId: id.optional(),
+        threadId: id.optional(), newWorkspace: title.optional(), sourceTaskId: id.optional(),
+        key: id.optional(), dependsOn: z.array(id).max(32).optional(),
+      }).strict(),
+  report_workspace_progress: z.object({ message: z.string().trim().min(1).max(2000), channelSummary: z.string().trim().min(1).max(160).optional(), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict(),
+  list_tasks: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
+};
+export const taskExample = 'Example: {"title":"Review","description":"Check boundaries","newWorkspace":"QA"}. No channelSummary.';
+export const progressExample = 'Example: {"message":"Review complete with evidence","channelSummary":"Review complete"}.';
+export const conditionalInputs = {
+  start_task: runSchemas.start_task.refine(input => !(input.threadId && input.newWorkspace),
+    "Choose threadId or newWorkspace, not both.").refine(input => input.taskId
+      ? !!(input.threadId || input.newWorkspace) && !input.title && !input.description && !input.outcomeId &&
+        !input.sourceTaskId && !input.key && !input.dependsOn
+      : !!input.title && !!input.description, "Supply title and description, or taskId and one destination without new task fields."),
+  report_workspace_progress: runSchemas.report_workspace_progress.refine(input =>
+    !(input.needsUserInput && input.needsCoordination), "Only one of needsUserInput and needsCoordination may be true."),
+};
 const messagePageSize = 4000;
 const skillPageSize = 6000;
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true };
@@ -88,10 +118,8 @@ export function createRunToolServer(
     });
 
   mcp.registerTool("history_search", {
-    description: "Search your own accessible history. Default current thread. For several threads use scope and nextOffset. For one thread use nextBeforeSeq. Pass threadId and message ID to history_read. Never redistribute private results. Limit: integer 1–12, default 5.",
-    inputSchema: z.object({ query, beforeSeq: position.optional(), limit, threadId: id.optional(),
-      scope: z.enum(["current", "main", "channel", "workspace", "all"]).default("current"),
-      offset: position.default(0) }).strict(),
+    description: "Search your own accessible history. Supply a nonblank query (1–300 characters). Default current thread. For several threads use scope and nextOffset. For one thread use nextBeforeSeq. Pass threadId and message ID to history_read. Never redistribute private results. Limit: integer 1–12, default 5.",
+    inputSchema: runSchemas.history_search,
     annotations: readOnly,
   }, ({ query, beforeSeq, limit, threadId, scope, offset }) => reply(() => {
     const many = !threadId && scope !== "current";
@@ -126,9 +154,8 @@ export function createRunToolServer(
   }));
 
   mcp.registerTool("history_read", {
-    description: "Read a message ID from history_search or conversation_recovery and optional nearby excerpts from this ENTRA conversation.",
-    inputSchema: z.object({ messageId: id, offset: position.default(0), threadId: id.optional(),
-      before: z.number().int().min(0).max(4).default(0), after: z.number().int().min(0).max(4).default(0) }).strict(),
+    description: "Read a message ID from history_search or conversation_recovery and optional nearby excerpts from this ENTRA conversation. before and after are integers 0–4, default 0.",
+    inputSchema: runSchemas.history_read,
     annotations: readOnly,
   }, ({ messageId, offset, before, after, threadId }) => reply(() => {
     const { threadId: conversationId, floor, channelId, ceiling, since } = source(threadId);
@@ -167,7 +194,8 @@ export function createRunToolServer(
     const historyThreads = context.historyThreads;
     mcp.registerTool("history_threads", {
       description: "List your authorized chats, channels and workspaces, including archived ones. Thread IDs also work with history_search and history_read. Limit: integer 1–12, default 5. Pass nextOffset as offset.",
-      inputSchema: z.object({ offset: position.default(0), limit }).strict(), annotations: readOnly,
+      inputSchema: runSchemas.history_threads,
+      annotations: readOnly,
     }, ({ offset, limit }) => reply(() => {
       const threads = historyThreads().map(({ floor: _floor, ...thread }) => thread);
       return { threads: threads.slice(offset, offset + limit), nextOffset: offset + limit < threads.length ? offset + limit : null };
@@ -384,21 +412,15 @@ export function createRunToolServer(
 
     const { startTask, updateTask, createWorkspace, listWorkspaces } = assistantTools;
     const mutation = { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true };
-    const title = z.string().trim().min(1).max(160);
-    const message = z.string().trim().min(1).max(4000);
+
     if (startTask) mcp.registerTool("start_task", {
-      description: "Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
-      inputSchema: z.object({
-        title: title.optional(), description: message.optional(), taskId: id.optional(), outcomeId: id.optional(),
-        threadId: id.optional(), newWorkspace: title.optional(), sourceTaskId: id.optional(),
-        key: id.optional(), dependsOn: z.array(id).max(32).optional(),
-      }).strict().refine(input => !(input.threadId && input.newWorkspace), "Choose only one destination.")
-        .refine(input => input.taskId
-          ? !!(input.threadId || input.newWorkspace) && !input.title && !input.description && !input.outcomeId &&
-            !input.sourceTaskId && !input.key && !input.dependsOn
-          : !!input.title && !!input.description, "Supply a new brief, or a draft ID and its destination."),
+      description: taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+      inputSchema: runSchemas.start_task,
       annotations: mutation,
-    }, input => reply(() => startTask(input)));
+    }, input => {
+      const result = conditionalInputs.start_task.safeParse(input);
+      return result.success ? reply(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
+    });
 
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
@@ -441,15 +463,18 @@ export function createRunToolServer(
 
     const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
     if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: "For group work include channelSummary, a short public update without logs, paths or private details. Report a milestone or blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
-      inputSchema: z.object({ message: z.string().trim().min(1).max(2000), channelSummary: z.string().trim().min(1).max(160).optional(), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict()
-        .refine(input => !(input.needsUserInput && input.needsCoordination), "Choose one escalation target."),
+      description: progressExample + " For group work include channelSummary, a short public update without logs, paths or private details. Report a milestone or blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
+      inputSchema: runSchemas.report_workspace_progress,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    }, ({ message, needsUserInput, needsCoordination, channelSummary }) => reply(() => reportWorkspaceProgress(message, needsUserInput, needsCoordination, channelSummary)));
+    }, input => {
+      const result = conditionalInputs.report_workspace_progress.safeParse(input);
+      if (!result.success) return toolFailure(result.error.issues[0].message + " " + progressExample);
+      return reply(() => reportWorkspaceProgress(input.message, input.needsUserInput, input.needsCoordination, input.channelSummary));
+    });
 
     mcp.registerTool("list_tasks", {
       description: worker ? "List the assignment for this workspace. Limit: integer 1–12, default 5." : "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",
-      inputSchema: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
+      inputSchema: runSchemas.list_tasks,
       annotations: readOnly,
     }, ({ limit, offset, status }) => reply(() => {
       const remote = context.workspace?.tasksFor(run, historyAfterSeq).filter((task) => !status || task.status === status) ?? [];

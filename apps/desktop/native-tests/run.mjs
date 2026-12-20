@@ -778,7 +778,7 @@ test("macOS shows a workspace progress link without a duplicate reply", async (t
   await win.click("会话列表");
   await win.click("安装包验收", { root: ".workspace-popover-panel" });
   await win.text(".transcript", "上报任务进度");
-  await win.text(".transcript", "已记录到主聊天");
+  assert.equal(await win.evaluate(() => document.querySelectorAll(".transcript .workspace-delivery").length), 0);
   assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("已核对安装包清单。")), false);
   await win.screenshot("native-workspace-progress");
   await win.click("批准", { root: ".chat-approval" });

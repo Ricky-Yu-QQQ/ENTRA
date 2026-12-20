@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { A2uiSurfaceSchema, ArtifactRefSchema, TraceMetricsSchema } from "@entra/contracts";
 import {
-  AcpDriver, buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver,
+  AcpDriver, AntigravityAcpDriver, SteerUnavailableError, buildBwrapArgs, buildIsolatedEnv, buildSandboxCommand, buildSeatbeltProfile, CodexAppServerDriver,
   DockerSandboxExecutor, ensureIsolatedHome,
   grokQuotaFailure, grokSpendingLimit, GrokAcpDriver, protectConfigPaths, ProviderRegistry, SimulatedProviderDriver, WorktreeManager,
   type AgentProvider, type ProviderEvent, type StdioProviderOptions,
@@ -296,6 +296,33 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
   }
   if (id === 701 && !method) {
     assert.equal(clientError.code, -32601);
+    return;
+  }
+  if (process.env.AGY_FIXTURE) {
+    if (method === "initialize") return reply(id, { protocolVersion: 1, agentInfo: { version: process.env.AGY_FIXTURE } });
+    if (method === "session/list") return reply(id, { sessions: [] });
+    if (method === "session/new") { sessionId = "test-acp"; return reply(id, { sessionId }); }
+    assert.equal(params.sessionId, sessionId);
+    if (method === "session/cancel") return reply(promptId, { stopReason: "cancelled" });
+    assert.equal(method, "session/prompt");
+    const input = params.prompt[0].text;
+    if (input === "reject") return error(id, "invalid input", -32602);
+    if (input === "disconnect") return process.exit(1);
+    if (!promptId) {
+      promptId = id;
+      text("first ", "item");
+      update("tool_call", { toolCallId: "slow", status: "in_progress" });
+      return;
+    }
+    const previous = promptId;
+    promptId = id;
+    if (input === "reverse") reply(id, { stopReason: "end_turn" });
+    else reply(previous, { stopReason: "end_turn" });
+    text(input, "item");
+    if (input === "finish" || input === "reverse") {
+      update("tool_call_update", { toolCallId: "slow", status: "completed" });
+      reply(input === "reverse" ? previous : id, { stopReason: "end_turn" });
+    }
     return;
   }
   switch (method) {
@@ -973,6 +1000,58 @@ describe("Codex app-server", () => {
     await driver.resume(session.id);
     await driver.prompt(session.id, { text: "restored", runId: "restored" });
     await stream.next("run_finished", "restored");
+  });
+});
+
+describe("Antigravity ACP handoff", () => {
+  async function running(version = "1.6.1") {
+    vi.stubEnv("PATH", root);
+    const driver = keep(new AntigravityAcpDriver(await fakeOptions("acp", { providerEnv: { AGY_FIXTURE: version } })));
+    const session = await driver.createSession({ workspacePath: workspace, deferSteer: true });
+    const events = await track(driver, session.id);
+    await driver.prompt(session.id, { runId: "original", text: "begin" });
+    await events.next("tool_call");
+    const append = (text: string) => driver.steer(session.id, { runId: "original", text });
+    return { driver, session, events, append };
+  }
+
+  it.each(["1.5.30", "1.6.1"])("keeps one open tool and one reply across successive prompts on %s", async version => {
+    const { events, append, session } = await running(version);
+    expect(session.supportsDeferredSteer).toBe(true);
+    await append("middle ");
+    await vi.waitFor(() => expect(events.text("original")).toBe("first middle "));
+    expect(events.terminals("original")).toHaveLength(0);
+    await append("finish");
+    await events.next("run_finished");
+    expect(events.text("original")).toBe("first middle finish");
+    expect(events.events.filter(e => e.type === "tool_call")).toHaveLength(1);
+    expect(events.events.filter(e => e.type === "tool_update")).toHaveLength(1);
+    expect(events.terminals("original")).toHaveLength(1);
+  });
+
+  it("handles reversed responses and explicit refusal without killing the original run", async () => {
+    const { events, append } = await running();
+    await expect(append("reject")).rejects.toBeInstanceOf(SteerUnavailableError);
+    await append("reverse");
+    await events.next("run_finished");
+    expect(events.text("original")).toBe("first reverse");
+    expect(events.terminals("original")).toHaveLength(1);
+  });
+
+  it.each(["1.6.1", "unknown"])("cancels only on request and gates unverified sessions (%s)", async version => {
+    const { driver, session, events, append } = await running(version);
+    if (version === "unknown") await expect(append("ignored")).rejects.toBeInstanceOf(SteerUnavailableError);
+    else await append("added");
+    await driver.cancel(session.id);
+    await events.next("run_cancelled");
+    expect(events.terminals("original")).toHaveLength(1);
+  });
+
+  it("does not offer automatic replay when the transport fails", async () => {
+    const { events, append } = await running();
+    await expect(append("disconnect")).rejects.not.toBeInstanceOf(SteerUnavailableError);
+    await events.next("run_failed");
+    expect(events.terminals("original")).toHaveLength(1);
   });
 });
 
