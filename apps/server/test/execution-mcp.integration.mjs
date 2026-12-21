@@ -15,8 +15,14 @@ import { ExecutionDirectory } from "../src/execution-directory.ts";
 import { startExecutionCopy } from "../src/execution-daemon.ts";
 const binary = process.env.ENTRA_TEST_CODEX;
 for (const mode of ["plan", "default", "unmodified"])
-  for (const scenario of ["accepted", "declined", "dispatch refused"]) {
+  for (const scenario of [
+    "accepted",
+    "declined",
+    "dispatch refused",
+    "not received",
+  ]) {
     const allow = scenario !== "declined";
+    const received = allow && scenario !== "not received";
     const dispatch = scenario !== "dispatch refused";
     test(
       "private MCP " + mode + " acknowledgement " + scenario,
@@ -159,12 +165,19 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
         });
         const app = startExecutionCopy(d, "127.0.0.1");
         const calls = [];
-        app.addHook("preHandler", async (req) => {
+        app.addHook("preHandler", async (req, reply) => {
           if (
             req.url === "/api/execution/tools" &&
             req.body?.method === "tools/call"
-          )
+          ) {
             calls.push(req.body.params.name);
+            // Approval alone does not prove that the service accepted the write.
+            if (
+              scenario === "not received" &&
+              req.body.params.name === "send_to_user"
+            )
+              return reply.code(503).send();
+          }
         });
         const db = new DatabaseSync(path, { readOnly: true });
         try {
@@ -199,7 +212,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
                 name,
                 decisions.length === 0 ? "send_to_user" : "start_task",
               );
-              assert.equal(count(), decisions.length && allow ? 1 : 0);
+              assert.equal(count(), decisions.length && received ? 1 : 0);
               assert.equal(
                 (
                   await (
@@ -252,20 +265,20 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             ...(allow ? ["send_to_user"] : []),
             ...(dispatch ? ["start_task"] : []),
           ]);
-          assert.equal(count(), Number(allow));
+          assert.equal(count(), Number(received));
           assert.equal(
             db
               .prepare(
                 "SELECT count(*) n FROM messages WHERE role='assistant' AND content='Synthetic receipt'",
               )
               .get().n,
-            Number(allow),
+            Number(received),
           );
           assert.equal(
             db.prepare("SELECT count(*) n FROM business_tasks").get().n,
-            Number(allow && dispatch),
+            Number(received && dispatch),
           );
-          if (allow && dispatch)
+          if (received && dispatch)
             assert.equal(
               db
                 .prepare(

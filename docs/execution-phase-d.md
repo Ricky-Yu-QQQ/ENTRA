@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | 候选执行入口 | 注入可信分类与回执服务后，任务查询、创建、修改、委派可在执行前拦截 | 真实发送服务接线、客户端暂停和恢复入口、原生文件及命令执行前回调。未提供回执服务的旧接入没有此保证 |
 | Codex 0.179.0-alpha.5.1 动态工具 | 本地 Responses 替身、只读沙箱、never，plan 和 default 可调用动态确认和业务工具 | 不经过 HTTP MCP 审批，不能证明正式入口可用 |
-| 同版 Codex 正式私聊 HTTP MCP | 本地 Responses 替身、隔离持久库，plan、default 和不改写模式的入口均逐次审批。受理写入一次后允许派发，拒绝确认或拒绝派发均无任务。撤权、重复和其他会话隔离已测 | 模型自主选择、真实人工界面、其他 CLI 版本及原生文件命令拦截仍需独立验证 |
+| 同版 Codex 正式私聊 HTTP MCP | 本地 Responses 替身、隔离持久库，plan、default 和不改写模式的入口均逐次审批。受理写入一次后允许派发，拒绝确认、审批通过后服务返回 503 或拒绝派发均无任务。撤权、重复和其他会话隔离已测 | 模型自主选择、真实人工界面、其他 CLI 版本及原生文件命令拦截仍需独立验证 |
 | Antigravity ACP 1.5.30 | 隔离初始化成功，声明 HTTP MCP 能力 | 新建会话返回认证错误 -32000，无法核实规划、执行期工具。现场版本 1.5.32 还需复测 |
 | 其他提供方 | 模拟驱动回归通过 | 未逐一实测，暂按只能观察处理 |
 
@@ -25,7 +25,7 @@ ENTRA_TEST_CODEX="$(command -v codex)" node --import tsx --test packages/provide
 npx vitest run apps/server/test/{wake,execution-*,workspace-replies,wait-deadline}.test.ts packages/{providers,contracts,storage}/test packages/core/test/{turn,turn-runtime,review,task-engine}.test.ts --maxWorkers=3 --minWorkers=1
 ```
 
-35b3e04 与原版共用同一驱动。私聊候选登记工具成功后，never 使调用在到达服务端前被拒绝。细粒度审批要求先协商 experimentalApi，且目录原先只接收命令审批。仅为挂载私聊工具的只读会话开启 MCP 询问，限定服务器和本轮工具，保留独立决策与执行前授权检查。测试中通过管理接口提交合成决定，未接入外部模型或投递。旧版完整应用路径未做等价实测。
+35b3e04 与原版共用同一驱动。私聊候选登记工具成功后，never 使调用在到达服务端前被拒绝。细粒度审批要求先协商 experimentalApi，且目录原先只接收命令审批。仅为挂载私聊工具的只读会话开启 MCP 询问，限定服务器和本轮工具，保留独立决策与执行前授权检查。测试中通过管理接口提交合成决定，未接入外部模型或投递。原版 e451470 的 Codex 驱动和 LocalRunMcp 配合同一只读沙箱及合成请求也复现了工具已列出、调用被 never 拒绝、无服务端写入。原版其他权限模式和完整应用路径未做等价实测。
 
 ## 桌面历史和群聊
 
