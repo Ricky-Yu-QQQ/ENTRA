@@ -587,6 +587,12 @@ export class PeerMail {
         if (error instanceof ServiceError && [400, 403, 404, 409, 413].includes(error.statusCode)) status = "rejected";
       }
       if (this.sql.isOpen) {
+        // A missing pairing is not a terminal receipt. Recheck after transport
+        // yields, including on retries after a daemon restart.
+        if (action === "result_ack" || action === "channel_ack") {
+          const current = this.hosts.connectorDirectory();
+          if (current.workspace !== workspace || !current.peers.some(p => p.id === peer)) status = "unknown";
+        }
         this.sql
           .prepare(
             `UPDATE mail_outbox SET state=CASE WHEN state='delivered' THEN state ELSE ? END,
