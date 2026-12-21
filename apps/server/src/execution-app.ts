@@ -40,7 +40,13 @@ import { ExecutionRuntime } from "./execution-runtime.js";
 import { historyPage, traceVersion } from "./history-page.js";
 import type { ReceiptService } from "./wake.js";
 
+declare module "fastify" {
+  interface FastifyInstance {
+    readonly executionDot?: import("./dot-mcp/bridge.js").DotBridge;
+  }
+}
 export interface ExecutionHost {
+  dot?: { bridge: import("./dot-mcp/bridge.js").DotBridge; port: number };
   storage: EntraDatabase;
   copy?: LocalFileStore;
   directory?: ExecutionDirectory;
@@ -863,7 +869,7 @@ export function executionApp(
   const revisit = new Set<ThreadScope>();
   let failed = false;
   const drain = (approvedRun?: string, only?: ThreadScope) => {
-    if (failed) return;
+    if (failed || host.dot) return;
     for (const thread of threads) {
       if (only && thread !== only) continue;
       if (active.has(thread)) {
@@ -906,6 +912,27 @@ export function executionApp(
       active.set(thread, work);
     }
   };
+  if (host.dot) {
+    const { bridge } = host.dot;
+    app.decorate("executionDot", bridge);
+    bridge.bindPrivateExecution((messageId, text) => {
+      if (failed || !authorize(scope)) throw Error("Unavailable");
+      if (messageId && text) return runtime.dotReply(scope, messageId, text);
+      return (
+        db
+          .prepare(
+            `SELECT i.source_id messageId,p.body text FROM turn_inputs i JOIN turns t ON t.id=i.turn_id
+        JOIN turn_payloads p USING(turn_id,ordinal) WHERE t.state='QUEUED' AND t.legacy_id IS NULL AND i.ordinal=0
+        AND i.source_kind='chat' AND i.conversation_id=? AND i.agent_id=? AND i.scope_id=? AND i.generation=? ORDER BY t.rowid LIMIT 1`,
+          )
+          .get(id, scope.agentId, scope.scopeId, scope.generation) ?? {}
+      );
+    });
+
+    app.addHook("preClose", async () => {
+      await bridge.close();
+    });
+  }
   if (directory)
     executionTools(app, directory, (ctx, input) => {
       const origin = ctx.wakes[0];
@@ -965,6 +992,11 @@ export function executionApp(
         return;
       }
     }
+    if (host.dot)
+      await host.dot.bridge.mcp.listen({
+        host: "127.0.0.1",
+        port: host.dot.port,
+      });
     drain();
   });
   const schedule = (ruleId: string, eventId: string, body: string) => {

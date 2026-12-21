@@ -337,6 +337,47 @@ export class ExecutionRuntime {
     }
     return false;
   }
+  // The external peer owns no runner lease. Claim and publish only once
+  // the answer is present, in one transaction with its original input.
+  dotReply(scope: ThreadScope, messageId: string, body: string) {
+    return this.commit(() => {
+      this.queue.check(scope);
+      const prior = this.db
+        .prepare(
+          `SELECT m.content FROM turn_inputs i JOIN runs r ON r.turn_id=i.turn_id
+        JOIN execution_messages x ON x.run_id=r.id JOIN messages m ON m.id=x.message_id
+        WHERE i.conversation_id=? AND i.agent_id=? AND i.scope_id=? AND i.generation=? AND i.source_kind='chat'
+        AND i.source_id=? AND r.provider_id='external-dot-mcp' AND r.state='COMPLETED' AND m.conversation_id=i.conversation_id`,
+        )
+        .get(
+          scope.conversationId,
+          scope.agentId,
+          scope.scopeId,
+          scope.generation,
+          messageId,
+        );
+      if (prior) {
+        if (prior.content !== body) throw Error("Conflicting reply");
+        return { status: "duplicate" };
+      }
+      const attempt = this.queue.claim(scope, this.owner, "external-dot-mcp");
+      if (!attempt) throw Error("No pending request");
+      const inputs = this.queue.inputs(attempt);
+      if (
+        inputs.length !== 1 ||
+        inputs[0].source !== "chat" ||
+        inputs[0].sourceId !== messageId
+      )
+        throw Error("Unexpected message");
+      this.events?.claimed?.(attempt);
+      const key = randomUUID();
+      this.publish(attempt, key, body);
+      this.review.end(attempt);
+      this.events?.message(key);
+      this.events?.terminal?.(attempt, "run_finished");
+      return { status: "delivered" };
+    });
+  }
   async runNext(
     scope: ThreadScope,
     providerId: string,

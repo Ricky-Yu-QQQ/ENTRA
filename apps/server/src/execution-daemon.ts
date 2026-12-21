@@ -1,3 +1,6 @@
+import { DotBridge } from "./dot-mcp/bridge.js";
+import { loadLocalToken } from "./local-auth.js";
+import { createHash } from "node:crypto";
 import { ExecutionDirectory } from "./execution-directory.js";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
@@ -37,6 +40,7 @@ export function startExecutionCopy(
     }
   };
   try {
+    const port = process.env.ENTRA_EXECUTION_DOT_PORT;
     const runner = process.env.ENTRA_EXECUTION_RUNNER;
     const main = process.env.ENTRA_EXECUTION_MAIN;
     if (runner !== undefined || main !== undefined) {
@@ -52,6 +56,14 @@ export function startExecutionCopy(
       )
         throw Error("Invalid execution runner binding");
     }
+    const dot = port === undefined ? undefined : dotBinding(root, port);
+    if (
+      dot &&
+      (runner ||
+        process.env.ENTRA_EXECUTION_CODEX ||
+        process.env.ENTRA_NATIVE_UI_TESTS)
+    )
+      throw Error("Mixed execution roots");
     const probe = new DatabaseSync(path, { readOnly: true });
     try {
       const version = probe.prepare("PRAGMA user_version").get()?.user_version;
@@ -71,6 +83,9 @@ export function startExecutionCopy(
             .get(main, runner!)
         )
           throw Error("Missing provisioned main conversation");
+      } else if (dot) {
+        if (version !== 40 || !dot.current(probe))
+          throw Error("Dot owner not bound");
       } else simulatedScope(probe);
     } finally {
       probe.close();
@@ -90,24 +105,37 @@ export function startExecutionCopy(
       ? registry
           ?.scopes()
           .find((s) => s.conversationId === main && registry.canDispatch(s))
-      : simulatedScope(db);
+      : dot
+        ? dot.current(db)
+        : simulatedScope(db);
     if (!scope) throw Error("Unbound execution main");
     const app = createEntraServer({
       webDir,
       execution: {
         storage,
+        dot,
         copy: files,
         directory: registry,
-        allowDevice: (id) => !main && id === process.env.ENTRA_EXECUTION_DEVICE,
+        allowDevice: (id) =>
+          !dot && !main && id === process.env.ENTRA_EXECUTION_DEVICE,
         scope,
         authorize: (s) =>
-          registry?.allows(s) === true ||
-          (!main &&
-            s.conversationId === scope.conversationId &&
-            s.agentId === scope.agentId &&
-            !!db
-              .prepare("SELECT 1 FROM agents WHERE id=? AND status='active'")
-              .get(s.agentId)),
+          dot
+            ? s.conversationId === scope.conversationId &&
+              s.agentId === scope.agentId &&
+              s.scopeId === "private" &&
+              s.generation === 1 &&
+              dot.current(db)?.agentId === s.agentId &&
+              dot.current(db)?.conversationId === s.conversationId
+            : registry?.allows(s) === true ||
+              (!main &&
+                s.conversationId === scope.conversationId &&
+                s.agentId === scope.agentId &&
+                !!db
+                  .prepare(
+                    "SELECT 1 FROM agents WHERE id=? AND status='active'",
+                  )
+                  .get(s.agentId)),
         classify: (origin) =>
           registry?.allows(origin) && origin.source === "chat"
             ? "work"
@@ -134,7 +162,7 @@ function simulatedScope(db: DatabaseSync) {
   const rows = db
     .prepare(
       `SELECT c.id conversationId,a.id agentId FROM conversations c JOIN agents a ON c.agent_id=a.id
- JOIN providers p ON a.provider_id=p.id WHERE p.kind='simulated' AND a.status='active'`,
+ JOIN providers p ON a.provider_id=p.id WHERE p.kind='simulated' AND p.id!='external-dot-mcp' AND a.status='active'`,
     )
     .all();
   if (rows.length !== 1)
@@ -144,5 +172,43 @@ function simulatedScope(db: DatabaseSync) {
     conversationId: String(rows[0].conversationId),
     generation: 1,
     scopeId: "private",
+  };
+}
+
+function dotBinding(root: string, raw: string) {
+  const port = Number(raw);
+  const dir = join(root, "dot-mcp");
+  if (
+    !/^\d+$/.test(raw) ||
+    port > 65535 ||
+    !lstatSync(dir).isDirectory() ||
+    !existsSync(join(dir, "local-token"))
+  )
+    throw Error("Invalid Dot provisioning");
+  const token = loadLocalToken(dir);
+  if (token === loadLocalToken(root))
+    throw Error("Dot credential must be separate");
+  const owner = createHash("sha256")
+    .update(JSON.stringify([token, null]))
+    .digest("hex");
+  return {
+    bridge: new DotBridge(token),
+    port,
+    current(db: DatabaseSync) {
+      const row = db
+        .prepare(
+          `SELECT c.id, c.agent_id FROM dot_binding d JOIN conversations c ON c.id=d.thread
+    JOIN agents a ON a.id=c.agent_id JOIN conversation_threads t ON t.id=c.id WHERE t.kind='main' AND t.archived_at IS NULL AND d.slot=1 AND d.owner=? AND d.subscription IS NULL
+    AND a.provider_id='external-dot-mcp' AND a.status='active'`,
+        )
+        .get(owner);
+      if (row)
+        return {
+          agentId: String(row.agent_id),
+          conversationId: String(row.id),
+          generation: 1,
+          scopeId: "private",
+        };
+    },
   };
 }

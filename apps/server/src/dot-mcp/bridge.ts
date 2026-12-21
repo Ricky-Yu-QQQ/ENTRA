@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  fieldSchema,
   maxChatAttachmentBytes,
   maxChatAttachmentTotalBytes,
   type ArtifactRef,
@@ -72,6 +73,11 @@ const equal = (a: string, b: string) =>
 const digest = (v: string) => createHash("sha256").update(v).digest("hex");
 
 export class DotBridge {
+  private execution?: (id?:string,text?:string)=>object;
+  bindPrivateExecution(handler:(id?:string,text?:string)=>object) {
+    if(this.db || this.execution || this.oauth) throw Error("Dot bridge already bound");
+    this.execution=handler;
+  }
   readonly mcp = Fastify({ bodyLimit: 65536 });
   private db!: EntraDatabase;
   private journal!: EventJournal;
@@ -155,6 +161,26 @@ export class DotBridge {
       const base = { jsonrpc: "2.0", id };
       const error = (code: number, message: string, data?: object) => ({ ...base, error: { code, message, data } });
       try {
+        if(this.execution){
+          if(method==="initialize"){
+            const version=z.object({protocolVersion:z.string()}).parse(params).protocolVersion;
+            return {...base,result:{protocolVersion:["2025-03-26","2025-06-18","2025-11-25"].includes(version)?version:"2025-03-26",serverInfo:{name:"entra-dot",version:"2"},capabilities:{tools:{},experimental:{"entra/execution":{version:2,turns:true,completeResults:false,privateOnly:true}}}}};
+          }
+          if(method==="ping")return {...base,result:{}};
+          if(method==="tools/list")return {...base,result:{tools:[
+            {name:"entra_pending",description:"Read the next queued private message.",inputSchema:schema()},
+            {name:"entra_reply",description:"Reply to the pending private message with its original messageId.",inputSchema:schema("messageId","text")}
+          ]}};
+          if(method!=="tools/call")return error(-32601,"Unknown method");
+          const meta=z.object({_meta:z.object({"entra/execution":z.object({version:z.literal(2)}).strict()})}).safeParse(params);
+          if(!meta.success)return error(-32000,"Require execution v2",{code:"EXECUTION_UPGRADE_REQUIRED",accepted:false});
+          const tool=z.discriminatedUnion("name",[
+            z.object({name:z.literal("entra_pending"),arguments:z.object({}).strict()}),
+            z.object({name:z.literal("entra_reply"),arguments:z.object({messageId:z.string().uuid(),text:fieldSchema("userContent")}).strict()})
+          ]).parse(params);
+          const result=tool.name==="entra_pending"?this.execution():this.execution(tool.arguments.messageId,tool.arguments.text);
+          return {...base,result:toolResult(result)};
+        }
         if (method === "tools/call") {
           const { _meta } = z.object({ _meta: z.record(z.unknown()).optional() }).parse(params);
           if (_meta && "entra/execution" in _meta &&
@@ -199,6 +225,7 @@ export class DotBridge {
     cloudId?: string,
   ) {
     this.artifacts = artifacts;
+    if(this.execution) throw Error("Dot execution already bound");
     this.db = db;
     this.journal = journal;
     db.sqlite.exec(`
