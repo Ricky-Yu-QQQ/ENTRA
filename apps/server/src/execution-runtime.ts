@@ -1,3 +1,4 @@
+import { wakeContexts, checkpoint, type ReceiptService } from "./wake.js";
 import type { ExecutionMail, Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -53,6 +54,10 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     .strict(),
 ]);
 export type ExecutionContext = {
+  reminder?: string;
+  acknowledge?: (content: string) => string;
+  beforeBusiness?: () => void;
+  wakes: ReturnType<typeof wakeContexts>;
   signal: AbortSignal;
   peerMessages: Packet[];
   send_to_agent?: (raw: unknown) => ReturnType<ExecutionMail["send"]>;
@@ -92,6 +97,7 @@ export class ExecutionRuntime {
       ) => { id: string; name: string } | undefined;
       maxBytes: (scope: ThreadScope) => number;
     },
+    private readonly receipts?: ReceiptService,
   ) {
     if (mail && mail.db !== db) throw Error("Wrong host");
     this.queue = new TurnScheduler(db, authorize);
@@ -344,13 +350,19 @@ export class ExecutionRuntime {
     const stopped = new Promise<undefined>((resolve) => {
       release = () => resolve(undefined);
     });
-    const running = runner({
+    const inputs = this.queue.inputs(attempt);
+    const wakes = wakeContexts(scope, inputs);
+    const gate = checkpoint(this.queue, attempt, wakes, this.receipts);
+    const context: ExecutionContext = {
+      wakes,
+      ...gate,
       signal: stop.signal,
       peerMessages,
       ...(!assignment &&
         this.mail && {
           send_to_agent: (raw: unknown) => {
             this.queue.current(attempt);
+            gate?.beforeBusiness();
             return this.mail!.send(attempt, raw);
           },
         }),
@@ -363,13 +375,17 @@ export class ExecutionRuntime {
         },
       }),
       runId: attempt.run.id,
-      inputs: this.queue.inputs(attempt),
+      inputs,
       results: this.fullResults(attempt),
-      status: (taskId) => this.review.status(attempt, taskId),
+      status: (taskId) => {
+        gate?.beforeBusiness();
+        return this.review.status(attempt, taskId);
+      },
       startTask: (raw) => {
         if (assignment)
           throw Error("Only the originating conversation can dispatch");
         const args = start.parse(raw);
+        gate?.beforeBusiness();
         const workspace = this.resolveWorkspace(scope, args.threadId);
         if (workspace.conversationId !== args.threadId)
           throw Error("Workspace unavailable");
@@ -402,9 +418,37 @@ export class ExecutionRuntime {
           return task;
         });
       },
-      updateTask: (raw) => this.update(attempt, raw),
-    });
-    const decision = await Promise.race([stopped, running]);
+      updateTask: (raw) => {
+        gate?.beforeBusiness();
+        return this.update(attempt, raw);
+      },
+    };
+    let decision = await Promise.race([stopped, runner(context)]);
+    if (
+      decision?.type === "silent" &&
+      this.receipts &&
+      !assignment &&
+      ["chat", "channel"].includes(turn.source) &&
+      this.receipts.classify(wakes[0]) !== "silent"
+    ) {
+      const remind = atomic(this.db, () => {
+        this.queue.current(attempt);
+        return this.db
+          .prepare(
+            `INSERT OR IGNORE INTO reply_reminders(turn_id)
+        SELECT ? WHERE NOT EXISTS(SELECT 1 FROM task_turns WHERE turn_id=?)
+        AND NOT EXISTS(SELECT 1 FROM peer_out o JOIN runs r ON r.id=o.run_id WHERE r.turn_id=?)
+        AND NOT EXISTS(SELECT 1 FROM execution_messages m JOIN runs r ON r.id=m.run_id WHERE r.turn_id=?)`,
+          )
+          .run(turn.id, turn.id, turn.id, turn.id).changes;
+      });
+      if (remind)
+        decision = await runner({
+          ...context,
+          reminder:
+            "原请求尚未收到答复。核对交付记录后补充答复，不重复执行已完成的动作。",
+        });
+    }
     if (!decision || stop.signal.aborted) return turn.id;
     return atomic(this.db, () => {
       // A final retry cannot be queued. Persist terminal failure evidence
