@@ -36,6 +36,7 @@ export interface AgentInput {
 }
 
 export interface AgentSessionHandle {
+  startupRecovery?: { attempts: number; failures: string[] };
   id: string;
   externalSessionId: string;
   providerId: string;

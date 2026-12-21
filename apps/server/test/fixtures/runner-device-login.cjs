@@ -229,9 +229,12 @@ if (agyUsage) {
             } });
           });
         }
-        if (agy && params.sessionId && existsSync(auth + ".failure")) {
+        if (agy && existsSync(auth + ".failure")) {
           const mode = readFileSync(auth + ".failure", "utf8");
-          if (mode === "EOF") send({ id, error: { code: -32603, message: "failed to get model config: loadCodeAssist EOF" } });
+          if (mode === "once") {
+            require("node:fs").unlinkSync(auth + ".failure");
+            reply({ sessionId, configOptions: [] });
+          } else if (mode === "EOF") send({ id, error: { code: -32603, message: "failed to get model config: loadCodeAssist EOF" } });
           else if (mode === "empty") reply({ sessionId, configOptions: [] });
           else reply({ sessionId, configOptions: [{ id: "model", category: "model", type: "select", options: models.slice(0, 1) }] });
           break;
@@ -266,6 +269,13 @@ if (agyUsage) {
           reply({ stopReason: "end_turn" });
         };
         if (lines.includes("Fixture native policy")) { finishInteraction(runtimeMode); break; }
+        if (agy && lines.includes("Recover the same model")) {
+          const usage = { inputTokens: 15167798, cachedReadTokens: 75314780, outputTokens: 613999 };
+          update({ sessionUpdate: "usage_update", used: 157705, size: 1048576, usage });
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: selectedModel + ":" + selectedEffort } });
+          reply({ stopReason: "end_turn", _meta: { usage } });
+          break;
+        }
         if (agy && lines.includes("Fixture approval mode")) {
           finishInteraction(process.argv.includes("--dangerously-skip-permissions") ? "automatic" : "manual");
           break;
