@@ -21,6 +21,7 @@ const projection = {
   messages:
     "id run_id conversation_id seq role artifacts reply_to_message_id assistant_interaction",
   task_events: "seq id task_id run_id conversation_id",
+  external_actions: "id idempotency_key status approval_id task_id",
   approvals: "id task_id run_id conversation_id status idempotency_key",
   routines: "id agent_id enabled",
   cognition_routine_tasks: "task_id routine_id",
