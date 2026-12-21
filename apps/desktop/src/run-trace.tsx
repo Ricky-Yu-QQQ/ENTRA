@@ -81,7 +81,7 @@ function TraceMetricsList(p: { metrics: TraceMetrics }) {
 
 type Step = TraceStep & { hasDetail?: boolean; revision?: number };
 export type ReplyTrace = {
-  resource?: string; steps: Step[]; count?: number; durationMs?: number; metrics?: TraceMetrics | null;
+  resource?: string; start?: number; steps: Step[]; count?: number; durationMs?: number; metrics?: TraceMetrics | null;
 };
 type Page = { steps: Step[]; total: number };
 // Owned by a single chat and run. Only explicit reading choices survive handoff.
@@ -274,7 +274,7 @@ function keepLiveHeight(button: HTMLButtonElement, rolling: () => boolean) {
   });
 }
 
-function Stage(p: { reading?: TraceReading; group: Group; rolling: boolean; resource?: string; report(error: unknown): void }) {
+function Stage(p: { reading?: TraceReading; group: Group; start?: number; rolling: boolean; resource?: string; report(error: unknown): void }) {
   const [open, setOpen] = createSignal(p.group.items.some(s => p.reading?.groups.has(s.id)));
   createEffect(() => {
     if (open() && p.rolling) p.reading?.setGroup(p.group.items, true);
@@ -284,7 +284,7 @@ function Stage(p: { reading?: TraceReading; group: Group; rolling: boolean; reso
   const compact = () => operation(first()) === "compact";
   const available = () => !compact() || !!first().detail || !!first().hasDetail;
   const detailUrl = (step: Step, i: number) => p.resource && !step.detail
-    ? p.resource + "&step=" + (p.group.start + i) : undefined;
+    ? p.resource + "&step=" + ((p.start ?? 0) + p.group.start + i) : undefined;
   const status = () => items().find(s => s.status === "failed")?.status ??
     items().find(s => s.status !== "completed")?.status ?? "completed";
   return <Show when={items()[0].kind !== "commentary"} fallback={
@@ -346,7 +346,7 @@ function ProcessBody(p: { reading?: TraceReading; reply: ReplyTrace; live?: bool
   return <>
     <Show when={result.loading && !stages().length}>{t("正在加载…", "Loading…")}</Show>
     <Show when={!result.loading || stages().length}>
-      <Index each={stages()}>{(group, i) => <Stage reading={p.reading} group={group()}
+      <Index each={stages()}>{(group, i) => <Stage reading={p.reading} start={p.reply.start} group={group()}
         rolling={!!p.live && i === stages().length - 1}
         resource={p.reply.resource} report={p.report} />}</Index>
     </Show>

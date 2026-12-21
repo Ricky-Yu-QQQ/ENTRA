@@ -372,7 +372,10 @@ export function Chat(p: {
   });
   function liveProcess() {
     return <Show when={p.active && !!processSteps()?.length && w.run()?.id} keyed>{id =>
-      <RunProcess live reading={liveReading(id)} reply={{ steps: processSteps() ?? [], resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+      <Show when={processSteps()?.[0]?.id} keyed>{_first =>
+        <RunProcess live reading={liveReading(id)} reply={{ steps: processSteps() ?? [], start: traceRanges().ends.get(id),
+          resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+      }</Show>
     }</Show>;
   }
 

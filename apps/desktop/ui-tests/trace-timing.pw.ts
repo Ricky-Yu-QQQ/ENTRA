@@ -453,3 +453,34 @@ test("reader fixture keeps an expanded step during wheel input and handoff", asy
   await expect(detail).toContainText("Reader detail");
   expect(Math.abs(await y()-before)).toBeLessThanOrEqual(1);
 });
+
+test("partial history keeps the selected live tool and its original output index", async ({page,request}) => {
+  const id=await workspace(request,"Partial history");
+  const runId=crypto.randomUUID(), createdAt=new Date().toISOString();
+  const steps=["one","two"].map(label=>({id:label,label,kind:"tool",status:"completed",hasDetail:true,durationMs:1,startedAt:createdAt}));
+  let saved=false;
+  const message={id:crypto.randomUUID(),conversationId:id,runId,createdAt,seq:1,role:"assistant",content:"Saved prefix",traceSteps:[{...steps[0],detail:"first"}],artifacts:[]};
+  await page.route("**/conversations/"+id+"/messages?*",route=>route.fulfill({json:{messages:saved?[message]:[]}}));
+  await page.route("**/runs/"+runId+"/trace?*",route=>route.fulfill({json:{detail:new URL(route.request().url()).searchParams.get("step")==="1"?"second":"first",next:null}}));
+  const ready=Promise.withResolvers<(type:string,payload?:object)=>void>();
+  await page.routeWebSocket(/\/ws\?/u,ws=>{
+    const url=new URL(ws.url());
+    let seq=Number(url.searchParams.get("lastSeq"));
+    ws.send(JSON.stringify({type:"journal",maxSeq:seq,journalGeneration:url.searchParams.get("journalGeneration")??"test"}));
+    ready.resolve((type,payload={})=>ws.send(JSON.stringify({event:{conversationId:id,runId,createdAt,type,payload,id:crypto.randomUUID(),seq:++seq}})));
+  });
+  await page.goto("/#chat/"+id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  const emit=await ready.promise;
+  emit("run_started");
+  for(const step of steps) emit("tool_call",{step});
+  await page.locator(".process-group").click();
+  await page.locator(".trace-step").last().click();
+  const output=page.locator(".trace-step-detail pre");
+  await expect(output).toHaveText("second");
+  saved=true;
+  emit("message_added");
+  await expect(page.locator(".transcript")).toContainText("Saved prefix");
+  await expect(page.locator(".trace-step")).toHaveCount(2);
+  await expect(output).toHaveText("second");
+});
