@@ -727,8 +727,9 @@ class HttpEntraApiClient
     ]);
     _checkIdentity(generation);
     final rows = _value(data, 'messages');
-    if (rows is! List)
+    if (rows is! List) {
       throw const EntraApiException('Expected a list of messages.');
+    }
     final messages = rows
         .map((m) => MessageModel.fromJson(Map<String, dynamic>.from(m as Map)))
         .toList(growable: false);
