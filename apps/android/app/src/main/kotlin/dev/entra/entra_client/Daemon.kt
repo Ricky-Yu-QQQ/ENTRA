@@ -220,6 +220,18 @@ internal class Connection(
     }
 
     fun call(path: String, body: JSONObject? = null, query: Map<String, String> = emptyMap(), method: String? = null): JSONObject {
+        val prompt = body != null && path.matches(Regex("api/conversations/[^/]+/prompt"))
+        val caps = if (prompt) try {
+            call("api/execution/capabilities")
+        } catch (error: ApiError) {
+            if (error.status != 404) throw error
+            null // Old daemons have no capability route.
+        } else null
+        if (caps != null && (caps.opt("version") != 2 || caps.opt("turns") != true ||
+                caps.opt("completeResults") != true || caps.opt("messageUnits") != 8000 ||
+                body?.optString("runId").isNullOrBlank())) {
+            throw ApiError(426, "执行协议不兼容，请更新工作台后重试")
+        }
         val request = request(path, query).apply {
             if (body != null || method != null) header("X-Entra-Execution", "2")
             if (body != null || method != null) method(method ?: "POST", body?.toString()?.toRequestBody("application/json".toMediaType()))
@@ -231,7 +243,14 @@ internal class Connection(
                 val detail = runCatching { JSONObject(raw).string("message") ?: JSONObject(raw).string("error") }.getOrNull()
                 throw ApiError(response.code, detail ?: "请求失败（${response.code}）")
             }
-            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+            if (caps != null) {
+                val receipt = runCatching { JSONObject(raw) }.getOrNull()
+                if (response.code != 202 || receipt == null || receipt.opt("requestId") != body?.opt("runId") ||
+                    runCatching { java.util.UUID.fromString(receipt.getString("turnId")) }.isFailure) {
+                    throw ApiError(502, "未确认发送结果，请先刷新会话核对，避免重复发送")
+                }
+                receipt
+            } else if (raw.isBlank()) JSONObject() else JSONObject(raw)
         }
     }
 
