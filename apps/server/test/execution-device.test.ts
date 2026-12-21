@@ -25,6 +25,7 @@ it("negotiates device writes, checks the host grant and rejects a revoked paired
   });
   let allowed = false;
   const app = createEntraServer({
+    webDir: dir,
     execution: {
       storage,
       scope,
@@ -56,6 +57,14 @@ it("negotiates device writes, checks the host grant and rejects a revoked paired
       turns: true,
       completeResults: true,
     });
+    for (const route of ["providers", "agents", "conversations"]) {
+      const index = await app.inject({ url: "/api/" + route, headers });
+      expect(index.statusCode).toBe(200);
+      expect(index.json()[route][0]).toHaveProperty("id");
+      expect(index.body).not.toMatch(
+        /workspacePath|isolatedHomeDir|command|toolPermissions/,
+      );
+    }
     expect((await post("1")).statusCode).toBe(426);
     expect(storage.listMessages("main")).toHaveLength(0);
     expect((await post("2")).statusCode).toBe(202);

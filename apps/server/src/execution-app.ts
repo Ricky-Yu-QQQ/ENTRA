@@ -245,14 +245,34 @@ export function executionApp(
         z.object({ nonce: z.string().min(1).max(256) }).parse(req.query).nonce,
       ),
     );
-    app.get("/api/agents", async () => ({
-      agents: [storage.getAgent(scope.agentId)],
+    // A device grant covers the chat, not the host's runner configuration.
+    app.get("/api/agents", async (req) => ({
+      agents:
+        req.authPrincipal?.kind === "device"
+          ? db
+              .prepare(
+                "SELECT id,name,role,provider_id providerId,status FROM agents WHERE id=?",
+              )
+              .all(scope.agentId)
+          : [storage.getAgent(scope.agentId)],
     }));
-    app.get("/api/providers", async () => ({
-      providers: [storage.getProvider(String(provider.provider_id))],
+    app.get("/api/providers", async (req) => ({
+      providers:
+        req.authPrincipal?.kind === "device"
+          ? db
+              .prepare("SELECT id,name,kind,status FROM providers WHERE id=?")
+              .all(String(provider.provider_id))
+          : [storage.getProvider(String(provider.provider_id))],
     }));
-    app.get("/api/conversations", async () => ({
-      conversations: [storage.getConversation(id)],
+    app.get("/api/conversations", async (req) => ({
+      conversations:
+        req.authPrincipal?.kind === "device"
+          ? db
+              .prepare(
+                "SELECT id,title,agent_id agentId,created_at createdAt,updated_at updatedAt FROM conversations WHERE id=?",
+              )
+              .all(id)
+          : [storage.getConversation(id)],
       threads: [],
       ...journal.snapshot(),
     }));
