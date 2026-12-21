@@ -1047,7 +1047,7 @@ export function executionApp(
         const targets = directory
           ? visible().filter(
               (s) =>
-                rule.id === host.routineId &&
+                (host.routineId === undefined || rule.id === host.routineId) &&
                 s.agentId === rule.agentId &&
                 directory.canDispatch(s),
             )
@@ -1055,7 +1055,7 @@ export function executionApp(
         if (
           targets.length !== 1 ||
           rule.agentId !== targets[0].agentId ||
-          rule.outcomeId ||
+          (directory ? !directory.acceptsTarget(rule) : rule.outcomeId) ||
           db
             .prepare(
               `SELECT 1 FROM turn_inputs i JOIN turns t ON i.turn_id=t.id
@@ -1064,17 +1064,22 @@ export function executionApp(
             .get(rule.id)
         )
           throw Error("Invalid or busy routine");
-        schedule(
+        const turnId = schedule(
           rule.id,
           JSON.stringify([rule.id, slot]),
           rule.prompt,
           targets[0],
         );
+        if (directory)
+          db.prepare("INSERT INTO execution_rule_targets VALUES(?,?)").run(
+            turnId,
+            rule.outcomeId ?? null,
+          );
       },
     });
     app.addHook("onReady", async () => {
       routines.start(pollMs);
-      if (host.routineId && !failed) await routines.tick();
+      if (directory && !failed) await routines.tick();
     });
     app.addHook("preClose", async () => {
       await routines.stop();

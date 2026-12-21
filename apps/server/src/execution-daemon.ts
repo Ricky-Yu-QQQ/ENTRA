@@ -111,7 +111,7 @@ export function startExecutionCopy(
     if (!scope) throw Error("Unbound execution main");
     const routineId = main ? process.env.ENTRA_EXECUTION_ROUTINE : undefined;
     const app = createEntraServer({
-      routinePollIntervalMs: routineId
+      routinePollIntervalMs: main
         ? Number(process.env.ENTRA_ROUTINE_INTERVAL_MS ?? 60_000)
         : 0,
       webDir,

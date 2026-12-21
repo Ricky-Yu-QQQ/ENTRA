@@ -90,7 +90,11 @@ it.each([false, true])(
             "DROP TRIGGER block_dispatch; UPDATE turns SET lease_expires_at='2026-01-01T00:00:00.000Z' WHERE state='RUNNING'",
           );
           db.exec(
-            "UPDATE routines SET prompt='Fixture changed schedule',next_run_at='2026-01-02T00:00:00.000Z' WHERE id='rule'",
+            `INSERT INTO outcomes(id,agent_id,owner_id,title,aim,status,needs,results,routine_ids,task_ids,updated_at)
+             SELECT 'goal',agent_id,'user','goal','observe','active','[]','[]','["rule","other"]','[]','2026-01-01T00:00:00.000Z' FROM routines WHERE id='rule';
+             UPDATE routines SET outcome_id='goal',prompt='Fixture changed schedule',next_run_at='2026-01-02T00:00:00.000Z' WHERE id='rule';
+             INSERT INTO routines(id,agent_id,outcome_id,title,prompt,interval_minutes,enabled,created_at,next_run_at)
+             SELECT 'other',agent_id,'goal','other','Fixture changed schedule',1,1,'now','2026-01-02T00:00:00.000Z' FROM conversations WHERE id='${ids[0]}'`,
           );
           db.close();
         }
@@ -112,7 +116,9 @@ it.each([false, true])(
                 ? {
                     ENTRA_EXECUTION_RUNNER: realpathSync(join(bin, "codex")),
                     ENTRA_EXECUTION_MAIN: ids[0],
-                    ENTRA_EXECUTION_ROUTINE: "rule",
+                    ...(phase === "provisioned"
+                      ? { ENTRA_EXECUTION_ROUTINE: "rule" }
+                      : {}),
                   }
                 : {
                     ENTRA_NATIVE_UI_TESTS: "1",

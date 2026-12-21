@@ -31,6 +31,8 @@ export class ExecutionDirectory {
   ) {
     storage.sqlite.exec(`CREATE TABLE IF NOT EXISTS execution_pending_steers(
       turn_id TEXT PRIMARY KEY REFERENCES turns(id), run_id TEXT NOT NULL REFERENCES runs(id));
+      CREATE TABLE IF NOT EXISTS execution_rule_targets(
+        turn_id TEXT PRIMARY KEY REFERENCES turns(id), outcome_id TEXT);
       CREATE TABLE IF NOT EXISTS execution_before_dispatch(run_id TEXT PRIMARY KEY REFERENCES runs(id));
       CREATE TABLE IF NOT EXISTS execution_approval_fences(
         id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id),
@@ -136,22 +138,42 @@ export class ExecutionDirectory {
     };
     close: () => void;
   };
+  acceptsTarget(rule: {
+    id: string;
+    agentId: string;
+    outcomeId?: string | null;
+  }) {
+    if (rule.outcomeId == null) return true;
+    const target = this.storage.getOutcome(rule.outcomeId);
+    return (
+      !!target &&
+      target.status === "active" &&
+      target.ownerId === "user" &&
+      (!target.agentId || target.agentId === rule.agentId) &&
+      target.routineIds.includes(rule.id)
+    );
+  }
   async run(ctx: ExecutionContext, routineId?: string) {
     const scope = ctx.wakes[0];
     const automated = scope.source === "automation";
     const checkRule = () => {
       if (!automated) return true;
       if (
-        !routineId ||
-        routineId !== scope.sourceId ||
+        (routineId !== undefined && routineId !== scope.sourceId) ||
         !this.canDispatch(scope) ||
         ctx.inputs.length !== 1
       )
         return false;
-      const rule = this.storage.getRoutine(routineId);
+      const rule = this.storage.getRoutine(scope.sourceId);
+      const binding = this.storage.sqlite
+        .prepare(
+          "SELECT b.outcome_id FROM execution_rule_targets b JOIN runs r ON b.turn_id=r.turn_id WHERE r.id=?",
+        )
+        .get(ctx.runId);
       return (
         rule?.enabled &&
-        !rule.outcomeId &&
+        binding?.outcome_id === (rule.outcomeId ?? null) &&
+        this.acceptsTarget(rule) &&
         rule.agentId === scope.agentId &&
         rule.prompt === ctx.inputs[0].body
       );
