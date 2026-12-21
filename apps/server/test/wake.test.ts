@@ -125,3 +125,31 @@ it("bounds rejected sends and rechecks the same receipt on explicit recovery", a
   });
   db.close();
 });
+
+it.each(["work", "question", "silent"] as const)(
+  "reminds only an unanswered request once: %s",
+  async (classification) => {
+    const db = candidate();
+    const host = new ExecutionRuntime(
+      db,
+      () => true,
+      () => scope,
+      undefined,
+      undefined,
+      {
+        classify: () => classification,
+        publish: () => "accepted",
+        lookup: () => "accepted",
+      },
+    );
+    host.queue.enqueue({ ...input, source: "channel" });
+    let calls = 0;
+    await host.runNext(scope, "p", async (c) => {
+      calls++;
+      if (calls === 2) expect(c.reminder).toContain("尚未");
+      return { type: "silent" };
+    });
+    expect(calls).toBe(classification === "silent" ? 1 : 2);
+    db.close();
+  },
+);

@@ -54,6 +54,7 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     .strict(),
 ]);
 export type ExecutionContext = {
+  reminder?: string;
   acknowledge?: (content: string) => string;
   beforeBusiness?: () => void;
   wakes: ReturnType<typeof wakeContexts>;
@@ -352,7 +353,7 @@ export class ExecutionRuntime {
     const inputs = this.queue.inputs(attempt);
     const wakes = wakeContexts(scope, inputs);
     const gate = checkpoint(this.queue, attempt, wakes, this.receipts);
-    const running = runner({
+    const context: ExecutionContext = {
       wakes,
       ...gate,
       signal: stop.signal,
@@ -421,8 +422,33 @@ export class ExecutionRuntime {
         gate?.beforeBusiness();
         return this.update(attempt, raw);
       },
-    });
-    const decision = await Promise.race([stopped, running]);
+    };
+    let decision = await Promise.race([stopped, runner(context)]);
+    if (
+      decision?.type === "silent" &&
+      this.receipts &&
+      !assignment &&
+      ["chat", "channel"].includes(turn.source) &&
+      this.receipts.classify(wakes[0]) !== "silent"
+    ) {
+      const remind = atomic(this.db, () => {
+        this.queue.current(attempt);
+        return this.db
+          .prepare(
+            `INSERT OR IGNORE INTO reply_reminders(turn_id)
+        SELECT ? WHERE NOT EXISTS(SELECT 1 FROM task_turns WHERE turn_id=?)
+        AND NOT EXISTS(SELECT 1 FROM peer_out o JOIN runs r ON r.id=o.run_id WHERE r.turn_id=?)
+        AND NOT EXISTS(SELECT 1 FROM execution_messages m JOIN runs r ON r.id=m.run_id WHERE r.turn_id=?)`,
+          )
+          .run(turn.id, turn.id, turn.id, turn.id).changes;
+      });
+      if (remind)
+        decision = await runner({
+          ...context,
+          reminder:
+            "原请求尚未收到答复。核对交付记录后补充答复，不重复执行已完成的动作。",
+        });
+    }
     if (!decision || stop.signal.aborted) return turn.id;
     return atomic(this.db, () => {
       // A final retry cannot be queued. Persist terminal failure evidence
