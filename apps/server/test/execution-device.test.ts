@@ -68,7 +68,12 @@ it("negotiates device writes, checks the host grant and rejects a revoked paired
     expect((await post("1")).statusCode).toBe(426);
     expect(storage.listMessages("main")).toHaveLength(0);
     expect((await post("2")).statusCode).toBe(202);
-    storage.revokeDevice(device.id);
+    const unlink = await app.inject({
+      method: "DELETE",
+      url: "/api/devices/current",
+      headers: { ...headers, "x-entra-execution": "2" },
+    });
+    expect(unlink.statusCode).toBe(200);
     expect((await post("2")).statusCode).toBe(401);
   } finally {
     await app.close();

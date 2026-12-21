@@ -147,6 +147,13 @@ export function executionApp(
     return device && deviceAllowed(device.id) ? device.id : undefined;
   });
   const caps = "/api/execution/capabilities";
+  const unlink = "/api/devices/current";
+  app.delete(unlink, async (req, reply) => {
+    const principal = req.authPrincipal;
+    if (principal?.kind !== "device") return reply.code(403).send();
+    storage.revokeDevice(principal.deviceId);
+    return { device: { id: principal.deviceId, revoked: true } };
+  });
   app.get(caps, async () => ({
     version: 2,
     turns: true,
@@ -189,6 +196,7 @@ export function executionApp(
           ![
             "/api/conversations/:id/prompt",
             "/api/conversations/:id/cancel",
+            unlink,
           ].includes(route)
         )
           return reply.code(403).send();
@@ -199,7 +207,7 @@ export function executionApp(
       }
     }
     if (!authorize(scope)) return reply.code(403).send();
-    if (route === caps) return;
+    if (route === caps || route === unlink) return;
     if ((host.copy || webDir) && (route === "/*" || indexRoutes.has(route))) {
       runtime.queue.check(scope);
       return;
