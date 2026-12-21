@@ -50,6 +50,7 @@ const getRoutes = [
   /^routines\/[\w.-]+\/runs$/u,
 ];
 const postRoutes = [
+  /^message-files$/u,
   /^conversations\/[\w.-]+\/replies\/[\w.-]+\/retry$/u,
   /^channels\/[\w.-]+\/(?:messages|retry|stop)$/u,
   /^agents\/workspace-create$/u,
@@ -103,7 +104,7 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
       path.startsWith("artifacts/") && query !== "encoding=base64") {
     throw new ServiceError(403, "This operation is outside the workspace connection");
   }
-  if ((path.endsWith("/quota") || path.endsWith("/instructions") || path === "agents/workspace-create" ||
+  if ((path === "message-files" || path.endsWith("/quota") || path.endsWith("/instructions") || path === "agents/workspace-create" ||
       method !== "GET" && /^(?:outcomes|routines)(?:\/|$)/u.test(path)) && !admin) {
     throw new ServiceError(403, "Admin credentials required");
   }

@@ -40,7 +40,7 @@ export function routedRequest(resource: string, body: unknown) {
   if (segments[0] === "channels") return { resource, body };
   const params = new URLSearchParams(query);
   const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.entries(body) : [];
-  const bodyScope = fields.flatMap(([key, value]) => bodyRoutes.has(key) ? [value] : []);
+  const bodyScope = fields.flatMap(([key, value]) => bodyRoutes.has(key) || path === "message-files" && key === "messageId" ? [value] : []);
   const scope = [...segments, ...params.values(), ...bodyScope]
     .map(parseWorkspaceItemId).find(Boolean);
   if (!scope) return { resource, body };

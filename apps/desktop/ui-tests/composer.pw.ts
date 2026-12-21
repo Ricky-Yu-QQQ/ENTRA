@@ -1117,3 +1117,26 @@ test("workspace shortcut preference survives reload and leaves both main chat sh
     .toHaveText([/此时 Bot B 应该知道完整的上下文。/, /第一条/, /第二条/]);
   await expect(queue).toHaveCount(0);
 });
+
+test("previews file URLs with spaces and balanced parentheses", async ({page}, info) => {
+  const editor = page.getByRole("textbox",{name:"消息",exact:true});
+  const base = "file:///example/";
+  const calls:string[]=[];
+  await page.route("**/api/message-files",route=>{
+    const {url,inline} = route.request().postDataJSON();
+    calls.push(url);
+    return route.fulfill({json:inline ? {src:"data:image/png;base64,"+png} :
+      {id:"fixture",name:"报告.txt",mimeType:"text/plain"}});
+  });
+  await page.route("**/api/artifacts/fixture?encoding=base64",route=>route.fulfill({json:{content:btoa("preview")}}));
+  await editor.fill("Fixture reply: [报告]("+base+"测试 报告.txt) [图]("+base+"图.jpg)) ![效果]("+base+"效果(终稿).png)");
+  await editor.press("Enter");
+  const reply=page.locator("article.message-turn.assistant").last();
+  await expect(reply.getByRole("img",{name:"效果"})).toHaveJSProperty("naturalWidth",1);
+  await expect(reply).toContainText("图)");
+  expect(calls).toEqual([base+"效果(终稿).png"]);
+  await reply.getByRole("button",{name:"报告"}).click();
+  await expect(page.locator(".artifact-dialog pre")).toHaveText("preview");
+  expect(calls.at(-1)).toBe(base+"测试 报告.txt");
+  await page.screenshot({path:info.outputPath("message-file.png")});
+});

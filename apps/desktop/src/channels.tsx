@@ -1,6 +1,6 @@
 import { createChatScroll } from "./chat-scroll";
 import { taskActivityLabel } from "./task-activity";
-import { channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
+import { parseWorkspaceItemId, workspaceItemId, channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
 import { connectorPreview } from "./approval-preview";
 import { ApprovalCard } from "./approval-card";
 import { ChannelCostHint, costAcknowledged } from "./channel-editor";
@@ -44,6 +44,11 @@ type ChannelSnapshot = {
 };
 
 const enc = encodeURIComponent;
+
+function sourceMessageId(message: ChannelMessage) {
+  const source = parseWorkspaceItemId(message.authorAgentId ?? "");
+  return source ? workspaceItemId(source.hostId, message.id) : message.id;
+}
 
 export function ChannelsPage(p: {
   w: Workspace;
@@ -530,7 +535,7 @@ export function ChannelsPage(p: {
                           </Show>
                           <div class="channel-bubble">
                             <Show when={message.content || tags(message).length}>
-                              <Markdown literal={!message.authorAgentId} text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
+                              <Markdown messageId={sourceMessageId(message)} literal={!message.authorAgentId} text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
                             </Show>
                             <Show when={message.artifacts?.length}>
                               <div class="message-artifacts"><For each={message.artifacts}>{item =>
