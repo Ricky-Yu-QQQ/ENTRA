@@ -690,4 +690,23 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "run", type: "ExecutionRun", nullable: true },
     ],
   },
+  {
+    name: "ExecutionCapabilities",
+    fields: [
+      { name: "version", type: "int" },
+      { name: "turns", type: "bool" },
+      { name: "completeResults", type: "bool" },
+      { name: "messageUnits", type: "int" },
+    ],
+  },
+  {
+    name: "ExecutionSnapshot",
+    fields: [
+      { name: "version", type: "int" },
+      { name: "turns", type: "List<Turn>" },
+      { name: "runs", type: "List<ExecutionRun>" },
+      { name: "tasks", type: "List<BusinessTask>" },
+      { name: "links", type: "List<TaskTurn>" },
+    ],
+  },
 ];

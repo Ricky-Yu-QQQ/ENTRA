@@ -2497,3 +2497,71 @@ class ExecutionEvent {
     };
   }
 }
+
+class ExecutionCapabilities {
+  final int version;
+  final bool turns;
+  final bool completeResults;
+  final int messageUnits;
+
+  const ExecutionCapabilities({
+    required this.version,
+    required this.turns,
+    required this.completeResults,
+    required this.messageUnits,
+  });
+
+  factory ExecutionCapabilities.fromJson(Map<String, dynamic> json) {
+    return ExecutionCapabilities(
+      version: (json['version'] as int?) ?? 0,
+      turns: (json['turns'] as bool?) ?? false,
+      completeResults: (json['completeResults'] as bool?) ?? false,
+      messageUnits: (json['messageUnits'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'version': version,
+      'turns': turns,
+      'completeResults': completeResults,
+      'messageUnits': messageUnits,
+    };
+  }
+}
+
+class ExecutionSnapshot {
+  final int version;
+  final List<Turn> turns;
+  final List<ExecutionRun> runs;
+  final List<BusinessTask> tasks;
+  final List<TaskTurn> links;
+
+  const ExecutionSnapshot({
+    required this.version,
+    required this.turns,
+    required this.runs,
+    required this.tasks,
+    required this.links,
+  });
+
+  factory ExecutionSnapshot.fromJson(Map<String, dynamic> json) {
+    return ExecutionSnapshot(
+      version: (json['version'] as int?) ?? 0,
+      turns: (json['turns'] as List<dynamic>? ?? const []).map((e) => Turn.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      runs: (json['runs'] as List<dynamic>? ?? const []).map((e) => ExecutionRun.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      tasks: (json['tasks'] as List<dynamic>? ?? const []).map((e) => BusinessTask.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+      links: (json['links'] as List<dynamic>? ?? const []).map((e) => TaskTurn.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'version': version,
+      'turns': turns.map((e) => e.toJson()).toList(),
+      'runs': runs.map((e) => e.toJson()).toList(),
+      'tasks': tasks.map((e) => e.toJson()).toList(),
+      'links': links.map((e) => e.toJson()).toList(),
+    };
+  }
+}

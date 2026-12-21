@@ -117,3 +117,45 @@ export const ExecutionEventSchema = z
           (turn.state === "WAITING" && run.state === "WAITING_APPROVAL"))
       : turn.attemptCount === 0 && ["QUEUED", "CANCELLED"].includes(turn.state),
   );
+
+export const ExecutionCapabilitiesSchema = z.object({
+  version: z.literal(2),
+  turns: z.literal(true),
+  completeResults: z.literal(true),
+  messageUnits: z.number().int().min(8000),
+});
+export function acceptExecution(input: unknown) {
+  const peer = ExecutionCapabilitiesSchema.safeParse(input);
+  if (!peer.success)
+    throw Error(
+      "Upgrade the client or paired host before sending execution v2 messages",
+    );
+  return peer.data;
+}
+
+export const ExecutionSnapshotSchema = z
+  .object({
+    version: z.literal(2),
+    turns: z.array(TurnSchema),
+    runs: z.array(ExecutionRunSchema),
+    tasks: z.array(BusinessTaskSchema),
+    links: z.array(TaskTurnSchema),
+  })
+  .strict()
+  .refine(({ turns, runs, tasks, links }) => {
+    const ids = new Map(turns.map((t) => [t.id, t.attemptCount]));
+    const revisions = new Map(tasks.map((t) => [t.id, t.revision]));
+    return (
+      ids.size === turns.length &&
+      revisions.size === tasks.length &&
+      new Set(runs.map((r) => r.id)).size === runs.length &&
+      new Set(runs.map((r) => JSON.stringify([r.turnId, r.attempt]))).size ===
+        runs.length &&
+      runs.length === turns.reduce((sum, t) => sum + t.attemptCount, 0) &&
+      runs.every((r) => r.attempt <= (ids.get(r.turnId) ?? 0)) &&
+      links.every(
+        (l) =>
+          ids.has(l.turnId) && l.revision <= (revisions.get(l.taskId) ?? 0),
+      )
+    );
+  }, "Incomplete execution snapshot");
