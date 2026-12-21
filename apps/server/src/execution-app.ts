@@ -1183,7 +1183,23 @@ export function executionApp(
               "SELECT 1 FROM turns WHERE conversation_id=? AND state IN ('RUNNING','WAITING','QUEUED','RETRYING')",
             )
             .get(id);
-          if (!previous && deferred && parsed.data.followUpMode === "steer")
+          const mainFollowUp =
+            native && parsed.data.allowFollowUp && directory.canDispatch(scope);
+          const reviewing =
+            mainFollowUp &&
+            deferred &&
+            db
+              .prepare(
+                `SELECT 1 FROM turns t JOIN turn_inputs i ON i.turn_id=t.id
+            WHERE t.state='RUNNING' AND i.source_kind='resume' AND i.ordinal=0 AND i.conversation_id=? AND i.agent_id=? AND i.scope_id=? AND i.generation=?`,
+              )
+              .get(id, scope.agentId, scope.scopeId, scope.generation);
+          if (
+            !previous &&
+            deferred &&
+            !mainFollowUp &&
+            parsed.data.followUpMode === "steer"
+          )
             return null;
           const turn = runtime.queue.enqueue({
             ...scope,
@@ -1192,7 +1208,7 @@ export function executionApp(
             eventId: runId,
             body: content,
           });
-          if (!previous && !deferred)
+          if (!previous && (!deferred || reviewing))
             insert.run(
               runId,
               id,
@@ -1201,7 +1217,7 @@ export function executionApp(
               new Date().toISOString(),
               id,
             );
-          if (!previous && !deferred) message(runId);
+          if (!previous && (!deferred || reviewing)) message(runId);
           return turn;
         });
         if (turnId === null)

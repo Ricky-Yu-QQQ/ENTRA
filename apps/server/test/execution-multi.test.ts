@@ -377,7 +377,7 @@ it.each([false, true])(
                 content: "Fixture reply: Next question",
                 runId: pendingId,
                 allowFollowUp: true,
-                followUpMode: "queue",
+                followUpMode: "steer",
               });
               expect(queued.status).toBe(202);
               expect((await state()).queuedPrompts[0].id).toBe(pendingId);
@@ -395,6 +395,42 @@ it.each([false, true])(
                   "Fixture reply: Next question",
                   "Next question",
                 ]);
+              const enter = (content: string) =>
+                api(path + "prompt", {
+                  content,
+                  runId: crypto.randomUUID(),
+                  allowFollowUp: true,
+                  followUpMode: "steer",
+                });
+              expect((await enter("Fixture Linux acceptance")).status).toBe(
+                202,
+              );
+              await expect
+                .poll(async () => (await state()).approvals?.[0]?.summary, {
+                  timeout: 5000,
+                })
+                .toBe("Finish the summary");
+              const reviewApproval = (await state()).approvals[0];
+              expect((await enter("Review that result")).status).toBe(202);
+              expect((await state()).queuedPrompts).toEqual([]);
+              expect((await history(ids[4])).at(-1)).toBe("Review that result");
+              expect(
+                (
+                  await api("approvals/" + reviewApproval.id + "/resolve", {
+                    approved: true,
+                  })
+                ).status,
+              ).toBe(200);
+              await expect
+                .poll(async () => (await history(ids[4])).slice(-3), {
+                  timeout: 5000,
+                })
+                .toEqual([
+                  "Review that result",
+                  "正在汇总原始证据，汇总完成。",
+                  "Review that result",
+                ]);
+              expect(stats()).toEqual([{ status: "COMPLETED", n: 3 }]);
               const res = await api("conversations/" + ids[7] + "/prompt", {
                 content: "Fixture reply boundary same",
               });

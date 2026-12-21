@@ -686,6 +686,20 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("只处理新要求")) { complete("新要求已单独记录"); break; }
+        if (codexMcp?.http_headers?.["x-entra-execution"] === "2" && results.includes("安装通过，启动通过，退出通过。")) {
+          const rows = JSON.parse(results);
+          emitDelta("正在汇总原始证据", "summary");
+          askForApproval("Finish the summary", () => {
+            void call("update_task", { action: "complete", results: rows.map(({ taskId, revision, messageId }) =>
+              ({ taskId, revision, messageId })), body: "正在汇总原始证据，汇总完成。" })
+              .then(() => complete("，汇总完成。", "summary")).catch(() => complete("核验失败"));
+          });
+          break;
+        }
+        if (lines.includes("Review that result") && codexMcp?.http_headers?.["x-entra-execution"] === "2") {
+          complete("Review that result");
+          break;
+        }
         if (results.includes("Linux 验收三项检查")) {
           emitDelta("正在汇总原始证据", "summary");
           const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
@@ -734,7 +748,9 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {
-          void assign({ title: "Linux 验收", description: "Linux 验收三项检查" })
+          const ack = codexMcp?.http_headers?.["x-entra-execution"] === "2"
+            ? call("send_to_user", {kind:"ack",content:"我会核对三项检查。"}) : Promise.resolve();
+          void ack.then(() => assign({ title: "Linux 验收", description: "Linux 验收三项检查" }))
             .then(() => {
               if (lines.includes("Fixture wait for workspace")) {
                 emitDelta("正在等待", "dispatch");
