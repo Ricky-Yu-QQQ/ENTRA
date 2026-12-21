@@ -779,7 +779,8 @@ export function Chat(p: {
                     </article>
                   </>
                 );
-                const activity = (label: JSX.Element, open: (trigger: HTMLButtonElement) => void, title?: string, linkOnly = false) => (
+                const [expanded,setExpanded]=createSignal(false);
+                const activity = (label: JSX.Element, open: (trigger: HTMLButtonElement) => void, title?: string, linkOnly = false, details?: () => JSX.Element) => (
                   <>
                     <Show when={!linkOnly && isUnread()}>
                       <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
@@ -791,8 +792,12 @@ export function Chat(p: {
                           {label}
                           <ChevronRight size={14} aria-hidden="true" />
                         </button>
+                        <Show when={details && delegationFor(peer()?.workspaceDelegationId)}>
+                          <button type="button" class="timeline-summary" aria-expanded={expanded()} onClick={()=>setExpanded(v=>!v)}>{t("消息详情","Message details")}</button>
+                        </Show>
                         <Show when={!linkOnly}>{actions()}</Show>
                       </div>
+                      <Show when={expanded()}>{details?.()}</Show>
                     </article>
                   </>
                 );
@@ -845,13 +850,9 @@ export function Chat(p: {
                             : t("已发消息给", "Message sent to")}</span>
                           {peerIdentity(interaction())}
                         </>, (trigger) => setAssistantChat({ conversationId: m.conversationId, messageId: m.id,
-                          trigger }), t("查看 Bot 私聊", "View bot chat"))}
-                        <Show when={interaction().kind === "sent" && delegationFor(interaction().workspaceDelegationId)}>{(task) =>
-                          <details class="delegation-details">
-                            <summary>{t("委派任务", "Delegated task")}</summary>
-                            <DelegationCard entry={task()} w={w} updated={() => void refreshDelegations()} />
-                          </details>
-                        }</Show>
+                          trigger }), t("查看 Bot 私聊", "View bot chat"), false,
+                          interaction().kind === "sent" ? () =>
+                            <Show when={delegationFor(interaction().workspaceDelegationId)}>{task => <div class="delegation-details"><DelegationCard entry={task()} w={w} updated={() => void refreshDelegations()} /></div>}</Show> : undefined)}
                         <Show when={w.threadFor(w.id())?.kind === "side" && interaction().kind !== "sent"}>
                           {row(body, undefined, "reply")}
                         </Show>
@@ -863,12 +864,12 @@ export function Chat(p: {
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
                         <Show when={interaction().workspaceActivity === "completed" && interaction().workspaceDelivery}>
-                          {activity(<span>{t("执行结果", "Execution result")}</span>, openLinkedMessage)}
+                          {activity(<span>{t("完成任务", "Task completed")}</span>, openLinkedMessage)}
                         </Show>
                         <Show when={interaction().workspaceActivity !== "completed"}>
                           {activity(<span>{interaction().workspaceActivity === "progress"
-                            ? interaction().workspaceStage ? t("阶段完成", "Stage finished") : t("上报任务进度", "Task progress sent")
-                            : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
+                            ? t("上报任务进度", "Task progress sent")
+                            : interaction().workspaceDelivery === "reported" ? t("已回复主聊天", "Replied to the main chat") : t("查看主聊天", "View main chat")}</span>, openLinkedMessage)}
                         </Show>
                         <Show when={body() && (interaction().workspaceActivity !== "progress" ||
                           interaction().taskNeedsUserInput || interaction().traceRunId || m.artifacts.length)}>
@@ -878,7 +879,7 @@ export function Chat(p: {
                       <Match when={interaction().taskId}>{(id) =>
                         activity(<>
                           <ListChecks size={14} aria-hidden="true" />
-                          <span>{interaction().workspaceStage ? t("阶段完成", "Stage finished") : taskActivityLabel(interaction())}</span>
+                          <span>{taskActivityLabel(interaction())}</span>
                           <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
                         </>, () => {
                           if (!workbench() && interaction().workspaceActivity === "completed" && linkedThread() && linkedThread() !== w.id() && interaction().peerMessageId)
@@ -891,12 +892,7 @@ export function Chat(p: {
                         }, interaction().taskTitle)
                       }</Match>
                       <Match when={linkedThread()}>
-                        {activity(<>
-                          <Waypoints size={14} aria-hidden="true" />
-                          <span>{interaction().kind === "sent" ? t("已给工作台发消息", "Message sent to workspace")
-                            : t("收到工作台回复", "Workspace reply received")}</span>
-                          <span class="timeline-name" data-hint={linkedName()}>{linkedName()}</span>
-                        </>, openLinkedMessage)}
+                        {row(body)}
                       </Match>
                     </Switch>
                   )}</Show>

@@ -683,7 +683,6 @@
 }
 .assistant-chat-message-focused .assistant-chat-bubble { outline: 1px solid var(--muted); }
 .delegation-details { margin: 4px auto; color: var(--text-secondary); font-size: 12px; }
-.delegation-details summary { cursor: pointer; text-align: center; }
 .assistant-chat-message > .avatar.tiny { width: var(--chat-avatar-size); height: var(--chat-avatar-size); }
 .assistant-chat-message-body { min-width: 0; max-width: var(--chat-bubble-max); }
 .assistant-chat-message header {
