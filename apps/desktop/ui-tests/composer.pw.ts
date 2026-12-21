@@ -1148,3 +1148,26 @@ test("previews file URLs with spaces and balanced parentheses", async ({page}, i
   expect(calls.at(-1)).toBe(base+"测试 报告.txt");
   await page.screenshot({path:info.outputPath("message-file.png")});
 });
+
+test("holds an unconfirmed steer for explicit verification across reloads", async ({page},info)=>{
+  const id="11111111-1111-4111-8111-111111111111";
+  let pending=true;
+  await page.route("**/api/conversations/*/messages?*",async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    if(pending) json.queuedPrompts=[{id,content:"请核对投递",artifacts:[],status:"failed",deliveryUnknown:true}];
+    await route.fulfill({response,json});
+  });
+  await page.route("**/resolve-steer",async route=>{
+    expect(route.request().postDataJSON()).toEqual({requestId:id,received:true});
+    pending=false;
+    await route.fulfill({json:{received:true}});
+  });
+  await page.reload();
+  const queue=page.locator(".queued-chat-prompts");
+  await expect(queue).toContainText("追加结果待核对");
+  await expect(queue.getByRole("button",{name:"改为追加"})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath("pending-steer.png")});
+  await queue.getByRole("button",{name:"已收到"}).click();
+  await expect(queue).toHaveCount(0);
+});

@@ -285,6 +285,7 @@ export class TaskEngine {
       const task = this.getTask(id);
       if (this.database.sqlite.prepare("SELECT 1 FROM mail_execution WHERE task=? AND verification='unknown'").get(id))
         throw new ServiceError(409,"Verify the interrupted external operation before retrying");
+      if (queuedPrompt(task)?.pendingSteer) throw new ServiceError(409, "Verify delivery before retrying");
       if (queuedPrompt(task)?.withdrawn) throw new ServiceError(409, "Withdrawn messages cannot be retried.");
       if (!retryable.has(task.status)) throw this.invalidTransition("retry", task);
       if (task.conversationId) this.checkThreadAllowsTask(this.database.getThread(task.conversationId));

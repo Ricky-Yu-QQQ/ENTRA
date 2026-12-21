@@ -67,7 +67,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     }
   }
 
-  protected deferredPrompt(_version?: string): boolean {
+  protected steerEnabled(_capability: "active" | "deferred", _version?: string): boolean {
     return false;
   }
 
@@ -88,7 +88,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       nativeSystemPrompt: supportsInstructions,
       projectInstructions: supportsInstructions,
       supportsResume: agent.loadSession === true,
-      supportsSteer: this.deferredPrompt(this.negotiated.get(rpc)?.version),
+      supportsSteer: this.steerEnabled("active", this.negotiated.get(rpc)?.version),
       supportsMcp: true,
       supportsMediaInput: record(agent.promptCapabilities).image === true,
       reportsCacheMetrics: true,
@@ -204,7 +204,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       }
     }
     return { externalId: id, models,
-      supportsDeferredSteer: !!config.deferSteer && this.deferredPrompt(this.negotiated.get(rpc)?.version),
+      supportsDeferredSteer: !!config.deferSteer && this.steerEnabled("deferred", this.negotiated.get(rpc)?.version),
       mcpServerNames: mcpServers.map(({ name }) => name), state: {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,

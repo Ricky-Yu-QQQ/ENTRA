@@ -164,7 +164,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.equal(params.approvalPolicy, "on-request");
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
-          process.env.FIXTURE_USER_AGENT === "codex/0.179.0" && params.config.apps._default.default_tools_approval_mode === "writes" ? false : undefined);
+          !process.env.EXPECT_DENIED && params.config.apps._default.default_tools_approval_mode === "writes" ? false : undefined);
         threadId = params.threadId || "test-" + process.pid;
         reply(id, { thread: { id: threadId } });
         break;
@@ -896,19 +896,27 @@ describe("Codex app-server", () => {
     });
   });
 
-  it.each(["codex/0.179.0", "codex/0.171.0", "unknown"])(
-    "only enables deferred steering on verified sessions and resets it on resume (%s)", async userAgent => {
+  it.each(["codex/0.179.0","codex/0.178.0","codex/0.171.0","codex/9.0.0","unknown"])(
+    "defaults to deferred steering when requested and resets it on resume (%s)", async userAgent => {
       const options = await fakeOptions("codex", { providerEnv: { FIXTURE_USER_AGENT: userAgent } });
       const driver = keep(new CodexAppServerDriver(options));
       const initial = await driver.createSession({ workspacePath: workspace });
       expect(initial.supportsDeferredSteer).toBe(false);
       const background = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: true,
         askRuntimeConnectors: true });
-      expect(background.supportsDeferredSteer).toBe(userAgent === "codex/0.179.0");
+      expect(background.supportsDeferredSteer).toBe(true);
       const user = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: false, askRuntimeConnectors: false });
       expect(user.supportsDeferredSteer).toBe(false);
     },
   );
+
+  it("can disable deferred Codex steering without disabling active steering", async()=>{
+    vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:deferred:0.178.0");
+    const options = await fakeOptions("codex",{providerEnv:{FIXTURE_USER_AGENT:"codex/0.178.0",EXPECT_DENIED:"1"}});
+    const driver = keep(new CodexAppServerDriver(options));
+    const session=await driver.createSession({workspacePath:workspace,deferSteer:true,askRuntimeConnectors:true});
+    expect(session).toMatchObject({supportsSteer:true,supportsDeferredSteer:false});
+  });
 
   it("steers, interrupts and restores the native thread under the original local ID", async () => {
     const options = await fakeOptions("codex");
@@ -1015,7 +1023,7 @@ describe("Antigravity ACP handoff", () => {
     return { driver, session, events, append };
   }
 
-  it.each(["1.5.30", "1.6.1"])("keeps one open tool and one reply across successive prompts on %s", async version => {
+  it.each(["1.5.30", "1.5.32", "1.6.1", "9.0.0", "unknown"])("keeps one open tool and one reply across successive prompts on %s", async version => {
     const { events, append, session } = await running(version);
     expect(session.supportsDeferredSteer).toBe(true);
     await append("middle ");
@@ -1038,7 +1046,8 @@ describe("Antigravity ACP handoff", () => {
     expect(events.terminals("original")).toHaveLength(1);
   });
 
-  it.each(["1.6.1", "unknown"])("cancels only on request and gates unverified sessions (%s)", async version => {
+  it.each(["1.6.1", "unknown"])("only blocks explicitly denied steering (%s)", async version => {
+    vi.stubEnv("ENTRA_STEER_DENY","antigravity-acp:active:unknown");
     const { driver, session, events, append } = await running(version);
     if (version === "unknown") await expect(append("ignored")).rejects.toBeInstanceOf(SteerUnavailableError);
     else await append("added");

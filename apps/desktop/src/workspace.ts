@@ -1209,19 +1209,19 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     await Promise.all([refresh(), history()]).catch(report);
   }
 
-  const [queueActions, setQueueActions] = createSignal(new Map<string, "steer" | "withdraw">());
-  async function changeQueued(requestId: string, runId?: string) {
+  const [queueActions, setQueueActions] = createSignal(new Map<string, "steer" | "withdraw" | "resolve">());
+  async function changeQueued(requestId: string, runId?: string, received?: boolean) {
     const target = id();
     if (!target || queueActions().has(requestId)) return;
-    setQueueActions(previous => new Map(previous).set(requestId, runId ? "steer" : "withdraw"));
+    setQueueActions(previous => new Map(previous).set(requestId, received !== undefined ? "resolve" : runId ? "steer" : "withdraw"));
     try {
-      await api(`conversations/${encodeURIComponent(target)}/${runId ? "steer-queued" : "withdraw-queued"}`, "POST", {
+      await api(`conversations/${encodeURIComponent(target)}/${received !== undefined ? "resolve-steer" : runId ? "steer-queued" : "withdraw-queued"}`, "POST", {
         requestId: parseWorkspaceItemId(requestId)?.id ?? requestId,
-        runId: runId ? parseWorkspaceItemId(runId)?.id ?? runId : undefined,
+        received, runId: runId ? parseWorkspaceItemId(runId)?.id ?? runId : undefined,
       });
     } catch (error) {
       if (target === id()) report(error instanceof ApiError && error.status === 409
-        ? !runId ? t("消息已出队，无法撤回", "This message has left the queue and cannot be withdrawn.")
+        ? !runId && received === undefined ? t("消息已出队，无法撤回", "This message has left the queue and cannot be withdrawn.")
         : t("当前回复或队列已经变化，请查看最新消息。", "The turn or queue changed. Check the latest messages.")
         : error);
     } finally {
@@ -1293,6 +1293,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     olderFailed: () => !!id() && olderFailed() === id(),
     traceRef: (messageId: string) => historyState.traceRefs?.[messageId],
     queuedPrompts, queueActions, steerQueued: (id: string, run: string) => changeQueued(id, run),
+    resolveSteer: (id: string, received: boolean) => changeQueued(id, undefined, received),
     withdrawQueued: (id: string) => changeQueued(id),
     remoteHistoryStatus,
     historyReadFailed: () => !historyLoaded() && (historySync[id()] === "failed" || historySync[id()] === "retrying"),

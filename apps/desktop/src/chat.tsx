@@ -987,17 +987,18 @@ export function Chat(p: {
       </Show>
       <Show when={w.queuedPrompts().length}>
         <ul class="queued-chat-prompts" aria-label={t("待处理的消息", "Pending messages")} aria-live="polite">
-          <For each={w.queuedPrompts()}>{(entry) => <li>
-            <Show when={!mainChat() && entry.status === "queued" && entry.steerRunId}><small>{t("排队中", "Queued")}</small></Show>
+          <For each={w.queuedPrompts()}>{(entry) => <li classList={{"pending-steer":entry.deliveryUnknown}}>
+            <Show when={!mainChat() && entry.status === "queued" && entry.steerRunId}><small>{entry.steerUnsupported ? t("追加被拒，已排队","Steer declined, queued") : t("排队中", "Queued")}</small></Show>
             <span title={entry.content}>{entry.content.trim() || t(`${entry.artifacts.length} 个附件`, `${entry.artifacts.length} attachments`)}</span>
             <Show when={!mainChat() && entry.status === "queued" && !w.stopping() && entry.steerRunId} fallback={<small><Switch>
               <Match when={entry.status === "queued" && mainChat()}>
                 {t("当前回复结束后优先处理", "Up next after the current reply")}
               </Match>
               <Match when={entry.status === "queued" && entry.steerUnsupported}>
-                {t("当前运行器不支持追加，已排队", "Runner cannot steer. Message queued.")}
+                {t("追加不可用，当前回复结束后处理", "Steering unavailable. Queued for after this reply.")}
               </Match>
               <Match when={entry.status === "queued"}>{t("等待当前回复结束", "Waiting for the current reply")}</Match>
+              <Match when={entry.deliveryUnknown}>{t("追加结果待核对，不会自动重发", "Verify delivery. No automatic retry.")}</Match>
               <Match when={entry.status === "failed"}>{t("消息未处理", "Message could not be processed")}</Match>
               <Match when={entry.status === "cancelled"}>{t("已取消", "Cancelled")}</Match>
             </Switch></small>}>
@@ -1006,6 +1007,12 @@ export function Chat(p: {
                 <ArrowUp size={13} aria-hidden="true" />
                 {w.queueActions().get(entry.id) === "steer" ? t("追加中…", "Sending…") : t("改为追加", "Send now")}
               </button>}
+            </Show>
+            <Show when={entry.deliveryUnknown && writable()}>
+              <button type="button" disabled={w.queueActions().has(entry.id)}
+                onClick={() => void w.resolveSteer(entry.id,true).catch(w.report)}>{t("已收到","Received")}</button>
+              <button type="button" disabled={w.queueActions().has(entry.id)}
+                onClick={() => void w.resolveSteer(entry.id,false).catch(w.report)}>{t("确认未收到，排队","Not received, queue")}</button>
             </Show>
             <Show when={entry.status === "queued" && writable()}>
               <button type="button" disabled={w.queueActions().has(entry.id)}

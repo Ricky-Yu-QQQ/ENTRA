@@ -6,7 +6,7 @@ import {
   type DreamAgent, type PromptMemory,
 } from "@entra/cognition";
 import {
-  approvalAnswers, forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
+  approvalAnswers, forgetMemoryApprovalTool, maxA2uiSurfaces, maxChatAttachmentBytes, TaskSchema, MessageSchema, parseWorkspaceItemId, validateA2uiSurface,
   type A2uiSurface, type ArtifactRef, type Agent, type AgentSession, type Approval, type AssistantInteraction, type Conversation,
   type ConversationRuntime, type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPartQuote, type ReplyPosition,
   type Skill, type Task, type TaskEvent, type TaskRun, type TraceStep,
@@ -122,9 +122,10 @@ interface PromptOptions {
 
 type ChatSubmission = PromptRun
   | (PromptRun & { requestId: string; delivery: "steered" })
-  | { requestId: string; taskId: string; conversationId: string; delivery: "queued" };
+  | { requestId: string; taskId: string; conversationId: string; delivery: "queued" | "unconfirmed" };
 
 type QueuedPrompt = {
+  pendingSteer?: string;
   withdrawn?: boolean;
   steerUnsupported?: boolean;
   type: "chat-prompt";
@@ -363,6 +364,8 @@ export class ConversationService {
       const queued = queuedPrompt(task);
       if (!queued || queued.withdrawn) return [];
       const { id, description: content, status } = task;
+      if (queued.pendingSteer && status === "FAILED")
+        return [{id, content, artifacts:queued.artifacts, status:"failed", deliveryUnknown:true}];
       if (status === "QUEUED") return [{
         id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
         steerRunId: queued.artifacts.every(isSteerImage) ? steerRunId : undefined,
@@ -692,6 +695,33 @@ export class ExecutionCoordinator {
     }));
   }
 
+  resolveSteer(conversationId: string, requestId: string, received: boolean) {
+    return this.serializeSubmission(conversationId, async () => this.journal.commit(append => {
+      const task = this.database.getTask(requestId);
+      const pending = queuedPrompt(task);
+      if (!task || task.source !== "chat" || task.conversationId !== conversationId || !pending)
+        throw new ServiceError(404, "Message not found");
+      const runId = pending.pendingSteer;
+      const run = runId && this.database.getTaskRun(runId);
+      if (!run || run.conversationId !== conversationId || task.status !== "FAILED")
+        throw new ServiceError(409, "Delivery was already resolved");
+      const now = new Date().toISOString();
+      if (received) {
+        const record = this.database.findAssistantMessage({taskId:requestId});
+        if (record) this.database.updateAssistantMessage(record.id, {steeredRunId:run.id});
+        const message = this.database.upsertMessage({ id:requestId, conversationId, runId:run.id, role:"user",
+          content:task.description, createdAt:task.createdAt, artifacts:pending.artifacts,
+          replyToMessageId:pending.replyToMessageId, replyToPart:pending.replyToPart });
+        append(runEvent(run, "message_added", {message}, now));
+      }
+      const saved = this.database.upsertTask({ ...task, status:received ? "COMPLETED" : "QUEUED",
+        errorMessage:null, updatedAt:now, checkpointJson:JSON.stringify({...pending,pendingSteer:undefined}) });
+      append(taskUpdatedEvent(saved));
+      if (!received) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
+      return {received};
+    }));
+  }
+
   private serializeSubmission<T>(conversationId: string, submit: () => Promise<T>) {
     const predecessor = this.chatSubmissions.get(conversationId);
     const pending = (predecessor ? predecessor.catch(() => undefined) : Promise.resolve()).then(submit).finally(() => {
@@ -714,7 +744,7 @@ export class ExecutionCoordinator {
     this.checkPrompt(conversation, content.trim() || (inputFiles.length ? "See the attached files." : ""));
     if (this.reprocessing.has(conversationId)) throw new ServiceError(409, "This conversation is reprocessing a message");
 
-    const queueReceipt = (task: Task) => ({ requestId, taskId: task.id, conversationId, delivery: "queued" as const });
+    const queueReceipt = (task: Task) => ({ requestId, taskId: task.id, conversationId, delivery: queuedPrompt(task)?.pendingSteer ? "unconfirmed" as const : "queued" as const });
     const queuedTask = this.database.getTask(requestId);
     const queued = queuedPrompt(queuedTask);
     const priorRun = this.database.getTaskRun(requestId);
@@ -748,7 +778,7 @@ export class ExecutionCoordinator {
     const mode = options.followUpMode;
     const kind = this.database.getThread(conversationId)?.kind;
     const workspace = kind === "side";
-    // Only a verified background session may accept the first user input.
+    // Only a deferred background session may accept the first user input.
     // Once accepted, this is a user turn and subsequent messages keep FIFO order.
     const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsDeferredSteer &&
       !active.acceptedMainInput && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
@@ -767,7 +797,7 @@ export class ExecutionCoordinator {
       const latest = Math.max(0, ...waiting().map(({ createdAt }) => Date.parse(createdAt)));
       const meta: QueuedPrompt = {
         type: "chat-prompt", artifacts: files,
-        steerUnsupported: !queueOnly && active && (!active.provider.steer || active.handle?.supportsSteer === false) ? true : undefined, replyToMessageId: replyTo?.message.id,
+        steerUnsupported: (workspace || !queueOnly) && active && (!active.provider.steer || active.handle?.supportsSteer === false) ? true : undefined, replyToMessageId: replyTo?.message.id,
         replyToContent: replyTo?.message.content.slice(0, 4000), replyToPart: replyTo?.part,
       };
       const task = this.options.enqueueChatPrompt(current, content, {
@@ -788,6 +818,19 @@ export class ExecutionCoordinator {
       if (promotion && this.database.getTask(requestId)?.status !== "QUEUED")
         throw new ServiceError(409, "The message has left the queue.");
       const files = attachments();
+      // Persist before handing bytes to the CLI. Even after a daemon restart the
+      // scheduler must not pick up a message whose receipt is unknown.
+      const now = new Date().toISOString();
+      const checkpoint: QueuedPrompt = promotion ?? {
+        type:"chat-prompt", artifacts:files, replyToMessageId:replyTo?.message.id,
+        replyToPart:replyTo?.part, replyToContent:replyTo?.message.content.slice(0,4000),
+      };
+      const reservation = this.database.upsertTask(TaskSchema.parse({
+        id:requestId, agentId:conversation.agentId, conversationId, title:conversation.title,
+        description:content, source:"chat", attemptCount:0, createdAt:now, ...queuedTask,
+        status:"FAILED", errorMessage:"Steer delivery unconfirmed", updatedAt:now,
+        checkpointJson:JSON.stringify({...checkpoint,pendingSteer:active.run.id}),
+      }));
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
@@ -802,21 +845,20 @@ export class ExecutionCoordinator {
           accepted = true;
         } catch (error) {
           if (!(error instanceof SteerUnavailableError)) {
-            throw new ServiceError(502, "Delivery to the running provider is unconfirmed. Check the result before retrying.");
+            this.journal.commit(append => append(taskUpdatedEvent(reservation)));
+            return queueReceipt(reservation);
           }
         }
         if (accepted) {
           const now = new Date().toISOString();
           this.journal.commit((append) => {
             if (promotion) {
-              const pending = this.database.getTask(requestId);
-              if (pending?.status === "QUEUED") {
-                const record = this.database.findAssistantMessage({ taskId: requestId });
-                if (record) this.database.updateAssistantMessage(record.id, { steeredRunId: active.run.id });
-                const saved = this.database.upsertTask({ ...pending, status: "COMPLETED", updatedAt: now });
-                append(taskUpdatedEvent(saved, active.run.id));
-              }
+              const record = this.database.findAssistantMessage({ taskId: requestId });
+              if (record) this.database.updateAssistantMessage(record.id, { steeredRunId: active.run.id });
             }
+            const saved = this.database.upsertTask({ ...reservation, status:"COMPLETED", updatedAt:now,
+              errorMessage:null, checkpointJson:JSON.stringify(checkpoint) });
+            append(taskUpdatedEvent(saved, active.run.id));
             const message = this.database.upsertMessage({
               id: requestId, conversationId, runId: active.run.id, role: "user", content, createdAt: now,
               artifacts: files, replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
@@ -835,7 +877,18 @@ export class ExecutionCoordinator {
         active.steerEvents = undefined;
         for (const event of events) this.receiveProviderEvent(active, event);
       }
-      return enqueue(files);
+      return this.journal.commit(append => {
+        const saved = this.database.upsertTask({...reservation, status:"QUEUED", errorMessage:null,
+          updatedAt:new Date().toISOString(), checkpointJson:JSON.stringify({...checkpoint,steerUnsupported:true})});
+        append(taskUpdatedEvent(saved));
+        if (!promotion) {
+          const tracked = this.workspacePromptTask(conversation, options);
+          if (tracked) this.options.assistantMessaging?.linkWorkspacePrompt(saved, tracked, saved.id, active.run);
+        }
+        if (!this.database.getConversation(conversationId)?.activeRunId)
+          this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
+        return queueReceipt(saved);
+      });
     }
     return enqueue(attachments());
   }

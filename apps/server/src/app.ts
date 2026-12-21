@@ -1855,6 +1855,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return reply.code(202).send({ accepted: true, ...(result.runId
         ? { runId: result.runId } : { taskId: result.taskId, queued: result.queued }) });
     });
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/resolve-steer", async ({ params, body }) => {
+      const { requestId, received } = parseBody(z.object({ requestId:z.string().uuid(), received:z.boolean() }).strict(), body);
+      return execution!.resolveSteer(params.id, requestId, received);
+    });
     routes.post<{ Params: { id: string } }>("/api/conversations/:id/withdraw-queued", async ({ params, body }) => {
       const { requestId } = parseBody(z.object({ requestId: z.string().uuid() }).strict(), body);
       return execution!.withdrawQueuedPrompt(params.id, requestId);

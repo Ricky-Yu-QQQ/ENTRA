@@ -1429,6 +1429,8 @@ details[open].timeline-tasks > .timeline-link {
   color: var(--text-secondary);
 }
 .queued-chat-prompts li { display: flex; align-items: center; gap: 8px; padding: 3px 8px; }
+.queued-chat-prompts .pending-steer { flex-wrap: wrap; }
+.queued-chat-prompts .pending-steer span { flex-basis: 100%; }
 .queued-chat-prompts span { flex: 1; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued-chat-prompts small { flex: none; max-width: 56%; }
 .queued-chat-prompts button {
