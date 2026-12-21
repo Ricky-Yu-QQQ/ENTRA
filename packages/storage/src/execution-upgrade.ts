@@ -68,7 +68,7 @@ export function auditCopy(
 }
 const expand = `
 CREATE TABLE turns(
- id TEXT PRIMARY KEY NOT NULL, legacy_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+ id TEXT PRIMARY KEY NOT NULL, legacy_id TEXT UNIQUE REFERENCES tasks(id),
  conversation_id TEXT NOT NULL REFERENCES conversations(id),agent_id TEXT NOT NULL REFERENCES agents(id),
  source TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('QUEUED','RETRYING','RUNNING','WAITING','COMPLETED','FAILED','CANCELLED')),
  priority TEXT NOT NULL,attempt_count INTEGER NOT NULL CHECK(attempt_count>=0),max_attempts INTEGER NOT NULL CHECK(max_attempts>0),
@@ -89,6 +89,11 @@ CREATE TABLE turn_inputs(
  FOREIGN KEY(turn_id,conversation_id,agent_id) REFERENCES turns(id,conversation_id,agent_id),
  PRIMARY KEY(turn_id,ordinal),UNIQUE(conversation_id,agent_id,generation,event_id)
 );
+CREATE TABLE turn_payloads(
+ turn_id TEXT NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,
+ PRIMARY KEY(turn_id,ordinal), FOREIGN KEY(turn_id,ordinal) REFERENCES turn_inputs(turn_id,ordinal));
+CREATE TABLE execution_events(
+ seq INTEGER PRIMARY KEY,turn_id TEXT NOT NULL REFERENCES turns(id),run_id TEXT REFERENCES runs(id),payload TEXT NOT NULL);
 CREATE TABLE automation_runs(rule_id TEXT NOT NULL REFERENCES routines(id),trigger_id TEXT NOT NULL,
  turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id),PRIMARY KEY(rule_id,trigger_id));
 CREATE TABLE business_tasks(
