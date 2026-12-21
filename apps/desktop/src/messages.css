@@ -499,7 +499,7 @@
   border: 0;
   resize: none;
   outline: none;
-  font-size: var(--chat-body-size);
+  font-size: 14px;
   line-height: var(--chat-body-leading);
 }
 /* A long workspace title must not expand the editor before the first keystroke. */
