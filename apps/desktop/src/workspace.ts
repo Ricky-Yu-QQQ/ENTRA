@@ -449,6 +449,16 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (disposed || historyRequests.get(current) !== request) return;
       // Request order does not imply snapshot order. Even an equal-length
       // snapshot may contain segment two while omitting the saved first one.
+      // A local snapshot taken before the active prompt cannot replace its
+      // transcript while the response is already visible.
+      const live = currentRuns[current];
+      if (!peer && live?.parts.size && latest) {
+        const prompt = latest.messages.find(m => m.role === "user" && m.runId === live.id);
+        if (prompt && (result.messages.at(-1)?.seq ?? 0) < prompt.seq) {
+          retryIncomplete(current);
+          return;
+        }
+      }
       const handoff = !peer && latest && handoffs.get(latest);
       if (handoff) {
         const present = new Set(result.messages.filter(m => m.runId === handoff.runId && m.role === "assistant").map(m => m.id));
