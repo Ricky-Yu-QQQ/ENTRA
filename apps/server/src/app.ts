@@ -1,3 +1,5 @@
+import { readMessageFile } from "./message-files.js";
+import { delimiter } from "node:path";
 import { processEvent, processQuery, processView } from "./process-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, statSync, rmSync } from "node:fs";
@@ -1872,6 +1874,26 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const run = database!.getTaskRun(params.id);
       if (!run) throw new ServiceError(404, "Run not found");
       return { run: { id: run.id, taskId: run.taskId } };
+    });
+    routes.post("/api/message-files", async (request,reply) => {
+      requireAdmin(request);
+      const {messageId,url,inline} = parseBody(z.object({
+        messageId:z.string().uuid(), url:z.string().max(4096), inline:z.boolean(),
+      }).strict(),request.body);
+      const message = database!.getMessage(messageId);
+      const channel = database!.getChannelMessage(messageId);
+      const runId = message?.runId ?? channel?.runId;
+      const run = runId && database!.getTaskRun(runId);
+      if (!run || (message ? message.role !== "assistant" || message.conversationId !== run.conversationId
+          : !channel?.authorAgentId || channel.authorAgentId !== run.agentId))
+        throw new ServiceError(403,"Unverified file source");
+      const roots = (process.env.ENTRA_MESSAGE_FILE_ROOTS ?? "").split(delimiter);
+      const workspace = run.worktreePath || database!.getConversation(run.conversationId)?.workspacePath;
+      if (workspace && !request.headers["x-entra-receipt"]) roots.push(workspace);
+      const file = await readMessageFile(message?.content ?? channel!.content,url,roots,inline);
+      reply.header("Cache-Control","no-store");
+      if (inline) return {src:"data:"+file.mime+";base64,"+file.buffer.toString("base64")};
+      return artifacts.importArtifact(file.name,"file",file.buffer,file.mime,maxChatAttachmentBytes);
     });
     routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {
       const { artifact, content } = artifacts.read(params.id);
