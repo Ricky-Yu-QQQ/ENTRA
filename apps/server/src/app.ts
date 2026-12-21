@@ -1,3 +1,4 @@
+import { sendArtifact } from "./execution-files.js";
 import { executionApp, type ExecutionHost } from "./execution-app.js";
 import { readMessageFile } from "./message-files.js";
 import { delimiter } from "node:path";
@@ -1917,11 +1918,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return artifacts.importArtifact(file.name,"file",file.buffer,file.mime,maxChatAttachmentBytes);
     });
     routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {
-      const { artifact, content } = artifacts.read(params.id);
-      reply.header("Cache-Control", "no-store");
-      if (query.encoding === "base64") return { content: content.toString("base64") };
-      return reply.type(artifact.mimeType).header("Content-Disposition", "attachment")
-        .header("X-Content-Type-Options", "nosniff").send(content);
+      return sendArtifact(reply, artifacts.read(params.id), query.encoding);
     });
     routes.get<{ Params: { id: string } }>("/api/approvals/:id/memory", ({ params }, reply) => {
       reply.header("Cache-Control", "no-store");

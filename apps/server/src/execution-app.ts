@@ -1,3 +1,8 @@
+import {
+  type ExecutionFiles,
+  resultFiles,
+  sendArtifact,
+} from "./execution-files.js";
 import { RoutineScheduler } from "@entra/cognition";
 import { ExecutionMail, type Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
@@ -23,6 +28,7 @@ import type { ReceiptService } from "./wake.js";
 
 export interface ExecutionHost {
   storage: EntraDatabase;
+  files?: ExecutionFiles;
   scope: ThreadScope;
   workspaces?: readonly ThreadScope[];
   peer?: Pick<
@@ -101,6 +107,7 @@ export function executionApp(
     if (
       (!ws &&
         req.routeOptions.url !== mailPath &&
+        req.routeOptions.url !== "/api/artifacts/:id" &&
         (req.params as { id?: string }).id !== scope.conversationId) ||
       !authorize(scope)
     )
@@ -222,6 +229,17 @@ export function executionApp(
             peer.allow(s, d, from, target, files),
         })
       : undefined;
+  const files = host.files && resultFiles(db, host.files, scope, authorize);
+  if (files)
+    app.get<{ Params: { id: string }; Querystring: { encoding?: string } }>(
+      "/api/artifacts/:id",
+      ({ params, query }, reply) => {
+        runtime.queue.check(scope);
+        const value = files.download(params.id, lookup);
+        if (!value) return reply.code(404).send();
+        return sendArtifact(reply, value, query.encoding);
+      },
+    );
   const runtime = new ExecutionRuntime(
     db,
     authorize,
@@ -237,7 +255,7 @@ export function executionApp(
       return target;
     },
     mail,
-    undefined,
+    files,
     receipts,
     { transaction: (fn) => storage.transaction(fn), message },
   );
@@ -483,7 +501,11 @@ export function executionApp(
     const query = req.query as { historyVersion?: string };
     return {
       ...historyPage(
-        MessageSchema.array().parse(messages),
+        MessageSchema.array().parse(
+          messages.map((m) =>
+            files ? { ...m, artifacts: files.refs(String(m.id)) } : m,
+          ),
+        ),
         {},
         {},
         query.historyVersion,
