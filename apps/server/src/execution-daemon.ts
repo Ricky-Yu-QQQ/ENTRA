@@ -9,6 +9,7 @@ export function startExecutionCopy(
   directory: string | undefined,
   host: string,
   webDir?: string,
+  activate = false,
 ) {
   if (!directory || host !== "127.0.0.1")
     throw Error("Dedicated loopback directory required");
@@ -38,6 +39,7 @@ export function startExecutionCopy(
     const probe = new DatabaseSync(path, { readOnly: true });
     try {
       const version = probe.prepare("PRAGMA user_version").get()?.user_version;
+      if (version === 39 && !activate) throw Error("Explicit activation required");
       if (version !== 39 && version !== 40)
         throw Error("Unsupported execution copy");
       binding(probe);

@@ -33,7 +33,7 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
             HOME: root,
             PATH: root,
             ENTRA_DATA_DIR: root,
-            ENTRA_EXECUTION_SANDBOX: "1",
+            ...(!restart ? { ENTRA_EXECUTION_SANDBOX: "1" } : {}),
             ENTRA_SIMULATED_PROVIDERS: "1",
             PORT: String(port),
           },
@@ -116,7 +116,8 @@ it("rejects an unbound v39 copy before any schema change", async () => {
   const path = join(root, "execution.sqlite");
   try {
     new EntraDatabase(path).close();
-    expect(() => startExecutionCopy(root, "127.0.0.1")).toThrow(
+    expect(() => startExecutionCopy(root, "127.0.0.1")).toThrow(/Explicit activation/);
+    expect(() => startExecutionCopy(root, "127.0.0.1", undefined, true)).toThrow(
       /isolated simulated/,
     );
     const db = new DatabaseSync(path, { readOnly: true });
