@@ -1,3 +1,4 @@
+import { submitExecution } from "./execution-cli.js";
 import { startExecutionCopy } from "./execution-daemon.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { isLoopbackAddress } from "./local-auth.js";
 export { createEntraServer, type EntraServerOptions } from "./app.js";
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "--execution-submit") return submitExecution();
   const port = Number(process.env.PORT ?? 3192);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be an integer from 0 to 65535");
   const host = process.env.HOST ?? "127.0.0.1";

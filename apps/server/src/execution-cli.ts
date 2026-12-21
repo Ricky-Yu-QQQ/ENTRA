@@ -38,10 +38,12 @@ async function submit() {
     .parse(await response.json());
   process.stdout.write(JSON.stringify(receipt) + "\n");
 }
-if (import.meta.main)
-  void submit().catch(() => {
+export function submitExecution() {
+  return submit().catch(() => {
     process.stderr.write(
       "Execution was not confirmed. Check the original request ID before retrying.\n",
     );
     process.exitCode = 1;
   });
+}
+if (import.meta.main) void submitExecution();

@@ -66,7 +66,7 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
         expect((await send()).status).toBe(202);
         const cli = spawnSync(
           process.execPath,
-          ["--import", "tsx", "apps/server/src/execution-cli.ts"],
+          ["--import", "tsx", "apps/server/src/index.ts", "--execution-submit"],
           {
             input: JSON.stringify({
               port,
@@ -77,9 +77,16 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
             }),
             encoding: "utf8",
             timeout: 5000,
-            env: { HOME: root, PATH: root },
+            env: {
+              HOME: root,
+              PATH: root,
+              PORT: "0",
+              ENTRA_DATA_DIR: join(root, "unused-cli"),
+              ENTRA_SIMULATED_PROVIDERS: "1",
+            },
           },
         );
+        expect(existsSync(join(root, "unused-cli"))).toBe(false);
         expect(cli.status).toBe(0);
         expect(JSON.parse(cli.stdout).requestId).toBe(runId);
         await expect
@@ -116,10 +123,12 @@ it("rejects an unbound v39 copy before any schema change", async () => {
   const path = join(root, "execution.sqlite");
   try {
     new EntraDatabase(path).close();
-    expect(() => startExecutionCopy(root, "127.0.0.1")).toThrow(/Explicit activation/);
-    expect(() => startExecutionCopy(root, "127.0.0.1", undefined, true)).toThrow(
-      /isolated simulated/,
+    expect(() => startExecutionCopy(root, "127.0.0.1")).toThrow(
+      /Explicit activation/,
     );
+    expect(() =>
+      startExecutionCopy(root, "127.0.0.1", undefined, true),
+    ).toThrow(/isolated simulated/);
     const db = new DatabaseSync(path, { readOnly: true });
     try {
       expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(39);
