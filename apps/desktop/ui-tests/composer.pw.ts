@@ -1050,6 +1050,13 @@ test("workspace queues Enter, steers Ctrl+Enter and can promote a queued message
   await expect(queue).toContainText("整理更新并附上测试结果");
   await page.reload();
   await expect(queue).toContainText("整理更新并附上测试结果");
+  await editor.fill("只撤回这条");
+  await editor.press("Enter");
+  await queue.getByRole("listitem").filter({hasText:"只撤回这条"}).getByRole("button", {name:"撤回"}).click();
+  await expect(queue).not.toContainText("只撤回这条");
+  await page.reload();
+  await expect(queue).toContainText("整理更新并附上测试结果");
+  await expect(queue).not.toContainText("只撤回这条");
   await page.screenshot({ path: info.outputPath("workspace-queue.png") });
   await editor.fill("先检查发布范围");
   await editor.press("Control+Enter");
@@ -1108,7 +1115,8 @@ test("workspace shortcut preference survives reload and leaves both main chat sh
   await editor.fill("Fixture reply: 第二条");
   await editor.press("Enter");
   await expect(queue.locator("li")).toHaveText([/第一条/, /第二条/]);
-  await expect(queue.getByRole("button")).toHaveCount(0);
+  await expect(queue.getByRole("button", {name:"改为追加"})).toHaveCount(0);
+  await expect(queue.getByRole("button", {name:"撤回"})).toHaveCount(2);
   await expect(feed).not.toContainText("第一条");
   await page.reload();
   await expect(queue.locator("li")).toHaveCount(2);
@@ -1116,4 +1124,27 @@ test("workspace shortcut preference survives reload and leaves both main chat sh
   await expect(feed.locator("article.assistant").filter({ hasText: /此时 Bot|应该知道|第一条|第二条/ }))
     .toHaveText([/此时 Bot B 应该知道完整的上下文。/, /第一条/, /第二条/]);
   await expect(queue).toHaveCount(0);
+});
+
+test("previews file URLs with spaces and balanced parentheses", async ({page}, info) => {
+  const editor = page.getByRole("textbox",{name:"消息",exact:true});
+  const base = "file:///example/";
+  const calls:string[]=[];
+  await page.route("**/api/message-files",route=>{
+    const {url,inline} = route.request().postDataJSON();
+    calls.push(url);
+    return route.fulfill({json:inline ? {src:"data:image/png;base64,"+png} :
+      {id:"fixture",name:"报告.txt",mimeType:"text/plain"}});
+  });
+  await page.route("**/api/artifacts/fixture?encoding=base64",route=>route.fulfill({json:{content:btoa("preview")}}));
+  await editor.fill("Fixture reply: [报告]("+base+"测试 报告.txt) [图]("+base+"图.jpg)) ![效果]("+base+"效果(终稿).png)");
+  await editor.press("Enter");
+  const reply=page.locator("article.message-turn.assistant").last();
+  await expect(reply.getByRole("img",{name:"效果"})).toHaveJSProperty("naturalWidth",1);
+  await expect(reply).toContainText("图)");
+  expect(calls).toEqual([base+"效果(终稿).png"]);
+  await reply.getByRole("button",{name:"报告"}).click();
+  await expect(page.locator(".artifact-dialog pre")).toHaveText("preview");
+  expect(calls.at(-1)).toBe(base+"测试 报告.txt");
+  await page.screenshot({path:info.outputPath("message-file.png")});
 });

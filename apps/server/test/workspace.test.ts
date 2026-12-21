@@ -897,7 +897,30 @@ it("writes chat attachments on the owning host and keeps them through a remote e
 
     expect((await api(second, `artifacts/${asset}?encoding=base64`)).content).toBe(bytes.toString("base64"));
     await api(first, `artifacts/${asset}?encoding=base64`, "GET", undefined, 404);
+
+    const reply = await vi.waitFor(async () => {
+      const message = (await transcript()).messages.find((row: {role:string;runId:string}) =>
+        row.role === "assistant" && row.runId === revised.runId);
+      expect(message).toBeDefined();
+      return message;
+    }, {timeout:5000});
+    const file = join(root,"remote.png");
+    await (await import("node:fs/promises")).writeFile(file,bytes);
+    const url = (await import("node:url")).pathToFileURL(file).href;
+    const {EntraDatabase} = await import("@entra/storage");
+    const db = new EntraDatabase(join(root,"owner","entra.sqlite"));
+    try {
+      db.upsertMessage({...db.getMessage(reply.id)!,content:"![img]("+url+")"});
+    } finally { db.close(); }
+    const body = {messageId:reply.id,url,inline:true};
+    const read = {method:"POST",resource:"message-files",body};
+    vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS","");
+    await api(first,relay,"POST",read,403);
+    vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS",root);
+    expect(await api(first,relay,"POST",read)).toEqual({src:"data:image/png;base64,"+bytes.toString("base64")});
+    await api(first,"message-files","POST",body,403);
   } finally {
+    vi.unstubAllEnvs();
     await Promise.allSettled([first.close(), second.close()]);
     await rm(root, { recursive: true, force: true });
   }

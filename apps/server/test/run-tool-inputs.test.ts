@@ -55,3 +55,17 @@ it("counts schema errors and successful corrections without logging request cont
     empty: 1, hash: expect.stringMatching(/^[a-f0-9]{16}$/) }]);
   expect(JSON.stringify(summary)).not.toContain("private");
 });
+
+it("reserves ordinary updates for intermediate work in both workspace kinds", async () => {
+  const { sessionPromptSections } = await import("../../../packages/core/src/run-prompt.js");
+  const { progressExample } = await import("../src/local-run-tools.js");
+  const agent = { memoryScopes: [], skillScopes: [] } as unknown as Parameters<typeof sessionPromptSections>[0];
+  for (const kind of ["side", "task"] as const) {
+    const instruction = sessionPromptSections(agent, true, kind)[0].text;
+    expect(instruction).toContain("only the final reply");
+    expect(instruction).toContain("needsCoordination");
+    expect(instruction).toContain("needsUserInput");
+  }
+  expect(progressExample).toContain("work remains");
+  expect(progressExample).toContain("only the final reply");
+});

@@ -1,0 +1,82 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { readMessageFile } from "../src/message-files.js";
+
+it("requires a matching message, authorized real path and safe inline type", async () => {
+  const root = mkdtempSync(join(tmpdir(),"entra-files-"));
+  try {
+    const file = join(root, "图 (一).png");
+    writeFileSync(file, Buffer.from("89504e470d0a1a0a","hex"));
+    const url = "file://" + file;
+    for (const link of [url, encodeURI(url)]) {
+      const input = "![图](" + link + "))";
+      expect((await readMessageFile(input,link,[root],true)).mime).toBe("image/png");
+      await expect(readMessageFile(input,link,[],false)).rejects.toMatchObject({statusCode:403});
+      await expect(readMessageFile("other",link,[root],false)).rejects.toMatchObject({statusCode:403});
+    }
+    symlinkSync(file, join(root,"alias"));
+    for (const suffix of ["/alias","/%2e%2e/test","/%2fetc","/../test"]) {
+      const link = "file://" + root + suffix;
+      await expect(readMessageFile("[x]("+link+")",link,[root],false)).rejects.toMatchObject({statusCode:403});
+    }
+    const text = url+".txt";
+    writeFileSync(file+".txt","test");
+    await expect(readMessageFile("![x]("+text+")",text,[root],true)).rejects.toMatchObject({statusCode:403});
+    await expect(readMessageFile("[x]("+url+".absent)",url+".absent",[root],false)).rejects.toMatchObject({statusCode:404});
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+it("resolves the persisted assistant reply through the admin API and never accepts a substituted URL", async () => {
+  const { createEntraServer } = await import("../src/app.js");
+  const { vi } = await import("vitest");
+  const root=mkdtempSync(join(tmpdir(),"entra-test-"));
+  vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS",root);
+  const app=createEntraServer({dataDir:join(root,"data"),simulatedProviders:true,worktrees:false,dreamIntervalMs:0});
+  const call=(route:string,payload?:object)=>app.inject({url:"/api/"+route,method:payload?"POST":"GET",payload,
+    headers:{authorization:"Bearer "+app.authToken}});
+  try {
+    await app.ready();
+    const file=join(root,"报告.txt");
+    writeFileSync(file,"verified");
+    const url=(await import("node:url")).pathToFileURL(file).href;
+    const {conversation}=(await call("agents",{name:"files",providerId:"simulated",greetingLanguage:"en"})).json();
+    const path="conversations/"+conversation.id;
+    await call(path+"/prompt",{content:"[x]("+url+")"});
+    const message=await vi.waitFor(async()=>{
+      const last=(await call(path+"/messages")).json().messages.at(-1);
+      expect(last?.role).toBe("assistant");
+      expect(last.runId).toBeTruthy();
+      return last;
+    });
+    const {EntraDatabase}=await import("@entra/storage");
+    const db=new EntraDatabase(join(root,"data","entra.sqlite"));
+    try { db.upsertMessage({...db.getMessage(message.id)!,content:"[x]("+url+")"}); } finally { db.close(); }
+    const payload={messageId:message.id,url,inline:false};
+    expect((await call("message-files",{...payload,url:url+".txt"})).statusCode).toBe(403);
+    const res=await call("message-files",payload);
+    expect(res.statusCode,res.body).toBe(200);
+    expect((await call("artifacts/"+res.json().id)).body).toBe("verified");
+  } finally {
+    await app.close();
+    vi.unstubAllEnvs();
+    rmSync(root,{recursive:true,force:true});
+  }
+});
+
+it("selects safe media players and rejects renamed text in automatic previews", async()=>{
+  const root=mkdtempSync(join(tmpdir(),"entra-media-"));
+  try {
+    for (const [ext,mime] of Object.entries({mp3:"audio/mpeg",mp4:"video/mp4",txt:"text/plain",zip:"application/octet-stream"})) {
+      const path=join(root,"asset."+ext);
+      writeFileSync(path,"test");
+      const url="file://"+path;
+      expect((await readMessageFile("[x]("+url+")",url,[root],false)).mime).toBe(mime);
+    }
+    const path=join(root,"text.png");
+    writeFileSync(path,"private");
+    const url="file://"+path;
+    await expect(readMessageFile("![x]("+url+")",url,[root],true)).rejects.toMatchObject({statusCode:403});
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});

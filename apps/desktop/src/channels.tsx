@@ -1,6 +1,6 @@
 import { createChatScroll } from "./chat-scroll";
 import { taskActivityLabel } from "./task-activity";
-import { channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
+import { parseWorkspaceItemId, workspaceItemId, channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
 import { connectorPreview } from "./approval-preview";
 import { ApprovalCard } from "./approval-card";
 import { ChannelCostHint, costAcknowledged } from "./channel-editor";
@@ -44,6 +44,11 @@ type ChannelSnapshot = {
 };
 
 const enc = encodeURIComponent;
+
+function sourceMessageId(message: ChannelMessage) {
+  const source = parseWorkspaceItemId(message.authorAgentId ?? "");
+  return source ? workspaceItemId(source.hostId, message.id) : message.id;
+}
 
 export function ChannelsPage(p: {
   w: Workspace;
@@ -164,7 +169,7 @@ export function ChannelsPage(p: {
       result.push({text:text.slice(start, hit.index)}, {text:hit[0],chip:() =>
         <span class="message-bot-mention channel-tag" data-source={hit[0]} style={{"--tag":memberColor(key)}} contenteditable="false"
           title={key === "*" ? everyone().name : key} onMouseDown={e=>e.preventDefault()}
-          onClick={()=>{sync(); const start=editor.value.indexOf(hit[0]); if(start<0)return; editor.setRangeText("",start,start+hit[0].length,"end"); writeDraft(editor.value);}}>
+          onClick={()=>{sync(); const start=hit.index; if(!editor.value.startsWith(hit[0],start))return; editor.setRangeText("",start,start+hit[0].length,"end"); writeDraft(editor.value);}}>
           <Show when={key!=="*"}>
             <Avatar agent={agent(key) ?? {id:key}} size="tiny" /></Show>
           {key==="*" ? "@"+everyone().name : memberName(key) ?? t("已离群","Removed")}
@@ -192,7 +197,7 @@ export function ChannelsPage(p: {
   function choose(member: Recipient) {
     const range = search();
     if (!range) return;
-    editor.setRangeText(picked().includes(member.id) ? "" : token(member.id),range.start,range.end,"end");
+    editor.setRangeText(token(member.id),range.start,range.end,"end");
     setSearch(undefined);
     writeDraft(editor.value);
   }
@@ -395,8 +400,10 @@ export function ChannelsPage(p: {
   async function send() {
     if (needsAck() || offline()) return;
     const channelId = id(), draft = current();
+    const ids = picked();
+    const repeated = new Set(ids).size !== ids.length;
     const content = draft.replace(tokenPattern, (token: string, key: string, index: number) => {
-      if (!draft.slice(0, index).replace(tokenPattern, "").trim()) return " ";
+      if (!repeated && !draft.slice(0, index).replace(tokenPattern, "").trim()) return " ";
       // Keep explicit chips parseable next to Latin text without changing ordinary email addresses.
       const left = /[\w.+-]/u.test(draft[index - 1] ?? "") ? " " : "";
       const right = /[\w-]/u.test(draft[index + token.length] ?? "") ? " " : "";
@@ -530,7 +537,7 @@ export function ChannelsPage(p: {
                           </Show>
                           <div class="channel-bubble">
                             <Show when={message.content || tags(message).length}>
-                              <Markdown literal={!message.authorAgentId} text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
+                              <Markdown messageId={sourceMessageId(message)} literal={!message.authorAgentId} text={message.content} report={p.w.report} decorate={root=>decorateMessage(root,message)} />
                             </Show>
                             <Show when={message.artifacts?.length}>
                               <div class="message-artifacts"><For each={message.artifacts}>{item =>

@@ -721,7 +721,7 @@ export function Chat(p: {
                           <Show when={text()}>
                             <div class="bubble">
                               <Show when={inlineImage(text())}>{attachment(m.artifacts[0], true)}</Show>
-                              {m.role === "assistant" || peer() ? <Markdown text={text()} report={w.report} />
+                              {m.role === "assistant" || peer() ? <Markdown messageId={m.id} text={text()} report={w.report} />
                                 : <BotMentionText text={text()} agents={w.agents()} />}
                             </div>
                           </Show>
@@ -1001,11 +1001,17 @@ export function Chat(p: {
               <Match when={entry.status === "failed"}>{t("消息未处理", "Message could not be processed")}</Match>
               <Match when={entry.status === "cancelled"}>{t("已取消", "Cancelled")}</Match>
             </Switch></small>}>
-              {(runId) => <button type="button" disabled={w.promoting().has(entry.id)}
+              {(runId) => <button type="button" disabled={w.queueActions().has(entry.id)}
                 onClick={() => void w.steerQueued(entry.id, runId()).catch(w.report)}>
                 <ArrowUp size={13} aria-hidden="true" />
-                {w.promoting().has(entry.id) ? t("追加中…", "Sending…") : t("改为追加", "Send now")}
+                {w.queueActions().get(entry.id) === "steer" ? t("追加中…", "Sending…") : t("改为追加", "Send now")}
               </button>}
+            </Show>
+            <Show when={entry.status === "queued" && writable()}>
+              <button type="button" disabled={w.queueActions().has(entry.id)}
+                onClick={() => void w.withdrawQueued(entry.id).catch(w.report)}>
+                {w.queueActions().get(entry.id) === "withdraw" ? t("撤回中…", "Withdrawing…") : t("撤回", "Withdraw")}
+              </button>
             </Show>
           </li>}</For>
         </ul>
