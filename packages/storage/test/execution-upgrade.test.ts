@@ -170,3 +170,55 @@ it("refuses an ambiguous root, dependency cycle and cross-scope approval without
     db.close();
   }
 });
+
+it.each([38, 39] as const)(
+  "exports a v%i snapshot with only anonymous links and placeholder files",
+  async (version) => {
+    const { exportFixture } = await import("../src/execution-export.js");
+    const dir = mkdtempSync(join(tmpdir(), "export-"));
+    try {
+      const input = join(dir, "fixture");
+      const db = new DatabaseSync(input);
+      fixture(db);
+      if (version === 38)
+        db.exec(
+          "ALTER TABLE agents DROP COLUMN workspace_runtime; PRAGMA user_version=38",
+        );
+      const expected = inventory(db);
+      db.close();
+      const bytes = readFileSync(input);
+      expect(() =>
+        exportFixture(input, version === 38 ? 39 : 38, join(dir, "wrong")),
+      ).toThrow(/version/);
+      const out = join(dir, "redacted");
+      exportFixture(input, version, out);
+      expect(readFileSync(input)).toEqual(bytes);
+      const path = join(out, "snapshot.sqlite");
+      const data = readFileSync(path);
+      for (const secret of [
+        "private",
+        "/tmp",
+        "/fixture",
+        "original",
+        "session-raw",
+      ])
+        expect(data.includes(Buffer.from(secret))).toBe(false);
+      const copy = new DatabaseSync(path);
+      expect(copy.prepare("pragma user_version").get()?.user_version).toBe(
+        version,
+      );
+      expect(inventory(copy)).toEqual(expected);
+      runMigrations(copy);
+      upgradeCopy(copy);
+      expect(inventory(copy)).toEqual(expected);
+      const link = copy.prepare("SELECT * FROM execution_files").get()!;
+      expect(readFileSync(join(out, String(link.file_id))).length).toBe(0);
+      expect(
+        copy.prepare("SELECT count(*) n FROM legacy_results").get()?.n,
+      ).toBe(2);
+      copy.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
