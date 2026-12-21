@@ -1402,7 +1402,8 @@ export class ExecutionCoordinator {
           handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: mountMcp() });
         } catch (error) {
           // A failed catalog lookup says nothing about the lifetime of the native session.
-          if (error instanceof Error && agyModelFailure(provider.id, error.message)) throw error;
+          if (provider.id === "antigravity-acp" && !(error instanceof Error &&
+              /session (?:not found|does not exist|expired)/iu.test(error.message))) throw error;
           this.invalidateSession(saved);
         }
       }
@@ -1441,6 +1442,11 @@ export class ExecutionCoordinator {
       });
       if (!ready) return;
       execution.run = ready;
+      if (sessionHandle.startupRecovery) {
+        this.journal.commit(append => append(runEvent(ready, "task_updated", {
+          task: this.database.getTask(ready.taskId), startupRecovery: sessionHandle.startupRecovery,
+        }, new Date().toISOString())));
+      }
       execution.unsubscribe = await provider.subscribe(sessionHandle.id, (event) => this.receiveProviderEvent(execution, event));
       if (!this.isActive(execution) || execution.cancellation) return;
       if (!this.hasCurrentAccess(execution, accessKey)) throw new ServiceError(409, "The run's access changed during startup");

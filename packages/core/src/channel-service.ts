@@ -463,7 +463,10 @@ export class ChannelService {
         SELECT prompt, agent_id AS agentId, state FROM channel_wakes
         JOIN channel_members ON thread=thread_id
         WHERE channel_id=? AND prompt IN (SELECT value FROM json_each(?))
-          AND (attempts>3 OR (attempts=3 AND state='queued')) AND state NOT IN ('failed','sent')
+          AND (attempts>3 OR (attempts=3 AND state='queued') OR
+            ((attempts>1 OR (attempts=1 AND state='queued')) AND EXISTS (
+              SELECT 1 FROM task_runs r WHERE r.task_id=channel_wakes.active AND r.provider_id='antigravity-acp'
+            ))) AND state NOT IN ('failed','sent')
       `).all(id, JSON.stringify(messages.map(m => m.id))),
       failed: this.database.sqlite
         .prepare(
@@ -931,6 +934,8 @@ export class ChannelService {
       : task.status === "CANCELLED"
         ? "cancelled"
         : db.prepare("SELECT 1 FROM mail_execution WHERE task=? AND verification='unknown'").get(task.id) ? "failed"
+        // agy owns pre-prompt retries. A generic replay could duplicate a submitted turn.
+        : this.database.listTaskRuns(task.id).at(-1)?.providerId === "antigravity-acp" ? "failed"
         : Number(wake.attempts) < 3
           ? "queued"
           : "failed";

@@ -248,6 +248,32 @@ describe("EntraDatabase", () => {
     }
   });
 
+  it("keeps normalized ACP snapshots through checkpoints without rewriting ambiguous history", () => {
+    const { conversation, run } = seedRun(db);
+    const metrics = { inputTokens: 90482578, cachedInputTokens: 75314780, outputTokens: 613999,
+      ttftMs: 12, durationMs: 50, outputTokensPerSec: 3, cacheHitRate: 75314780 / 90482578 };
+    db.upsertTaskRun({ ...run, status: "FAILED", traceMetrics: null });
+    const first = { ...run, id: "one", attempt: 2, traceMetrics: metrics };
+    db.upsertTaskRun(first);
+    db.upsertTaskRun(first);
+    expect(db.conversationUsage(conversation.id).contextWindow).toBeNull();
+    const second = { ...run, id: "two", attempt: 3, traceMetrics: { ...metrics,
+      inputTokens: 805537, cachedInputTokens: 654175, outputTokens: 12883, cacheHitRate: 654175 / 805537,
+      contextUsed: 157705, contextWindow: 1048576 } };
+    db.upsertTaskRun(second);
+    db.sqlite.exec("PRAGMA wal_checkpoint(FULL)");
+    db.close();
+    db = new EntraDatabase(filename);
+    expect(db.conversationUsage(conversation.id)).toMatchObject({ inputTokens: 91288115,
+      cachedInputTokens: 75968955, outputTokens: 626882, cacheHitUnavailable: false,
+      contextUsed: 157705, contextWindow: 1048576 });
+    expect(db.conversationUsage("another").inputTokens).toBeNull();
+    db.upsertTaskRun({ ...run, id: "old", attempt: 4, traceMetrics: { ...metrics,
+      inputTokens: 15167798, cacheHitUnavailable: true, cacheHitRate: 0 } });
+    expect(db.conversationUsage(conversation.id)).toMatchObject({ cacheHitUnavailable: true, contextWindow: null });
+    expect(db.getTaskRun("old")?.traceMetrics?.inputTokens).toBe(15167798);
+  });
+
   it("aggregates dated metered replies once and preserves the original runner or unknown attribution", () => {
     const { provider, agent, conversation, run } = seedRun(db);
     db.upsertAgent({ ...agent, providerId: db.upsertProvider({ ...provider, id: "later-runner" }).id });

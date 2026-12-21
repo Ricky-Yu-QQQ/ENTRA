@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ApprovalAnswer, ProviderCapabilities, RunnerExecutableSource } from "@entra/contracts";
@@ -12,6 +13,15 @@ import { buildSandboxCommand, type SpawnCommand } from "./sandbox.js";
 import { StdioRpc, type RequestId, type RpcRecord } from "./stdio-rpc.js";
 import type { AgentInput, AgentProvider, AgentSessionHandle, ApprovalDecision, ProviderEventHandler,
   InitializeResult, NativeForkPoint, SessionConfig, StdioProviderOptions, Unsubscribe } from "./types.js";
+
+// Only raised while opening a native session, before any prompt can be submitted.
+export class TemporaryCatalogError extends Error {}
+
+interface SessionOpenOptions<Run extends ProviderRun, State> {
+  externalId?: string;
+  existing?: LiveSession<Run, State>;
+  fork?: NativeForkPoint;
+}
 
 export interface LiveSession<Run extends ProviderRun, State> {
   handle: AgentSessionHandle;
@@ -179,10 +189,25 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     }
   }
 
-  private async openSession(config: SessionConfig, { externalId, existing, fork }: {
-    externalId?: string; existing?: LiveSession<Run, State>; fork?: NativeForkPoint;
-  } = {}): Promise<AgentSessionHandle> {
-    if (existing) await existing.rpc.close();
+  private async openSession(config: SessionConfig, options: SessionOpenOptions<Run, State> = {}): Promise<AgentSessionHandle> {
+    if (options.existing) await options.existing.rpc.close();
+    const failures: string[] = [];
+    for (;;) {
+      try {
+        const handle = await this.openOnce(config, options);
+        if (failures.length) handle.startupRecovery = { attempts: failures.length + 1, failures };
+        return handle;
+      } catch (error) {
+        if (!(error instanceof TemporaryCatalogError)) throw error;
+        failures.push(error.message);
+        if (failures.length === 3) throw new Error([...new Set(failures)].join("; ") + " (3 attempts before prompt)");
+        // A degraded agy child may keep the empty catalog. openOnce closes it before backoff.
+        await delay(failures.length * 250);
+      }
+    }
+  }
+
+  private async openOnce(config: SessionConfig, { externalId, existing, fork }: SessionOpenOptions<Run, State> = {}): Promise<AgentSessionHandle> {
     const { rpc, capabilities, home, cwd } = await this.connect(config.worktreePath ?? config.workspacePath, config);
     try {
       if (externalId !== undefined && !capabilities.supportsResume) throw new Error("Native session resume is unavailable");

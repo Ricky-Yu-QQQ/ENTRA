@@ -218,6 +218,37 @@ it.skipIf(!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].i
   }, 25_000,
 );
 
+it("does not multiply agy configuration retries in channel delivery", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "entra-agy-room-")));
+  const app = createEntraServer({ ...options, dataDir: join(root,"data") });
+  try {
+    const bin = await fixtureEnvironment(root);
+    await writeFile(join(bin,"agy"), fixtureExecutable(), { mode: 0o700 });
+    const auth = join(bin,"agy.fixture");
+    await writeFile(auth,'{"fixture":true}');
+    await app.ready();
+    expect((await request(app,"providers/antigravity-acp/check","POST")).json().provider.status).toBe("ready");
+    const {agent} = (await request(app,"agents","POST",{name:"Probe",providerId:"antigravity-acp",
+      modelName:"gemini-4-hydrogen",reasoningEffort:"high"})).json();
+    const {channel} = (await request(app,"channels","POST",{title:"Retry",memberIds:[agent.id]})).json();
+    const path = "channels/" + channel.id;
+    await writeFile(auth+".failure","empty");
+    const {message} = (await request(app,path+"/messages","POST",{content:"Review",broadcast:true})).json();
+    const retry = {agentId:agent.id,prompt:message.id};
+    await vi.waitFor(async () => expect((await request(app,path)).json().failed).toHaveLength(1),{timeout:10000});
+    expect((await request(app,path)).json().failed).toEqual([{...retry,attempts:1}]);
+    await rm(auth+".failure");
+    expect((await request(app,path+"/retry","POST",retry)).statusCode).toBe(204);
+    await vi.waitFor(async () => expect((await request(app,path)).json().retryStates)
+      .toContainEqual({...retry,state:"done"}),{timeout:6000});
+  } finally {
+    await app.close();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root,{recursive:true,force:true});
+  }
+},20000);
+
 it("checks agy host login, cancels and retries Google authorization, then runs Hydrogen", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "entra-agy-")));
   const app = createEntraServer({ ...options, dataDir: join(root, "data") });
@@ -272,19 +303,24 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
           const initial = db.getTaskRun((await readHistory()).messages.at(-1).runId)!.sessionId;
           let previous: { id: string; runId: string } | undefined;
           for (const mode of ["EOF", "empty", "removed", "recovered"]) {
-            if (mode === "recovered") await rm(auth + ".failure");
+            if (mode === "recovered") await writeFile(auth + ".failure", "once");
             else await writeFile(auth + ".failure", mode);
             const result = previous
               ? await request(app, path + "/messages/" + previous.id + "/reprocess", "POST", { expectedRunId: previous.runId, content })
               : await request(app, path + "/prompt", "POST", { content });
             expect(result.statusCode).toBe(202);
             const { runId } = result.json();
-            await vi.waitFor(() => expect(db.getTaskRun(runId)?.status).toBe(mode === "recovered" ? "COMPLETED" : "FAILED"));
+            await vi.waitFor(() => expect(db.getTaskRun(runId)?.status).toBe(mode === "recovered" ? "COMPLETED" : "FAILED"), { timeout: 6000 });
             expect(db.getTaskRun(runId)?.sessionId).toBe(initial);
             const { messages, promptFailures } = await readHistory();
             const sent = messages.filter((m: { content: string }) => m.content === content);
             expect(sent).toHaveLength(1);
-            if (mode === "recovered") expect(messages.at(-1).content).toBe(modelName + ":" + reasoningEffort);
+            if (mode === "recovered") {
+              expect(messages.at(-1).content).toBe(modelName + ":" + reasoningEffort);
+              expect(db.getTaskRun(runId)?.traceMetrics).toMatchObject({inputTokens:90482578, cachedInputTokens:75314780,
+                outputTokens:613999, contextUsed:157705, contextWindow:1048576});
+              expect(db.listEventsSince(0,{runId}).some(e => e.payload.startupRecovery)).toBe(true);
+            }
             else expect(promptFailures[sent[0].id]).toBe(mode === "removed" ? "agy_missing" : "agy_config");
             previous = sent[0];
           }
@@ -309,7 +345,7 @@ it("checks agy host login, cancels and retries Google authorization, then runs H
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
-});
+},20000);
 
 it("reads account windows from authorized runtimes without exposing provider responses", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "entra-quota-")));

@@ -4,7 +4,7 @@ import { grokQuotaFailure, grokSpendingLimit } from "./grok-failure.js";
 import { A2uiTransport } from "./a2ui-transport.js";
 import { elicitationInteraction } from "./interaction.js";
 import { ProviderRun, planStatus, tokenCount, toolStatus, type TokenUsage } from "./provider-run.js";
-import { StdioProvider, type SessionLaunch, type LiveSession } from "./stdio-provider.js";
+import { StdioProvider, TemporaryCatalogError, type SessionLaunch, type LiveSession } from "./stdio-provider.js";
 import { asArray, asString, errorMessage, record, RpcError, type RequestId, type RpcRecord, type StdioRpc } from "./stdio-rpc.js";
 import type { AcpAuthMethod, AgentInput, ContextUsage, InitializeResult, NativeForkPoint, NativeTurnPosition,
   SessionConfig, StdioProviderOptions, ToolStatus } from "./types.js";
@@ -182,12 +182,30 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const response = record(await (fork ? this.loadGrokFork(rpc, cwd, params, fork)
       : externalId === undefined
       ? rpc.request("session/new", params)
-      : rpc.request("session/load", { ...params, sessionId: externalId })));
+      : rpc.request("session/load", { ...params, sessionId: externalId })).catch((error: unknown) => {
+        if (this.id === "antigravity-acp" && error instanceof RpcError && error.code === -32603 &&
+            /(?:loadCodeAssist|failed to get model config).*\bEOF\b/iu.test(error.message)) {
+          throw new TemporaryCatalogError("Antigravity model configuration unavailable: configuration EOF");
+        }
+        throw error;
+      }));
     const id = asString(response.sessionId) ?? externalId;
     if (!id) throw new Error(`${this.agentName} did not return a session ID`);
+    if (this.id === "antigravity-acp" && externalId !== undefined && id !== externalId) {
+      throw new Error("Provider returned a different session ID");
+    }
     const models = acpModels(response);
     if (this.id === "antigravity-acp" && config.modelName) {
-      if (!models.length) throw new Error("Antigravity model configuration unavailable: empty model list");
+      if (!models.length) {
+        if (!Array.isArray(record(response.models).availableModels) && !Array.isArray(response.configOptions)) {
+          throw new Error("Antigravity model configuration unavailable: missing model metadata");
+        }
+        const rows = asArray(record(response.models).availableModels);
+        if (rows.length || optionRows(configOption(response, "model")).length) {
+          throw new Error("Antigravity model configuration unavailable: invalid model list");
+        }
+        throw new TemporaryCatalogError("Antigravity model configuration unavailable: empty model list");
+      }
       if (!models.some(model => model.id === config.modelName)) {
         throw new Error("Antigravity model not listed: " + config.modelName);
       }
@@ -297,7 +315,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       .then(async (response) => {
         run.pendingPrompts--;
         const result = record(response);
-        const usage = getUsage(result);
+        const usage = getUsage(result, this.id);
         if (usage) run.updateUsage(usage);
         const stopReason = asString(result.stopReason);
         // agy completes the previous RPC on handoff, even mid-token or mid-tool.
@@ -409,7 +427,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         break;
       }
     }
-    const usage = getUsage(update) ?? getUsage(params);
+    const usage = getUsage(update, this.id) ?? getUsage(params, this.id);
     const contextUsage = update.sessionUpdate === "usage_update" ? getContextUsage(update) : undefined;
     if (usage || contextUsage) {
       if (usage) run.updateUsage(usage);
@@ -549,7 +567,7 @@ function promptIndex(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-function getUsage(value: RpcRecord): Partial<TokenUsage> | undefined {
+function getUsage(value: RpcRecord, provider: string): Partial<TokenUsage> | undefined {
   const usage = { ...record(record(value._meta).usage), ...record(value.usage),
     ...(value.sessionUpdate === "usage_update" ? value : {}) };
   const input = usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? usage.promptTokens;
@@ -560,6 +578,10 @@ function getUsage(value: RpcRecord): Partial<TokenUsage> | undefined {
   if (typeof input === "number" && Number.isFinite(input)) result.inputTokens = tokenCount(input);
   if (typeof cached === "number" && Number.isFinite(cached)) result.cachedInputTokens = tokenCount(cached);
   if (typeof output === "number" && Number.isFinite(output)) result.outputTokens = tokenCount(output);
+  // agy reports uncached input. Normalize each individual snapshot, never a merged run total.
+  if (provider === "antigravity-acp" && result.inputTokens !== undefined && result.cachedInputTokens !== undefined) {
+    result.inputTokens += result.cachedInputTokens;
+  }
   return Object.keys(result).length ? result : undefined;
 }
 
