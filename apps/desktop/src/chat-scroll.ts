@@ -45,7 +45,7 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     const el = view();
     if (!el || !active()) return;
     // Resize can precede the scroll event for the same wheel tick.
-    if (up && performance.now() < state.scrollInputUntil) {
+    if (up && el.scrollTop !== state.lastOffset && performance.now() < state.scrollInputUntil) {
       if (el.scrollTop > state.lastOffset) el.scrollTop = state.lastOffset;
       return;
     }
