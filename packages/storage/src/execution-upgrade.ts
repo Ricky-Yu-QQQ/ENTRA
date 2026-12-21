@@ -1,3 +1,4 @@
+import { ExecutionSnapshotSchema } from "@entra/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
 // Offline rehearsal only. Never register this as a startup migration until the
@@ -233,9 +234,44 @@ export function upgradeCopy(db: DatabaseSync) {
       "SELECT 1 FROM pragma_integrity_check WHERE integrity_check!='ok'",
       "integrity",
     );
+    rehearsalSnapshot(db);
     db.exec("PRAGMA user_version=40; COMMIT");
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
   }
+}
+
+// Offline consistency check only. This unfiltered snapshot must never be
+// exposed by a client endpoint or included in the anonymous inventory.
+export function rehearsalSnapshot(db: DatabaseSync) {
+  const parsed = ExecutionSnapshotSchema.safeParse({
+    version: 2,
+    turns: db
+      .prepare(
+        `SELECT id,conversation_id conversationId,agent_id agentId,source,state,priority,
+ attempt_count attemptCount,max_attempts maxAttempts,lease_owner leaseOwner,lease_expires_at leaseExpiresAt,
+ created_at createdAt,finished_at finishedAt FROM turns`,
+      )
+      .all(),
+    runs: db
+      .prepare(
+        `SELECT id,turn_id turnId,attempt,provider_id providerId,session_id sessionId,
+ state,started_at startedAt,finished_at finishedAt,end_reason endReason FROM runs`,
+      )
+      .all(),
+    tasks: db
+      .prepare(
+        `SELECT id,owner_agent_id ownerAgentId,origin_conversation_id originConversationId,
+ origin_message_id originMessageId,workspace_id workspaceId,revision,status,title,description FROM business_tasks`,
+      )
+      .all(),
+    links: db
+      .prepare(
+        "SELECT task_id taskId,turn_id turnId,role,revision FROM task_turns",
+      )
+      .all(),
+  });
+  if (!parsed.success) throw Error("Execution snapshot contract mismatch");
+  return parsed.data;
 }

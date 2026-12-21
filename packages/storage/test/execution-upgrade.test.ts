@@ -247,3 +247,24 @@ it("maps a confirmed steer to its receiving run and preserves the external actio
   expect(inventory(db).externalActions).toBe(1);
   db.close();
 });
+
+it("checks the offline snapshot against wire types before the version commit", async () => {
+  const { rehearsalSnapshot } = await import("../src/execution-upgrade.js");
+  const db = new DatabaseSync(":memory:");
+  fixture(db);
+  db.exec("UPDATE tasks SET priority='invalid' WHERE id='chat'");
+  expect(() => upgradeCopy(db)).toThrow(/contract/);
+  expect(db.prepare("pragma user_version").get()?.user_version).toBe(39);
+  db.exec("UPDATE tasks SET priority='medium' WHERE id='chat'");
+  upgradeCopy(db);
+  const snapshot = rehearsalSnapshot(db);
+  expect(snapshot.runs.map((r) => r.id).sort()).toEqual([
+    "r1",
+    "r2",
+    "r3",
+    "r4",
+  ]);
+  expect(snapshot.tasks.map((t) => t.id).sort()).toEqual(["draft", "work"]);
+  expect(snapshot.links).toHaveLength(4);
+  db.close();
+});
