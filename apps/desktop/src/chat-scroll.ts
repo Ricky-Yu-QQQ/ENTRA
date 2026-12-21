@@ -6,7 +6,7 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
   const state = { follow: true, lastOffset: 0, scrollInputUntil: 0 };
   let down = false, up = false;
   let wheelBottom = Infinity;
-  let anchor: { tool?: boolean; id: string; top: number } | undefined;
+  let anchor: { collapsing?: boolean; tool?: boolean; id: string; top: number } | undefined;
 
   function remember() {
     const el = view();
@@ -40,7 +40,10 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     state.lastOffset = view()?.scrollTop ?? 0;
     const id = button.dataset.readingStep;
     const el = view();
-    anchor = id && el ? { tool: true, id, top: button.getBoundingClientRect().top - el.getBoundingClientRect().top } : undefined;
+    anchor = id && el ? {
+      tool: true, id, collapsing: button.getAttribute("aria-expanded") === "true",
+      top: button.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    } : undefined;
   }
   function restore() {
     const el = view();
@@ -53,7 +56,17 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     if (state.follow) return toEnd();
     const row = anchor && el.querySelector<HTMLElement>(`[data-${anchor.tool ? "reading-step" : "message-id"}="${CSS.escape(anchor.id)}"]`);
     if (row && anchor) {
-      const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
+      const current = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      if (anchor.collapsing && row.getAttribute("aria-expanded") === "false") {
+        // Closing output can shorten the feed past the previous offset. The
+        // next layout must preserve the position reached after clamping.
+        anchor.collapsing = false;
+        if (state.lastOffset > el.scrollHeight - el.clientHeight) {
+          anchor.top = current;
+          state.lastOffset = el.scrollTop;
+        }
+      }
+      const delta = current - anchor.top;
       if (Math.abs(delta) >= 0.5) {
         el.scrollTop += delta;
         state.lastOffset = el.scrollTop;

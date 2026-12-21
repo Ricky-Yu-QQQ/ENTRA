@@ -355,7 +355,7 @@ async function delayFinish(page: Page, id: string) {
   return { arm: () => { armed=true; }, promise: terminal.promise };
 }
 
-for (const scenario of ["reading", "expired", "closed"]) {
+for (const scenario of ["reading", "expired", "closed", "bottom"]) {
   test("trace handoff while history leads the terminal event: " + scenario, async ({page, request}) => {
     const id = await workspace(request, "阅读接替");
     const terminal = await delayFinish(page, id);
@@ -373,7 +373,17 @@ for (const scenario of ["reading", "expired", "closed"]) {
     await expect(output).toContainText("first chunk");
     await prompt("Update");
     await expect(output).toContainText("second chunk");
-    if (scenario === "closed") await row.click();
+    const closed = scenario === "closed" || scenario === "bottom";
+    if (scenario === "bottom") {
+      await row.evaluate(button => {
+        const el = button.closest(".transcript")!;
+        el.dispatchEvent(new WheelEvent("wheel",{deltaY:1000}));
+        el.scrollTop = el.scrollHeight;
+        el.dispatchEvent(new Event("scroll"));
+        (button as HTMLButtonElement).click();
+      });
+      await expect(output).toHaveCount(0);
+    } else if (closed) await row.click();
     if (scenario === "expired") await page.route("**/trace?version=*&page=0", route =>
       route.fulfill({status:409,body:"Expired"}), {times:1});
     await page.evaluate((closed) => {
@@ -395,7 +405,7 @@ for (const scenario of ["reading", "expired", "closed"]) {
       }
       sample();
       Object.assign(window,{finishReading:()=>{active=false;return stats;}});
-    },scenario==="closed");
+    },closed);
     await prompt("Finish");
     const release=await terminal.promise;
     await expect(page.locator(".transcript")).toContainText("测试结束。");
@@ -409,7 +419,7 @@ for (const scenario of ["reading", "expired", "closed"]) {
     release();
     await expect(page.locator(".live-message")).toHaveCount(0);
     await expect(page.locator(".run-process:has(.trace-step)")).toHaveCount(1);
-    await expect(output).toHaveCount(scenario==="closed"?0:1);
+    await expect(output).toHaveCount(closed?0:1);
     const stats=await page.evaluate(()=>(window as unknown as {finishReading:()=>Record<string,number>}).finishReading());
     console.log(scenario,stats);
     expect(stats.frames).toBeGreaterThan(5);
