@@ -296,7 +296,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
     } : false,
   });
-  if (options.execution) return executionApp(app, options.execution);
+  if (options.execution) return executionApp(app, options.execution, options.routinePollIntervalMs);
   const files = new LocalFileStore(resolve(options.dataDir ?? process.env.ENTRA_DATA_DIR ?? ".entra-data"));
   const artifacts = new RunArtifacts(files);
   let dot = options.externalChat;

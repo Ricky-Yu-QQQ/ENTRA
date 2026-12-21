@@ -144,7 +144,7 @@ export class RoutineScheduler {
 
   constructor(
     private readonly database: EntraDatabase,
-    private readonly createTask: TriggerRoutineTask,
+    private readonly createTask: TriggerRoutineTask | { enqueueDue: (routine: Routine, slot: string) => void },
     private readonly options: {
       outcomes?: OutcomeManager;
       startTask?: (id: string) => void;
@@ -242,6 +242,7 @@ export class RoutineScheduler {
       }
       this.requireAgent(current.agentId);
       const { agentId, outcomeId, title, prompt } = current;
+      if (typeof this.createTask !== "function") throw new CognitionServiceError(409, "Legacy routine tasks disabled");
       const task = this.createTask({ agentId, outcomeId: outcomeId ?? undefined, title, prompt, routineId: id });
       this.database.sqlite.prepare("INSERT INTO cognition_routine_tasks (task_id, routine_id) VALUES (?, ?)").run(task.id, id);
       if (outcomeId != null) this.outcomes.linkTask(outcomeId, task.id, "scheduler");
@@ -279,11 +280,28 @@ export class RoutineScheduler {
     await this.activeTick;
   }
 
+  private dispatchDue(id: string, dueBy: string): Routine {
+    const target = this.createTask;
+    if (typeof target === "function") return this.runRoutine(id, dueBy).routine;
+    return this.database.transaction(() => {
+      const current = this.getRoutine(id);
+      if (!current.enabled || !current.nextRunAt || current.nextRunAt > dueBy || current.schedule?.kind === "event"
+        || activeRoutineTask(this.database, id)) throw new CognitionServiceError(409, "Routine is unavailable");
+      this.requireAgent(current.agentId);
+      // Never consume a scheduled slot unless its durable input commits too.
+      target.enqueueDue(current, current.nextRunAt);
+      const now = new Date();
+      const routine = this.database.upsertRoutine({ ...current, lastRunAt: now.toISOString(), nextRunAt: nextRun(now, current) });
+      this.options.onUpdated?.(routine);
+      return routine;
+    });
+  }
+
   tick(): Promise<PromiseSettledResult<Routine>[]> {
     return this.activeTick ??= Promise.resolve().then(() => {
       const now = new Date().toISOString();
       const due = this.database.listDueRoutines(now);
-      return Promise.allSettled(due.map(({ id }) => Promise.resolve().then(() => this.runRoutine(id, now).routine)));
+      return Promise.allSettled(due.map(({ id }) => Promise.resolve().then(() => this.dispatchDue(id, now))));
     }).finally(() => {
       this.activeTick = undefined;
     });

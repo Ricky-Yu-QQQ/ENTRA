@@ -1,3 +1,4 @@
+import { RoutineScheduler } from "@entra/cognition";
 import { ExecutionMail, type Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { EntraDatabase } from "@entra/storage";
@@ -52,7 +53,11 @@ const input = z
 
 // Explicit embedding only. Never open the daemon data directory or run both
 // schedulers. This ingress supports a single authenticated private thread.
-export function executionApp(app: FastifyInstance, host: ExecutionHost) {
+export function executionApp(
+  app: FastifyInstance,
+  host: ExecutionHost,
+  pollMs = 0,
+) {
   const { storage } = host;
   const db = storage.sqlite;
   const scope = Object.freeze({ ...host.scope });
@@ -288,6 +293,42 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
         draining = false;
       });
   };
+  const schedule = (ruleId: string, eventId: string, body: string) => {
+    if (failed || !authorize(scope)) throw Error("Routine unavailable");
+    const turnId = runtime.queue.enqueue({
+      ...scope,
+      source: "automation",
+      sourceId: ruleId,
+      eventId: "routine:" + eventId,
+      body,
+    });
+    storage.afterCommit(() => drain());
+    return turnId;
+  };
+  if (pollMs) {
+    const routines = new RoutineScheduler(storage, {
+      enqueueDue: (rule, slot) => {
+        if (
+          rule.agentId !== scope.agentId ||
+          rule.outcomeId ||
+          db
+            .prepare(
+              `SELECT 1 FROM turn_inputs i JOIN turns t ON i.turn_id=t.id
+          WHERE i.source_kind='automation' AND i.source_id=? AND t.state NOT IN ('COMPLETED','CANCELLED','FAILED')`,
+            )
+            .get(rule.id)
+        )
+          throw Error("Invalid or busy routine");
+        schedule(rule.id, JSON.stringify([rule.id, slot]), rule.prompt);
+      },
+    });
+    app.addHook("onReady", async () => {
+      routines.start(pollMs);
+    });
+    app.addHook("preClose", async () => {
+      await routines.stop();
+    });
+  }
   if (peer && mail)
     app.post(mailPath, async (req, reply) => {
       if (failed) return reply.code(503).send();
@@ -358,14 +399,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
       )
       .get(ruleId, scope.agentId);
     if (!rule || !host.due?.(ruleId, eventId)) return reply.code(403).send();
-    const turnId = runtime.queue.enqueue({
-      ...scope,
-      source: "automation",
-      sourceId: ruleId,
-      eventId: "routine:" + eventId,
-      body: String(rule.prompt),
-    });
-    drain();
+    const turnId = schedule(ruleId, eventId, String(rule.prompt));
     return reply.code(202).send({ turnId });
   });
   app.post("/api/conversations/:id/cancel", async (req, reply) => {

@@ -389,3 +389,50 @@ it("journals only committed private messages, streams them once and replays the 
     db.close();
   }
 });
+
+it("dispatches the scheduled slot from the application poller without creating a legacy task", async () => {
+  const storage = candidateStorage();
+  const db = storage.sqlite;
+  const slot = "2026-01-01T00:00:00.000Z";
+  db.prepare("UPDATE routines SET next_run_at=?").run(slot);
+  let attempts = 0;
+  db.function("observe_slot", () => ++attempts);
+  db.exec(
+    "CREATE TRIGGER offline BEFORE UPDATE ON routines BEGIN SELECT observe_slot(); SELECT RAISE(ABORT,'rollback'); END",
+  );
+  const calls: string[] = [];
+  const app = createEntraServer({
+    routinePollIntervalMs: 10,
+    execution: {
+      storage,
+      scope,
+      authorize: () => true,
+      classify: () => "question",
+      runner: async (c) => {
+        calls.push(c.inputs[0].source);
+        return { type: "silent" };
+      },
+    },
+  });
+  try {
+    await app.ready();
+    await expect.poll(() => attempts).toBeGreaterThan(0);
+    expect(storage.getRoutine("rule")?.nextRunAt).toBe(slot);
+    expect(db.prepare("SELECT * FROM turns").all()).toEqual([]);
+    expect(calls).toEqual([]);
+    db.exec("DROP TRIGGER offline");
+    await expect.poll(() => calls).toEqual(["automation"]);
+    expect(storage.getRoutine("rule")?.nextRunAt).not.toBe(slot);
+    for (const table of [
+      "tasks",
+      "task_runs",
+      "business_tasks",
+      "messages",
+      "task_events",
+    ])
+      expect(db.prepare("SELECT * FROM " + table).all()).toEqual([]);
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
