@@ -591,14 +591,24 @@ export function executionApp(
       },
     });
   }
-  const visibleSql = `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,x.run_id runId
+  const visibleSql = (
+    run = "x.run_id",
+  ) => `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,${run} runId
       FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
       WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id
         AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND (i.source_kind='chat' OR
           (i.source_kind='resume' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=m.id AND d.state='closed')))
         AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id)))`;
-  const history = db.prepare(visibleSql + " ORDER BY m.seq");
-  const one = db.prepare(visibleSql + " AND m.id=?");
+  // A user message can be published before claim. Associate it with the
+  // actual attempt only on history reads, leaving journal replay immutable.
+  const history = db.prepare(
+    visibleSql(`coalesce(x.run_id,
+    CASE WHEN m.role='user' THEN (SELECT a.id FROM turn_inputs src JOIN runs a ON a.turn_id=src.turn_id
+      WHERE src.conversation_id=m.conversation_id AND src.source_kind='chat' AND src.source_id=m.id
+        AND src.scope_id=? AND src.generation=? AND src.agent_id=?
+      ORDER BY a.attempt DESC LIMIT 1) END)`) + " ORDER BY m.seq",
+  );
+  const one = db.prepare(visibleSql() + " AND m.id=?");
   const lookup = (key: string) => {
     const row = db
       .prepare("SELECT conversation_id FROM messages WHERE id=?")
@@ -1284,6 +1294,9 @@ export function executionApp(
       id = scope.conversationId;
     runtime.queue.check(scope);
     const messages = history.all(
+      scope.scopeId,
+      scope.generation,
+      scope.agentId,
       id,
       scope.scopeId,
       scope.generation,

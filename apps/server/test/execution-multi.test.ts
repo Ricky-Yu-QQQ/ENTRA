@@ -341,6 +341,8 @@ it.each([false, true])(
           const message = compact.messages[1],
             ref = compact.traceRefs[message.id];
           expect(ref.count).toBe(300);
+          expect(compact.messages[0].runId).toBe(message.runId);
+          expect(message.runId).toBe(trace.split("/")[1]);
           const detail = (id: string) =>
             api(
               "conversations/" +
