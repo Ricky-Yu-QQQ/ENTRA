@@ -317,8 +317,16 @@ export class ExecutionRuntime {
   }
   private readonly activeChats = new Map<
     string,
-    { scope: ThreadScope; request: string; stop: () => void }
+    { scope: ThreadScope; request: string; stop: () => void; attempt: Attempt }
   >();
+  activeAttempt(scope: ThreadScope, id: string) {
+    const live = this.activeChats.get(id);
+    if (
+      live?.scope === scope &&
+      this.queue.current(live.attempt).turn.state === "RUNNING"
+    )
+      return live.attempt;
+  }
   cancelChat(scope: ThreadScope, id: string) {
     for (const [run, active] of this.activeChats) {
       if ((run === id || active.request === id) && active.scope === scope) {
@@ -465,6 +473,7 @@ export class ExecutionRuntime {
     if (turn.source === "chat" && !assignment) {
       this.activeChats.set(context.runId, {
         scope,
+        attempt,
         request: String(inputs[0].eventId),
         stop: () => {
           this.commit(() => {

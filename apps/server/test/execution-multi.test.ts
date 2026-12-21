@@ -270,6 +270,38 @@ it.each([false, true])(
                     frames.find((e) => e.payload.delta === "原先的半句")?.runId,
                 )
                 .toBe(runId);
+              const side = "conversations/" + ids[7] + "/";
+              const requestId = crypto.randomUUID();
+              const later = await api(side + "prompt", {
+                content: "Review the changes",
+                runId: requestId,
+                allowFollowUp: true,
+                followUpMode: "queue",
+              });
+              expect(later.status).toBe(202);
+              const read = async () =>
+                (await (await api(side + "messages")).json()).queuedPrompts;
+              expect((await read())[0].steerRunId).toBe(runId);
+              const promote = (target: string) =>
+                api(side + "steer-queued", { runId: target, requestId });
+              expect((await promote(crypto.randomUUID())).status).toBe(409);
+              const results = await Promise.all([
+                promote(runId),
+                promote(runId),
+              ]);
+              expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+              expect(await read()).toEqual([]);
+              expect(await history(ids[7])).toEqual([
+                "Fixture reply boundary same",
+                "Review the changes",
+              ]);
+              await expect
+                .poll(
+                  () =>
+                    frames.filter((e) => e.payload.delta === "第一次的答复")
+                      .length,
+                )
+                .toBe(1);
               const live = await (await api("runs/" + runId + "/trace")).json();
               expect(live.run).toMatchObject({
                 status: "RUNNING",

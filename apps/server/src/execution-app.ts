@@ -208,6 +208,64 @@ export function executionApp(
           createdAt: new Date().toISOString(),
         });
     };
+    const promote = "/api/conversations/:id/steer-queued";
+    chatRoutes.add(promote);
+    app.post(promote, async (req, reply) => {
+      const parsed = z
+        .object({ requestId: z.string().uuid(), runId: z.string().uuid() })
+        .strict()
+        .safeParse(req.body);
+      if (!parsed.success) return reply.code(400).send();
+      const { requestId, runId } = parsed.data;
+      const s = current(req),
+        id = s.conversationId;
+      const live = directory.steerable(s);
+      const attempt = runtime.activeAttempt(s, runId);
+      if (!live || live.runId !== runId || !attempt)
+        return reply.code(409).send();
+      // Retire the queued execution before crossing the process boundary.
+      // On a lost acknowledgement keep the original text for reconciliation.
+      const pending = storage.transaction(() => {
+        const row = db
+          .prepare(
+            `SELECT t.id,p.body FROM turns t JOIN turn_inputs i ON t.id=i.turn_id
+          JOIN turn_payloads p USING(turn_id,ordinal) WHERE t.state='QUEUED' AND t.attempt_count=0
+          AND t.legacy_id IS NULL AND i.ordinal=0 AND i.source_kind='chat' AND i.event_id=?
+          AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND i.conversation_id=?
+          AND NOT EXISTS(SELECT 1 FROM messages WHERE id=i.event_id)`,
+          )
+          .get(requestId, s.scopeId, s.generation, s.agentId, id);
+        if (!row) return;
+        runtime.queue.withdraw(s, String(row.id));
+        db.prepare("INSERT INTO execution_pending_steers VALUES(?,?)").run(
+          row.id,
+          runId,
+        );
+        return row;
+      });
+      if (!pending) return reply.code(409).send();
+      try {
+        const body = String(pending.body);
+        await live.send(body);
+        storage.transaction(() => {
+          runtime.queue.append(attempt, {
+            ...s,
+            eventId: "steer:" + requestId,
+            source: "chat",
+            sourceId: requestId,
+            body,
+          });
+          insert.run(requestId, id, "user", body, new Date().toISOString(), id);
+          message(requestId);
+          db.prepare(
+            "DELETE FROM execution_pending_steers WHERE turn_id=? AND run_id=?",
+          ).run(pending.id, runId);
+        });
+        return { requestId, runId };
+      } catch {
+        return reply.code(409).send({ deliveryUnknown: true });
+      }
+    });
     const savedTrace = "/api/conversations/:id/messages/:messageId/trace";
     chatRoutes.add(savedTrace);
     app.get<{ Params: { id: string; messageId: string } }>(
@@ -959,6 +1017,13 @@ export function executionApp(
         );
       if (!row) return 404;
       if (row.published || row.attempt_count !== 0) return 409;
+      if (
+        directory &&
+        db
+          .prepare("SELECT 1 FROM execution_pending_steers WHERE turn_id=?")
+          .get(row.id)
+      )
+        return 409;
       if (row.state === "CANCELLED") return 200;
       if (row.state !== "QUEUED") return 409;
       runtime.queue.withdraw(scope, String(row.id));
@@ -1113,16 +1178,21 @@ export function executionApp(
             approvals: directory.approvals(scope),
             queuedPrompts: db
               .prepare(
-                `SELECT i.event_id id,p.body content FROM turns t JOIN turn_inputs i ON i.turn_id=t.id JOIN turn_payloads p USING(turn_id,ordinal)
-          WHERE t.state='QUEUED' AND t.legacy_id IS NULL AND i.ordinal=0 AND i.source_kind='chat' AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND i.conversation_id=?
+                `SELECT i.event_id id,p.body content,t.state FROM turns t JOIN turn_inputs i ON i.turn_id=t.id JOIN turn_payloads p USING(turn_id,ordinal)
+          WHERE (t.state='QUEUED' OR EXISTS(SELECT 1 FROM execution_pending_steers WHERE turn_id=t.id)) AND t.legacy_id IS NULL AND i.ordinal=0 AND i.source_kind='chat' AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND i.conversation_id=?
           AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=i.event_id) ORDER BY t.rowid`,
               )
               .all(scope.scopeId, scope.generation, scope.agentId, id)
               .map((row) => ({
-                ...row,
-                status: "queued",
+                id: row.id,
+                content: row.content,
                 artifacts: [],
-                steerUnsupported: true,
+                ...(row.state === "QUEUED"
+                  ? {
+                      status: "queued",
+                      steerRunId: directory.steerable(scope)?.runId,
+                    }
+                  : { status: "failed", deliveryUnknown: true }),
               })),
           }
         : {}),

@@ -28,7 +28,20 @@ export class ExecutionDirectory {
     private storage: EntraDatabase,
     private root: string,
     readonly command: string,
-  ) {}
+  ) {
+    storage.sqlite.exec(`CREATE TABLE IF NOT EXISTS execution_pending_steers(
+      turn_id TEXT PRIMARY KEY REFERENCES turns(id), run_id TEXT NOT NULL REFERENCES runs(id))`);
+  }
+  private steering = new Map<
+    string,
+    { runId: string; send: (body: string) => Promise<void> }
+  >();
+  steerable(s: ThreadScope) {
+    return this.allows(s) &&
+      this.storage.getThread(s.conversationId)?.kind === "side"
+      ? this.steering.get(s.conversationId)
+      : undefined;
+  }
   delta?: (
     s: ThreadScope,
     runId: string,
@@ -213,8 +226,16 @@ export class ExecutionDirectory {
         runId: ctx.runId,
         text: String(ctx.inputs[0].body),
       });
+      if (session.supportsSteer)
+        this.steering.set(scope.conversationId, {
+          runId: ctx.runId,
+          send: (body) =>
+            driver.steer(session.id, { runId: ctx.runId, text: body }),
+        });
       return await result;
     } finally {
+      if (this.steering.get(scope.conversationId)?.runId === ctx.runId)
+        this.steering.delete(scope.conversationId);
       for (const [id, p] of this.pending)
         if (p.approval.runId === ctx.runId) this.pending.delete(id);
       ctx.signal.removeEventListener("abort", stop);
