@@ -37,7 +37,7 @@ export const runSchemas = {
   list_tasks: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
 };
 export const taskExample = 'Example: {"title":"Review","description":"Check boundaries","newWorkspace":"QA"}. No channelSummary.';
-export const progressExample = 'Example: {"message":"Review complete with evidence","channelSummary":"Review complete"}.';
+export const progressExample = 'Report progress while work remains. After verification send only the final reply. Example: {"message":"Review done, testing next","channelSummary":"Testing started"}.';
 export const conditionalInputs = {
   start_task: runSchemas.start_task.refine(input => !(input.threadId && input.newWorkspace),
     "Choose threadId or newWorkspace, not both.").refine(input => input.taskId
@@ -463,7 +463,7 @@ export function createRunToolServer(
 
     const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
     if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: progressExample + " For group work include channelSummary, a short public update without logs, paths or private details. Report a milestone or blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
+      description: progressExample + " For group work include channelSummary, a short public update without logs, paths or private details. Report a distinct milestone while work remains or a blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
       inputSchema: runSchemas.report_workspace_progress,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     }, input => {

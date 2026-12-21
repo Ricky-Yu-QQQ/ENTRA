@@ -1209,23 +1209,24 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     await Promise.all([refresh(), history()]).catch(report);
   }
 
-  const [promoting, setPromoting] = createSignal(new Set<string>());
-  async function steerQueued(requestId: string, runId: string) {
+  const [queueActions, setQueueActions] = createSignal(new Map<string, "steer" | "withdraw">());
+  async function changeQueued(requestId: string, runId?: string) {
     const target = id();
-    if (!target || promoting().has(requestId)) return;
-    setPromoting(previous => new Set(previous).add(requestId));
+    if (!target || queueActions().has(requestId)) return;
+    setQueueActions(previous => new Map(previous).set(requestId, runId ? "steer" : "withdraw"));
     try {
-      await api(`conversations/${encodeURIComponent(target)}/steer-queued`, "POST", {
+      await api(`conversations/${encodeURIComponent(target)}/${runId ? "steer-queued" : "withdraw-queued"}`, "POST", {
         requestId: parseWorkspaceItemId(requestId)?.id ?? requestId,
-        runId: parseWorkspaceItemId(runId)?.id ?? runId,
+        runId: runId ? parseWorkspaceItemId(runId)?.id ?? runId : undefined,
       });
     } catch (error) {
       if (target === id()) report(error instanceof ApiError && error.status === 409
-        ? t("当前回复或队列已经变化，请查看最新消息。", "The turn or queue changed. Check the latest messages.")
+        ? !runId ? t("消息已出队，无法撤回", "This message has left the queue and cannot be withdrawn.")
+        : t("当前回复或队列已经变化，请查看最新消息。", "The turn or queue changed. Check the latest messages.")
         : error);
     } finally {
-      setPromoting(previous => {
-        const next = new Set(previous);
+      setQueueActions(previous => {
+        const next = new Map(previous);
         next.delete(requestId);
         return next;
       });
@@ -1291,7 +1292,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     loadingOlder: () => !!id() && olderPending() === id(),
     olderFailed: () => !!id() && olderFailed() === id(),
     traceRef: (messageId: string) => historyState.traceRefs?.[messageId],
-    queuedPrompts, promoting, steerQueued,
+    queuedPrompts, queueActions, steerQueued: (id: string, run: string) => changeQueued(id, run),
+    withdrawQueued: (id: string) => changeQueued(id),
     remoteHistoryStatus,
     historyReadFailed: () => !historyLoaded() && (historySync[id()] === "failed" || historySync[id()] === "retrying"),
     retryHistory: () => history().catch(report),
