@@ -238,7 +238,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.run_android == 'true' }}
     name: Android unit tests and lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -254,7 +254,7 @@ jobs:
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006"
       - run: npm ci
       - name: Run Android unit tests and lint
-        run: (cd apps/android && ./gradlew :app:testDebugUnitTest :app:lintDebug -x buildTailnet --no-daemon)
+        run: (cd apps/android && ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon)

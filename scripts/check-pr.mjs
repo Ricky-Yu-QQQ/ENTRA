@@ -164,11 +164,11 @@ if (needUiReminder) {
 
 if (needAndroid) {
   if (runAndroid) {
-    runCommand("./gradlew", [":app:testDebugUnitTest", ":app:lintDebug", "-x", "buildTailnet", "--no-daemon"], {
+    runCommand("./gradlew", [":app:testDebugUnitTest", ":app:lintDebug", "--no-daemon"], {
       cwd: "apps/android",
     });
   } else {
-    console.log("\nReminder: Android-relevant files changed. Run `(cd apps/android && ./gradlew :app:testDebugUnitTest :app:lintDebug -x buildTailnet --no-daemon)` (or pass `--android`).");
+    console.log("\nReminder: Android-relevant files changed. Run `(cd apps/android && ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon)` (or pass `--android`).");
   }
 }
 
