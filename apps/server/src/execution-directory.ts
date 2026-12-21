@@ -1,3 +1,4 @@
+import type { TraceStep } from "@entra/contracts";
 import { CodexAppServerDriver } from "@entra/providers";
 import { mkdirSync, lstatSync } from "node:fs";
 import type { ExecutionContext } from "./execution-runtime.js";
@@ -62,7 +63,11 @@ export class ExecutionDirectory {
       requestTimeoutMs: 5000,
     });
 
-    type Result = { type: "answer" | "failed"; body: string };
+    type Result = {
+      type: "answer" | "failed";
+      body: string;
+      traceSteps?: TraceStep[];
+    };
     let finish!: (r: Result) => void;
     const result = new Promise<Result>((resolve) => {
       finish = resolve;
@@ -79,15 +84,59 @@ export class ExecutionDirectory {
         disableRuntimeConnectors: true,
       });
       let body = "";
+      const steps = new Map<string, TraceStep>();
       await driver.subscribe(session.id, (event) => {
         if (event.runId !== ctx.runId || event.sessionId !== session.id) return;
         if (ctx.signal.aborted) return;
+        if (event.type === "message_delta" && event.phase === "commentary") {
+          const id = "commentary:" + (event.itemId ?? "");
+          const previous = steps.get(id);
+          steps.set(id, {
+            id,
+            kind: "commentary",
+            label: "",
+            status: "completed",
+            startedAt: previous?.startedAt ?? new Date().toISOString(),
+            durationMs: 0,
+            detail: (previous?.detail ?? "") + event.delta,
+          });
+        }
+        if (event.type === "tool_call") {
+          const command = event.toolName === "commandExecution";
+          steps.set(event.toolCallId, {
+            id: event.toolCallId,
+            kind: command ? "command" : "tool",
+            label: event.toolName,
+            status: "running",
+            startedAt: new Date().toISOString(),
+            durationMs: 0,
+            actions: event.actions,
+            detail:
+              command && typeof event.args === "string"
+                ? "$ " + event.args
+                : undefined,
+          });
+        }
+        if (event.type === "tool_update") {
+          const step = steps.get(event.toolCallId);
+          if (step) {
+            if (event.status === "completed") step.status = "completed";
+            if (event.status === "failed" || event.status === "cancelled")
+              step.status = "failed";
+            step.durationMs = Math.max(
+              0,
+              Date.now() - Date.parse(step.startedAt),
+            );
+            if (step.kind === "command" && typeof event.output === "string")
+              step.detail = (step.detail ?? "") + "\n" + event.output;
+          }
+        }
         if (event.type === "message_delta" && event.phase !== "commentary") {
           body += event.delta;
           this.delta?.(scope, ctx.runId, event.delta, event.itemId);
         }
         if (event.type === "run_finished" && body)
-          finish({ type: "answer", body });
+          finish({ type: "answer", body, traceSteps: [...steps.values()] });
         else if (
           [
             "run_failed",

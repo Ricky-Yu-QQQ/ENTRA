@@ -169,6 +169,33 @@ it.each([false, true])(
           expect(
             (await api("runs/" + crypto.randomUUID() + "/trace")).status,
           ).toBe(404);
+          const page = await (await api(trace + "?page=0")).json();
+          expect(page.total).toBe(300);
+          expect(page.steps[0].kind).toBe("commentary");
+          expect(JSON.stringify(page)).not.toContain("private-output");
+          expect(
+            (await (await api(trace + "?step=1")).json()).detail,
+          ).toContain("echo check-1");
+          const compact = await (
+            await api("conversations/" + ids[1] + "/messages?compact=1")
+          ).json();
+          const message = compact.messages[1],
+            ref = compact.traceRefs[message.id];
+          expect(ref.count).toBe(300);
+          const detail = (id: string) =>
+            api(
+              "conversations/" +
+                id +
+                "/messages/" +
+                message.id +
+                "/trace?version=" +
+                ref.version +
+                "&step=1",
+            );
+          expect((await (await detail(ids[1])).json()).detail).toContain(
+            "echo check-1",
+          );
+          expect((await detail(ids[3])).status).toBe(404);
           expect(await history(ids[0])).toEqual([]);
           expect(await history(ids[3])).toEqual([]);
           const frames: {

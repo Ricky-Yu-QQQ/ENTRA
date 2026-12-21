@@ -1,3 +1,4 @@
+import { processQuery, processView } from "./process-view.js";
 import {
   botInput,
   sideInput,
@@ -35,7 +36,7 @@ import {
 } from "@entra/contracts";
 import { EventJournal, type ThreadScope } from "@entra/core";
 import { ExecutionRuntime } from "./execution-runtime.js";
-import { historyPage } from "./history-page.js";
+import { historyPage, traceVersion } from "./history-page.js";
 import type { ReceiptService } from "./wake.js";
 
 export interface ExecutionHost {
@@ -183,6 +184,26 @@ export function executionApp(
   );
   const traceRoute = "/api/runs/:id/trace";
   if (directory) {
+    const savedTrace = "/api/conversations/:id/messages/:messageId/trace";
+    chatRoutes.add(savedTrace);
+    app.get<{ Params: { id: string; messageId: string } }>(
+      savedTrace,
+      async (req, reply) => {
+        const { id, messageId } = req.params;
+        if (
+          req.authPrincipal?.kind !== "admin" ||
+          !directory.allows(current(req)) ||
+          lookup(messageId)?.conversationId !== id
+        )
+          return reply.code(404).send();
+        const steps = storage.getMessage(messageId)!.traceSteps;
+        const query = processQuery.safeParse(req.query);
+        if (!query.success) return reply.code(400).send();
+        if ((req.query as { version?: string }).version !== traceVersion(steps))
+          return reply.code(409).send();
+        return processView(steps, query.data);
+      },
+    );
     app.get<{ Params: { id: string } }>(traceRoute, async (req, reply) => {
       const row = db
         .prepare(
@@ -200,6 +221,23 @@ export function executionApp(
         !directory.allows(target)
       )
         return reply.code(404).send();
+      const query = processQuery.safeParse(req.query);
+      if (!query.success) return reply.code(400).send();
+      if (query.data.page !== undefined || query.data.step !== undefined) {
+        const saved = db
+          .prepare("SELECT message_id FROM execution_messages WHERE run_id=?")
+          .get(row.id);
+        if (
+          !saved ||
+          lookup(String(saved.message_id))?.conversationId !==
+            target.conversationId
+        )
+          return reply.code(404).send();
+        return processView(
+          storage.getMessage(String(saved.message_id))!.traceSteps,
+          query.data,
+        );
+      }
       return { run: row };
     });
     const register = (c: { id: string; agentId: string }) => {
@@ -1025,17 +1063,26 @@ export function executionApp(
       scope.generation,
       scope.agentId,
     );
-    const query = req.query as { historyVersion?: string };
+    const query = req.query as { historyVersion?: string; compact?: string };
     return {
       ...historyPage(
         MessageSchema.array().parse(
           messages.map((m) =>
-            files ? { ...m, artifacts: files.refs(String(m.id)) } : m,
+            files
+              ? { ...m, artifacts: files.refs(String(m.id)) }
+              : directory?.allows(scope) && m.role === "assistant"
+                ? {
+                    ...m,
+                    traceSteps: storage.getMessage(String(m.id))?.traceSteps,
+                  }
+                : m,
           ),
         ),
         {},
         {},
         query.historyVersion,
+        undefined,
+        query.compact === "1",
       ),
       executionPending: directory ? active.has(scope) : active.size > 0,
       executionPaused: failed,

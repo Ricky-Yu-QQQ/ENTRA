@@ -3,7 +3,12 @@ import type { ExecutionMail, Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { loadResult, fieldSchema } from "@entra/contracts";
+import {
+  loadResult,
+  fieldSchema,
+  TraceStepSchema,
+  type TraceStep,
+} from "@entra/contracts";
 import {
   atomic,
   TurnScheduler,
@@ -73,7 +78,12 @@ export type ExecutionContext = {
   updateTask: (args: unknown) => string | number | void;
 };
 type Output =
-  | { type: "answer" | "failed"; body: string; artifactIds?: string[] }
+  | {
+      type: "answer" | "failed";
+      body: string;
+      artifactIds?: string[];
+      traceSteps?: TraceStep[];
+    }
   | { type: "silent" | "retry" | "requestApproval" };
 
 // Isolated v40 composition root. The v39 daemon must not start a second
@@ -540,6 +550,15 @@ export class ExecutionRuntime {
           if (output.type === "answer" && !delivered) {
             const key = randomUUID();
             this.publish(attempt, key, output.body);
+            if (output.traceSteps?.length)
+              this.db
+                .prepare("UPDATE messages SET trace_steps=? WHERE id=?")
+                .run(
+                  JSON.stringify(
+                    TraceStepSchema.array().parse(output.traceSteps),
+                  ),
+                  key,
+                );
             this.events?.message(key);
           }
           if (output.type === "failed") this.queue.finish(attempt, "fail");
