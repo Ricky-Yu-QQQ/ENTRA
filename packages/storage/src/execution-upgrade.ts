@@ -7,6 +7,7 @@ export function inventory(db: DatabaseSync) {
     Number(db.prepare("SELECT count(*) n FROM " + from).get()?.n);
   return {
     tasks: count("tasks"),
+    externalActions: count("external_actions"),
     attempts: count("task_runs"),
     messages: count("messages"),
     sessions: count("agent_sessions"),
@@ -117,20 +118,29 @@ CREATE TEMP VIEW evidence AS
  ELSE t.source END kind
  FROM tasks t LEFT JOIN assistant_messages m ON m.task_id=t.id
  LEFT JOIN channel_deliveries d ON d.task_id=t.id LEFT JOIN claims a ON a.task_id=t.id;
+CREATE TABLE confirmed_steers(
+ legacy_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id),run_id TEXT NOT NULL REFERENCES task_runs(id),
+ message_id TEXT UNIQUE NOT NULL REFERENCES messages(id));
+INSERT INTO confirmed_steers
+ SELECT e.id,r.id,m.id FROM evidence e JOIN messages m ON m.id=e.id AND m.conversation_id=e.conversation_id
+ JOIN task_runs r ON r.id=m.run_id AND r.conversation_id=e.conversation_id AND r.agent_id=e.agent_id
+ WHERE e.source='chat' AND e.status='COMPLETED' AND e.attempt_count=0 AND m.role='user' AND r.task_id!=e.id;
 INSERT INTO turns
  SELECT 'turn:'||id,id,conversation_id,agent_id,kind,
  CASE WHEN status LIKE 'WAITING_%' THEN 'WAITING' ELSE status END,
  priority,attempt_count,max_attempts,lease_owner,lease_expires_at,created_at,
- CASE WHEN status IN ('COMPLETED','FAILED','CANCELLED') THEN updated_at END FROM evidence WHERE status!='CREATED';
+ CASE WHEN status IN ('COMPLETED','FAILED','CANCELLED') THEN updated_at END FROM evidence WHERE status!='CREATED' AND id NOT IN (SELECT legacy_id FROM confirmed_steers);
 INSERT INTO runs SELECT r.id,t.id,r.attempt,r.provider_id,r.session_id,
  CASE WHEN r.status IN ('WAITING_USER','WAITING_EXTERNAL') THEN 'WAITING' ELSE r.status END,r.started_at,r.finished_at,NULL
  FROM task_runs r JOIN turns t ON t.legacy_id=r.task_id AND t.agent_id=r.agent_id AND t.conversation_id=r.conversation_id;
 INSERT INTO automation_runs SELECT a.routine_id,a.task_id,t.id FROM claims a JOIN turns t ON t.legacy_id=a.task_id;
 INSERT INTO turn_inputs(turn_id,conversation_id,agent_id,event_id,source_kind,source_id,ordinal,scope_id)
- SELECT t.id,t.conversation_id,t.agent_id,t.source||':'||coalesce(i.message_id,e.prompt,e.request,e.id),t.source,
- coalesce(i.message_id,e.prompt,e.request,e.id),row_number() OVER(PARTITION BY t.id ORDER BY msg.seq)-1,t.conversation_id
+ SELECT t.id,t.conversation_id,t.agent_id,t.source||':'||coalesce(i.message_id,u.id,e.prompt,e.request,e.id),t.source,
+ coalesce(i.message_id,u.id,e.prompt,e.request,e.id),row_number() OVER(PARTITION BY t.id ORDER BY coalesce(msg.seq,u.seq))-1,t.conversation_id
  FROM turns t JOIN evidence e ON e.id=t.legacy_id LEFT JOIN workspace_inbox i ON i.wake_id=e.id
- LEFT JOIN messages msg ON msg.id=i.message_id;
+ LEFT JOIN messages msg ON msg.id=i.message_id
+ LEFT JOIN (SELECT r.turn_id,m.id,m.seq,m.conversation_id FROM messages m JOIN runs r ON r.id=m.run_id WHERE m.role='user') u
+ ON u.turn_id=t.id AND u.conversation_id=t.conversation_id AND t.source='chat' AND i.message_id IS NULL;
 INSERT INTO business_tasks
  SELECT e.id,e.agent_id,r.conversation_id,NULL,e.conversation_id,1,
  CASE e.status WHEN 'CREATED' THEN 'DRAFT' WHEN 'RUNNING' THEN 'IN_PROGRESS' WHEN 'RETRYING' THEN 'IN_PROGRESS'
@@ -139,6 +149,8 @@ INSERT INTO business_tasks
  WHERE e.kind IN ('task','workspace') AND e.root IS NULL AND e.source='task';
 INSERT INTO task_turns SELECT b.id,t.id,'execute',1 FROM business_tasks b JOIN turns t ON t.legacy_id=b.id;
 INSERT INTO task_turns SELECT e.root,t.id,'supplement',1 FROM evidence e JOIN turns t ON t.legacy_id=e.id WHERE e.root IS NOT NULL;
+INSERT OR IGNORE INTO task_turns SELECT e.root,r.turn_id,'supplement',1 FROM evidence e
+ JOIN confirmed_steers s ON s.legacy_id=e.id JOIN runs r ON r.id=s.run_id WHERE e.root IS NOT NULL;
 INSERT INTO task_turns SELECT b.id,r.turn_id,'create',1 FROM business_tasks b JOIN evidence e ON e.id=b.id
  LEFT JOIN task_plans p ON p.task_id=b.id JOIN runs r ON r.id=coalesce(e.sender,p.origin_run_id);
 INSERT INTO task_dependencies SELECT p.task_id,j.value FROM task_plans p,json_each(p.depends_on) j;

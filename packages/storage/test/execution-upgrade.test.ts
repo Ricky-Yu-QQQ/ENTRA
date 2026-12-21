@@ -222,3 +222,28 @@ it.each([38, 39] as const)(
     }
   },
 );
+
+it("maps a confirmed steer to its receiving run and preserves the external action receipt", () => {
+  const db = new DatabaseSync(":memory:");
+  fixture(db);
+  db.exec(`
+ INSERT INTO tasks(id,agent_id,conversation_id,title,description,status,attempt_count,created_at,updated_at,source)
+ VALUES('append','a','c','x','private','COMPLETED',0,'now','now','chat');
+ INSERT INTO messages(id,conversation_id,run_id,seq,role,content,created_at) VALUES ('ask','c','r1',2,'user','private','now'),('append','c','r2',3,'user','private','now');
+ INSERT INTO external_actions VALUES('op','key','write','completed','ap','more','private','private','now','now');
+ `);
+  upgradeCopy(db);
+  expect(
+    db
+      .prepare(
+        "SELECT source_id FROM turn_inputs JOIN turns ON turn_id=turns.id WHERE legacy_id='chat' ORDER BY ordinal",
+      )
+      .all(),
+  ).toEqual([{ source_id: "ask" }, { source_id: "append" }]);
+  expect(
+    db.prepare("SELECT count(*) n FROM turns WHERE legacy_id='append'").get()
+      ?.n,
+  ).toBe(0);
+  expect(inventory(db).externalActions).toBe(1);
+  db.close();
+});
