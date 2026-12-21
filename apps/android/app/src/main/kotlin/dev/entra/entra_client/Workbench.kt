@@ -37,7 +37,39 @@ internal data class Transcript(
     val canReplyToParts: Boolean = false,
     val editableMessageId: String? = null,
     val approvals: Map<String, JSONObject> = emptyMap(),
+    val queuedPrompts: List<QueuedPrompt> = emptyList(),
+    val promptFailures: Map<String, String> = emptyMap(),
+    val channelFailures: List<ChannelFailure> = emptyList(),
+    val channelRetryStates: List<ChannelRetryState> = emptyList(),
+    val channelTaskActivities: List<ChannelTaskActivity> = emptyList(),
+    val channelRunsCount: Int = 0,
 )
+
+internal fun parseTranscript(
+    result: JSONObject,
+    group: Boolean,
+    merged: List<Message>,
+    nextBefore: Long?,
+): Transcript {
+    val failuresMap = if (group) emptyMap() else result.optJSONObject("promptFailures")?.let { obj ->
+        obj.keys().asSequence().mapNotNull { id -> obj.string(id)?.let { id to it } }.toMap()
+    }.orEmpty()
+    return Transcript(
+        messages = merged.distinctBy(Message::rowId),
+        before = nextBefore,
+        loaded = true,
+        working = true,
+        canReplyToParts = result.optBoolean("canReplyToParts"),
+        editableMessageId = result.string("editableMessageId"),
+        approvals = result.objects("approvals").associateBy { it.text("id") },
+        queuedPrompts = if (group) emptyList() else result.objects("queuedPrompts").mapNotNull(QueuedPrompt::from),
+        promptFailures = failuresMap,
+        channelFailures = if (group) result.objects("failed").mapNotNull(ChannelFailure::from) else emptyList(),
+        channelRetryStates = if (group) result.objects("retryStates").mapNotNull(ChannelRetryState::from) else emptyList(),
+        channelTaskActivities = if (group) result.objects("taskActivities").mapNotNull(ChannelTaskActivity::from) else emptyList(),
+        channelRunsCount = if (group) result.optJSONObject("runs")?.length() ?: 0 else 0,
+    )
+}
 
 internal data class LiveReply(
     val id: String,
@@ -45,21 +77,27 @@ internal data class LiveReply(
     val surfaces: Map<String, JSONObject> = emptyMap(),
     val working: Boolean = false,
     val runningSteps: Map<String, String> = emptyMap(),
+    val steps: List<JSONObject> = emptyList(),
 ) {
     // Replayed tool calls may belong to an already finished run. Only the live
     // index can confirm them until the journal reaches its high-water mark.
     fun visibleDuringSync(caughtUp: Boolean, serverRunId: String?) = caughtUp || id == serverRunId
 
     fun updateSteps(payload: JSONObject): LiveReply {
-        val steps = runningSteps.toMutableMap()
+        val active = runningSteps.toMutableMap()
+        val ordered = LinkedHashMap<String, JSONObject>()
+        for (existing in steps) {
+            existing.string("id")?.let { ordered[it] = existing }
+        }
         val changed = if (payload.has("traceSteps")) payload.objects("traceSteps") else listOfNotNull(payload.optJSONObject("step"))
         for (step in changed) {
             val id = step.string("id") ?: continue
+            ordered[id] = step
             val label = step.text("label").trim()
-            if (step.string("status") == "running" && label.isNotEmpty()) steps[id] = label
-            else steps.remove(id)
+            if (step.string("status") == "running" && label.isNotEmpty()) active[id] = label
+            else active.remove(id)
         }
-        return copy(working = true, runningSteps = steps)
+        return copy(working = true, runningSteps = active, steps = ordered.values.toList())
     }
 
     fun append(itemId: String?, delta: String): LiveReply {
@@ -101,6 +139,7 @@ internal class Workbench(
     private var peerEndpoint: HttpUrl? = null
     private var indexRestored = false
 
+    val rootWorkbench: Workbench get() = parent ?: this
     val chatWorkbenches: List<Workbench> get() = topology?.hosts?.mapNotNull { peers[it.id] } ?: listOf(this)
     val selectedWorkbench: Workbench get() = selectedPeer ?: this
     val creationWorkbench: Workbench get() = topology?.gateway?.let(peers::get) ?: this
@@ -110,6 +149,25 @@ internal class Workbench(
     val displayHost: String? get() = hostLabel ?: workspaceName ?: credentials?.host?.host
     val hostKey: String get() = peerId ?: credentials?.host.toString()
 
+    private var usageState by mutableStateOf<UsageReport?>(null)
+    val usageReport: UsageReport? get() = parent?.usageReport ?: usageState
+    private var usageBusy by mutableStateOf(false)
+    val usageLoading: Boolean get() = parent?.usageLoading ?: usageBusy
+    private var usageFailure by mutableStateOf<String?>(null)
+    val usageError: String? get() = parent?.usageError ?: usageFailure
+    private var usageJob: Job? = null
+
+    private val quotaStates = mutableStateMapOf<Pair<String, String>, QuotaEntry>()
+    private val quotaBusy = mutableStateMapOf<Pair<String, String>, Boolean>()
+    private var quotasJob: Job? = null
+    private var quotasFetchedAt = 0L
+
+    fun quotaEntry(hostKey: String, provider: String): QuotaEntry? =
+        if (parent != null) parent.quotaEntry(hostKey, provider) else quotaStates[hostKey to provider]
+
+    fun isQuotaRefreshing(hostKey: String, provider: String): Boolean =
+        if (parent != null) parent.isQuotaRefreshing(hostKey, provider) else quotaBusy[hostKey to provider] == true
+
     var appearance by mutableStateOf(ThemeChoice.load(local))
         private set
 
@@ -117,13 +175,22 @@ internal class Workbench(
         appearance = theme
         local.edit { putString("appearance.theme", theme.name) }
     }
-    private var showReplyBackground by mutableStateOf(local.getBoolean("appearance.replyBackground", false))
+    private var showReplyBackground by mutableStateOf(local.getBoolean("appearance.replyBackground", true))
     val replyBackground: Boolean get() = parent?.replyBackground ?: showReplyBackground
 
     fun chooseReplyBackground(enabled: Boolean) {
         if (parent != null) return parent.chooseReplyBackground(enabled)
         showReplyBackground = enabled
         local.edit { putBoolean("appearance.replyBackground", enabled) }
+    }
+
+    private var selectedChatFontSize by mutableStateOf(ChatFontSize.load(local))
+    val chatFontSize: ChatFontSize get() = parent?.chatFontSize ?: selectedChatFontSize
+
+    fun chooseChatFontSize(size: ChatFontSize) {
+        if (parent != null) return parent.chooseChatFontSize(size)
+        selectedChatFontSize = size
+        local.edit { putString("appearance.chatFontSize", size.key) }
     }
 
     var reduceMotion by mutableStateOf(local.getBoolean("appearance.reduceMotion", false))
@@ -226,6 +293,7 @@ internal class Workbench(
                         runCatching { MobileWorkspace.decode(JSONObject(saved)) }.getOrNull()
                     }
                     if (directory == null) restoreIndex() else updateDirectory(directory)
+                    restoreUsageAndQuotas()
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -592,6 +660,182 @@ internal class Workbench(
         previews = JSONObject()
         groupPreviews = JSONObject()
         replies = JSONObject()
+        if (parent == null) {
+            usageJob?.cancel()
+            usageJob = null
+            usageState = null
+            usageBusy = false
+            usageFailure = null
+            quotasJob?.cancel()
+            quotasJob = null
+            quotasFetchedAt = 0L
+            quotaStates.clear()
+            quotaBusy.clear()
+        }
+    }
+
+    private suspend fun restoreUsageAndQuotas() {
+        val host = cachedHost() ?: return
+        val stamp = session
+        val savedUsage = cache.readNamed(host, "usage-365")
+        val savedQuotas = cache.readNamed(host, "quotas")
+        if (stamp != session) return
+        if (savedUsage != null && usageState == null) {
+            usageState = runCatching { UsageReport.fromJson(savedUsage) }.getOrNull()
+        }
+        if (savedQuotas != null) {
+            for (key in savedQuotas.keys()) {
+                val sep = key.indexOf('|')
+                if (sep <= 0) continue
+                val pair = key.substring(0, sep) to key.substring(sep + 1)
+                if (pair in quotaStates) continue
+                savedQuotas.optJSONObject(key)?.let { obj ->
+                    runCatching { QuotaEntry.fromJson(obj) }.getOrNull()?.let { quotaStates[pair] = it }
+                }
+            }
+        }
+    }
+
+    fun ensureUsageLoaded() {
+        if (parent != null) return parent.ensureUsageLoaded()
+        val stale = usageState == null || System.currentTimeMillis() - (usageState?.updatedAtMs ?: 0L) > 60_000L
+        if (stale && !usageBusy) refreshUsage()
+    }
+
+    fun refreshUsage() {
+        if (parent != null) return parent.refreshUsage()
+        if (usageJob?.isActive == true) return
+        val targets = chatWorkbenches
+        if (targets.isEmpty() || targets.none { it.connected }) return
+        val stamp = session
+        val host = cachedHost()
+        usageBusy = true
+        usageFailure = null
+        usageJob = scope.launch {
+            try {
+                val results = coroutineScope {
+                    targets.map { owner ->
+                        async {
+                            val name = owner.displayHost ?: owner.hostKey
+                            if (!owner.connected) return@async Triple(owner, name, null as JSONObject?)
+                            val data = runCatching { owner.resource("api/usage", mapOf("days" to "365")) }
+                                .onFailure { if (it is CancellationException) throw it }
+                                .getOrNull()
+                            Triple(owner, name, data)
+                        }
+                    }.map { it.await() }
+                }
+                if (stamp != session) return@launch
+                val included = mutableListOf<String>()
+                val unavailable = mutableListOf<String>()
+                val rows = mutableListOf<UsageRow>()
+                var from = ""
+                var until = ""
+                for ((owner, name, data) in results) {
+                    if (data == null) {
+                        unavailable.add(name)
+                    } else {
+                        included.add(name)
+                        if (data.text("until") > until) {
+                            until = data.text("until")
+                            from = data.text("from")
+                        }
+                        for (row in data.objects("usage")) rows.add(UsageRow.fromApi(row, owner.hostKey, name))
+                    }
+                }
+                if (included.isEmpty()) {
+                    if (usageState == null) usageFailure = "无法读取用量数据，请重试"
+                } else {
+                    val report = UsageReport(from, until, rows, included, unavailable, System.currentTimeMillis())
+                    usageState = report
+                    usageFailure = null
+                    if (host != null) cache.writeNamed(host, "usage-365", report.toJson())
+                }
+            } finally {
+                if (stamp == session) usageBusy = false
+            }
+        }
+    }
+
+    fun ensureQuotasLoaded() {
+        if (parent != null) return parent.ensureQuotasLoaded()
+        val stale = quotasFetchedAt == 0L || System.currentTimeMillis() - quotasFetchedAt > 60_000L
+        if (stale && quotasJob?.isActive != true) refreshQuotas()
+    }
+
+    fun refreshQuotas() {
+        if (parent != null) return parent.refreshQuotas()
+        if (quotasJob?.isActive == true) return
+        val targets = chatWorkbenches
+        if (targets.isEmpty() || targets.none { it.connected }) return
+        val stamp = session
+        val host = cachedHost()
+        quotasJob = scope.launch {
+            try {
+                coroutineScope {
+                    for (owner in targets) {
+                        if (!owner.connected) continue
+                        for (provider in quotaProviders) {
+                            launch {
+                                val key = owner.hostKey to provider
+                                quotaBusy[key] = true
+                                try {
+                                    val data = owner.quotaResource(provider)
+                                    if (stamp != session) return@launch
+                                    val status = data.text("status")
+                                    val prev = quotaStates[key]
+                                    if (status == "failed" && prev?.status == "ready") {
+                                        quotaStates[key] = prev.copy(stale = true)
+                                    } else {
+                                        quotaStates[key] = QuotaEntry(data, System.currentTimeMillis(), stale = false, status = status)
+                                    }
+                                } catch (error: Exception) {
+                                    if (error is CancellationException) throw error
+                                    if (stamp != session) return@launch
+                                    val prev = quotaStates[key]
+                                    when {
+                                        error is ApiError && error.status == 403 ->
+                                            quotaStates[key] = QuotaEntry(json("status" to "unsupported_daemon"), System.currentTimeMillis(), status = "unsupported_daemon")
+                                        error is ApiError && error.status == 404 ->
+                                            quotaStates[key] = QuotaEntry(json("status" to "unsupported"), System.currentTimeMillis(), status = "unsupported")
+                                        prev?.status == "ready" ->
+                                            quotaStates[key] = prev.copy(stale = true)
+                                        else ->
+                                            quotaStates[key] = QuotaEntry(json("status" to "failed"), System.currentTimeMillis(), status = "failed")
+                                    }
+                                } finally {
+                                    if (stamp == session) quotaBusy.remove(key)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (stamp == session) {
+                    quotasFetchedAt = System.currentTimeMillis()
+                    if (host != null) {
+                        val saved = JSONObject()
+                        for ((pair, entry) in quotaStates) {
+                            if (entry.status == "ready") saved.put("${pair.first}|${pair.second}", entry.toJson())
+                        }
+                        cache.writeNamed(host, "quotas", saved)
+                    }
+                }
+            } finally {
+                if (stamp == session) quotasJob = null
+            }
+        }
+    }
+
+    suspend fun quotaResource(providerId: String): JSONObject {
+        val route = connection ?: throw IOException("尚未连接工作区")
+        try {
+            return withContext(Dispatchers.IO) { route.quota(providerId) }.also {
+                if (route !== connection) throw CancellationException("Workspace changed")
+            }
+        } catch (error: ApiError) {
+            if (route === connection && error.status == 401) connectionRejected()
+            throw error
+        }
     }
 
     private fun listen(route: Connection) {
@@ -825,7 +1069,20 @@ internal class Workbench(
     fun group(chat: ChatKey): Group? = groups.find { it.id == chat.id }
 
     fun groupMembers(group: Group?): List<Bot> =
-        group?.members.orEmpty().mapNotNull { id -> bots.find { it.id == id } }
+        group?.members.orEmpty().mapNotNull { id -> botWithAddress(id)?.let { if (it.id == id) it else it.copy(id = id) } }
+
+    fun allWorkspaceBots(includePaused: Boolean = false, includeDot: Boolean = false): List<WorkspaceBotOption> {
+        val root = parent ?: this
+        return root.chatWorkbenches.flatMap { owner ->
+            owner.bots.filter { bot ->
+                (includePaused || bot.status != "paused") &&
+                    (includeDot || bot.provider != "external-dot-mcp")
+            }.map { bot ->
+                val addressed = if (owner === this) bot.id else "${owner.hostKey}~${bot.id}"
+                WorkspaceBotOption(addressed, if (bot.id == addressed) bot else bot.copy(id = addressed), owner.displayHost.takeIf { owner !== this })
+            }
+        }
+    }
 
     fun groupThread(group: Group, botId: String): Thread? =
         threads.find { it.kind == "channel" && it.spaceId == group.spaceId && it.botId == botId }
@@ -905,10 +1162,28 @@ internal class Workbench(
         if (approvalDecisions.size > 128) approvalDecisions.remove(approvalDecisions.keys.first { it != id })
     }
 
+    private val unreadAnchors = mutableStateMapOf<ChatKey, String>()
+    private val pendingUnreadSeq = mutableMapOf<ChatKey, Long>()
+    private val draftAttachments = mutableStateMapOf<String, List<DraftAttachment>>()
+    private val pinnedWorkspaces = mutableStateMapOf<String, Boolean>()
+
+    fun firstUnreadMessageId(chat: ChatKey): String? = unreadAnchors[chat]
+
     fun open(chat: ChatKey, link: ChatMessageLink? = null) {
         parent?.let { owner ->
             if (owner.selectedPeer !== this) owner.selectedWorkbench.leave()
             owner.selectedPeer = this
+        }
+        val readKey = key(chat, "read")
+        val prevSeq = read[readKey] ?: local.getLong(readKey, 0L)
+        val hasUnread = if (chat.group) group(chat)?.let(::groupUnread) == true
+            else threads.find { it.id == chat.id }?.let(::unread) == true
+        if (hasUnread) {
+            pendingUnreadSeq[chat] = prevSeq
+            unreadAnchors.remove(chat)
+        } else {
+            pendingUnreadSeq.remove(chat)
+            unreadAnchors.remove(chat)
         }
         messageLink = link
         activeChat = chat
@@ -924,7 +1199,14 @@ internal class Workbench(
         open(chat, messageId?.let { ChatMessageLink(chat, it, "", "reply", null) })
     }
 
-    fun leave() { activeChat = null; messageLink = null }
+    fun leave() {
+        activeChat?.let {
+            unreadAnchors.remove(it)
+            pendingUnreadSeq.remove(it)
+        }
+        activeChat = null
+        messageLink = null
+    }
 
     fun botWithAddress(id: String): Bot? {
         val parts = id.split('~', limit = 2)
@@ -979,23 +1261,36 @@ internal class Workbench(
         local.edit { putString(key, value) }
     }
 
-    fun attachment(chat: ChatKey): DraftAttachment? {
-        val key = key(chat, "attachment")
-        val name = local.getString(key, null) ?: return null
-        return DraftAttachment(name, local.getString("$key|text", "").orEmpty())
+    fun attachments(chat: ChatKey): List<DraftAttachment> = draftAttachments[key(chat, "attachments")].orEmpty()
+
+    fun addAttachments(chat: ChatKey, files: List<DraftAttachment>) {
+        if (files.isEmpty()) return
+        val slot = key(chat, "attachments")
+        val existing = draftAttachments[slot].orEmpty()
+        val seen = existing.map(DraftAttachment::id).toHashSet()
+        draftAttachments[slot] = (existing + files.filter { seen.add(it.id) }).take(MAX_CHAT_ATTACHMENTS)
     }
 
-    fun attachment(chat: ChatKey, value: DraftAttachment?) {
-        val key = key(chat, "attachment")
-        local.edit {
-            if (value == null) {
-                remove(key)
-                remove("$key|text")
-            } else {
-                putString(key, value.name)
-                putString("$key|text", value.text)
-            }
-        }
+    fun removeAttachment(chat: ChatKey, id: String) {
+        val slot = key(chat, "attachments")
+        val updated = draftAttachments[slot].orEmpty().filterNot { it.id == id }
+        if (updated.isEmpty()) draftAttachments.remove(slot) else draftAttachments[slot] = updated
+    }
+
+    fun clearAttachments(chat: ChatKey) {
+        draftAttachments.remove(key(chat, "attachments"))
+    }
+
+    fun pinnedWorkspace(thread: Thread): Boolean {
+        val key = storagePrefix() + "pin-ws|${thread.id}"
+        return pinnedWorkspaces[key] ?: local.getBoolean(key, false)
+    }
+
+    fun togglePinWorkspace(thread: Thread) {
+        val key = storagePrefix() + "pin-ws|${thread.id}"
+        val value = !pinnedWorkspace(thread)
+        pinnedWorkspaces[key] = value
+        local.edit { putBoolean(key, value) }
     }
 
     fun pinned(bot: Bot): Boolean {
@@ -1078,7 +1373,10 @@ internal class Workbench(
                 val result = withContext(Dispatchers.IO) {
                     source.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
                         query = buildMap {
-                            if (!chat.group) put("replyParts", "1")
+                            if (!chat.group) {
+                                put("replyParts", "1")
+                                put("compact", "1")
+                            }
                             before?.let { put("before", it.toString()) }
                         })
                 }
@@ -1093,10 +1391,18 @@ internal class Workbench(
                     } else messages
                 val retainedEarlier = !earlier && merged.size > messages.size
                 val next = if (retainedEarlier) previous.before else (result.opt("nextBefore") as? Number)?.toLong()
-                val updated = Transcript(merged.distinctBy(Message::rowId), next, loaded = true, working = true,
-                    canReplyToParts = result.optBoolean("canReplyToParts"), editableMessageId = result.string("editableMessageId"),
-                    approvals = result.objects("approvals").associateBy { it.text("id") })
+                val updated = parseTranscript(result, chat.group, merged, next)
                 transcripts[chat] = updated
+                val prevSeq = pendingUnreadSeq[chat]
+                if (!earlier && prevSeq != null && unreadAnchors[chat] == null) {
+                    val anchor = updated.messages.firstOrNull { !it.mine && (it.sequence ?: 0L) > prevSeq }
+                    if (anchor != null) {
+                        unreadAnchors[chat] = anchor.rowId
+                        pendingUnreadSeq.remove(chat)
+                    } else if (updated.messages.isNotEmpty() && updated.messages.none { (it.sequence ?: 0L) > prevSeq }) {
+                        pendingUnreadSeq.remove(chat)
+                    }
+                }
                 if (host != null) cache.writeTranscript(host, chat, updated)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -1125,26 +1431,94 @@ internal class Workbench(
     fun sending(chat: ChatKey) = chat in submittingChats
     fun stopping(chat: ChatKey) = chat in stoppingChats
 
-    fun send(chat: ChatKey, value: String, attachment: DraftAttachment?, replyTo: MessageReference?, accepted: () -> Unit) {
-        if ((value.isBlank() && attachment == null) || sending(chat) || isRunning(chat)) return
-        val content = buildList {
-            if (value.isNotBlank()) add(value)
-            attachment?.let { add("[${it.name}]\n${it.text}") }
-        }.joinToString("\n\n")
-        val request = json("content" to content)
+    fun send(
+        chat: ChatKey,
+        value: String,
+        files: List<DraftAttachment>,
+        replyTo: MessageReference?,
+        followUpMode: String? = null,
+        accepted: () -> Unit,
+    ) {
+        val running = isRunning(chat)
+        if ((value.isBlank() && files.isEmpty()) || sending(chat) || (chat.group && running)) return
+        if (!chat.group && running && followUpMode == null) return
+        val request = json("content" to value.trim())
+        if (files.isNotEmpty()) request.put("attachments", JSONArray(files.map(DraftAttachment::toRequestJson)))
         replyTo?.writeTo(request)
         val runId = UUID.randomUUID().toString()
-        if (!chat.group) request.put("runId", runId)
+        if (chat.group) {
+            request.put("requestId", runId)
+        } else {
+            request.put("runId", runId)
+            if (running && followUpMode != null) {
+                request.put("allowFollowUp", true)
+                request.put("followUpMode", followUpMode)
+            }
+        }
+        val sentIds = files.map(DraftAttachment::id).toSet()
         submittingChats[chat] = runId
         val path = if (chat.group) "api/channels/${chat.id}/messages" else "api/conversations/${chat.id}/prompt"
         mutate(path, request, done = { submittingChats.remove(chat) }) {
-            if (draft(chat) == value && attachment(chat) == attachment) {
-                draft(chat, "")
-                attachment(chat, null)
+            if (draft(chat) == value) draft(chat, "")
+            if (sentIds.isNotEmpty()) {
+                val slot = key(chat, "attachments")
+                val remaining = draftAttachments[slot].orEmpty().filterNot { it.id in sentIds }
+                if (remaining.isEmpty()) draftAttachments.remove(slot) else draftAttachments[slot] = remaining
             }
+            unreadAnchors.remove(chat)
+            pendingUnreadSeq.remove(chat)
             accepted()
             load(chat)
         }
+    }
+
+    fun steerQueued(chat: ChatKey, requestId: String, runId: String) {
+        if (chat.group || !connected) return
+        mutate("api/conversations/${chat.id}/steer-queued", json("requestId" to requestId, "runId" to runId)) {
+            load(chat)
+        }
+    }
+
+    fun stopChannel(chat: ChatKey) {
+        if (!chat.group || stopping(chat)) return
+        stoppingChats[chat] = true
+        mutate("api/channels/${chat.id}/stop", null, done = { stoppingChats.remove(chat) }) {
+            load(chat)
+        }
+    }
+
+    fun retryChannelMember(chat: ChatKey, prompt: String, agentId: String) {
+        if (!chat.group || !connected) return
+        mutate("api/channels/${chat.id}/retry", json("prompt" to prompt, "agentId" to agentId)) {
+            load(chat)
+        }
+    }
+
+    fun switchWorkspaceRuntime(
+        chat: ChatKey,
+        override: RuntimeOverride?,
+        done: () -> Unit = {},
+        onError: (String) -> Unit = {},
+        applied: () -> Unit = {},
+    ) {
+        mutate(
+            "api/conversations/${chat.id}/runtime",
+            json("runtime" to (override?.toRequestJson() ?: JSONObject.NULL)),
+            method = "PATCH",
+            done = done,
+            onError = onError,
+        ) { result ->
+            val updated = result.optJSONObject("conversation")
+            val nextOverride = RuntimeOverride.from(updated?.optJSONObject("runtimeOverride"))
+            threads = threads.map { row -> if (row.id == chat.id) row.copy(runtimeOverride = nextOverride) else row }
+            applied()
+        }
+    }
+
+    suspend fun readCachedMeta(name: String): JSONObject? = cachedHost()?.let { cache.readNamed(it, name) }
+
+    suspend fun writeCachedMeta(name: String, value: JSONObject) {
+        cachedHost()?.let { cache.writeNamed(it, name, value) }
     }
 
     fun stop(chat: ChatKey) {
@@ -1286,6 +1660,46 @@ internal class Workbench(
         detachGateway()
         daemon.close()
     }
+}
+
+internal data class WorkspaceBotOption(val id: String, val bot: Bot, val hostName: String?)
+
+internal fun canonicalChannelKey(ownerHostKey: String, groupId: String): Pair<String, String> =
+    if ('~' in groupId) groupId.substringBefore('~') to groupId.substringAfter('~')
+    else ownerHostKey to groupId
+
+internal fun <T> deduplicateGroupEntries(
+    entries: List<T>,
+    ownerHostKey: (T) -> String,
+    groupId: (T) -> String,
+    updated: (T) -> String,
+    connected: (T) -> Boolean,
+): List<T> {
+    val best = LinkedHashMap<Pair<String, String>, T>()
+    for (entry in entries) {
+        val key = canonicalChannelKey(ownerHostKey(entry), groupId(entry))
+        val existing = best[key]
+        if (existing == null || prefersGroupEntry(entry, existing, groupId, updated, connected)) {
+            best[key] = entry
+        }
+    }
+    return best.values.toList()
+}
+
+private fun <T> prefersGroupEntry(
+    candidate: T,
+    existing: T,
+    groupId: (T) -> String,
+    updated: (T) -> String,
+    connected: (T) -> Boolean,
+): Boolean {
+    val candidateDirect = '~' !in groupId(candidate)
+    val existingDirect = '~' !in groupId(existing)
+    if (candidateDirect != existingDirect) return candidateDirect
+    val candidateOnline = connected(candidate)
+    val existingOnline = connected(existing)
+    if (candidateOnline != existingOnline) return candidateOnline
+    return updated(candidate) > updated(existing)
 }
 
 internal fun message(error: Exception): String = when (error) {

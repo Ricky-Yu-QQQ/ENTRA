@@ -345,6 +345,40 @@ internal fun rememberResource(
 }
 
 @Composable
+internal fun rememberCachedResource(
+    model: Workbench, cacheKey: String, path: String?, revision: String = "", query: Map<String, String> = emptyMap(),
+): Resource {
+    var data by remember(model, cacheKey, path, query) { mutableStateOf<JSONObject?>(null) }
+    var loading by remember(model, cacheKey, path, query) { mutableStateOf(path != null) }
+    var error by remember(model, cacheKey, path, query) { mutableStateOf<String?>(null) }
+    var status by remember(model, cacheKey, path, query) { mutableStateOf<Int?>(null) }
+    var retry by remember(model, cacheKey, path, query) { mutableIntStateOf(0) }
+    LaunchedEffect(model, cacheKey, path, query, revision, retry, model.connected, model.resourceRevision) {
+        if (path == null) return@LaunchedEffect
+        if (data == null) {
+            model.readCachedMeta(cacheKey)?.let { cached -> data = cached }
+        }
+        if (!model.connected) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        error = null
+        status = null
+        try {
+            val fresh = model.resource(path, query)
+            data = fresh
+            model.writeCachedMeta(cacheKey, fresh)
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = message(failure)
+            status = (failure as? ApiError)?.status
+        } finally { loading = false }
+    }
+    return Resource(data, loading, error, status) { retry++ }
+}
+
+@Composable
 internal fun ResourceFeedback(value: Resource) {
     value.error?.let { RetryRow(it, "重试", value.retry) }
     if (value.loading && value.data == null) LinearProgressIndicator(Modifier.fillMaxWidth())

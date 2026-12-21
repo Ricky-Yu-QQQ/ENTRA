@@ -656,11 +656,12 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
   const reply = page.locator(".transcript .assistant .bubble").last();
   const user = page.locator(".transcript .user .bubble").last();
   await expect(reply).toContainText("验收通过。");
+  await expect(page.locator(".sidebar-agent-preview").first()).not.toContainText("**");
   const userColor = await user.evaluate(row => getComputedStyle(row).backgroundColor);
-  for (const background of [false, true]) {
-    if (background) {
+  for (const background of [true, false]) {
+    if (!background) {
       await openSettings(page);
-      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).check();
+      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).uncheck();
       await page.keyboard.press("Escape");
       await page.reload();
     }
@@ -675,6 +676,18 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
     }))).toBe(true);
     await screenshot(page, info, background ? "chat-bubbles" : "chat-plain");
   }
+  await expect(reply).toHaveCSS("font-size", "15px");
+  await openSettings(page);
+  await settings(page).getByRole("combobox", { name: "聊天字号" }).click();
+  await page.getByRole("listbox", { name: "聊天字号" }).getByRole("option", { name: "大", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(reply).toHaveCSS("font-size", "18px");
+  await openSettings(page);
+  await settings(page).getByRole("combobox", { name: "聊天字号" }).click();
+  await page.getByRole("listbox", { name: "聊天字号" }).getByRole("option", { name: "标准", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(reply).toHaveCSS("font-size", "15px");
   const face = page.locator(".sidebar .avatar canvas[data-ready]").first();
   const pixels = () => face.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
   const original = await pixels();

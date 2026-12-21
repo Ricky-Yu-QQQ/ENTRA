@@ -886,6 +886,39 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       requireAdmin(request);
       return { entries: connectors!.recentActivity() };
     });
+    routes.get("/api/connectors/mobile", () => {
+      const settings = connectors!.settings();
+      const deliveries = settings.github?.deliveries ?? [];
+      const hostBotNames = new Map(
+        (settings.connectorHosts ?? []).flatMap((host) => host.bots.map((bot) => [bot.id, bot.name] as const)),
+      );
+      return {
+        accounts: settings.accounts.map(({ id, kind, label, nickname, canWrite, needsSignIn }) => ({
+          id, kind, label, ...(nickname ? { nickname } : {}), canWrite, needsSignIn,
+        })),
+        grants: settings.grants.map((grant) => ({
+          connectionId: grant.connectionId,
+          agentId: grant.agentId,
+          agentName: database!.getAgent(grant.agentId)?.name ?? hostBotNames.get(grant.agentId) ?? grant.agentId,
+          access: grant.access,
+          ...(grant.autoApproveWrites ? { autoApproveWrites: true } : {}),
+          repositories: grant.repositories,
+          ...(grant.writeRepositories ? { writeRepositories: grant.writeRepositories } : {}),
+          ...(grant.githubMobile ? { githubMobile: grant.githubMobile } : {}),
+          ...(grant.githubIdentity ? { githubIdentity: grant.githubIdentity } : {}),
+          mobileRevocable: grant.githubMobile === "manage",
+        })),
+        nativeDisabled: settings.nativeDisabled,
+        nativeAsk: settings.nativeAsk ?? [],
+        github: {
+          deliveries: deliveries.map((d) => ({ ...d, status: database!.getTask(d.taskId)?.status })),
+          rulesCount: settings.github?.rules.length ?? 0,
+        },
+        connectorHosts: (settings.connectorHosts ?? []).map(({ id, name, accounts, blocked }) => ({
+          id, name, accounts, blocked,
+        })),
+      };
+    });
     // Paired devices can only inspect and reduce grants explicitly shared by an administrator.
     routes.get("/api/connectors/github/mobile", () => {
       const deliveries = connectors!.settings().github!.deliveries;
@@ -1154,7 +1187,6 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return reply.header("Cache-Control", "no-store").code(202).send({ accepted: true });
     });
     routes.get("/api/providers/:id/quota", async (request, reply) => {
-      requireAdmin(request);
       reply.header("Cache-Control", "no-store");
       const { id } = parseBody(idParams.extend({ id: QuotaProviderSchema }), request.params);
       return RunnerQuotaSchema.parse(await agents.readRunnerQuota(id));

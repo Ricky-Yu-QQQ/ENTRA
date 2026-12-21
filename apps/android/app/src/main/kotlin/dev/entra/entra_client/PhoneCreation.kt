@@ -202,7 +202,9 @@ internal fun NewChannelPage(model: Workbench, close: () -> Unit) {
     var pick by rememberSaveable { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<String?>(null) }
-    val members = model.bots.filter { it.id in memberIds }
+    val allCandidates = model.allWorkspaceBots()
+    val candidatesById = allCandidates.associateBy(WorkspaceBotOption::id)
+    val members = memberIds.mapNotNull { candidatesById[it]?.bot }
     val activeLead = lead.takeIf { it in memberIds } ?: memberIds.firstOrNull()
     val back: () -> Unit = {
         if (pick != null) pick = null
@@ -246,16 +248,16 @@ internal fun NewChannelPage(model: Workbench, close: () -> Unit) {
         PhoneOverlay(if (pickingLead) "选择负责人" else "添加成员", { pick = null }) {
             RecordList {
                 PhoneCard {
-                    val choices = if (pickingLead) members else model.bots
-                    for ((index, bot) in choices.withIndex()) {
+                    val choices = if (pickingLead) memberIds.mapNotNull(candidatesById::get) else allCandidates
+                    for ((index, option) in choices.withIndex()) {
                         if (index > 0) PanelDivider()
-                        val checked = if (pickingLead) activeLead == bot.id else bot.id in memberIds
-                        PhoneRow(bot.name, selected = checked, leading = { BotAvatar(bot, 34.dp) },
+                        val checked = if (pickingLead) activeLead == option.id else option.id in memberIds
+                        PhoneRow(option.bot.name, detail = option.hostName, selected = checked, leading = { BotAvatar(option.bot, 34.dp) },
                             enabled = pickingLead || checked || memberIds.size < 32, click = {
                                 if (pickingLead) {
-                                    lead = bot.id
+                                    lead = option.id
                                     pick = null
-                                } else memberIds = ArrayList(if (checked) memberIds - bot.id else memberIds + bot.id)
+                                } else memberIds = ArrayList(if (checked) memberIds - option.id else memberIds + option.id)
                             })
                     }
                 }

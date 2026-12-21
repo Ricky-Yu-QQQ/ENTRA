@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -19,7 +20,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun UpdateSettings(model: Workbench) {
     val updates = model.updates
-    val health = rememberResource(model, "health".takeIf { model.connected })
+    val hosts = model.rootWorkbench.chatWorkbenches
     val release = updates.release
     val progress = updates.progress
     val context = LocalContext.current
@@ -37,10 +38,16 @@ internal fun UpdateSettings(model: Workbench) {
                     detail = stringResource(if (release.patch == null) R.string.update_full_size else R.string.update_delta_size, size))
             }
         }
-        PhoneCard {
-            PhoneRow("entra-daemon", detail = model.displayHost,
-                value = health.data?.string("version")?.let { "v$it" } ?: stringResource(model.workspaceConnection.label),
-                leading = { ConnectionDot(model.connected) })
+        PhoneSection("工作区守护进程") {
+            for ((index, host) in hosts.withIndex()) {
+                if (index > 0) PanelDivider()
+                key(host.hostKey) {
+                    val health = rememberResource(host, "health".takeIf { host.connected })
+                    PhoneRow(host.displayHost ?: "工作区主机", detail = "entra-daemon",
+                        value = health.data?.string("version")?.let { "v$it" } ?: stringResource(host.workspaceConnection.label),
+                        leading = { ConnectionDot(host.connected) })
+                }
+            }
         }
         val status = when {
             updates.rebuilding -> stringResource(R.string.update_rebuilding)

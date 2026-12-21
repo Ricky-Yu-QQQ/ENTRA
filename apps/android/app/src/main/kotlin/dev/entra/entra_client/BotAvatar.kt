@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -216,4 +217,24 @@ internal fun avatarTone(bot: Bot?): String {
         key.isBlank() || listOf("laoda", "entra", "claude").any { it in key } -> "iris"
         else -> legacyAvatarTones[key.fold(0) { hash, char -> (hash * 31 + char.code) % legacyAvatarTones.size }]
     }
+}
+
+internal fun userBubbleColor(bot: Bot?, isGroup: Boolean, dark: Boolean, palette: Map<String, Color>): Color {
+    val neutral = if (dark) Color(0xFF232327) else Color(0xFF1C1C1E)
+    if (isGroup || bot == null) return neutral
+    val tone = avatarTone(bot)
+    val customTint = bot.design?.string("tint")?.takeIf { it.isNotBlank() }?.let {
+        runCatching { Color(it.toColorInt()) }.getOrNull()
+    }
+    if (customTint == null) {
+        return when (tone) {
+            "white" -> neutral
+            "ocean" -> Color(0xFF116DD2)
+            "iris" -> Color(0xFF7845D7)
+            else -> palette[tone]?.let { lerp(Color(0xFF111112), it, 0.58f) } ?: neutral
+        }
+    }
+    val hex = "#" + (customTint.toArgb() and 0xFFFFFF).toString(16).padStart(6, '0')
+    if (hex.equals("#ffffff", ignoreCase = true) || hex.equals("#111112", ignoreCase = true)) return neutral
+    return lerp(Color(0xFF111112), customTint, 0.58f)
 }

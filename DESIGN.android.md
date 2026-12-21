@@ -24,7 +24,7 @@ ENTRA Android adapts the 3-column desktop workspace into a focused, single-colum
 Mobile shares the exact semantic token contract across Dark Mode (`#111112` surface, `#0B0B0C` sidebar) and Light Mode (`#FFFFFF` surface, `#F7F7F8` sidebar).
 
 ### Bot Avatar & Bubble Polarity
-- Bot replies use the chat canvas by default. Enabling `Bot 回复底色` restores the reply bubbles described below for both streaming and saved messages.
+- Main and group Bot replies use the reply bubbles described below by default for both streaming and saved messages. Disabling `Bot 回复底色` switches replies to the chat canvas, and background workbenches always stay on the chat canvas.
 - Show user messages as typed, including Markdown punctuation and line breaks. Preserve inline mentions, text selection and copying. Render Markdown for assistant replies.
 - **Dark Mode:** Flagship monochrome bot uses pure white (`#FFFFFF`) with black eyes; all bot reply bubbles use `#1E1E20` with light text. User bubbles use `#494D59` with `#F2F2F4` text.
 - **Light Mode:** Flagship monochrome bot inverts to pure black (`#111112`) with white eyes (`bot-mono`), and **every** colored bot uses white eyes; all bot reply bubbles use `#F2F2F4` with `#141416` dark text. User bubbles use `#1C1C1E` with `#FFFFFF` text.

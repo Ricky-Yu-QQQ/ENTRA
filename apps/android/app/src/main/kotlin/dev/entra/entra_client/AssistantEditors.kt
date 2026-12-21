@@ -198,6 +198,9 @@ internal fun reasoningLabel(value: String): String = when (value) {
 internal fun providerLabel(id: String, name: String? = null): String = when (id) {
     "codex-app-server" -> "Codex"
     "grok-acp" -> "Grok"
+    "opencode-acp" -> "OpenCode"
+    "antigravity-acp" -> "Antigravity"
+    "external-dot-mcp" -> "Dot"
     "simulated" -> "模拟运行时"
     else -> name ?: id
 }

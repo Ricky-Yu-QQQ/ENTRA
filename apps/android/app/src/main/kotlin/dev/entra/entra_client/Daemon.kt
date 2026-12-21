@@ -255,6 +255,19 @@ internal class Connection(
 
     fun probe() = Connection(host, token, client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build())
 
+    fun quota(providerId: String): JSONObject {
+        val quotaClient = readClient.newBuilder().readTimeout(45, TimeUnit.SECONDS).callTimeout(48, TimeUnit.SECONDS).build()
+        val request = request("api/providers/$providerId/quota").build()
+        return quotaClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).string("message") ?: JSONObject(raw).string("error") }.getOrNull()
+                throw ApiError(response.code, detail ?: "请求失败（${response.code}）")
+            }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
     fun events(id: String, query: Map<String, String>): JSONObject =
         call("api/workspace/hosts/$id/events", query = query)
 

@@ -21,9 +21,35 @@ private val chatParser = Parser.builder().extensions(listOf(
 internal fun markdownBlocks(text: String, literal: Boolean = false): List<Node> =
     if (literal) listOf(Text(text)) else generateSequence(chatParser.parse(text).firstChild) { it.next }.toList()
 
+internal data class MarkdownTableData(
+    val headers: List<TableCell>,
+    val rows: List<List<TableCell>>,
+    val alignments: List<TableCell.Alignment?>,
+)
+
+internal fun extractMarkdownTable(block: TableBlock): MarkdownTableData {
+    val headers = mutableListOf<TableCell>()
+    val rows = mutableListOf<List<TableCell>>()
+    val alignments = mutableListOf<TableCell.Alignment?>()
+    for (section in generateSequence(block.firstChild) { it.next }) {
+        for (row in generateSequence(section.firstChild) { it.next }) {
+            if (row !is TableRow) continue
+            val cells = generateSequence(row.firstChild) { it.next }.filterIsInstance<TableCell>().toList()
+            if (section is TableHead && headers.isEmpty()) {
+                headers.addAll(cells)
+                cells.forEach { alignments.add(it.alignment) }
+            } else {
+                rows.add(cells)
+            }
+        }
+    }
+    return MarkdownTableData(headers, rows, alignments)
+}
+
 internal fun markdownText(
     block: Node, mono: FontFamily, codeBackground: Color, linkColor: Color,
     names: Regex? = null, memberColors: Map<String, Color> = emptyMap(), dark: Boolean = true,
+    scaleHeading: Boolean = true,
 ): AnnotatedString = buildAnnotatedString {
     fun prose(value: String) {
         val offset = length
@@ -41,7 +67,7 @@ internal fun markdownText(
         if (depth > 64) { append("…"); return }
         fun children() {
             for (child in generateSequence(node.firstChild) { it.next }) {
-                if (child.previous != null && child is Block && child !is TableCell) append("\n")
+                if (child.previous != null && (child is Block || child is TableRow || child is TableBody) && child !is TableCell) append("\n")
                 render(child, depth + 1)
             }
         }
@@ -49,7 +75,11 @@ internal fun markdownText(
             is Text -> prose(node.literal)
             is SoftLineBreak, is HardLineBreak -> append("\n")
             is StrongEmphasis, is TableHead -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { children() }
-            is Heading -> withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = (1.5f - node.level * .08f).em)) { children() }
+            is Heading -> {
+                val style = if (scaleHeading) SpanStyle(fontWeight = FontWeight.Bold, fontSize = (1.5f - node.level * .08f).em)
+                else SpanStyle(fontWeight = FontWeight.SemiBold)
+                withStyle(style) { children() }
+            }
             is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { children() }
             is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { children() }
             is Code -> withStyle(code) { append(node.literal) }

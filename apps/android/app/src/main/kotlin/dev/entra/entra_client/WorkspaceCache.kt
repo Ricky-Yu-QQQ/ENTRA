@@ -44,6 +44,40 @@ internal class WorkspaceCache(noBackupFilesDir: File) {
 
     suspend fun write(host: CachedHost, value: JSONObject): Boolean = writeEntry(host, null) { value }
 
+    suspend fun readNamed(host: CachedHost, name: String): JSONObject? = onDisk {
+        val file = namedFile(host, name) ?: return@onDisk null
+        if (!file.baseFile.isFile || file.baseFile.length() > MAX_ENTRY_BYTES) return@onDisk null
+        val bytes = file.readFully()
+        if (bytes.size <= IV_BYTES) return@onDisk null
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, IV_BYTES))
+        cipher.updateAAD(binding(file))
+        val value = JSONObject(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES).decodeToString())
+        file.baseFile.setLastModified(System.currentTimeMillis())
+        value
+    }
+
+    suspend fun writeNamed(host: CachedHost, name: String, value: JSONObject): Boolean = onDisk {
+        val file = namedFile(host, name) ?: return@onDisk false
+        val plain = value.toString().encodeToByteArray()
+        if (plain.size + IV_BYTES + 16 > MAX_ENTRY_BYTES) return@onDisk false
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        check(cipher.iv.size == IV_BYTES)
+        cipher.updateAAD(binding(file))
+        val output = file.startWrite()
+        try {
+            output.write(cipher.iv)
+            output.write(cipher.doFinal(plain))
+            file.finishWrite(output)
+        } catch (error: Exception) {
+            file.failWrite(output)
+            throw error
+        }
+        trim(File(root, host.pairing))
+        true
+    } ?: false
+
     suspend fun writeTranscript(host: CachedHost, chat: ChatKey, transcript: Transcript): Boolean =
         writeEntry(host, chat, transcript::cacheSnapshot)
 
@@ -80,14 +114,20 @@ internal class WorkspaceCache(noBackupFilesDir: File) {
         return AtomicFile(File(ownerDir, "$name.bin"))
     }
 
+    private fun namedFile(host: CachedHost, name: String): AtomicFile? {
+        if (host.pairing != pairing) return null
+        val ownerDir = File(File(root, host.pairing), cacheId(host.host))
+        return AtomicFile(File(ownerDir, "meta-${cacheId(name)}.bin"))
+    }
+
     private fun binding(file: AtomicFile) = file.baseFile.relativeTo(root).path.encodeToByteArray()
 
     private fun trim(directory: File) {
         val entries = directory.walkTopDown().filter { it.isFile && it.extension == "bin" }.toList()
         var total = entries.sumOf(File::length)
         if (total <= MAX_CACHE_BYTES) return
-        // Keep the list available when older message pages are evicted.
-        for (entry in entries.sortedWith(compareBy<File> { it.name == "index.bin" }.thenBy(File::lastModified))) {
+        // Keep the list and usage/quota snapshots available when older message pages are evicted.
+        for (entry in entries.sortedWith(compareBy<File> { it.name == "index.bin" }.thenBy { it.name.startsWith("meta-") }.thenBy(File::lastModified))) {
             if (total <= MAX_CACHE_BYTES) break
             total -= entry.length()
             AtomicFile(entry).delete()

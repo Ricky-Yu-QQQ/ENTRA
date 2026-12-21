@@ -185,6 +185,15 @@ internal fun DeviceSettings(model: Workbench, openLogin: (HttpUrl) -> Boolean) {
             }
         }
         ResourceFeedback(data)
+        val hosts = model.rootWorkbench.chatWorkbenches
+        if (hosts.isNotEmpty()) PhoneSection("工作区主机") {
+            for ((index, host) in hosts.withIndex()) {
+                if (index > 0) PanelDivider()
+                PhoneRow(host.displayHost ?: "工作区主机",
+                    value = stringResource(host.workspaceConnection.label),
+                    leading = { ConnectionDot(host.connected) })
+            }
+        }
         if (other.isNotEmpty()) PhoneSection("其他已授权设备") {
             for ((index, device) in other.withIndex()) {
                 if (index > 0) PanelDivider()
