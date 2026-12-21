@@ -196,6 +196,7 @@ export function executionApp(
           ![
             "/api/conversations/:id/prompt",
             "/api/conversations/:id/cancel",
+            "/api/conversations/:id/withdraw-queued",
             unlink,
           ].includes(route)
         )
@@ -465,7 +466,31 @@ export function executionApp(
     mail,
     files,
     receipts,
-    { transaction: (fn) => storage.transaction(fn), message },
+    {
+      transaction: (fn) => storage.transaction(fn),
+      message,
+      claimed: (a) => {
+        if (a.scope !== scope) return;
+        const row = db
+          .prepare(
+            `SELECT i.source_id request,p.body FROM turn_inputs i
+          JOIN turn_payloads p USING(turn_id,ordinal) WHERE i.turn_id=? AND i.ordinal=0
+          AND i.source_kind='chat' AND NOT EXISTS(SELECT 1 FROM messages WHERE id=i.source_id)`,
+          )
+          .get(a.run.turnId);
+        if (row) {
+          insert.run(
+            String(row.request),
+            id,
+            "user",
+            String(row.body),
+            new Date().toISOString(),
+            id,
+          );
+          message(String(row.request));
+        }
+      },
+    },
   );
   for (const target of workspaces) {
     if (target.conversationId === id || target.agentId !== scope.agentId)
@@ -644,6 +669,37 @@ export function executionApp(
     const turnId = schedule(ruleId, eventId, String(rule.prompt));
     return reply.code(202).send({ turnId });
   });
+  app.post("/api/conversations/:id/withdraw-queued", async (req, reply) => {
+    const parsed = z
+      .object({ requestId: z.string().uuid() })
+      .strict()
+      .safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send();
+    const status = storage.transaction(() => {
+      runtime.queue.check(scope);
+      const row = db
+        .prepare(
+          `SELECT t.id,t.state,t.attempt_count,m.id published FROM turns t
+        JOIN turn_inputs i ON i.turn_id=t.id LEFT JOIN messages m ON m.id=i.source_id
+        WHERE i.conversation_id=? AND i.agent_id=? AND i.scope_id=? AND i.generation=?
+        AND i.ordinal=0 AND i.source_kind='chat' AND i.event_id=? AND t.legacy_id IS NULL`,
+        )
+        .get(
+          id,
+          scope.agentId,
+          scope.scopeId,
+          scope.generation,
+          parsed.data.requestId,
+        );
+      if (!row) return 404;
+      if (row.published || row.attempt_count !== 0) return 409;
+      if (row.state === "CANCELLED") return 200;
+      if (row.state !== "QUEUED") return 409;
+      runtime.queue.withdraw(scope, String(row.id));
+      return 200;
+    });
+    return reply.code(status).send({ withdrawn: status === 200 });
+  });
   app.post("/api/conversations/:id/cancel", async (req, reply) => {
     const parsed = z
       .object({ runId: z.string().uuid() })
@@ -677,6 +733,14 @@ export function executionApp(
           .code(400)
           .send({ message: parsed.error.issues[0].message });
       if (failed) return reply.code(503).send();
+      if (parsed.data.followUpMode === "steer")
+        return reply
+          .code(409)
+          .send({
+            accepted: false,
+            message:
+              "Active runner cannot confirm steering. Queue the message instead.",
+          });
       const { runId, content } = parsed.data;
       try {
         const turnId = storage.transaction(() => {
@@ -693,7 +757,12 @@ export function executionApp(
             eventId: runId,
             body: content,
           });
-          if (!previous)
+          const deferred = db
+            .prepare(
+              "SELECT 1 FROM turns WHERE conversation_id=? AND id!=? AND state IN ('RUNNING','WAITING','QUEUED','RETRYING')",
+            )
+            .get(id, turn);
+          if (!previous && !deferred)
             insert.run(
               runId,
               id,
@@ -702,7 +771,7 @@ export function executionApp(
               new Date().toISOString(),
               id,
             );
-          if (!previous) message(runId);
+          if (!previous && !deferred) message(runId);
           return turn;
         });
         drain();

@@ -192,6 +192,35 @@ it("stops only the matching chat attempt and ignores late output without blockin
       cancelled: false,
     });
     expect(stopped).toBe(false);
+    const requestId = randomUUID();
+    const queued = {
+      runId: requestId,
+      content: "withdraw",
+      allowFollowUp: true,
+      followUpMode: "queue",
+    };
+    expect((await post("prompt", queued)).statusCode).toBe(202);
+    expect(storage.listMessages("main").map((m) => m.content)).toEqual([
+      "hold",
+    ]);
+    for (let retry = 0; retry < 2; retry++)
+      expect((await post("withdraw-queued", { requestId })).json()).toEqual({
+        withdrawn: true,
+      });
+    expect(
+      (await post("withdraw-queued", { requestId: runId })).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await post("prompt", {
+          ...queued,
+          runId: randomUUID(),
+          followUpMode: "steer",
+        })
+      ).statusCode,
+    ).toBe(409);
+    const next = { ...queued, runId: randomUUID(), content: "next" };
+    expect((await post("prompt", next)).statusCode).toBe(202);
     expect((await post("cancel", { runId })).json()).toEqual({
       cancelled: true,
     });
@@ -199,12 +228,17 @@ it("stops only the matching chat attempt and ignores late output without blockin
     expect((await post("cancel", { runId })).json()).toEqual({
       cancelled: false,
     });
-    await post("prompt", { runId: randomUUID(), content: "next" });
+
     await expect
       .poll(() =>
         db.prepare("SELECT content FROM messages WHERE role='assistant'").all(),
       )
       .toEqual([{ content: "new" }]);
+    expect(storage.listMessages("main").map((m) => m.content)).toEqual([
+      "hold",
+      "next",
+      "new",
+    ]);
   } finally {
     gate.resolve();
     await app.close();

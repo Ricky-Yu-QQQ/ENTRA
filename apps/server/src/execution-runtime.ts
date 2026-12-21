@@ -101,6 +101,7 @@ export class ExecutionRuntime {
     private readonly events?: {
       transaction: <T>(fn: () => T) => T;
       message: (key: string) => void;
+      claimed?: (a: Attempt) => void;
     },
   ) {
     if (mail && mail.db !== db) throw Error("Wrong host");
@@ -318,10 +319,13 @@ export class ExecutionRuntime {
     providerId: string,
     runner: (ctx: ExecutionContext) => Promise<Output>,
   ) {
-    const attempt = atomic(this.db, () => {
+    const attempt = this.commit(() => {
       this.review.wake(scope);
       const claimed = this.queue.claim(scope, this.owner, providerId);
-      if (claimed) this.validateInbox(claimed);
+      if (claimed) {
+        this.validateInbox(claimed);
+        this.events?.claimed?.(claimed);
+      }
       return claimed;
     });
     if (!attempt) return;
