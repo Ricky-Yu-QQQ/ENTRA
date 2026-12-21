@@ -189,6 +189,18 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       if (mode === "wait_for all") expect(combined).toContain("Combine parallel evidence");
       for (const { taskId } of parallel) expect(combined).toContain(taskId);
       for (const label of ["Alpha", "Beta"]) expect(combined.split(label + " evidence END")).toHaveLength(2);
+      const results = JSON.parse(combined.split("<workspace_results>\n")[1].split("\n</workspace_results>")[0]);
+      for (const label of ["Alpha","Beta"]) {
+        const item = results.find((row: {title:string}) => row.title === label);
+        const expected = "Result\n\n" + "详".repeat(32000 - 8 - label.length - 14) + label + " evidence END\n";
+        expect(expected.length).toBe(32000);
+        const original = (await api("GET", "/api/conversations/" + item.threadId + "/messages")).messages.find((row: {id:string}) => row.id===item.messageId);
+        expect(original?.content.length).toBe(32000);
+        expect(original.content).toBe(expected);
+        expect(item?.body?.length).toBe(32000);
+        expect(item.body).toBe(expected);
+        expect(item.messageId).toBeTruthy();
+      }
       expect(combined).not.toContain("internal process only");
       await app.close();
       const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));

@@ -4,7 +4,7 @@ import { posix, relative, sep } from "node:path";
 import { SteerUnavailableError } from "@entra/providers";
 import { encodePromptData } from "@entra/cognition";
 import {
-  parseWorkspaceItemId, type Agent, type Approval, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
+  CompleteResultSchema, parseWorkspaceItemId, type Agent, type Approval, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
   type AssistantInteraction, type Conversation, type ConversationThread, type Message, type Task, type TaskRun,
 } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -1341,8 +1341,15 @@ export class AssistantMessaging {
     });
     if (privateReport && report !== undefined) {
       // Keep full results out of conversation snapshots and stream only the activity link to the UI.
+      const files = artifacts.map(({ id, name }) => ({ id, name }));
+      const original = messageId && this.database.getMessage(messageId);
+      // Keep the immutable answer separate from status and request previews.
+      const result = original && run && original.runId === run.id && original.conversationId === target.id &&
+        status === "COMPLETED" && group.length === 1
+        ? CompleteResultSchema.parse({ messageId, runId: run.id, body: original.content, artifacts: files })
+        : { report, artifacts: files };
       this.database.sqlite.prepare("INSERT INTO workspace_inbox(message_id,wake_id,result) VALUES (?,?,?)")
-        .run(reply.id, reply.id, JSON.stringify({ report, artifacts: artifacts.map(({ id, name }) => ({ id, name })) }));
+        .run(reply.id, reply.id, JSON.stringify(result));
     }
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attemptCount, replyDeliveredRunId: null });
     if (ownWorkspace) this.publishMessage(append, target, {

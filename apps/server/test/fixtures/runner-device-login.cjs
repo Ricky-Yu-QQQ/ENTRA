@@ -701,7 +701,7 @@ if (agyUsage) {
         const parallel = lines.join("\n").match(/"body":"Parallel check (Alpha|Beta)"/);
         if (parallel) {
           emitDelta("internal process only", "progress");
-          complete("Result\n\n" + "details ".repeat(620) + parallel[1] + " evidence END", "final");
+          complete("Result\n\n" + "详".repeat(32000 - 8 - parallel[1].length - 14) + parallel[1] + " evidence END\n", "final");
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {
