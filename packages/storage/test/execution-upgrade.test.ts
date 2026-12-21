@@ -290,3 +290,44 @@ it("preserves failed and successful channel deliveries of one prompt as separate
     db.close();
   }
 });
+
+it.each(["peer", "side", "unlinked"] as const)(
+  "uses scoped routing evidence for %s without inventing business tasks",
+  (kind) => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      fixture(db);
+      db.exec(`INSERT INTO conversation_threads(id,space_id,kind) VALUES('c','space','main');
+  INSERT INTO conversations(id,title,agent_id,workspace_path,compaction_epoch,created_at,updated_at) VALUES('side','private','a','/tmp',0,'now','now');
+  INSERT INTO conversation_threads(id,space_id,kind,parent_thread_id) VALUES('side','space','side','c');`);
+      if (kind === "peer") {
+        db.exec(`INSERT INTO tasks(id,agent_id,conversation_id,title,description,status,attempt_count,created_at,updated_at,source)
+   VALUES('inbound','a','c','x','private','COMPLETED',0,'now','now','task');
+   INSERT INTO workspace_incoming VALUES('peer','wire','inbound','{}')`);
+      } else {
+        db.exec(`UPDATE tasks SET conversation_id='side' WHERE id='wake';
+   DELETE FROM workspace_inbox;
+   INSERT INTO assistant_messages(id,dedupe_key,sender_run_id,recipient_agent_id,recipient_workspace_path,body,task_id,route,target_task_id,created_at)
+   VALUES('update','u','r2','a','/tmp','private','wake','task',null,'now')`);
+        if (kind === "unlinked") {
+          db.exec(
+            "UPDATE conversation_threads SET parent_thread_id=NULL WHERE id='side'",
+          );
+          expect(() => upgradeCopy(db)).toThrow(/ambiguous/);
+          return;
+        }
+      }
+      upgradeCopy(db);
+      expect(
+        db
+          .prepare("SELECT source FROM turns WHERE legacy_id=?")
+          .get(kind === "peer" ? "inbound" : "wake")?.source,
+      ).toBe(kind === "peer" ? "peer" : "workspace");
+      expect(db.prepare("SELECT count(*) n FROM business_tasks").get()?.n).toBe(
+        2,
+      );
+    } finally {
+      db.close();
+    }
+  },
+);

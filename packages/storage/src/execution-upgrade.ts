@@ -120,6 +120,9 @@ CREATE TEMP VIEW evidence AS
  WHEN EXISTS(SELECT 1 FROM workspace_inbox i WHERE i.wake_id=t.id)
  OR EXISTS(SELECT 1 FROM background_waits w WHERE w.id=t.id AND w.conversation_id=t.conversation_id)
  OR EXISTS(SELECT 1 FROM messages msg WHERE msg.id=t.id AND msg.conversation_id=t.conversation_id AND json_extract(msg.assistant_interaction,'$.kind')='reply') THEN 'resume'
+ WHEN t.source='task' AND m.id IS NULL AND NOT EXISTS(SELECT 1 FROM task_plans WHERE task_id=t.id)
+ AND (SELECT count(*) FROM workspace_incoming WHERE task_id=t.id)=1
+ AND EXISTS(SELECT 1 FROM conversation_threads WHERE id=t.conversation_id AND kind='main') THEN 'peer'
  WHEN m.target_task_id IS NOT NULL OR m.route='task' THEN 'workspace'
  WHEN m.route IN ('message','follow_up') THEN 'peer'
  ELSE t.source END kind
@@ -215,7 +218,10 @@ export function upgradeCopy(db: DatabaseSync) {
         `SELECT 1 FROM evidence e WHERE (kind='automation' AND NOT EXISTS(SELECT 1 FROM claims WHERE task_id=e.id))
  OR (status='CREATED' AND NOT EXISTS(SELECT 1 FROM business_tasks WHERE id=e.id))
  OR (kind='task' AND NOT EXISTS(SELECT 1 FROM task_plans WHERE task_id=e.id) AND NOT EXISTS(SELECT 1 FROM conversation_threads WHERE id=e.conversation_id AND kind='task'))
- OR (kind='workspace' AND root IS NULL AND source!='task')`,
+ OR (kind='workspace' AND root IS NULL AND source!='task' AND NOT EXISTS(
+ SELECT 1 FROM assistant_messages m JOIN task_runs r ON r.id=m.sender_run_id
+ JOIN conversation_threads th ON th.id=e.conversation_id AND th.kind='side' AND th.parent_thread_id=r.conversation_id
+ WHERE e.source='chat' AND m.id=e.request AND m.route='task' AND m.recipient_agent_id=e.agent_id AND r.agent_id=e.agent_id))`,
         "ambiguous source",
       );
       db.exec("DROP VIEW temp.evidence; DROP VIEW temp.claims");
