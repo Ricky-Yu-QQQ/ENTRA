@@ -58,8 +58,36 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    val releaseStoreFile = providers.environmentVariable("ENTRA_ANDROID_KEYSTORE_FILE")
+        .orElse(providers.gradleProperty("entraAndroidKeystoreFile")).orNull?.takeIf(String::isNotBlank)
+    val releaseStorePassword = providers.environmentVariable("ENTRA_ANDROID_KEYSTORE_PASSWORD")
+        .orElse(providers.gradleProperty("entraAndroidKeystorePassword")).orNull?.takeIf(String::isNotBlank)
+    val releaseKeyAlias = providers.environmentVariable("ENTRA_ANDROID_KEY_ALIAS")
+        .orElse(providers.gradleProperty("entraAndroidKeyAlias")).orNull?.takeIf(String::isNotBlank)
+    val releaseKeyPassword = providers.environmentVariable("ENTRA_ANDROID_KEY_PASSWORD")
+        .orElse(providers.gradleProperty("entraAndroidKeyPassword")).orNull?.takeIf(String::isNotBlank)
+    val hasReleaseSigning = releaseStoreFile != null && releaseStorePassword != null &&
+        releaseKeyAlias != null && releaseKeyPassword != null
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug { applicationIdSuffix = ".nativepreview" }
+        release {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures { compose = true }

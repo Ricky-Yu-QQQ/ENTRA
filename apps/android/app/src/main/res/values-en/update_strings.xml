@@ -18,9 +18,9 @@
     <string name="update_rebuilding">Rebuilding and verifying installer…</string>
     <string name="update_install">Install now</string>
     <string name="update_unavailable">App updates are unavailable on this Mac workspace</string>
-    <string name="update_check_failed">Could not check for updates. Check your connection to the Mac workspace.</string>
+    <string name="update_check_failed">Could not check for updates. Check your network connection and try again.</string>
     <string name="update_verification_failed">Could not verify the installer. Check for updates again.</string>
-    <string name="update_download_failed">Download failed. Check the connection and try again.</string>
+    <string name="update_download_failed">Download failed. Check your network connection and try again.</string>
     <string name="update_permission_required">Allow ENTRA to install apps, then tap Install now.</string>
     <string name="update_install_incomplete">Installation is incomplete. You can open the system installer again.</string>
 </resources>
