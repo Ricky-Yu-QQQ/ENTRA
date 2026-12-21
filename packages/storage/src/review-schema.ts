@@ -1,5 +1,8 @@
 // Part of the same offline v40 transaction as turns and business_tasks.
 export const reviewSchema = `
+CREATE TABLE peer_in(id TEXT PRIMARY KEY,scope TEXT NOT NULL,packet TEXT NOT NULL,turn TEXT REFERENCES turns(id));
+CREATE TABLE peer_out(id TEXT PRIMARY KEY,scope TEXT NOT NULL,packet TEXT NOT NULL,run_id TEXT NOT NULL REFERENCES runs(id),status TEXT NOT NULL CHECK(status IN ('unknown','accepted','rejected')));
+CREATE TABLE peer_tasks(task_id TEXT PRIMARY KEY REFERENCES business_tasks(id),request_id TEXT NOT NULL REFERENCES peer_in(id));
 CREATE TABLE execution_messages(message_id TEXT PRIMARY KEY REFERENCES messages(id),run_id TEXT NOT NULL REFERENCES runs(id));
 CREATE TABLE work_origins(
  task_id TEXT PRIMARY KEY REFERENCES business_tasks(id), creator TEXT NOT NULL REFERENCES turns(id),

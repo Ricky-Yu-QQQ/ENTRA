@@ -1,3 +1,4 @@
+import type { ExecutionMail, Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -15,6 +16,7 @@ const revision = z.number().int().positive();
 const start = z
   .object({
     threadId: id,
+    requestId: z.string().uuid().optional(),
     key: id,
     title: fieldSchema("title"),
     description: fieldSchema("description"),
@@ -46,11 +48,14 @@ export const updateTaskInput = z.discriminatedUnion("action", [
         .array(z.object({ taskId: id, revision, messageId: id }).strict())
         .min(1),
       body: fieldSchema("userContent"),
+      receipt: z.string().uuid().optional(),
     })
     .strict(),
 ]);
 type Context = {
   signal: AbortSignal;
+  peerMessages: Packet[];
+  send_to_agent?: (raw: unknown) => ReturnType<ExecutionMail["send"]>;
   wake_parent?: (raw: unknown) => string;
   runId: string;
   inputs: ReturnType<TurnScheduler["inputs"]>;
@@ -76,19 +81,28 @@ export class ExecutionRuntime {
       origin: ThreadScope,
       threadId: string,
     ) => ThreadScope,
+    private readonly mail?: ExecutionMail,
   ) {
+    if (mail && mail.db !== db) throw Error("Wrong host");
     this.queue = new TurnScheduler(db, authorize);
     this.review = new WorkReview(
       this.queue,
       (key, proof, state) =>
         state === "accepted" &&
-        proof === key &&
-        !!db
-          .prepare(
-            `SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.id AND m.conversation_id=d.conversation_id
+        ((proof !== key &&
+          !!db
+            .prepare(
+              `SELECT 1 FROM peer_out o JOIN deliveries d ON d.id=? WHERE o.id=? AND o.status='accepted'
+          AND json_extract(o.packet,'$.message')=d.body`,
+            )
+            .get(key, proof)) ||
+          (proof === key &&
+            !!db
+              .prepare(
+                `SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.id AND m.conversation_id=d.conversation_id
  JOIN execution_messages x ON x.message_id=m.id WHERE d.id=? AND m.content=d.body AND m.role='assistant'`,
-          )
-          .get(key),
+              )
+              .get(key))),
     );
   }
   private publish(a: Attempt, key: string, body: string) {
@@ -153,13 +167,69 @@ export class ExecutionRuntime {
         this.review.close(a, String(previous.id));
         return String(previous.id);
       }
+      const origins = args.results.map(
+        (r) =>
+          this.db
+            .prepare("SELECT request_id FROM peer_tasks WHERE task_id=?")
+            .get(r.taskId)?.request_id,
+      );
+      if (new Set(origins).size !== 1) throw Error("Mixed recipients");
+      const original = origins[0];
+      if (original) {
+        if (!this.mail || !args.receipt)
+          throw Error("Accepted peer reply required");
+        for (const result of args.results) {
+          if (
+            !this.db
+              .prepare(
+                `SELECT 1 FROM peer_out o JOIN runs r ON r.id=o.run_id JOIN review_inbox i ON i.review_turn=r.turn_id
+           JOIN peer_in p ON p.id=json_extract(o.packet,'$.replyTo') AND p.scope=o.scope
+           WHERE o.id=? AND p.id=? AND i.task_id=? AND i.revision=? AND o.status='accepted' AND json_extract(o.packet,'$.message')=?`,
+              )
+              .get(
+                args.receipt,
+                original,
+                result.taskId,
+                result.revision,
+                args.body,
+              )
+          )
+            throw Error("Missing matching peer receipt");
+        }
+        this.mail.verify(a, String(original));
+      } else if (args.receipt) throw Error("Unexpected peer receipt");
       const key = this.review.prepare(a, args.results, args.body);
       const message = this.review.take(a, key);
-      if (message) this.publish(a, key, message.body);
-      this.review.confirm(key, key);
+      if (message && !original) this.publish(a, key, message.body);
+      this.review.confirm(key, args.receipt ?? key);
       this.review.close(a, key);
       return key;
     });
+  }
+  private validateInbox(a: Attempt) {
+    const assignment = this.db
+      .prepare("SELECT 1 FROM task_turns WHERE turn_id=? AND role='execute'")
+      .get(a.run.turnId);
+    if (!assignment) this.mail?.inbox(a);
+    if (
+      !this.mail &&
+      this.db.prepare("SELECT 1 FROM peer_in WHERE turn=?").get(a.run.turnId)
+    )
+      throw Error("Missing authenticated mail adapter");
+    const tasks = this.review.results(a).map((r) => r.taskId);
+    for (const row of this.db
+      .prepare("SELECT task_id FROM parent_requests WHERE parent_turn=?")
+      .all(a.run.turnId))
+      tasks.push(String(row.task_id));
+    for (const id of tasks) {
+      const source = this.db
+        .prepare("SELECT request_id FROM peer_tasks WHERE task_id=?")
+        .get(id);
+      if (source) {
+        if (!this.mail) throw Error("Missing authenticated mail adapter");
+        this.mail.verify(a, String(source.request_id));
+      }
+    }
   }
   async runNext(
     scope: ThreadScope,
@@ -168,7 +238,9 @@ export class ExecutionRuntime {
   ) {
     const attempt = atomic(this.db, () => {
       this.review.wake(scope);
-      return this.queue.claim(scope, this.owner, providerId);
+      const claimed = this.queue.claim(scope, this.owner, providerId);
+      if (claimed) this.validateInbox(claimed);
+      return claimed;
     });
     if (!attempt) return;
     return this.drive(attempt, runner);
@@ -188,12 +260,14 @@ export class ExecutionRuntime {
         )
         .get(runId);
       if (!row) throw Error("Approval is no longer pending");
-      return this.queue.resumeApproval(
+      const approved = this.queue.resumeApproval(
         scope,
         String(row.turn_id),
         runId,
         this.owner,
       );
+      this.validateInbox(approved);
+      return approved;
     });
     return this.drive(attempt, runner);
   }
@@ -206,6 +280,10 @@ export class ExecutionRuntime {
     const assignment = this.db
       .prepare("SELECT 1 FROM task_turns WHERE turn_id=? AND role='execute'")
       .get(turn.id);
+    const peerMessages = assignment ? [] : (this.mail?.inbox(attempt) ?? []);
+    const origins = peerMessages
+      .filter((p) => !p.replyTo)
+      .map((p) => p.requestId);
     const stop = new AbortController();
     let release!: () => void;
     const stopped = new Promise<undefined>((resolve) => {
@@ -213,6 +291,14 @@ export class ExecutionRuntime {
     });
     const running = runner({
       signal: stop.signal,
+      peerMessages,
+      ...(!assignment &&
+        this.mail && {
+          send_to_agent: (raw: unknown) => {
+            this.queue.current(attempt);
+            return this.mail!.send(attempt, raw);
+          },
+        }),
       ...(assignment && {
         wake_parent: (raw: unknown) => {
           const receipt = this.review.interrupt(attempt, raw);
@@ -232,13 +318,34 @@ export class ExecutionRuntime {
         const workspace = this.resolveWorkspace(scope, args.threadId);
         if (workspace.conversationId !== args.threadId)
           throw Error("Workspace unavailable");
-        return this.review.start(
-          attempt,
-          workspace,
-          args.key,
-          args.title,
-          args.description,
-        );
+        const original = args.requestId ?? origins[0];
+        if (
+          (!args.requestId && origins.length > 1) ||
+          (original && !origins.includes(original))
+        )
+          throw Error("Specify an authorized original request");
+        return atomic(this.db, () => {
+          const task = this.review.start(
+            attempt,
+            workspace,
+            args.key,
+            args.title,
+            args.description,
+          );
+          if (original) {
+            this.mail!.verify(attempt, original);
+            this.db
+              .prepare("INSERT OR IGNORE INTO peer_tasks VALUES(?,?)")
+              .run(task, original);
+            if (
+              this.db
+                .prepare("SELECT request_id FROM peer_tasks WHERE task_id=?")
+                .get(task)?.request_id !== original
+            )
+              throw Error("Conflicting task origin");
+          }
+          return task;
+        });
       },
       updateTask: (raw) => this.update(attempt, raw),
     });
