@@ -40,7 +40,7 @@ it.each([
       cancellationPending: false,
       updatedAt: "before",
       expectsReply: true,
-      replyMessageId: "prior",
+      replyMessageId: mode === "parent-empty" ? undefined : "prior",
       deliveredRunId: "old",
       followUps: [
         {
@@ -79,6 +79,7 @@ it.each([
         createdAt: "now",
         assistantInteraction: link,
       });
+    const commitAck = vi.fn();
     const service = new WorkspaceDelegations(
       db,
       journal as never,
@@ -87,7 +88,7 @@ it.each([
       { publishMessage, workspaceNoticeForTask: () => undefined } as never,
       {} as never,
       {} as never,
-      { mark: vi.fn(), commitAck: vi.fn() } as never,
+      { mark: vi.fn(), commitAck } as never,
     );
     const link = {
       workspaceDelegationId: id,
@@ -163,6 +164,7 @@ it.each([
           approvals: [],
         });
         expect(db.listMessages("main")).toHaveLength(3);
+        expect(commitAck).not.toHaveBeenCalled();
         return;
       }
       expect(send("c".repeat(64))).toBe("rejected");
@@ -172,11 +174,15 @@ it.each([
       if (mode === "empty" || mode === "status-first") {
         expect(check()?.state).toBe("waiting");
         expect(db.listMessages("main")).toHaveLength(3);
+        expect(commitAck).not.toHaveBeenCalled();
         if (mode === "empty") return;
         expect(send()).toBe("delivered");
       }
       if (mode !== "automatic") expect(send()).toBe("duplicate");
       expect(send(host, "conflict")).toBe("rejected");
+      expect(commitAck.mock.calls).toEqual([
+        [host, "result_ack", action, { id: action }],
+      ]);
       const rows = db.listMessages("main");
       expect(rows).toHaveLength(4);
       const reply = rows.at(-1)!;

@@ -45,7 +45,7 @@ const snapshot = z.object({
 type Dispatch = z.infer<typeof dispatchBody>;
 type Snapshot = z.infer<typeof snapshot>;
 type ReplySlot = { replyMessageId?: string; deliveredRunId?: string; explicitReply?: string };
-type FollowUp = ReplySlot & Omit<z.infer<typeof followUpBody>, "attachments"|"bound"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
+type FollowUp = ReplySlot & Omit<z.infer<typeof followUpBody>, "attachments"|"bound"> & { artifactIds: string[]; outcome?: Snapshot["status"]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
 type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" | "sourceName" | "message" | "ancestors"> & {
   review?:string; parentRequestId?: string; manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
@@ -260,6 +260,13 @@ export class WorkspaceDelegations {
     );
   }
 
+  private acknowledgeOutcome(entry: Outgoing, id: string, status: Snapshot["status"], hasReply: boolean) {
+    // Successful execution alone cannot confirm a requested response.
+    const confirmed = terminal.has(status) && (status !== "COMPLETED" || !entry.expectsReply || hasReply);
+    this.mail.mark(entry.targetHostId, id, "out", status, confirmed ? "confirmed" : "pending");
+    if (confirmed) this.mail.commitAck(entry.targetHostId, "result_ack", id, { id });
+  }
+
   private recordReply(entry: Outgoing, replyMessageId: string, item?: FollowUp, explicitReply?: string) {
     // Keep the latest page for task_result, but consume each response independently.
     if (item) {
@@ -314,6 +321,8 @@ export class WorkspaceDelegations {
         new Date().toISOString(),
       );
       this.recordReply(entry, reply.id, item, fingerprint);
+      const status = item ? item.outcome : entry.status;
+      if (status === "COMPLETED") this.acknowledgeOutcome(entry, requestId, status, true);
       this.save(entry);
       if (entry.respondToReply) this.tasks.respondToAssistantReply(reply,entry.manual ? entry.originRunId : undefined);
       return "delivered";
@@ -1098,8 +1107,6 @@ export class WorkspaceDelegations {
       const current = this.get(sent.id);
       if (!current) return;
       const status = snapshot.status;
-      this.mail.mark(sent.targetHostId,sent.id,"out",status,terminal.has(status)?"confirmed":"pending");
-      if(terminal.has(status))this.mail.commitAck(sent.targetHostId,"result_ack",sent.id,{id:sent.id});
       const entry: Outgoing = {
         ...current, targetTaskId: snapshot.taskId, targetConversationId: snapshot.conversationId ?? undefined,
         status, attemptCount: snapshot.attemptCount, maxAttempts: snapshot.maxAttempts, errorMessage: snapshot.errorMessage ?? undefined,
@@ -1116,6 +1123,7 @@ export class WorkspaceDelegations {
         this.recordReply(entry, reply.id);
         if (entry.respondToReply && status === "COMPLETED") this.tasks.respondToAssistantReply(reply,entry.manual ? entry.originRunId : undefined);
       }
+      this.acknowledgeOutcome(entry, entry.id, status, !!entry.explicitReply || entry.repliedAttempt === entry.attemptCount);
       if (JSON.stringify(entry) !== JSON.stringify(current)) {
         const now = new Date().toISOString();
         this.save({ ...entry, updatedAt: now });
@@ -1137,12 +1145,12 @@ export class WorkspaceDelegations {
         (outcome.content?.trim() || outcome.artifacts.length)
         ? this.publishResult(append, origin, current, outcome, actionId) : undefined;
       item.finished = true;
+      item.outcome = outcome.status;
       current.updatedAt = new Date().toISOString();
       if (result) this.recordReply(current, result.id, item);
       this.save(current);
       append({ id: randomUUID(), type: "workspace_updated", conversationId: origin?.id, payload: {}, createdAt: current.updatedAt });
-      this.mail.mark(current.targetHostId,actionId,"out",outcome.status,"confirmed");
-      this.mail.commitAck(current.targetHostId,"result_ack",actionId,{id:actionId});
+      this.acknowledgeOutcome(current, actionId, outcome.status, !!item.replyMessageId);
       if (current.respondToReply && outcome.status === "COMPLETED" && result) this.tasks.respondToAssistantReply(result,current.manual ? current.originRunId : undefined);
     });
   }
