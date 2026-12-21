@@ -116,6 +116,9 @@ it.each([false, true])(
                 ? {
                     ENTRA_EXECUTION_RUNNER: realpathSync(join(bin, "codex")),
                     ENTRA_EXECUTION_MAIN: ids[0],
+                    ...(phase === "reopen"
+                      ? { ENTRA_EXECUTION_DEVICE_MAIN: ids[0] }
+                      : {}),
                     ...(phase === "provisioned"
                       ? { ENTRA_EXECUTION_ROUTINE: "rule" }
                       : {}),
@@ -158,6 +161,7 @@ it.each([false, true])(
               method: body ? "POST" : "GET",
               headers: {
                 authorization: "Bearer " + key,
+                ...(key === deviceToken ? { "x-entra-execution": "2" } : {}),
                 ...(body ? { "content-type": "application/json" } : {}),
               },
               body: JSON.stringify(body),
@@ -171,9 +175,24 @@ it.each([false, true])(
           expect((await api("agents", bot("bad"), "wrong")).status).toBe(401);
           expect((await api("agents")).status).toBe(200);
           if (provisioned) {
-            expect(
-              (await api("conversations", undefined, deviceToken)).status,
-            ).toBe(401);
+            const mobile = await api("conversations", undefined, deviceToken);
+            if (phase === "reopen") {
+              expect(mobile.status).toBe(200);
+              expect(
+                (await mobile.json()).conversations.map(
+                  (c: { id: string }) => c.id,
+                ),
+              ).toEqual([ids[0]]);
+              expect(
+                (
+                  await api(
+                    "conversations/" + ids[2] + "/messages",
+                    undefined,
+                    deviceToken,
+                  )
+                ).status,
+              ).toBe(403);
+            } else expect(mobile.status).toBe(401);
             const index = await (await api("conversations")).json();
             expect(
               index.conversations.map((c: { id: string }) => c.id).sort(),
@@ -300,6 +319,53 @@ it.each([false, true])(
                     ).length,
                 )
                 .toBe(1);
+            }
+            if (phase === "reopen") {
+              const path = "conversations/" + ids[0] + "/";
+              const runId = crypto.randomUUID();
+              expect(
+                (
+                  await api(
+                    path + "prompt",
+                    { runId, content: "Fixture uninterrupted answer" },
+                    deviceToken,
+                  )
+                ).status,
+              ).toBe(202);
+              await expect
+                .poll(async () => (await readApproval(ids[0])).approvals.length)
+                .toBe(1);
+              const mobileHistory = await (
+                await api(path + "messages", undefined, deviceToken)
+              ).json();
+              expect(mobileHistory.approvals).toBeUndefined();
+              expect(mobileHistory.cancelRequestId).toBe(runId);
+              expect(
+                (
+                  await api(
+                    path + "cancel",
+                    { runId: crypto.randomUUID() },
+                    deviceToken,
+                  )
+                ).status,
+              ).toBe(403);
+              expect(
+                (
+                  await (
+                    await api(path + "cancel", { runId }, deviceToken)
+                  ).json()
+                ).cancelled,
+              ).toBe(true);
+              await expect
+                .poll(
+                  async () =>
+                    (
+                      await (
+                        await api(path + "messages", undefined, deviceToken)
+                      ).json()
+                    ).cancelRequestId,
+                )
+                .toBeUndefined();
             }
             if (phase === "reopen") {
               expect(

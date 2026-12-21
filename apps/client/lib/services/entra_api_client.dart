@@ -717,12 +717,32 @@ class HttpEntraApiClient
   }
 
   @override
-  Future<List<MessageModel>> listMessages(String conversationId) => _list([
-    'api',
-    'conversations',
-    conversationId,
-    'messages',
-  ], MessageModel.fromJson);
+  Future<List<MessageModel>> listMessages(String conversationId) async {
+    final generation = _authGeneration;
+    final data = await _request([
+      'api',
+      'conversations',
+      conversationId,
+      'messages',
+    ]);
+    _checkIdentity(generation);
+    final rows = _value(data, 'messages');
+    if (rows is! List)
+      throw const EntraApiException('Expected a list of messages.');
+    final messages = rows
+        .map((m) => MessageModel.fromJson(Map<String, dynamic>.from(m as Map)))
+        .toList(growable: false);
+    if (!_latestSubmission.containsKey(conversationId)) {
+      final id = data is Map ? data['cancelRequestId'] : null;
+      if (id is String && _uuid.hasMatch(id)) {
+        _submitted[conversationId] = id;
+        _negotiated = true;
+      } else {
+        _submitted.remove(conversationId);
+      }
+    }
+    return messages;
+  }
 
   @override
   Future<AssistantChat> readAssistantChat(

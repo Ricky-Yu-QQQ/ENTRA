@@ -162,16 +162,20 @@ void main() {
         addTearDown(client.dispose);
         await client.health();
         expect((await client.listConversations()).single.id, 'main');
-        await client.prompt('main', 'hello');
-        for (var i = 0; i < 60; i++) {
-          if ((await client.listMessages('main')).length >= 2) break;
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+        if (Platform.environment['ENTRA_FLUTTER_STEP'] == 'send') {
+          await client.prompt('main', 'hello');
+          for (var i = 0; i < 60; i++) {
+            if ((await client.listMessages('main')).length >= 2) break;
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          expect((await client.listMessages('main')).map((m) => m.content), [
+            'hello',
+            'answer',
+          ]);
+          await client.prompt('main', 'hold');
+          return;
         }
-        expect((await client.listMessages('main')).map((m) => m.content), [
-          'hello',
-          'answer',
-        ]);
-        await client.prompt('main', 'hold');
+        await client.listMessages('main');
         await client.cancel('main');
         await client.revokeDevice('current');
         await expectLater(

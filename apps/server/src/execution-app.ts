@@ -151,6 +151,31 @@ export function executionApp(
   app.setErrorHandler((_error, _req, reply) =>
     reply.code(500).send({ message: "Execution unavailable" }),
   );
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS execution_device_inputs(turn_id TEXT PRIMARY KEY REFERENCES turns(id), device_id TEXT NOT NULL REFERENCES devices(id))",
+  );
+  const deviceRequest =
+    db.prepare(`SELECT i.event_id requestId FROM execution_device_inputs d
+    JOIN turns t ON t.id=d.turn_id JOIN turn_inputs i ON i.turn_id=t.id AND i.ordinal=0
+    WHERE d.device_id=? AND t.conversation_id=? AND t.agent_id=? AND i.scope_id=? AND i.generation=?
+    AND t.legacy_id IS NULL AND t.source='chat' AND i.source_kind='chat' AND t.state=? AND (? IS NULL OR i.event_id=?)`);
+  function owned(
+    device: string,
+    s: ThreadScope,
+    state: string,
+    key: string | null = null,
+  ) {
+    return deviceRequest.get(
+      device,
+      s.conversationId,
+      s.agentId,
+      s.scopeId,
+      s.generation,
+      state,
+      key,
+      key,
+    )?.requestId;
+  }
   const deviceAllowed = (id: string) =>
     host.allowDevice?.(id, scope) === true &&
     storage.getDevice(id)?.revoked === false;
@@ -1170,6 +1195,22 @@ export function executionApp(
     if (!parsed.success) return reply.code(400).send();
     const scope = current(req),
       id = scope.conversationId;
+    if (
+      req.authPrincipal?.kind === "device" &&
+      !owned(
+        req.authPrincipal.deviceId,
+        scope,
+        "QUEUED",
+        parsed.data.requestId,
+      ) &&
+      !owned(
+        req.authPrincipal.deviceId,
+        scope,
+        "CANCELLED",
+        parsed.data.requestId,
+      )
+    )
+      return reply.code(403).send();
     const status = storage.transaction(() => {
       runtime.queue.check(scope);
       const row = db
@@ -1210,6 +1251,11 @@ export function executionApp(
     if (!parsed.success) return reply.code(400).send();
     const scope = current(req),
       id = scope.conversationId;
+    if (
+      req.authPrincipal?.kind === "device" &&
+      !owned(req.authPrincipal.deviceId, scope, "RUNNING", parsed.data.runId)
+    )
+      return reply.code(403).send();
     return { cancelled: runtime.cancelChat(scope, parsed.data.runId) };
   });
   app.post(
@@ -1290,6 +1336,21 @@ export function executionApp(
             eventId: runId,
             body: content,
           });
+          if (req.authPrincipal?.kind === "device") {
+            if (!previous)
+              db.prepare("INSERT INTO execution_device_inputs VALUES(?,?)").run(
+                turn,
+                req.authPrincipal.deviceId,
+              );
+            else if (
+              !db
+                .prepare(
+                  "SELECT 1 FROM execution_device_inputs WHERE turn_id=? AND device_id=?",
+                )
+                .get(turn, req.authPrincipal.deviceId)
+            )
+              throw Error("Conflicting delivery");
+          }
           if (!previous && (!deferred || reviewing))
             insert.run(
               runId,
@@ -1333,6 +1394,10 @@ export function executionApp(
     const scope = current(req),
       id = scope.conversationId;
     runtime.queue.check(scope);
+    const device =
+      req.authPrincipal?.kind === "device"
+        ? req.authPrincipal.deviceId
+        : undefined;
     const messages = history.all(
       scope.scopeId,
       scope.generation,
@@ -1349,7 +1414,7 @@ export function executionApp(
           messages.map((m) =>
             files
               ? { ...m, artifacts: files.refs(String(m.id)) }
-              : directory?.allows(scope) && m.role === "assistant"
+              : !device && directory?.allows(scope) && m.role === "assistant"
                 ? {
                     ...m,
                     traceSteps: storage.getMessage(String(m.id))?.traceSteps,
@@ -1363,7 +1428,10 @@ export function executionApp(
         undefined,
         query.compact === "1",
       ),
-      ...(directory?.allows(scope)
+      ...(device && !failed
+        ? { cancelRequestId: owned(device, scope, "RUNNING") }
+        : {}),
+      ...(!device && directory?.allows(scope)
         ? {
             executionVersion: 2,
             taskRows: db

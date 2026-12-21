@@ -44,21 +44,24 @@ const app = createEntraServer({
 });
 try {
   const url = await app.listen({ host: "127.0.0.1", port: 0 });
-  const child = spawn(
-    "./scripts/flutter",
-    ["test", "--no-pub", "test/execution_device_test.dart"],
-    {
-      env: {
-        ...process.env,
-        ENTRA_FLUTTER_TEST_PORT: new URL(url).port,
-        ENTRA_FLUTTER_TEST_TOKEN: deviceToken,
+  for (const step of ["send", "resume"]) {
+    const child = spawn(
+      "./scripts/flutter",
+      ["test", "--no-pub", "test/execution_device_test.dart"],
+      {
+        env: {
+          ...process.env,
+          ENTRA_FLUTTER_STEP: step,
+          ENTRA_FLUTTER_TEST_PORT: new URL(url).port,
+          ENTRA_FLUTTER_TEST_TOKEN: deviceToken,
+        },
+        stdio: "inherit",
+        timeout: 120000,
       },
-      stdio: "inherit",
-      timeout: 120000,
-    },
-  );
-  const [code] = await once(child, "exit");
-  assert.equal(code, 0);
+    );
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0);
+  }
   assert.deepEqual(
     storage.sqlite
       .prepare("SELECT state FROM turns WHERE source='chat' ORDER BY rowid")
