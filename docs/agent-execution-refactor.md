@@ -133,3 +133,23 @@ npx vitest run apps/server/test/{execution-*,follow-up-result,workspace-replies,
 CLI 可用 node --import tsx apps/server/src/index.ts --execution-submit，输入同前。Dot 客户端在 initialize 返回的 capabilities.experimental 中读取 entra/execution。使用 tools/call 时通过 params._meta 中同名字段声明要求，如 {"version":2}。当前旧桥返回 EXECUTION_UPGRADE_REQUIRED，客户端须停止该次写入。
 
 原生复测使用已有 macOS 壳和重新打包的 94da2c5 守护进程。在四个原场景各启用 execution 和 codex 隔离夹具，并先确认 /health 的 execution 为 2。四次均在创建测试 Bot 时收到 403，尚未进入过程展开、报告合批、主聊排队或工作区追加断言。候选仅支持已绑定的单个模拟会话。另一次私聊重测已匹配按钮，但 WKWebView 隐藏且无法获得焦点。需要在可聚焦会话中复测，不沿用历史通过数。
+
+## c380691 至 f9a794e 的隔离入口验收
+
+同一组本机 HTTP 请求中，错误令牌返回 401，合法管理员可读 Bot 列表。原入口创建 Bot 返回 201，旧候选返回 403。首次偏离在候选路由与固定会话授权，早于窗口交互和运行器启动。现在隔离目录仅在原生测试显式启用且命令匹配同级测试程序时接受多会话。主聊、用户工作区和 Bot 工作区分别核验所属关系。设备仅见已授权的初始会话，建 Bot、跨会话读取及追踪请求仍被拒绝。普通本机库没有切换。
+
+- 守护入口使用合成身份创建四组主聊及侧聊，重启后复查权限和历史。过程记录 300 步，摘要不含命令输出，详情按消息和版本读取。
+- 两个工作区先后输出过程与正文。旧拼接得到 32021 个字符。现在按工作区消息项区分正文，各保留 32000 个字符和尾标。复核收件箱有两项时展示已收到结果，匹配修订和结果消息并完成交付后展示已交付。自动归档工作区退出调度，避免下一请求因归档授权失效返回 503。
+- 主聊 Enter 携带 steer。答复期间输入排队，汇总审批期间输入立即可见，随后独立执行。用户工作区对同一排队输入并发追加仅一次生效。未确认的投递不自动重发。
+- 无头 Chromium 首轮过程和追加通过。报告与主聊的审批在 HTTP 历史中存在，页面只读了实时审批集合。接入当前本地 v2 历史且按审批 ID 去重后，四项通过。无头测试直接打开会话，没有验证原生窗口聚焦、侧栏导航和 WKWebView 绘制。
+
+在仓库根目录执行以下命令。最后一条要求可交互的 macOS 会话及包含当前前端的原生测试壳，空间不足时不要重构建。
+
+```sh
+npx vitest run apps/server/test/{execution-*,persistent-execution}.test.ts
+npm run build:web -w @entra/desktop
+node --test apps/desktop/native-tests/execution-headless.mjs
+ENTRA_NATIVE_EXECUTION_TESTS=1 node --test --test-name-pattern='expands a workspace process|batches two workspace reports|keeps a streaming main reply|queues workspace Enter' apps/desktop/native-tests/run.mjs
+```
+
+仍受保护的边界包括真实库默认入口、真实运行器授权与崩溃后审批恢复、Dot v2 写入、真实双机授权和历史未决责任排空。不能用隔离夹具通过作为切换依据。
