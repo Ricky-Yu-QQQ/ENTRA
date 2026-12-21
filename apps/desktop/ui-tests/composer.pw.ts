@@ -1050,6 +1050,13 @@ test("workspace queues Enter, steers Ctrl+Enter and can promote a queued message
   await expect(queue).toContainText("整理更新并附上测试结果");
   await page.reload();
   await expect(queue).toContainText("整理更新并附上测试结果");
+  await editor.fill("只撤回这条");
+  await editor.press("Enter");
+  await queue.getByRole("listitem").filter({hasText:"只撤回这条"}).getByRole("button", {name:"撤回"}).click();
+  await expect(queue).not.toContainText("只撤回这条");
+  await page.reload();
+  await expect(queue).toContainText("整理更新并附上测试结果");
+  await expect(queue).not.toContainText("只撤回这条");
   await page.screenshot({ path: info.outputPath("workspace-queue.png") });
   await editor.fill("先检查发布范围");
   await editor.press("Control+Enter");
