@@ -214,6 +214,13 @@ it("routes a channel mention and broadcast through separate reusable member thre
     expect(quoted.request.quote).toMatchObject({ seq: quote.seq, authorAgentId: quote.authorAgentId, content: quote.content });
     expect(quoted.recent.some((item: { seq: number }) => item.seq === quote.seq)).toBe(false);
 
+    for (const targets of [[checker.id, checker.id], [checker.id, lead.id, checker.id]]) {
+      const content = targets.map(id => id === checker.id ? "@验收" : "@Lead").join(" ");
+      const sent = await api("POST", path + "/messages", { content, targetAgentIds: targets }, 202);
+      expect(sent.taskIds).toHaveLength(new Set(targets).size);
+      expect(sent.message.content).toBe(content);
+      await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), settle);
+    }
     await api("POST", path + "/messages", { content: "x".repeat(8000), targetAgentIds: [lead.id] }, 202);
     await vi.waitFor(async () => expect((await api("GET", path)).pending).toBe(0), { timeout: 5000 });
     await api("POST", path + "/messages", { content: "Next", targetAgentIds: [checker.id] }, 202);
