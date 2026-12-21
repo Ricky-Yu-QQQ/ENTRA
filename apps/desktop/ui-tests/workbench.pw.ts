@@ -251,6 +251,8 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   modelReads.length = 0;
   await page.reload();
   await form(page).getByRole("button", { name: "重试创建", exact: true }).click();
+  // Reload can expose the committed chat behind the modal before the retry returns.
+  await expect(page.getByRole("dialog", { name: "新建助手" })).toBeHidden();
   const editor = composer(page).getByRole("textbox");
   await expect(editor).toBeVisible();
   await expect(composer(page)).toBeInViewport();
