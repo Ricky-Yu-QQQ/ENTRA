@@ -1,3 +1,4 @@
+import { steerEnabled } from "./steer-policy.js";
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { promisify, stripVTControlCharacters } from "node:util";
@@ -23,8 +24,8 @@ export class AntigravityAcpDriver extends AcpDriver {
       command: options.command ?? defaults.command, args: options.args ?? defaults.args });
   }
 
-  protected override deferredPrompt(version?: string) {
-    return version === "1.5.30" || version === "1.6.1";
+  protected override steerEnabled(capability: "active" | "deferred", version?: string) {
+    return steerEnabled("antigravity-acp", capability, version);
   }
 
   steer(sessionId: string, input: AgentInput) {

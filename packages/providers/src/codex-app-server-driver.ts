@@ -1,3 +1,4 @@
+import { steerEnabled } from "./steer-policy.js";
 import { codexActions } from "./codex-actions.js";
 import { randomUUID } from "node:crypto";
 import { RuntimeModelSchema, type ApprovalAnswer, type ApprovalInteraction, type ProviderCapabilities, type RuntimeModel } from "@entra/contracts";
@@ -112,7 +113,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const version = asString(info.userAgent)?.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?/u)?.[0];
     if (version) this.versions.set(rpc, version);
     rpc.notify("initialized");
-    return { ...CAPABILITIES };
+    return { ...CAPABILITIES, supportsSteer: steerEnabled("codex-app-server","active",version) };
   }
 
   protected override async probe(rpc: StdioRpc): Promise<{ authStatus: AuthStatus; version?: string }> {
@@ -232,9 +233,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const instructions = [config.systemPrompt, config.projectInstructions,
       channelReply && "For a public channel reply in functions.exec, call tools.mcp__entra__send_to_user({content, kind:'final'}) directly when available. No tool list or history lookup is needed for a simple answer.",
     ].filter(Boolean).join("\n\n");
-    // Only advertise the behavior on verified app-server versions. Older servers
-    // can silently ignore the feature override and truncate the current item.
-    const supportsDeferredSteer = !!config.deferSteer && /^0\.(?:175\.0|177\.3|179\.0)(?:-|$)/u.test(this.versions.get(rpc) ?? "");
+    const supportsDeferredSteer = !!config.deferSteer &&
+      steerEnabled("codex-app-server", "deferred", this.versions.get(rpc));
     const mode = config.permissionMode;
     const sandbox = mode === "read-only" ? "read-only"
       : mode === "workspace" || this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access";
@@ -312,7 +312,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   async steer(sessionId: string, input: AgentInput): Promise<void> {
     const session = this.session(sessionId);
     const run = session.run;
-    if (!run || run.interrupting || (input.runId && input.runId !== run.id)) {
+    if (!session.handle.supportsSteer || !run || run.interrupting || (input.runId && input.runId !== run.id)) {
       throw new SteerUnavailableError(`No steerable Codex turn for session: ${sessionId}`);
     }
     const turnId = run.turnId ?? await run.started;
@@ -326,7 +326,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         input: codexInput(input),
       });
     } catch (error) {
-      if (error instanceof RpcError) throw new SteerUnavailableError(error.message, { cause: error });
+      if (error instanceof RpcError && [-32601,-32602].includes(error.code)) throw new SteerUnavailableError(error.message, { cause: error });
       throw error;
     }
   }

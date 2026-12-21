@@ -110,7 +110,12 @@ it("records an acknowledged steer in the active turn and leaves rejected submiss
     const active = await api(resource + "/prompt", { content: "Request approval for the fixture inspection" }, 202);
     await vi.waitFor(async () => expect((await api(`runs/${active.runId}/trace`)).run.status).toBe("WAITING_APPROVAL"));
     const followUp = { runId: randomUUID(), content: "Keep this in the current turn", allowFollowUp: true };
-    await api(resource + "/prompt", followUp, 502);
+    const uncertain = { ...followUp, runId:randomUUID(), content:"Do not replay" };
+    expect(await api(resource + "/prompt", uncertain, 202)).toMatchObject({delivery:"unconfirmed"});
+    await api(resource + "/prompt", uncertain, 202);
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect((await api(resource+"/messages?replyParts=1")).queuedPrompts).toMatchObject([{id:uncertain.runId,deliveryUnknown:true}]);
+    await api(resource+"/resolve-steer",{requestId:uncertain.runId,received:true});
     const accepted = await api(resource + "/prompt", followUp, 202);
     expect(accepted).toMatchObject({ delivery: "steered", requestId: followUp.runId, runId: active.runId });
     expect(await api(resource + "/prompt", followUp, 202)).toEqual(accepted);
@@ -183,9 +188,9 @@ it("promotes only the selected queued workspace prompt, after acknowledgement, i
     await api(main + "/withdraw-queued", { requestId: second.runId }, 404);
     await api(path, { ...promote, runId: randomUUID() }, 409);
     expect(steer).not.toHaveBeenCalled();
-    await api(path, promote, 409);
+    expect(await api(path, promote)).toMatchObject({delivery:"queued"});
     expect((await history()).queuedPrompts).toMatchObject([
-      { id: first.runId, steerRunId: runId }, { id: second.runId, steerRunId: runId },
+      { id: first.runId, steerRunId: runId }, { id: second.runId, steerRunId: runId, steerUnsupported:true },
     ]);
     const [receipt] = await Promise.all([api(path, promote), api(path, promote, 409)]);
     expect(receipt).toMatchObject({ delivery: "steered", runId, requestId: second.runId });
@@ -204,5 +209,50 @@ it("promotes only the selected queued workspace prompt, after acknowledgement, i
     delete prototype.steer;
     await app.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("never drains an uncertain promotion until verified, including after restart", async()=>{
+  const dataDir=await mkdtemp(join(tmpdir(),"entra-steer-restart-"));
+  const create=()=>createEntraServer({dataDir,simulatedProviders:true,worktrees:false,dreamIntervalMs:0});
+  let app=create();
+  const prototype:AgentProvider=SimulatedProviderDriver.prototype;
+  prototype.steer=vi.fn().mockRejectedValue(new Error("lost receipt"));
+  async function api(resource:string,payload?:object,status=200){
+    const response=await app.inject({url:"/api/"+resource,method:payload?"POST":"GET",payload,
+      headers:{authorization:"Bearer "+app.authToken}});
+    expect(response.statusCode,response.body).toBe(status);
+    return response.json();
+  }
+  try {
+    await app.ready();
+    const main=(await api("agents",{name:"Receipt fixture",providerId:"simulated",greetingLanguage:"en"},201)).conversation;
+    const side=(await api("conversations/"+main.id+"/side-threads",{title:"Verify"},201)).conversation;
+    const path="conversations/"+side.id;
+    const {runId}=await api(path+"/prompt",{content:"Request approval for the fixture inspection"},202);
+    await vi.waitFor(async()=>expect((await api("runs/"+runId+"/trace")).run.status).toBe("WAITING_APPROVAL"));
+    const requestId=randomUUID();
+    const message={content:"Hold this for verification",runId:requestId,allowFollowUp:true,followUpMode:"queue"};
+    await api(path+"/prompt",message,202);
+    await api(path+"/steer-queued",{requestId,runId});
+    await api(path+"/steer-queued",{requestId,runId},409);
+    await api("tasks/"+requestId+"/retry",{},409);
+    await api(path+"/cancel",{runId});
+    await app.close();
+    app=create();
+    await app.ready();
+    const history=()=>api(path+"/messages?replyParts=1");
+    expect((await history()).queuedPrompts).toMatchObject([{id:requestId,deliveryUnknown:true}]);
+    await api(path+"/prompt",message,202);
+    expect(prototype.steer).toHaveBeenCalledTimes(1);
+    const resolution={requestId,received:false};
+    await api("conversations/"+main.id+"/resolve-steer",resolution,404);
+    await api(path+"/resolve-steer",resolution);
+    await api(path+"/resolve-steer",resolution,409);
+    await vi.waitFor(async()=>expect((await history()).messages.filter((row:{content:string})=>row.content===message.content)).toHaveLength(1));
+  } finally {
+    delete prototype.steer;
+    await app.close();
+    await rm(dataDir,{recursive:true,force:true});
   }
 });
