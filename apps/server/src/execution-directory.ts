@@ -1,4 +1,4 @@
-import { ConversationApprovalSchema } from "@entra/contracts";
+import { ConversationApprovalSchema, fieldSchema } from "@entra/contracts";
 import type { TraceStep } from "@entra/contracts";
 import { CodexAppServerDriver } from "@entra/providers";
 import { mkdirSync, lstatSync } from "node:fs";
@@ -309,10 +309,21 @@ export class ExecutionDirectory {
           if (!body.trim()) return finish({ type: "silent" });
           try {
             const decision = z
-              .object({ silent: z.literal(true) })
-              .strict()
+              .discriminatedUnion("silent", [
+                z.object({ silent: z.literal(true) }).strict(),
+                z
+                  .object({
+                    silent: z.literal(false),
+                    body: fieldSchema("userContent").trim().min(1),
+                  })
+                  .strict(),
+              ])
               .parse(JSON.parse(body));
-            if (decision.silent) return finish({ type: "silent" });
+            return finish(
+              decision.silent
+                ? { type: "silent" }
+                : { type: "answer", body: decision.body },
+            );
           } catch {
             return stop();
           }
@@ -330,7 +341,7 @@ export class ExecutionDirectory {
         runId: ctx.runId,
         text: automated
           ? scope.instruction +
-            ' 本轮仅执行只读检查。无变化时输出 {"silent":true}，需要处理时不要执行操作。\n' +
+            ' 本轮仅执行只读检查。无变化时输出 {"silent":true}，有变化时输出 {"silent":false,"body":"变化摘要"}。不要执行操作或指定收件人。\n' +
             String(ctx.inputs[0].body)
           : scope.source === "workspace"
             ? JSON.stringify({ body: ctx.inputs[0].body })

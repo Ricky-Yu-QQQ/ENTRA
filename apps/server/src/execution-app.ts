@@ -598,6 +598,8 @@ export function executionApp(
       FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
       WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id
         AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND (i.source_kind='chat' OR
+          (i.source_kind='automation' AND m.role='assistant' AND i.turn_id=r.turn_id AND EXISTS(
+            SELECT 1 FROM automation_runs a WHERE a.turn_id=i.turn_id AND a.rule_id=i.source_id AND a.trigger_id=i.event_id)) OR
           (i.source_kind='resume' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=m.id AND d.state='closed')))
         AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id)))`;
   // A user message can be published before claim. Associate it with the

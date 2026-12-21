@@ -372,6 +372,10 @@ if (agyUsage) {
             .map(row=>({id:row.id,action:"act",summary:row.content}))]}));
           break;
         }
+        if (lines.includes("Fixture changed schedule")) {
+          complete(!codexMcp ? '{"silent":false,"body":"Schedule changed"}' : "wrong automation grant");
+          break;
+        }
         if (lines.includes("Fixture unchanged schedule")) {
           complete(!codexMcp && lines.some(line=>line.includes("只按授权规则处理")) ? '{"silent":true}' : "wrong automation grant");
           break;

@@ -84,6 +84,13 @@ it.each([false, true])(
           ).run(ids[2]);
           db.close();
         }
+        if (phase === "reopen") {
+          const db = new DatabaseSync(join(data, "execution.sqlite"));
+          db.exec(
+            "UPDATE routines SET prompt='Fixture changed schedule',next_run_at='2026-01-02T00:00:00.000Z' WHERE id='rule'",
+          );
+          db.close();
+        }
         const socket = createServer();
         socket.listen(0, "127.0.0.1");
         await once(socket, "listening");
@@ -162,7 +169,12 @@ it.each([false, true])(
             ).toEqual([...ids].sort());
             const readApproval = async (id: string) =>
               await (await api("conversations/" + id + "/messages")).json();
+            const changes = async (id: string) =>
+              (await readApproval(id)).messages.filter(
+                (m: { content: string }) => m.content === "Schedule changed",
+              );
             if (phase === "recover") {
+              expect(await changes(ids[2])).toHaveLength(1);
               expect(
                 (await (await fetch(url + "/health")).json()).executionPaused,
               ).toBe(true);
@@ -197,7 +209,7 @@ it.each([false, true])(
               try {
                 return db
                   .prepare(
-                    "SELECT t.conversation_id id,t.state,(SELECT count(*) FROM execution_messages x JOIN runs r ON r.id=x.run_id WHERE r.turn_id=t.id) messages FROM turns t WHERE t.source='automation'",
+                    "SELECT t.conversation_id id,t.state,(SELECT count(*) FROM execution_messages x JOIN runs r ON r.id=x.run_id WHERE r.turn_id=t.id) messages FROM turns t WHERE t.source='automation' ORDER BY t.created_at",
                   )
                   .all();
               } finally {
@@ -206,7 +218,17 @@ it.each([false, true])(
             };
             await expect
               .poll(jobs, { timeout: 3500 })
-              .toEqual([{ id: ids[2], state: "COMPLETED", messages: 0 }]);
+              .toEqual([
+                { id: ids[2], state: "COMPLETED", messages: 0 },
+                ...(phase === "reopen"
+                  ? [{ id: ids[2], state: "COMPLETED", messages: 1 }]
+                  : []),
+              ]);
+            if (phase === "reopen") {
+              expect(await changes(ids[2])).toHaveLength(1);
+              expect(await changes(ids[0])).toHaveLength(0);
+              expect(await changes(ids[3])).toHaveLength(0);
+            }
             if (phase === "provisioned") {
               const created = await api("agents", bot("Provisioned"));
               expect(created.status).toBe(201);
