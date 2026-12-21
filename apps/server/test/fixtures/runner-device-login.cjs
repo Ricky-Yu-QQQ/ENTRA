@@ -546,6 +546,26 @@ if (agyUsage) {
           tick();
           break;
         }
+        if (lines.includes("Fixture trace reader")) {
+          for (const id of ["Reader A", "Reader B"]) {
+            const item = { id, type: "mcpToolCall", tool: id };
+            notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+            notify("item/completed", { ...scope, item: { ...item, status: "completed", result: "Reader detail" } });
+          }
+          emitDelta("Reading position.\n\n".repeat(8), "reader");
+          let tick = 0;
+          const append = () => {
+            emitDelta(" " + ++tick, "reader");
+            streamTimer = setTimeout(append, 130);
+          };
+          append();
+          heldForSteer = { ...scope, complete: () => {
+            clearTimeout(streamTimer);
+            streamTimer = undefined;
+            complete(" Reader finished", "reader");
+          } };
+          break;
+        }
         if (lines.includes("Fixture trace load")) {
           // A real app-server stream. Hold the turn open until the test steers it so
           // slow builders cannot accidentally exercise only the completed state.

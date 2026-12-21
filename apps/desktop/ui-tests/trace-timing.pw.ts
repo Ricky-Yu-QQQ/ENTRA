@@ -412,3 +412,44 @@ for (const scenario of ["reading", "expired", "closed"]) {
     expect(stats.drift).toBeLessThan(1);
   });
 }
+
+test("reader fixture keeps an expanded step during wheel input and handoff", async ({ page, request }) => {
+  const id = await workspace(request, "Reader workspace");
+  const prompt = (content: string) => request.post("/api/conversations/" + id + "/prompt",
+    { data: { content, allowFollowUp: true } });
+  await page.goto("/#chat/" + id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  await prompt("Fixture reply: Reader history\n\n" + "Earlier message.\n\n".repeat(36));
+  await expect(page.locator("article.assistant").getByText("Reader history",{exact:true})).toBeVisible();
+  await prompt("Fixture trace reader");
+  await page.locator(".process-group").filter({hasText:"Reader B"}).click();
+  const step = page.locator(".trace-step").filter({hasText:"Reader A"});
+  await step.click();
+  const detail = page.locator(".trace-step-detail pre");
+  await expect(detail).toContainText("Reader detail");
+  const view = page.locator(".transcript");
+  const samples = await view.evaluate(el => {
+    const points: number[] = [];
+    let active = true;
+    function sample() {
+      points.push(el.scrollTop);
+      if (active) requestAnimationFrame(sample);
+    }
+    sample();
+    Object.assign(window,{finishWheel:()=>{active=false;return points;}});
+    return points[0];
+  });
+  await page.mouse.wheel(0,-85);
+  await expect.poll(()=>view.evaluate(e=>e.scrollTop)).toBeLessThan(samples);
+  await page.waitForTimeout(800);
+  const points = await page.evaluate(()=>(window as unknown as {finishWheel:()=>number[]}).finishWheel());
+  expect(points.length).toBeGreaterThan(5);
+  expect(points.slice(1).every((n,i)=>n<=points[i]+1)).toBe(true);
+  const y = async () => (await step.boundingBox())!.y;
+  const before = await y();
+  expect((await (await prompt("Finish")).json()).delivery).toBe("steered");
+  await expect(page.locator(".transcript")).toContainText("Reader finished");
+  await expect(page.locator(".live-message")).toHaveCount(0);
+  await expect(detail).toContainText("Reader detail");
+  expect(Math.abs(await y()-before)).toBeLessThanOrEqual(1);
+});
