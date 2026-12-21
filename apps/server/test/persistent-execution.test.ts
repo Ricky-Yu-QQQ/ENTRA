@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -64,6 +64,24 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
             body: JSON.stringify({ runId, content: "verify" }),
           });
         expect((await send()).status).toBe(202);
+        const cli = spawnSync(
+          process.execPath,
+          ["--import", "tsx", "apps/server/src/execution-cli.ts"],
+          {
+            input: JSON.stringify({
+              port,
+              conversationId: "main",
+              token: headers.authorization.slice(7),
+              runId,
+              content: "verify",
+            }),
+            encoding: "utf8",
+            timeout: 5000,
+            env: { HOME: root, PATH: root },
+          },
+        );
+        expect(cli.status).toBe(0);
+        expect(JSON.parse(cli.stdout).requestId).toBe(runId);
         await expect
           .poll(
             async () =>
