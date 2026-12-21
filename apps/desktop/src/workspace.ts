@@ -100,6 +100,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const remoteReads = new Map<string, Promise<ChatIndex>>();
   const remoteCursors = new Map<string, Cursor>();
   const histories = new Map<string, ChatHistory>();
+  // Protect only the most recent handoff in each cached, unpaged transcript.
+  // Keep identities, never a second copy of the body.
+  let handoffs = new WeakMap<ChatHistory, { runId: string; ids: Set<string> }>();
   const remoteRecords = createRemoteRecords(scope);
   const remoteCache = createRemoteChatCache(scope);
   const historyRequests = new Map<string, number>();
@@ -370,6 +373,21 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     save(`${draftKey()}.reply`, value ?? null);
   }
   const remoteHistoryPending = new Map<string, { again: boolean; promise: Promise<void> }>();
+  // Bound repair reads independently of ordinary refreshes and peer backoff.
+  let repair: { conversation: string; attempt: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  function stopRepair() {
+    clearTimeout(repair?.timer);
+    repair = undefined;
+  }
+  function retryIncomplete(conversation: string) {
+    if (conversation !== id() || repair?.timer) return;
+    const attempt = repair?.attempt ?? 0;
+    if (attempt >= 5) return;
+    repair = { conversation, attempt: attempt + 1, timer: setTimeout(() => {
+      if (repair) repair.timer = undefined;
+      if (!disposed && id() === conversation && !historyRequests.has(conversation)) void history(true).catch(report);
+    }, 100 * 2 ** attempt) };
+  }
   const retryAfter = new Map<string, { delay: number; at: number }>();
   function history(background = false) {
     const target = id();
@@ -414,7 +432,6 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const version = cached?.historyVersion;
     const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") + "&limit=30" : "&compact=1";
     if (peer && historySync[current] === "saved") setHistorySync(current, undefined);
-    const finishedRun = live()[current]?.finished ? live()[current].id : undefined;
     try {
       const delta = await api<ChatHistory & { from?: number }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
       // Acknowledged prompts may extend the cached prefix. Replace that tail with the authoritative delta.
@@ -429,6 +446,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         replyPositions: { ...cached.replyPositions, ...delta.replyPositions },
       } : delta;
       if (disposed || historyRequests.get(current) !== request) return;
+      // Request order does not imply snapshot order. Even an equal-length
+      // snapshot may contain segment two while omitting the saved first one.
+      const handoff = !peer && latest && handoffs.get(latest);
+      if (handoff) {
+        const present = new Set(result.messages.filter(m => m.runId === handoff.runId && m.role === "assistant").map(m => m.id));
+        if ([...handoff.ids].some(key => !present.has(key))) {
+          retryIncomplete(current);
+          return;
+        }
+        handoffs.set(result, handoff);
+      }
       retryAfter.delete(current);
       histories.delete(current);
       histories.set(current, result);
@@ -444,11 +472,31 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           setHistoryLoaded(true);
           setHistoryChecked(true);
         }
-        const streamed = live()[current];
-        if (streamed && (streamed.id === finishedRun ||
-            result.messages.some(({ role, runId }) => role === "assistant" && runId === streamed.id))) {
-          clearLiveRun(current, streamed.id);
+        // currentRuns includes deltas not yet published by the animation frame.
+        // A same-run acknowledgement does not identify a saved stream segment.
+        const streamed = currentRuns[current];
+        if (streamed) {
+          const saved = result.messages.filter(m => m.role === "assistant" && m.runId === streamed.id);
+          const ids = new Set(saved.map(m => m.id));
+          const parts = new Map(streamed.parts);
+          const matched = handoff && handoff.runId === streamed.id ? handoff.ids : new Set<string>();
+          for (const [key, part] of parts) {
+            if (part.messageId) {
+              if (!ids.has(part.messageId)) continue;
+              matched.add(part.messageId);
+            } else if (!streamed.finished || !saved.some(m => m.content === part.content)) continue;
+            parts.delete(key);
+          }
+          if (!peer && matched.size) handoffs.set(result, { runId: streamed.id, ids: matched });
+          if (streamed.finished && !parts.size) clearLiveRun(current, streamed.id);
+          else if (parts.size !== streamed.parts.size)
+            setLive(previous => ({ ...previous, [current]: { ...streamed, parts } }));
+          if (streamed.finished && parts.size) {
+            retryIncomplete(current);
+            return;
+          }
         }
+        if (repair?.conversation === current) stopRepair();
       });
       const conversation = peer && chats().find(({ id }) => id === current);
       if (conversation) remoteCache.remember(conversation, threadFor(current), result);
@@ -508,6 +556,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     select("", agent()?.id, false, { parentId, title, key: requestId() });
   }
   function select(value: string, forAgent?: string, remember = true, workspace?: SideDraft) {
+    if (value !== id()) stopRepair();
     selectionVersion++;
     const owner = value ? chats().find(({ id }) => id === value)?.agentId : forAgent ?? agent()?.id;
     batch(() => {
@@ -908,7 +957,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (!replay && (!current || current.id === runId)) {
         reactToRun(conversationId, type === "run_failed" ? "error" : type === "run_finished" ? "success" : undefined);
       }
-      if (!replay && conversationId === id() && current?.id === runId && current.parts.size) {
+      if (conversationId === id() && current?.id === runId && current.parts.size) {
         // Keep the stream in place until the saved transcript replaces it in one render.
         setLive((previous) => ({ ...previous, [conversationId]: { ...current, finished: true } }));
       } else clearLiveRun(conversationId, runId);
@@ -1014,6 +1063,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         reset() {
           batch(() => {
             for (const key of reactionTimers.keys()) reactToRun(key);
+            handoffs = new WeakMap();
+            stopRepair();
             setLive({});
             setApprovals({});
             setApprovalDecisions({});
@@ -1270,6 +1321,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   onMount(() => window.addEventListener("storage", syncReadReplies));
   onCleanup(() => {
     disposed = true;
+    stopRepair();
     if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
     stopJournal?.();
     clearTimeout(refreshTimer);
