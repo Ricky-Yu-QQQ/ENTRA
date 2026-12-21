@@ -1,10 +1,20 @@
 import { DatabaseSync } from "node:sqlite";
-import { runMigrations } from "@entra/storage";
+import { EntraDatabase, runMigrations } from "@entra/storage";
 import { upgradeCopy } from "../../storage/src/execution-upgrade.js";
 
 export function candidate(path = ":memory:") {
   const db = new DatabaseSync(path);
   runMigrations(db);
+  return populate(db);
+}
+
+export function candidateStorage() {
+  const storage = new EntraDatabase();
+  populate(storage.sqlite);
+  return storage;
+}
+
+function populate(db: DatabaseSync) {
   db.exec(`
  INSERT INTO providers(id,name,kind,command,args,isolated_home_dir,isolation_mode,capabilities,status,updated_at) VALUES ('p','test','simulated','cmd','[]','/tmp','isolated','{}','ok','now');
  INSERT INTO agents(id,name,description,role,provider_id,memory_scopes,skill_scopes,tool_permissions,workspace_path,status,created_at,updated_at)

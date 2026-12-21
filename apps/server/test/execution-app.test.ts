@@ -2,18 +2,19 @@ import { randomUUID } from "node:crypto";
 import { it, expect } from "vitest";
 import { MessageSchema } from "@entra/contracts";
 import {
-  candidate,
+  candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
 import { createEntraServer } from "../src/app.js";
 
 it("dispatches a private prompt through the application, publishes once and denies other threads", async () => {
-  const db = candidate();
+  const storage = candidateStorage();
+  const db = storage.sqlite;
   let allowed = true,
     calls = 0;
   const app = createEntraServer({
     execution: {
-      db,
+      storage,
       scope,
       authorize: () => allowed,
       classify: () => "work",
@@ -76,12 +77,13 @@ it("dispatches a private prompt through the application, publishes once and deni
 });
 
 it("drains only bound workspaces, keeping their result private until parent delivery", async () => {
-  const db = candidate();
+  const storage = candidateStorage();
+  const db = storage.sqlite;
   let taskId = "";
   const gate = Promise.withResolvers<void>();
   const app = createEntraServer({
     execution: {
-      db,
+      storage,
       scope,
       authorize: () => true,
       classify: () => "work",
@@ -152,12 +154,13 @@ it("drains only bound workspaces, keeping their result private until parent deli
 });
 
 it("stops only the matching chat attempt and ignores late output without blocking the next prompt", async () => {
-  const db = candidate();
+  const storage = candidateStorage();
+  const db = storage.sqlite;
   const gate = Promise.withResolvers<void>();
   let stopped = false;
   const app = createEntraServer({
     execution: {
-      db,
+      storage,
       scope,
       authorize: () => true,
       classify: () => "question",
@@ -210,14 +213,15 @@ it("stops only the matching chat attempt and ignores late output without blockin
 });
 
 it("resumes only a verified approval after app restart and deduplicates no-change routine ticks", async () => {
-  const db = candidate();
+  const storage = candidateStorage();
+  const db = storage.sqlite;
   let allowed = false,
     attempts = 0,
     checks = 0,
     original = "";
   const tick = randomUUID();
   const options: import("../src/execution-app.js").ExecutionHost = {
-    db,
+    storage,
     scope,
     authorize: () => true,
     classify: () => "question",
@@ -278,10 +282,11 @@ it("resumes only a verified approval after app restart and deduplicates no-chang
 });
 
 it("rejects over-limit JSON before dedupe, then accepts a corrected UTF-16 prompt with the same request ID", async () => {
-  const db = candidate();
+  const storage = candidateStorage();
+  const db = storage.sqlite;
   const app = createEntraServer({
     execution: {
-      db,
+      storage,
       scope,
       authorize: () => true,
       classify: () => "question",
@@ -314,6 +319,72 @@ it("rejects over-limit JSON before dedupe, then accepts a corrected UTF-16 promp
         ?.content === body,
     ).toBe(true);
   } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+it("journals only committed private messages, streams them once and replays the cursor", async () => {
+  const storage = candidateStorage();
+  const db = storage.sqlite;
+  let allowed = true;
+  const app = createEntraServer({
+    execution: {
+      storage,
+      scope,
+      authorize: () => allowed,
+      classify: () => "work",
+      runner: async (c) => {
+        c.acknowledge!("receipt");
+        return { type: "answer", body: "complete" };
+      },
+    },
+  });
+  const sockets: WebSocket[] = [];
+  try {
+    const url = await app.listen({ host: "127.0.0.1", port: 0 });
+    const runId = randomUUID();
+    const post = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/conversations/main/prompt",
+        headers: { authorization: "Bearer " + app.authToken },
+        payload: { runId, content: "check" },
+      });
+    db.exec(
+      "CREATE TRIGGER fail_log BEFORE INSERT ON task_events BEGIN SELECT RAISE(ABORT,'offline'); END;",
+    );
+    expect((await post()).statusCode).toBe(500);
+    expect(db.prepare("SELECT id FROM messages").all()).toEqual([]);
+    db.exec("DROP TRIGGER fail_log");
+    const connect = async (lastSeq: number) => {
+      const frames: any[] = [];
+      const socket = new WebSocket(
+        url.replace("http", "ws") +
+          "/ws?compact=1&lastSeq=" +
+          lastSeq +
+          "&token=" +
+          app.authToken,
+      );
+      sockets.push(socket);
+      socket.onmessage = (e) => frames.push(JSON.parse(e.data));
+      await expect.poll(() => frames[0]?.type).toBe("journal");
+      return frames;
+    };
+    const live = await connect(0);
+    for (let i = 0; i < 2; i++) expect((await post()).statusCode).toBe(202);
+    const contents = (frames: any[]) =>
+      frames.slice(1).map((f) => f.event.payload.message.content);
+    await expect
+      .poll(() => contents(live))
+      .toEqual(["check", "receipt", "complete"]);
+    const replay = await connect(live[1].event.seq);
+    await expect.poll(() => contents(replay)).toEqual(["receipt", "complete"]);
+    expect(db.prepare("SELECT id FROM task_events").all()).toHaveLength(3);
+    allowed = false;
+    expect((await post()).statusCode).toBe(403);
+  } finally {
+    for (const s of sockets) s.close();
     await app.close();
     db.close();
   }

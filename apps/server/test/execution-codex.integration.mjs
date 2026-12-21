@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createEntraServer } from "../src/app.ts";
 import {
-  candidate,
+  candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.ts";
 import { runCheckpoint } from "../../../packages/providers/test/codex-checkpoint-fixture.mjs";
@@ -14,11 +14,12 @@ for (const mode of ["plan", "default"]) {
     "application acknowledges before Codex controlled work in " + mode,
     { skip: !process.env.ENTRA_TEST_CODEX, timeout: 20000 },
     async (t) => {
-      const db = candidate();
+      const storage = candidateStorage();
+      const db = storage.sqlite;
       const finished = Promise.withResolvers();
       const app = createEntraServer({
         execution: {
-          db,
+          storage,
           scope,
           authorize: () => true,
           classify: () => "work",

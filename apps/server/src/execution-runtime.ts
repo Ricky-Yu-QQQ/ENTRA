@@ -98,6 +98,10 @@ export class ExecutionRuntime {
       maxBytes: (scope: ThreadScope) => number;
     },
     private readonly receipts?: ReceiptService,
+    private readonly events?: {
+      transaction: <T>(fn: () => T) => T;
+      message: (key: string) => void;
+    },
   ) {
     if (mail && mail.db !== db) throw Error("Wrong host");
     this.queue = new TurnScheduler(db, authorize);
@@ -139,9 +143,12 @@ export class ExecutionRuntime {
       .prepare("INSERT INTO execution_messages VALUES(?,?)")
       .run(key, a.run.id);
   }
+  private commit<T>(fn: () => T): T {
+    return this.events ? this.events.transaction(fn) : atomic(this.db, fn);
+  }
   private update(a: Attempt, raw: unknown) {
     const args = updateTaskInput.parse(raw);
-    return atomic(this.db, () => {
+    return this.commit(() => {
       if (args.action === "resume")
         return this.review.resumeWork(
           a,
@@ -221,6 +228,7 @@ export class ExecutionRuntime {
       if (message && !original) this.publish(a, key, message.body);
       this.review.confirm(key, args.receipt ?? key);
       this.review.close(a, key);
+      if (message && !original) this.events?.message(key);
       return key;
     });
   }
@@ -479,7 +487,7 @@ export class ExecutionRuntime {
           ]);
       }
       if (!decision || stop.signal.aborted) return turn.id;
-      return atomic(this.db, () => {
+      return this.commit(() => {
         // A final retry cannot be queued. Persist terminal failure evidence
         // through the same transaction as any other failed workspace run.
         const output: Output =
@@ -518,8 +526,11 @@ export class ExecutionRuntime {
             output.type === "failed",
           );
         } else {
-          if (output.type === "answer" && !delivered)
-            this.publish(attempt, randomUUID(), output.body);
+          if (output.type === "answer" && !delivered) {
+            const key = randomUUID();
+            this.publish(attempt, key, output.body);
+            this.events?.message(key);
+          }
           if (output.type === "failed") this.queue.finish(attempt, "fail");
           else this.review.end(attempt);
         }

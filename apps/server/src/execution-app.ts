@@ -1,6 +1,12 @@
 import { ExecutionMail, type Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { EntraDatabase } from "@entra/storage";
+import websocket from "@fastify/websocket";
+import {
+  streamJournal,
+  journalOptions,
+  type JournalQuery,
+} from "./journal-stream.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
@@ -9,13 +15,13 @@ import {
   maxChatRequestBytes,
   inputLimits,
 } from "@entra/contracts";
-import { atomic, type ThreadScope } from "@entra/core";
+import { EventJournal, type ThreadScope } from "@entra/core";
 import { ExecutionRuntime } from "./execution-runtime.js";
 import { historyPage } from "./history-page.js";
 import type { ReceiptService } from "./wake.js";
 
 export interface ExecutionHost {
-  db: DatabaseSync;
+  storage: EntraDatabase;
   scope: ThreadScope;
   workspaces?: readonly ThreadScope[];
   peer?: Pick<
@@ -47,7 +53,8 @@ const input = z
 // Explicit embedding only. Never open the daemon data directory or run both
 // schedulers. This ingress supports a single authenticated private thread.
 export function executionApp(app: FastifyInstance, host: ExecutionHost) {
-  const { db } = host;
+  const { storage } = host;
+  const db = storage.sqlite;
   const scope = Object.freeze({ ...host.scope });
   const authorize = (thread: ThreadScope) =>
     host.authorize(scope) && host.authorize(thread);
@@ -77,15 +84,18 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
     reply.code(500).send({ message: "Execution unavailable" }),
   );
   app.addHook("onRequest", async (req, reply) => {
+    const ws = req.routeOptions.url === "/ws";
     if (
       req.ip !== "127.0.0.1" ||
-      req.headers.authorization !==
-        "Bearer " +
-          (peer && req.routeOptions.url === mailPath ? peer.secret : token)
+      (!(ws && (req.query as JournalQuery).token === token) &&
+        req.headers.authorization !==
+          "Bearer " +
+            (peer && req.routeOptions.url === mailPath ? peer.secret : token))
     )
       return reply.code(401).send();
     if (
-      (req.routeOptions.url !== mailPath &&
+      (!ws &&
+        req.routeOptions.url !== mailPath &&
         (req.params as { id?: string }).id !== scope.conversationId) ||
       !authorize(scope)
     )
@@ -99,6 +109,66 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
   const insert =
     db.prepare(`INSERT INTO messages(id,conversation_id,seq,role,content,created_at)
     SELECT ?,?,coalesce(max(seq),0)+1,?,?,? FROM messages WHERE conversation_id=?`);
+  const journal = new EventJournal(storage);
+  const visibleSql = `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,x.run_id runId
+      FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
+      WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id
+        AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND (i.source_kind='chat' OR
+          (i.source_kind='resume' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=m.id AND d.state='closed')))
+        AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id)))`;
+  const history = db.prepare(visibleSql + " ORDER BY m.seq");
+  const one = db.prepare(visibleSql + " AND m.id=?");
+  const lookup = (key: string) =>
+    one.get(id, scope.scopeId, scope.generation, scope.agentId, key);
+  const message = (key: string) => {
+    const row = lookup(key);
+    if (!row) return;
+    const message = MessageSchema.parse(row);
+    journal.append({
+      id: randomUUID(),
+      type: "message_added",
+      conversationId: id,
+      payload: { message },
+      createdAt: message.createdAt,
+    });
+  };
+  app.register(websocket, {
+    options: { maxPayload: 1024 },
+    preClose(done) {
+      for (const client of this.websocketServer.clients) client.terminate();
+      this.websocketServer.close(done);
+    },
+  });
+  app.register(async (routes) => {
+    routes.get<{ Querystring: JournalQuery }>(
+      "/ws",
+      journalOptions,
+      (socket, request) => {
+        streamJournal(
+          socket,
+          request,
+          journal,
+          () => {},
+          () => {
+            runtime.queue.check(scope);
+            return authorize(scope);
+          },
+          (event) => {
+            if (event.type !== "message_added" || event.conversationId !== id)
+              return false;
+            const parsed = MessageSchema.safeParse(event.payload.message);
+            if (!parsed.success) return false;
+            const row = lookup(parsed.data.id);
+            return (
+              !!row &&
+              JSON.stringify(event.payload) ===
+                JSON.stringify({ message: MessageSchema.parse(row) })
+            );
+          },
+        );
+      },
+    );
+  });
   const receipts: ReceiptService = {
     classify: host.classify,
     lookup: ({ key }) =>
@@ -111,7 +181,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
         ? "accepted"
         : "unknown",
     publish: ({ key, eventId }, body) =>
-      atomic(db, () => {
+      storage.transaction(() => {
         const run = db
           .prepare(
             `SELECT r.id FROM runs r JOIN turn_inputs i ON i.turn_id=r.turn_id
@@ -124,6 +194,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
           key,
           run.id,
         );
+        message(key);
         return "accepted" as const;
       }),
   };
@@ -163,6 +234,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
     mail,
     undefined,
     receipts,
+    { transaction: (fn) => storage.transaction(fn), message },
   );
   for (const target of workspaces) {
     if (target.conversationId === id || target.agentId !== scope.agentId)
@@ -232,15 +304,13 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
           typeof error.actual === "number"
         ) {
           const [field, limit] = inputLimits.agentMessage;
-          return reply
-            .code(400)
-            .send({
-              code: error.code,
-              field,
-              limit,
-              actual: error.actual,
-              accepted: false,
-            });
+          return reply.code(400).send({
+            code: error.code,
+            field,
+            limit,
+            actual: error.actual,
+            accepted: false,
+          });
         }
         return reply.code(403).send();
       }
@@ -318,15 +388,13 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
         typeof req.body.content === "string" &&
         req.body.content.length > limit
       )
-        return reply
-          .code(400)
-          .send({
-            code: "INPUT_TOO_LONG",
-            field,
-            limit,
-            actual: req.body.content.length,
-            accepted: false,
-          });
+        return reply.code(400).send({
+          code: "INPUT_TOO_LONG",
+          field,
+          limit,
+          actual: req.body.content.length,
+          accepted: false,
+        });
       const parsed = input.safeParse(req.body);
       if (!parsed.success)
         return reply
@@ -335,7 +403,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
       if (failed) return reply.code(503).send();
       const { runId, content } = parsed.data;
       try {
-        const turnId = atomic(db, () => {
+        const turnId = storage.transaction(() => {
           runtime.queue.check(scope);
           const previous = db
             .prepare(
@@ -358,6 +426,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
               new Date().toISOString(),
               id,
             );
+          if (!previous) message(runId);
           return turn;
         });
         drain();
@@ -371,16 +440,12 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
   );
   app.get("/api/conversations/:id/messages", async (req) => {
     runtime.queue.check(scope);
-    const messages = db
-      .prepare(
-        `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,x.run_id runId
-      FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
-      WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id
-        AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND (i.source_kind='chat' OR
-          (i.source_kind='resume' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=m.id AND d.state='closed')))
-        AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id))) ORDER BY m.seq`,
-      )
-      .all(id, scope.scopeId, scope.generation, scope.agentId);
+    const messages = history.all(
+      id,
+      scope.scopeId,
+      scope.generation,
+      scope.agentId,
+    );
     const query = req.query as { historyVersion?: string };
     return {
       ...historyPage(

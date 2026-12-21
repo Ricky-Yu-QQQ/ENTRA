@@ -1,15 +1,16 @@
 import { createEntraServer } from "../../server/src/app.js";
 import {
-  candidate,
+  candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
 
-const db = candidate();
+const storage = candidateStorage();
+const db = storage.sqlite;
 const conversationId = process.argv[2];
 db.prepare("UPDATE conversations SET id=? WHERE id='main'").run(conversationId);
 const app = createEntraServer({
   execution: {
-    db,
+    storage,
     scope: { ...scope, conversationId },
     authorize: (s) => s.conversationId === conversationId,
     classify: () => "work",

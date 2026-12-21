@@ -5,7 +5,7 @@ import { processEvent, processQuery, processView } from "./process-view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync, statSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { setImmediate as yieldTurn } from "node:timers/promises";
+import { streamJournal, journalOptions, type JournalQuery } from "./journal-stream.js";
 import {
   DreamAgent, MemoryAccessError, MemoryService, MemoryVersionConflictError, OpenAICompatibleDreamProvider, OutcomeManager,
   RoutineScheduler, RuleAssistedDreamProvider, SkillEngine, type AuditedDreamRun, type DreamModelProvider, type DreamRunInput,
@@ -1933,21 +1933,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { approval: await conversations.resolveApproval(request.params.id, decision) };
     });
 
-    routes.get<{ Querystring: { compact?: string; lastSeq?: number; token?: string; journalGeneration?: string; lastEventId?: string } }>("/ws", {
-      websocket: true,
-      schema: {
-        querystring: {
-          type: "object",
-          properties: {
-            compact: { type: "string", enum: ["1"] },
-            lastSeq: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-            journalGeneration: { type: "string", maxLength: 128 },
-            lastEventId: { type: "string", maxLength: 128 },
-            token: { type: "string", maxLength: 4096 },
-          },
-        },
-      },
-    }, (socket, request) => {
+    routes.get<{ Querystring: JournalQuery }>("/ws", journalOptions, (socket, request) => {
       const principal = request.authPrincipal;
       let sockets: Set<websocket.WebSocket> | undefined;
       if (principal?.kind === "device") {
@@ -1958,61 +1944,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         sockets.add(socket);
         deviceSockets.set(principal.deviceId, sockets);
       }
-      let cursor = request.query.lastSeq ?? 0;
-      let streaming = false;
-      let initial = true;
-      const send = (frame: object) => new Promise<void>((resolve, reject) => {
-        socket.send(JSON.stringify(frame), (error?: Error) => error ? reject(error) : resolve());
-      });
-      const pump = async () => {
-        if (streaming || socket.readyState !== socket.OPEN) return;
-        streaming = true;
-        try {
-          if (initial) {
-            const { journalGeneration, maxSeq } = journal.snapshot();
-            const { journalGeneration: previous, lastEventId } = request.query;
-            const reason = previous && previous !== journalGeneration ? "journal_changed"
-              : cursor > maxSeq ? "cursor_ahead"
-              : cursor && lastEventId && journal.eventIdAt(cursor) !== lastEventId ? "cursor_mismatch" : undefined;
-            if (reason) {
-              cursor = 0;
-              await send({ type: "sync_required", reason, lastSeq: cursor, maxSeq, journalGeneration });
-            }
-            await send({ type: "journal", lastSeq: cursor, maxSeq, journalGeneration });
-            initial = false;
-          }
-          while (socket.readyState === socket.OPEN) {
-            const events = journal.listEventsSince(cursor, { limit: 100 });
-            const last = events.at(-1);
-            if (!last) break;
-            journal.checkpoint(last.seq, last.id);
-            for (const event of events) {
-              if (socket.readyState !== socket.OPEN) return;
-              await send({ event: request.query.compact ? processEvent(event) : event, journalGeneration: journal.generation });
-              cursor = event.seq;
-            }
-            await yieldTurn();
-          }
-        } catch (error) {
-          if (socket.readyState === socket.OPEN) {
-            request.log.warn({ err: error }, "WebSocket stream failed");
-            socket.terminate();
-          }
-        } finally {
-          streaming = false;
-        }
-      };
-      // Live writes wake the same cursor-driven pump as replay, including writes during a send.
-      const unsubscribe = journal.subscribe(() => void pump());
-      socket.once("close", () => {
-        unsubscribe();
+      streamJournal(socket, request, journal, () => {
         if (principal?.kind === "device" && sockets) {
           sockets.delete(socket);
           if (sockets.size === 0) deviceSockets.delete(principal.deviceId);
         }
       });
-      socket.once("error", unsubscribe);
-      void pump();
     });
   });
 

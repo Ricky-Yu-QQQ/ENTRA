@@ -1,7 +1,7 @@
 import { it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import {
-  candidate,
+  candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
 import { createEntraServer } from "../src/app.js";
@@ -10,7 +10,8 @@ import type { Packet } from "../src/execution-mail.js";
 it("routes authenticated paired requests through two application schedulers without leaking internal output", async () => {
   const urls: string[] = [],
     secrets = [randomUUID(), randomUUID()];
-  const dbs = [candidate(), candidate()];
+  const stores = [candidateStorage(), candidateStorage()];
+  const dbs = stores.map((s) => s.sqlite);
   const names = ["A", "B"];
   let reply = "",
     executions = 0,
@@ -18,7 +19,7 @@ it("routes authenticated paired requests through two application schedulers with
   const apps = dbs.map((db, i) =>
     createEntraServer({
       execution: {
-        db,
+        storage: stores[i],
         scope,
         authorize: () => true,
         classify: () => "question",
