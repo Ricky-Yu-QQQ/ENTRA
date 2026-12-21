@@ -331,7 +331,7 @@ export function Chat(p: {
       }}>
         <div class="message-line">
           <div class="message-content">
-            <div class="bubble streaming"><Markdown text={part().content} report={w.report} /></div>
+            <div class="bubble streaming"><Markdown streaming text={part().content} report={w.report} /></div>
           </div>
           <Show when={p.active && w.run()}>{(run) =>
             <MessageActions content={part().content} createdAt={part().createdAt} runId={run().id}
