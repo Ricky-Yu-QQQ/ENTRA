@@ -1,3 +1,8 @@
+import {
+  botInput,
+  sideInput,
+  type ExecutionDirectory,
+} from "./execution-directory.js";
 import serverPackage from "../package.json" with { type: "json" };
 import { LocalAuth, loadLocalToken } from "./local-auth.js";
 import { PairingService } from "@entra/core";
@@ -36,6 +41,7 @@ import type { ReceiptService } from "./wake.js";
 export interface ExecutionHost {
   storage: EntraDatabase;
   copy?: LocalFileStore;
+  directory?: ExecutionDirectory;
   files?: ExecutionFiles;
   scope: ThreadScope;
   workspaces?: readonly ThreadScope[];
@@ -161,6 +167,60 @@ export function executionApp(
     messageUnits: 8000,
   }));
 
+  const directory = host.directory;
+  if (directory && (!host.copy || host.files || host.peer || host.workspaces))
+    throw Error("Private copy required");
+  const privateChats = new Map(
+    [scope, ...(directory?.scopes() ?? [])].map((s) => [s.conversationId, s]),
+  );
+  const current = (req: import("fastify").FastifyRequest) =>
+    privateChats.get((req.params as { id: string }).id)!;
+  const visible = () => [...privateChats.values()].filter(authorize);
+  const chatRoutes = new Set(
+    ["messages", "prompt", "cancel", "withdraw-queued", "side-threads"].map(
+      (endpoint) => "/api/conversations/:id/" + endpoint,
+    ),
+  );
+  if (directory) {
+    const register = (c: { id: string; agentId: string }) => {
+      const s = {
+        conversationId: c.id,
+        agentId: c.agentId,
+        scopeId: "private",
+        generation: 1,
+      };
+      runtime.queue.check(s);
+      privateChats.set(c.id, s);
+      threads.push(s);
+    };
+    app.post("/api/agents", async (req, reply) => {
+      if (req.authPrincipal?.kind !== "admin") return reply.code(403).send();
+      const body = botInput.safeParse(req.body);
+      if (!body.success) return reply.code(400).send();
+      const result = directory.create(body.data);
+      register(result.conversation);
+      return reply.code(201).send(result);
+    });
+    app.post("/api/conversations/:id/side-threads", async (req, reply) => {
+      const parent = current(req);
+      if (
+        req.authPrincipal?.kind !== "admin" ||
+        !parent ||
+        !directory.allows(parent) ||
+        storage.getThread(parent.conversationId)?.kind !== "main"
+      )
+        return reply.code(403).send();
+      const body = sideInput.safeParse(req.body);
+      if (!body.success) return reply.code(400).send();
+      const result = directory.conversation(
+        parent.agentId,
+        body.data.title,
+        parent.conversationId,
+      );
+      register(result.conversation);
+      return reply.code(201).send(result);
+    });
+  }
   const indexRoutes = new Set([
     "/api/pairing/identity",
     "/api/agents",
@@ -211,6 +271,12 @@ export function executionApp(
     if (route === caps || route === unlink) return;
     if ((host.copy || webDir) && (route === "/*" || indexRoutes.has(route))) {
       runtime.queue.check(scope);
+      return;
+    }
+    if (chatRoutes.has(route) && req.authPrincipal?.kind === "admin") {
+      const selected = current(req);
+      if (!selected || !authorize(selected)) return reply.code(403).send();
+      runtime.queue.check(selected);
       return;
     }
     if (
@@ -286,7 +352,9 @@ export function executionApp(
                 "SELECT id,name,role,provider_id providerId,status FROM agents WHERE id=?",
               )
               .all(scope.agentId)
-          : [storage.getAgent(scope.agentId)],
+          : [...new Set(visible().map((s) => s.agentId))].map((key) =>
+              storage.getAgent(key),
+            ),
     }));
     app.get("/api/providers", async (req) => ({
       providers:
@@ -294,7 +362,11 @@ export function executionApp(
           ? db
               .prepare("SELECT id,name,kind,status FROM providers WHERE id=?")
               .all(String(provider.provider_id))
-          : [storage.getProvider(String(provider.provider_id))],
+          : [
+              ...new Set(
+                visible().map((s) => storage.getAgent(s.agentId)!.providerId),
+              ),
+            ].map((key) => storage.getProvider(key)),
     }));
     app.get("/api/conversations", async (req) => ({
       conversations:
@@ -304,8 +376,13 @@ export function executionApp(
                 "SELECT id,title,agent_id agentId,created_at createdAt,updated_at updatedAt FROM conversations WHERE id=?",
               )
               .all(id)
-          : [storage.getConversation(id)],
-      threads: [],
+          : visible().map((s) => storage.getConversation(s.conversationId)),
+      threads:
+        req.authPrincipal?.kind === "device"
+          ? []
+          : visible()
+              .map((s) => storage.getThread(s.conversationId))
+              .filter(Boolean),
       ...journal.snapshot(),
     }));
   }
@@ -338,8 +415,20 @@ export function executionApp(
         AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id)))`;
   const history = db.prepare(visibleSql + " ORDER BY m.seq");
   const one = db.prepare(visibleSql + " AND m.id=?");
-  const lookup = (key: string) =>
-    one.get(id, scope.scopeId, scope.generation, scope.agentId, key);
+  const lookup = (key: string) => {
+    const row = db
+      .prepare("SELECT conversation_id FROM messages WHERE id=?")
+      .get(key);
+    const target = privateChats.get(String(row?.conversation_id));
+    if (target && authorize(target))
+      return one.get(
+        target.conversationId,
+        target.scopeId,
+        target.generation,
+        target.agentId,
+        key,
+      );
+  };
   const message = (key: string) => {
     const row = lookup(key);
     if (!row) return;
@@ -347,7 +436,7 @@ export function executionApp(
     journal.append({
       id: randomUUID(),
       type: "message_added",
-      conversationId: id,
+      conversationId: message.conversationId,
       payload: { message },
       createdAt: message.createdAt,
     });
@@ -374,10 +463,18 @@ export function executionApp(
             return authorize(scope) && currentDevice(request);
           },
           (event) => {
-            if (event.type !== "message_added" || event.conversationId !== id)
+            if (
+              event.type !== "message_added" ||
+              !event.conversationId ||
+              !privateChats.has(event.conversationId) ||
+              (request.authPrincipal?.kind === "device" &&
+                event.conversationId !== id)
+            )
               return false;
             const parsed = MessageSchema.safeParse(event.payload.message);
             if (!parsed.success) return false;
+            if (parsed.data.conversationId !== event.conversationId)
+              return false;
             const row = lookup(parsed.data.id);
             return (
               !!row &&
@@ -470,7 +567,8 @@ export function executionApp(
       transaction: (fn) => storage.transaction(fn),
       message,
       claimed: (a) => {
-        if (a.scope !== scope) return;
+        if (privateChats.get(a.scope.conversationId) !== a.scope) return;
+        const id = a.scope.conversationId;
         const row = db
           .prepare(
             `SELECT i.source_id request,p.body FROM turn_inputs i
@@ -506,7 +604,11 @@ export function executionApp(
       throw Error("Invalid peer binding");
     runtime.queue.check(peerScope);
   }
-  const threads = [scope, ...(peerScope ? [peerScope] : []), ...workspaces];
+  const threads = [
+    ...privateChats.values(),
+    ...(peerScope ? [peerScope] : []),
+    ...workspaces,
+  ];
   runtime.queue.check(scope);
   if (new Set(threads.map((t) => t.conversationId)).size !== threads.length)
     throw Error("Duplicate thread binding");
@@ -535,7 +637,7 @@ export function executionApp(
           }
           return !!(await runtime.runNext(
             thread,
-            String(provider.provider_id),
+            storage.getAgent(thread.agentId)!.providerId,
             host.runner,
           ));
         })
@@ -624,6 +726,10 @@ export function executionApp(
       }
     });
   app.addHook("onClose", async () => {
+    if (directory) {
+      failed = true;
+      directory.stop();
+    }
     while (active.size) await Promise.all([...active.values()]);
   });
   app.post("/api/conversations/:id/resume", async (req, reply) => {
@@ -675,6 +781,8 @@ export function executionApp(
       .strict()
       .safeParse(req.body);
     if (!parsed.success) return reply.code(400).send();
+    const scope = current(req),
+      id = scope.conversationId;
     const status = storage.transaction(() => {
       runtime.queue.check(scope);
       const row = db
@@ -706,12 +814,16 @@ export function executionApp(
       .strict()
       .safeParse(req.body);
     if (!parsed.success) return reply.code(400).send();
+    const scope = current(req),
+      id = scope.conversationId;
     return { cancelled: runtime.cancelChat(scope, parsed.data.runId) };
   });
   app.post(
     "/api/conversations/:id/prompt",
     { bodyLimit: maxChatRequestBytes },
     async (req, reply) => {
+      const scope = current(req),
+        id = scope.conversationId;
       const [field, limit] = inputLimits.privateInput;
       if (
         req.body &&
@@ -784,6 +896,8 @@ export function executionApp(
     },
   );
   app.get("/api/conversations/:id/messages", async (req) => {
+    const scope = current(req),
+      id = scope.conversationId;
     runtime.queue.check(scope);
     const messages = history.all(
       id,
@@ -803,7 +917,7 @@ export function executionApp(
         {},
         query.historyVersion,
       ),
-      executionPending: active.size > 0,
+      executionPending: directory ? active.has(scope) : active.size > 0,
       executionPaused: failed,
     };
   });

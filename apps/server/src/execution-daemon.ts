@@ -1,3 +1,4 @@
+import { ExecutionDirectory } from "./execution-directory.js";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -39,7 +40,8 @@ export function startExecutionCopy(
     const probe = new DatabaseSync(path, { readOnly: true });
     try {
       const version = probe.prepare("PRAGMA user_version").get()?.user_version;
-      if (version === 39 && !activate) throw Error("Explicit activation required");
+      if (version === 39 && !activate)
+        throw Error("Explicit activation required");
       if (version !== 39 && version !== 40)
         throw Error("Unsupported execution copy");
       binding(probe);
@@ -55,24 +57,37 @@ export function startExecutionCopy(
       generation: 1,
       scopeId: "private",
     };
+    const command = process.env.ENTRA_EXECUTION_CODEX;
+    const registry =
+      command &&
+      process.env.ENTRA_NATIVE_UI_TESTS === "1" &&
+      realpathSync(command) === join(root, "..", "bin", "codex") &&
+      lstatSync(command).isFile()
+        ? new ExecutionDirectory(storage, root, command)
+        : undefined;
     const app = createEntraServer({
       webDir,
       execution: {
         storage,
         copy: files,
+        directory: registry,
         allowDevice: (id) => id === process.env.ENTRA_EXECUTION_DEVICE,
         scope,
         authorize: (s) =>
-          s.conversationId === scope.conversationId &&
-          s.agentId === scope.agentId &&
-          !!db
-            .prepare("SELECT 1 FROM agents WHERE id=? AND status='active'")
-            .get(s.agentId),
+          registry?.allows(s) === true ||
+          (s.conversationId === scope.conversationId &&
+            s.agentId === scope.agentId &&
+            !!db
+              .prepare("SELECT 1 FROM agents WHERE id=? AND status='active'")
+              .get(s.agentId)),
         classify: () => "question",
-        runner: async () => ({
-          type: "answer",
-          body: "Isolated execution completed",
-        }),
+        runner: async (ctx) =>
+          registry && ctx.wakes[0].conversationId !== scope.conversationId
+            ? registry.run(ctx)
+            : {
+                type: "answer",
+                body: "Isolated execution completed",
+              },
       },
     });
     app.addHook("onClose", async () => close());

@@ -136,6 +136,7 @@ export async function workspace(fixture, directory, name, { codex = false, execu
     PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
     CODEX_HOME: codexHome, GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
     ...(execution ? { ENTRA_EXECUTION_SANDBOX: "1" } : {}),
+    ...(execution && codex ? { ENTRA_EXECUTION_CODEX: join(bin, "codex") } : {}),
     ENTRA_SIMULATED_PROVIDERS: codex ? "0" : "1", ENTRA_WORKSPACE_HOST_NAME: name, ENTRA_ROUTINE_INTERVAL_MS: "0",
     ENTRA_DESKTOP_PORT: String(port), ENTRA_NATIVE_UI_TESTS: "1", HOST: "127.0.0.1", PORT: String(port),
     ...(process.env.LLVM_PROFILE_FILE ? { LLVM_PROFILE_FILE: resolve(process.env.LLVM_PROFILE_FILE) } : {}),
@@ -161,7 +162,16 @@ export async function workspace(fixture, directory, name, { codex = false, execu
       method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
     });
     assert.ok(response.ok, `${method} ${path} returned HTTP ${response.status}`);
-    if (response.status !== 204) return response.json();
+    if (response.status === 204) return;
+    const result = await response.json();
+    if (execution && codex && method === "POST" && (path === "agents" || path.endsWith("/side-threads"))) {
+      const { agentId, id } = result.conversation;
+      for (const key of [agentId, id]) assert.match(key, /^[0-9a-f-]{36}$/);
+      const isolated = join(data, "bots", agentId, id, "home");
+      await mkdir(isolated, { recursive: true, mode: 0o700 });
+      await writeFile(join(isolated, "auth.json"), '{"fixture":true}', { mode: 0o600, flag: "wx" });
+    }
+    return result;
   }
 
   async function marker() {

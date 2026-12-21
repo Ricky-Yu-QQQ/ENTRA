@@ -1,0 +1,175 @@
+import { it, expect } from "vitest";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { candidate } from "../../../packages/core/test/turn-runtime-fixture.js";
+
+const names = ["Process Bot", "回报验证", "Queue Bot", "Workspace Queue"];
+it.each([false, true])(
+  "authorizes native Bot setup through the daemon, execution=%s",
+  async (execution) => {
+    const root = mkdtempSync(join(tmpdir(), "entra-multi-"));
+    const data = join(root, "workspace"),
+      bin = join(root, "bin"),
+      home = join(root, "codex");
+    for (const dir of [data, bin, home]) mkdirSync(dir);
+    writeFileSync(
+      join(bin, "codex"),
+      "#!" +
+        process.execPath +
+        "\n" +
+        readFileSync(
+          "apps/server/test/fixtures/runner-device-login.cjs",
+          "utf8",
+        ),
+      { mode: 0o700 },
+    );
+    writeFileSync(join(home, "auth.json"), '{"fixture":true}');
+    if (execution) {
+      const db = candidate(join(data, "execution.sqlite"));
+      db.exec("DELETE FROM conversations WHERE id!='main'");
+      db.close();
+    }
+    const ids: string[] = [];
+    try {
+      for (const restart of execution ? [false, true] : [false]) {
+        const socket = createServer();
+        socket.listen(0, "127.0.0.1");
+        await once(socket, "listening");
+        const { port } = socket.address() as { port: number };
+        socket.close();
+        await once(socket, "close");
+        const url = "http://127.0.0.1:" + port;
+        const child = spawn(
+          process.execPath,
+          ["--import", "tsx", "apps/server/src/index.ts"],
+          {
+            env: {
+              HOME: root,
+              ENTRA_EXECUTION_CODEX: join(bin, "codex"),
+              PATH: bin,
+              TMPDIR: root,
+              CODEX_HOME: home,
+              ENTRA_DATA_DIR: data,
+              ENTRA_NATIVE_UI_TESTS: "1",
+              ENTRA_ROUTINE_INTERVAL_MS: "0",
+              ENTRA_SIMULATED_PROVIDERS: "0",
+              PORT: String(port),
+              ...(execution && !restart
+                ? { ENTRA_EXECUTION_SANDBOX: "1" }
+                : {}),
+            },
+            stdio: "ignore",
+          },
+        );
+        const done = once(child, "exit");
+        try {
+          await expect
+            .poll(
+              async () =>
+                fetch(url + "/health")
+                  .then((r) => r.json())
+                  .catch(() => null),
+              { timeout: 8000 },
+            )
+            .toMatchObject(execution ? { execution: 2 } : { ok: true });
+          const token = readFileSync(join(data, "local-token"), "utf8").trim();
+          const api = (path: string, body?: unknown, key = token) =>
+            fetch(url + "/api/" + path, {
+              method: body ? "POST" : "GET",
+              headers: {
+                authorization: "Bearer " + key,
+                ...(body ? { "content-type": "application/json" } : {}),
+              },
+              body: JSON.stringify(body),
+            });
+          const bot = (name: string) => ({
+            name,
+            providerId: "codex-app-server",
+            modelName: "codex-fast",
+            greetingLanguage: "zh-CN",
+          });
+          expect((await api("agents", bot("bad"), "wrong")).status).toBe(401);
+          expect((await api("agents")).status).toBe(200);
+          if (!restart) {
+            for (const name of execution ? names : names.slice(0, 1)) {
+              const response = await api("agents", bot(name));
+              expect(response.status).toBe(201);
+              const { conversation } = await response.json();
+              ids.push(conversation.id);
+              const side = await api(
+                "conversations/" + conversation.id + "/side-threads",
+                { title: "Process workspace" },
+              );
+              expect(side.status).toBe(201);
+              ids.push((await side.json()).conversation.id);
+              if (execution)
+                for (const id of ids.slice(-2)) {
+                  const dir = join(
+                    data,
+                    "bots",
+                    conversation.agentId,
+                    id,
+                    "home",
+                  );
+                  mkdirSync(dir, { recursive: true, mode: 0o700 });
+                  writeFileSync(join(dir, "auth.json"), '{"fixture":true}', {
+                    mode: 0o600,
+                    flag: "wx",
+                  });
+                }
+            }
+          }
+          if (!execution) continue;
+          expect(
+            (await api("agents", { ...bot("bad"), workspacePath: "/tmp" }))
+              .status,
+          ).toBe(400);
+          expect((await api("conversations/unknown/messages")).status).toBe(
+            403,
+          );
+          const index = await (await api("conversations")).json();
+          expect(
+            index.conversations.map((c: { id: string }) => c.id).sort(),
+          ).toEqual(["main", ...ids].sort());
+          expect(index.threads).toHaveLength(8);
+          if (!restart) {
+            const sent = await api("conversations/" + ids[1] + "/prompt", {
+              content: "Fixture process pages",
+              runId: crypto.randomUUID(),
+            });
+            expect(sent.status).toBe(202);
+          }
+          const history = async (id: string) =>
+            (
+              await (await api("conversations/" + id + "/messages")).json()
+            ).messages.map((m: { content: string }) => m.content);
+          await expect
+            .poll(() => history(ids[1]), { timeout: 4000 })
+            .toEqual(["Fixture process pages", "检查完成。"]);
+          expect(await history(ids[0])).toEqual([]);
+          expect(await history(ids[3])).toEqual([]);
+          for (const id of ids)
+            expect(
+              (await api("conversations/" + id + "/messages")).status,
+            ).toBe(200);
+        } finally {
+          child.kill("SIGTERM");
+          await done;
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
