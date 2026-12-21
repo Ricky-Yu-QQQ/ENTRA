@@ -857,3 +857,20 @@ test("macOS shows the latest context beside send and in the conversation picker"
     document.querySelectorAll(".conversation-option-row .usage-ring").length === 2));
   await win.screenshot("native-context-picker");
 });
+
+test("macOS sends through a persistent execution copy and reloads the saved reply", async (t) => {
+  const host = await workspace(fixture, root + "/execution", "Execution copy", { execution: true });
+  t.after(host.dispose);
+  const win = nativeWindow(await host.open());
+  const health = await waitFor("candidate daemon", () => host.api("health"));
+  assert.equal(health.execution, 2);
+  await win.click("test", { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Inspect synthetic data");
+  await win.key("\r", 36);
+  await win.text(".transcript", "Isolated execution completed");
+  await win.evaluate(() => { location.reload(); });
+  await win.text(".transcript", "Isolated execution completed");
+  const history = await host.api("conversations/main/messages");
+  assert.deepEqual(history.messages.map(m => m.content), ["Inspect synthetic data", "Isolated execution completed"]);
+});

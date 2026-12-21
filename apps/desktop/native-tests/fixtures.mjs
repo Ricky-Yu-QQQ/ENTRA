@@ -109,10 +109,18 @@ async function bundleFor(fixture, parent) {
   return executable;
 }
 
-export async function workspace(fixture, directory, name, { codex = false } = {}) {
+export async function workspace(fixture, directory, name, { codex = false, execution = false } = {}) {
   await mkdir(directory);
   const data = join(directory, "workspace");
   await mkdir(data);
+  if (execution) {
+    run(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { candidate } from "./packages/core/test/turn-runtime-fixture.ts";
+      const db = candidate(process.argv[1]);
+      db.exec("DELETE FROM conversations WHERE id!='main'");
+      db.close();
+    `, join(data, "execution.sqlite")]);
+  }
   const bin = join(directory, "bin");
   await mkdir(bin);
   const codexHome = join(directory, "codex");
@@ -127,6 +135,7 @@ export async function workspace(fixture, directory, name, { codex = false } = {}
   const env = {
     PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
     CODEX_HOME: codexHome, GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
+    ...(execution ? { ENTRA_EXECUTION_SANDBOX: "1" } : {}),
     ENTRA_SIMULATED_PROVIDERS: codex ? "0" : "1", ENTRA_WORKSPACE_HOST_NAME: name, ENTRA_ROUTINE_INTERVAL_MS: "0",
     ENTRA_DESKTOP_PORT: String(port), ENTRA_NATIVE_UI_TESTS: "1", HOST: "127.0.0.1", PORT: String(port),
     ...(process.env.LLVM_PROFILE_FILE ? { LLVM_PROFILE_FILE: resolve(process.env.LLVM_PROFILE_FILE) } : {}),
