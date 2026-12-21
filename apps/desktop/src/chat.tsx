@@ -721,7 +721,7 @@ export function Chat(p: {
                           <Show when={text()}>
                             <div class="bubble">
                               <Show when={inlineImage(text())}>{attachment(m.artifacts[0], true)}</Show>
-                              {m.role === "assistant" || peer() ? <Markdown text={text()} report={w.report} />
+                              {m.role === "assistant" || peer() ? <Markdown messageId={m.id} text={text()} report={w.report} />
                                 : <BotMentionText text={text()} agents={w.agents()} />}
                             </div>
                           </Show>

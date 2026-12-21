@@ -1,9 +1,10 @@
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, createSignal, Show, onCleanup } from "solid-js";
 import { copyText } from "./ui";
 import { t } from "./preferences";
 import MarkdownIt from "markdown-it";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { native } from "./api";
+import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
+import { api, native } from "./api";
 
 const md = new MarkdownIt({ html: false, breaks: true });
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
@@ -36,19 +37,76 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   tokens[i].attrSet("rel", "noopener noreferrer");
   return renderer.renderToken(tokens, i, opts);
 };
-export function Markdown(p: { text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
+// Consume only balanced file destinations. Keep the original spelling for server-side message checks.
+md.inline.ruler.before("image","message_file",(state,silent)=>{
+  const start = state.pos;
+  if (state.src[start] !== "[" && state.src[start] !== "!") return false;
+  const match = /^(!?)\[([^\]\n]{0,512})\]\((file:\/\/\/)/iu.exec(state.src.slice(start,start+530));
+  if (!match) return false;
+  const first = start+match[0].length-match[3].length;
+  let end=first, depth=1;
+  while (end<state.posMax && end-first<=4096) {
+    const c=state.src[end];
+    if (c==="\n" || c==="\r") return false;
+    if (c==="(") depth++;
+    if (c===")" && --depth===0) break;
+    end++;
+  }
+  if (depth) return false;
+  if (!silent) {
+    const token=state.push("message_file","button",0);
+    token.content=match[2];
+    token.attrSet("url",state.src.slice(first,end));
+    if (match[1]) token.attrSet("inline","1");
+  }
+  state.pos=end+1;
+  return true;
+});
+md.renderer.rules.message_file=(tokens,i)=>{
+  const token=tokens[i];
+  const url=md.utils.escapeHtml(token.attrGet("url")!);
+  const label=md.utils.escapeHtml(token.content || token.attrGet("url")!);
+  return `<button type="button" class="message-file-link" data-url="${url}" data-inline="${token.attrGet("inline") ?? "0"}">${label}</button>`;
+};
+export function Markdown(p: { messageId?: string; text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
   let root!: HTMLDivElement;
-  if (p.decorate || p.literal) createEffect(() => {
+  const [preview,setPreview]=createSignal<PreviewArtifact>();
+  createEffect(() => {
     if (p.literal) root.textContent = p.text;
     else root.innerHTML = md.render(p.text);
     if (p.decorate) onCleanup(p.decorate(root));
+    const messageId=p.messageId;
+    const controller=new AbortController();
+    onCleanup(()=>controller.abort());
+    for (const button of root.querySelectorAll<HTMLButtonElement>(".message-file-link")) {
+      const url=button.dataset.url;
+      if (!messageId) { button.disabled=true; continue; }
+      const load = <T,>(inline:boolean) => api<T>("message-files","POST",{messageId,url,inline},false,controller.signal);
+      button.title=url ?? "";
+      button.onclick=async ()=>{
+        button.disabled=true;
+        try {
+          const item=await load<PreviewArtifact>(false);
+          if (!controller.signal.aborted) setPreview(item);
+        } catch(error) { if (!controller.signal.aborted) p.report(error); }
+        finally { button.disabled=false; }
+      };
+      if (button.dataset.inline==="1") void load<{src:string}>(true).then(({src})=>{
+        if (controller.signal.aborted || !/^data:image\/(png|jpeg|gif|webp|avif);base64,/u.test(src)) return;
+        const image=new Image();
+        image.alt=button.textContent ?? "";
+        image.src=src;
+        button.replaceChildren(image);
+      }).catch(error=>{button.title=String(error);});
+    }
   });
   return (
+    <><Show when={preview()}>{item=><ArtifactPreview item={item()} close={()=>setPreview(undefined)} />}</Show>
     <div
       class="markdown"
       style={{ "white-space": p.literal ? "pre-wrap" : undefined }}
       ref={root}
-      innerHTML={p.decorate || p.literal ? "" : md.render(p.text)}
+
       onKeyDown={e => {
         if (e.target instanceof HTMLElement && e.target.matches(".markdown-file-reference") && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
@@ -71,6 +129,6 @@ export function Markdown(p: { text: string; literal?: boolean; report(error: unk
           void openUrl(link.href).catch(p.report);
         }
       }}
-    />
+    /></>
   );
 }
