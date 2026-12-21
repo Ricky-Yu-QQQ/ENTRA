@@ -1233,7 +1233,7 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(panel.getByText("整理工作记录与审阅笔记。")).toHaveCount(0);
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByRole("button", { name: "收起助手资料" })).toBeFocused();
-  const runtime = panel.locator(".context-runtime-button > span:not(.runtime-logo)");
+  const runtime = panel.getByRole("button", { name: "切换运行时与模型" }).locator(".context-runtime-text");
   await expect(runtime).toContainText(modelName);
   expect(await runtime.evaluate((node) => node.scrollWidth === node.clientWidth &&
     node.clientHeight > Number.parseFloat(getComputedStyle(node).lineHeight))).toBe(true);
