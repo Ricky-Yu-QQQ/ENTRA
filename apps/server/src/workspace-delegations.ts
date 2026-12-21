@@ -44,7 +44,8 @@ const snapshot = z.object({
 });
 type Dispatch = z.infer<typeof dispatchBody>;
 type Snapshot = z.infer<typeof snapshot>;
-type FollowUp = Omit<z.infer<typeof followUpBody>, "attachments"|"bound"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
+type ReplySlot = { replyMessageId?: string; deliveredRunId?: string; explicitReply?: string };
+type FollowUp = ReplySlot & Omit<z.infer<typeof followUpBody>, "attachments"|"bound"> & { artifactIds: string[]; delivered?: boolean; finished?: boolean; failure?:"offline"|"timeout"|"rejected" };
 type Incoming = Pick<Dispatch, "id" | "sourceAgentId" | "sourceConversationId" | "sourceName" | "message" | "ancestors"> & {
   review?:string; parentRequestId?: string; manual?:boolean; expectsReply?: boolean; hostId: string; artifactIds: string[]; projectId: string | null; workspacePath: string;
 };
@@ -55,6 +56,7 @@ type Outgoing = WorkspaceDelegation & {
   respondToReply?: boolean;
   originRunId?: string;
   explicitReply?: string;
+  originalReply?: ReplySlot;
   deliveryDeadline?: number;
   followUps: FollowUp[]; retryAttempt?: number; repliedAttempt?: number; replyMessageId?: string; deliveredRunId?: string;
 };
@@ -258,6 +260,20 @@ export class WorkspaceDelegations {
     );
   }
 
+  private recordReply(entry: Outgoing, replyMessageId: string, item?: FollowUp, explicitReply?: string) {
+    // Keep the latest page for task_result, but consume each response independently.
+    if (item) {
+      entry.originalReply ??= { replyMessageId: entry.replyMessageId, deliveredRunId: entry.deliveredRunId, explicitReply: entry.explicitReply };
+      Object.assign(item, { replyMessageId, deliveredRunId: undefined, explicitReply });
+    } else {
+      entry.explicitReply = explicitReply;
+      if (entry.originalReply) entry.originalReply = { replyMessageId, explicitReply };
+    }
+    entry.replyMessageId = replyMessageId;
+    entry.deliveredRunId = undefined;
+    entry.updatedAt = new Date().toISOString();
+  }
+
   private acceptReply(host: string, input: unknown) {
     const {
       id: requestId,
@@ -266,16 +282,26 @@ export class WorkspaceDelegations {
     } = parse(z.object({ id, text: message, deliveryDeadline: z.number().int().positive().optional() }).strict(), input);
     if (deliveryDeadline && Date.now() >= deliveryDeadline) throw new ServiceError(504, "timeout");
     return this.journal.commit(append => {
-      const entry = this.get(requestId);
-      if (!entry || entry.targetHostId !== host || !entry.expectsReply) return "rejected";
+      // A follow-up has its own wire ID. Never substitute the parent's reply
+      // or choose between ambiguous origins, even for the same host.
+      const matches = this.database.sqlite.prepare(`
+        SELECT o.state FROM workspace_outgoing o
+        WHERE json_extract(o.state,'$.targetHostId')=? AND (o.id=? OR EXISTS (
+          SELECT 1 FROM json_each(o.state,'$.followUps') f WHERE json_extract(f.value,'$.actionId')=?
+        )) LIMIT 2`).all(host, requestId, requestId);
+      if (matches.length !== 1) return "rejected";
+      const entry = JSON.parse(String(matches[0].state)) as Outgoing;
+      const item = entry.followUps.find(f => f.actionId === requestId);
+      if (!entry.expectsReply || item?.failure || (item && entry.id === requestId)) return "rejected";
+      const slot = item ?? entry.originalReply ?? entry;
       if (entry.cancellationPending || entry.status === "CANCELLED") return "cancelled";
       const fingerprint = createHash("sha256").update(text).digest("hex");
-      if (entry.replyMessageId) return entry.explicitReply === fingerprint ? "duplicate" : "rejected";
+      if (slot.replyMessageId) return slot.explicitReply === fingerprint ? "duplicate" : "rejected";
       const origin = this.database.getConversation(entry.conversationId);
       if (
         !origin ||
         origin.agentId !== entry.agentId ||
-        entry.status === "FAILED" ||
+        (!item && entry.status === "FAILED") ||
         this.database.getThread(origin.id)?.archivedAt
       )
         return "rejected";
@@ -283,11 +309,12 @@ export class WorkspaceDelegations {
       const reply = this.assistants.publishMessage(
         append,
         origin,
-        this.interaction(entry, "reply"),
+        { ...this.interaction(entry, "reply"), requestId },
         text,
         new Date().toISOString(),
       );
-      this.save({ ...entry, explicitReply: fingerprint, replyMessageId: reply.id });
+      this.recordReply(entry, reply.id, item, fingerprint);
+      this.save(entry);
       if (entry.respondToReply) this.tasks.respondToAssistantReply(reply,entry.manual ? entry.originRunId : undefined);
       return "delivered";
     });
@@ -571,7 +598,7 @@ export class WorkspaceDelegations {
           ? "unknown" : row.status as AssistantChatMessage["deliveryStatus"],
       }))];
       const state = this.state(task);
-      if (!terminal.has(state.status)) return [item];
+      if (state.manualReply || state.status !== "COMPLETED" || (!state.content?.trim() && !state.artifacts.length)) return [item];
       return [item, {
         id: state.resultMessageId ?? `${message.id}-result`, requestId: item.requestId,
         authorAgentId: conversation.agentId, kind: "reply", content: this.resultText(state), deliveryStatus: "unknown",
@@ -681,16 +708,19 @@ export class WorkspaceDelegations {
       artifactIds: incoming.artifactIds, kind: "request" as const,
     };
     const replies = this.database.transaction(() => this.records(run.conversationId).flatMap((record) => {
-      if (!record.replyMessageId || record.deliveredRunId && record.deliveredRunId !== run.id) return [];
-      if (record.replyMessageId !== run.taskId && this.database.getTask(record.replyMessageId)?.status === "QUEUED") return [];
-      const reply = this.database.getMessage(record.replyMessageId);
-      if (!reply || reply.seq <= historyAfterSeq) return [];
-      const status = this.taskStatus(run,record.id,historyAfterSeq,reply.id);
-      if (!status?.page) return [];
-      return [{ record, reply, status }];
-    }).slice(0, 8).map(({ record, reply, status }): AssistantInboxItem => {
-      this.save({ ...record, deliveredRunId: run.id });
-      return { requestId: record.id, from: record.targetName, body: status.result!, page:status.page,
+      return [record.originalReply ?? record, ...(record.followUps ?? [])].flatMap(slot => {
+        if (!slot.replyMessageId || slot.deliveredRunId && slot.deliveredRunId !== run.id) return [];
+        if (slot.replyMessageId !== run.taskId && this.database.getTask(slot.replyMessageId)?.status === "QUEUED") return [];
+        const reply = this.database.getMessage(slot.replyMessageId);
+        if (!reply || reply.seq <= historyAfterSeq) return [];
+        const status = this.taskStatus(run, record.id, historyAfterSeq, reply.id);
+        if (!status?.page) return [];
+        return [{ record, slot, reply, status }];
+      });
+    }).slice(0, 8).map(({ record, slot, reply, status }): AssistantInboxItem => {
+      slot.deliveredRunId = run.id;
+      this.save(record);
+      return { requestId: reply.assistantInteraction!.requestId, from: record.targetName, body: status.result!, page:status.page,
         kind: "reply", artifactIds: reply.artifacts.map(a=>a.id), messageId: reply.id };
     }));
     const recipient = this.database.getAgent(run.agentId);
@@ -1078,12 +1108,12 @@ export class WorkspaceDelegations {
         cancellationPending: terminal.has(status) ? false : current.cancellationPending,
       };
       const origin = this.database.getConversation(entry.conversationId);
-      if (origin?.agentId === entry.agentId && terminal.has(status) && !entry.manual && entry.expectsReply && !entry.explicitReply && !snapshot.manualReply &&
+      if (origin?.agentId === entry.agentId && status === "COMPLETED" && (snapshot.content?.trim() || snapshot.artifacts.length) &&
+          !entry.manual && entry.expectsReply && !entry.explicitReply && !snapshot.manualReply &&
           (entry.repliedAttempt !== entry.attemptCount || current.status !== status)) {
         const reply = this.publishResult(append, origin, entry, snapshot);
         entry.repliedAttempt = entry.attemptCount;
-        entry.replyMessageId = reply.id;
-        entry.deliveredRunId = undefined;
+        this.recordReply(entry, reply.id);
         if (entry.respondToReply && status === "COMPLETED") this.tasks.respondToAssistantReply(reply,entry.manual ? entry.originRunId : undefined);
       }
       if (JSON.stringify(entry) !== JSON.stringify(current)) {
@@ -1097,11 +1127,20 @@ export class WorkspaceDelegations {
   private settleFollowUp(id: string, actionId: string, outcome: Snapshot): void {
     this.journal.commit((append) => {
       const current = this.get(id);
-      if (!current?.followUps.some((item) => item.actionId === actionId && !item.finished)) return;
+      const item = current?.followUps.find(item => item.actionId === actionId);
+      if (!current || !item || item.finished) return;
       const origin = this.database.getConversation(current.conversationId);
-      const result = origin?.agentId === current.agentId ? this.publishResult(append, origin, current, outcome, actionId) : undefined;
-      this.save({ ...current, replyMessageId: result?.id ?? current.replyMessageId, deliveredRunId: result ? undefined : current.deliveredRunId,
-        followUps: current.followUps.map((item) => item.actionId === actionId ? { ...item, finished: true } : item) });
+      // Terminal status acknowledges execution only. An explicit reply can
+      // arrive on either side of the status poll and owns its own receipt.
+      const result = origin?.agentId === current.agentId && !this.database.getThread(origin.id)?.archivedAt &&
+        !current.manual && !item.replyMessageId && !outcome.manualReply && outcome.status === "COMPLETED" &&
+        (outcome.content?.trim() || outcome.artifacts.length)
+        ? this.publishResult(append, origin, current, outcome, actionId) : undefined;
+      item.finished = true;
+      current.updatedAt = new Date().toISOString();
+      if (result) this.recordReply(current, result.id, item);
+      this.save(current);
+      append({ id: randomUUID(), type: "workspace_updated", conversationId: origin?.id, payload: {}, createdAt: current.updatedAt });
       this.mail.mark(current.targetHostId,actionId,"out",outcome.status,"confirmed");
       this.mail.commitAck(current.targetHostId,"result_ack",actionId,{id:actionId});
       if (current.respondToReply && outcome.status === "COMPLETED" && result) this.tasks.respondToAssistantReply(result,current.manual ? current.originRunId : undefined);

@@ -240,7 +240,9 @@ export class BackgroundWaits {
       }
     } else if (spec.condition === "message") {
       const reply = this.db.sqlite.prepare(`SELECT id FROM messages WHERE conversation_id=? AND seq>? AND
-        json_extract(assistant_interaction,'$.requestId')=? AND json_extract(assistant_interaction,'$.kind')='reply' LIMIT 1`)
+        json_extract(assistant_interaction,'$.requestId')=? AND json_extract(assistant_interaction,'$.kind')='reply' AND
+        coalesce(json_extract(assistant_interaction,'$.backgroundNotice'),0)=0
+        ORDER BY seq LIMIT 1`)
         .get(conversation.id, spec.floor, spec.requestId!);
       if (reply) result = "REPLY · " + reply.id;
     } else if (spec.taskIds) {
