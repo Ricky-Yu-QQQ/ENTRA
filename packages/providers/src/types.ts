@@ -11,6 +11,8 @@ export interface SessionConfig {
   systemPrompt?: string;
   projectInstructions?: string;
   compactionEpoch?: number;
+  /** Explicit manual approvals for the private execution endpoint only. */
+  executionMcpApprovals?: readonly string[];
   mcpServers?: readonly AcpMcpServer[];
   permissionMode?: import("@entra/contracts").RunnerPermissionMode;
   deferSteer?: boolean;

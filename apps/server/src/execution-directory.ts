@@ -160,6 +160,7 @@ export class ExecutionDirectory {
     for (const stop of this.stops) stop();
   }
   mount?: (ctx: ExecutionContext) => {
+    approvalTools: string[];
     server: {
       name: string;
       type: "http";
@@ -297,6 +298,7 @@ export class ExecutionDirectory {
         permissionMode: "read-only",
         disableRuntimeConnectors: true,
         askRuntimeConnectors: true,
+        executionMcpApprovals: tools?.approvalTools,
         mcpServers: tools ? [tools.server] : [],
       });
       let body = "";
@@ -309,7 +311,8 @@ export class ExecutionDirectory {
           if (
             automated ||
             event.interaction ||
-            event.toolName !== "commandExecution" ||
+            (event.toolName !== "commandExecution" &&
+              !tools?.approvalTools.includes(event.toolName)) ||
             !this.allows(scope)
           ) {
             stop();

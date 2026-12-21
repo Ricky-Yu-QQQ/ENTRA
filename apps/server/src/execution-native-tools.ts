@@ -32,7 +32,16 @@ export function executionTools(
       throw Error("No isolated listener");
     const token = "Bearer " + randomUUID();
     grants.set(token, ctx);
+    const approvalTools: string[] = [];
+    if (ctx.wakes[0].source === "chat") {
+      if (ctx.acknowledge) approvalTools.push("send_to_user");
+      if (ctx.beforeBusiness && directory.canDispatch(ctx.wakes[0]))
+        approvalTools.push("start_task");
+    } else if (ctx.wakes[0].source === "resume" && ctx.results.length) {
+      approvalTools.push("update_task");
+    }
     return {
+      approvalTools,
       server: {
         name: "entra",
         type: "http" as const,

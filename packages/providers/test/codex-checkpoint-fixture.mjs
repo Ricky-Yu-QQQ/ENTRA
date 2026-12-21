@@ -120,6 +120,7 @@ export async function runCheckpoint(t, mode, onCall) {
         ephemeral: true,
         cwd: home,
         approvalPolicy: "never",
+        sandbox: "read-only",
         config: { features: { instant_interrupt: false } },
         dynamicTools: ["send_to_user", "inspect_fixture"].map((name) => ({
           type: "function",
