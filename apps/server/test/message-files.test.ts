@@ -43,13 +43,18 @@ it("resolves the persisted assistant reply through the admin API and never accep
     const url=(await import("node:url")).pathToFileURL(file).href;
     const {conversation}=(await call("agents",{name:"files",providerId:"simulated",greetingLanguage:"en"})).json();
     const path="conversations/"+conversation.id;
-    await call(path+"/prompt",{content:"[x]("+url+")"});
-    const message=await vi.waitFor(async()=>{
-      const last=(await call(path+"/messages")).json().messages.at(-1);
-      expect(last?.role).toBe("assistant");
-      expect(last.runId).toBeTruthy();
-      return last;
-    });
+    const submitted=await call(path+"/prompt",{content:"[x]("+url+")"});
+    expect(submitted.statusCode).toBe(202);
+    const {runId}=submitted.json();
+    expect(runId).toBeTruthy();
+    // The simulated stream can outlive waitFor's default while the user row
+    // is already visible. Require completion before checking this run's reply.
+    await vi.waitFor(async()=>{
+      const {conversations}= (await call("conversations")).json();
+      expect(conversations.find((c:{id:string})=>c.id===conversation.id)?.activeRunId).toBeNull();
+    },{timeout:5000});
+    const message=(await call(path+"/messages")).json().messages.at(-1);
+    expect(message).toMatchObject({role:"assistant",runId});
     const {EntraDatabase}=await import("@entra/storage");
     const db=new EntraDatabase(join(root,"data","entra.sqlite"));
     try { db.upsertMessage({...db.getMessage(message.id)!,content:"[x]("+url+")"}); } finally { db.close(); }
