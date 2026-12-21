@@ -589,7 +589,8 @@ export class PeerMail {
       if (this.sql.isOpen) {
         this.sql
           .prepare(
-            `UPDATE mail_outbox SET state=?, attempts=attempts+1, retry=?+min(60000,500 << min(7,attempts))
+            `UPDATE mail_outbox SET state=CASE WHEN state='delivered' THEN state ELSE ? END,
+          attempts=attempts+1, retry=?+min(60000,500 << min(7,attempts))
           WHERE workspace=? AND peer=? AND action=? AND id=?`,
           )
           .run(status, this.now(), ...key);

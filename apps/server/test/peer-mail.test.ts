@@ -276,13 +276,49 @@ it("rejects one target independently and wakes its sender once, without reassign
 
 it("persists a result acknowledgement with the result and replays only the acknowledgement", async () => {
   let mail = open();
-  route.mockRejectedValueOnce(new ServiceError(504, "ack lost")).mockResolvedValue(true);
-  db.transaction(() => mail.commitAck(host, "result_ack", prompt, { id: prompt }));
+  route
+    .mockRejectedValueOnce(new ServiceError(504, "ack lost"))
+    .mockResolvedValue(true);
+  db.transaction(() =>
+    mail.commitAck(host, "result_ack", prompt, { id: prompt }),
+  );
   await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("unknown"));
   db.close();
+  expect(() => new EntraDatabase(path, { execution: true })).toThrow(/legacy/);
   mail = open();
   time = 5000;
   mail.tick();
   await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("delivered"));
-  expect(route.mock.calls.map((c) => c[2].kind)).toEqual(["result_ack", "result_ack"]);
+  expect(route.mock.calls.map((c) => c[2].kind)).toEqual([
+    "result_ack",
+    "result_ack",
+  ]);
+  db.close();
+  db = new EntraDatabase(path, { execution: true });
+  expect(db.sqlite.prepare("PRAGMA user_version").get()?.user_version).toBe(40);
+});
+
+it("does not reopen a confirmed channel write when its background retry loses the response", async () => {
+  const mail = open();
+  const first = Promise.withResolvers<unknown>();
+  const retry = Promise.withResolvers<unknown>();
+  const relay = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(retry.promise);
+  Object.assign(node, { relay });
+  const original = mail.forward(host, prompt, {
+    method: "POST",
+    resource: "channel",
+    admin: false,
+  });
+  time = 6000;
+  mail.tick();
+  expect(relay).toHaveBeenCalledTimes(2);
+  first.resolve(true);
+  await original;
+  expect(mail.outbox()[0].state).toBe("delivered");
+  retry.reject(new Error("lost"));
+  await vi.waitFor(() => expect(mail.outbox()[0].attempts).toBe(1));
+  expect(mail.outbox()[0].state).toBe("delivered");
 });
