@@ -108,3 +108,24 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
     rmSync(root, { recursive: true, force: true });
   }
 }, 16000);
+
+it("rejects an unbound v39 copy before any schema change", async () => {
+  const { startExecutionCopy } = await import("../src/execution-daemon.js");
+  const { EntraDatabase } = await import("@entra/storage");
+  const root = mkdtempSync(join(tmpdir(), "entra-unbound-"));
+  const path = join(root, "execution.sqlite");
+  try {
+    new EntraDatabase(path).close();
+    expect(() => startExecutionCopy(root, "127.0.0.1")).toThrow(
+      /isolated simulated/,
+    );
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(39);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

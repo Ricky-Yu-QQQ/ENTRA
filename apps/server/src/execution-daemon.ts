@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -34,16 +35,18 @@ export function startExecutionCopy(
     }
   };
   try {
+    const probe = new DatabaseSync(path, { readOnly: true });
+    try {
+      const version = probe.prepare("PRAGMA user_version").get()?.user_version;
+      if (version !== 39 && version !== 40)
+        throw Error("Unsupported execution copy");
+      binding(probe);
+    } finally {
+      probe.close();
+    }
     storage = new EntraDatabase(path, { execution: true });
     const db = storage.sqlite;
-    const rows = db
-      .prepare(
-        `SELECT c.id conversationId,a.id agentId FROM conversations c JOIN agents a ON c.agent_id=a.id
- JOIN providers p ON a.provider_id=p.id WHERE p.kind='simulated' AND a.status='active'`,
-      )
-      .all();
-    if (rows.length !== 1)
-      throw Error("Expected one isolated simulated conversation");
+    const rows = binding(db);
     const scope = {
       agentId: String(rows[0].agentId),
       conversationId: String(rows[0].conversationId),
@@ -76,4 +79,16 @@ export function startExecutionCopy(
     close();
     throw error;
   }
+}
+
+function binding(db: DatabaseSync) {
+  const rows = db
+    .prepare(
+      `SELECT c.id conversationId,a.id agentId FROM conversations c JOIN agents a ON c.agent_id=a.id
+ JOIN providers p ON a.provider_id=p.id WHERE p.kind='simulated' AND a.status='active'`,
+    )
+    .all();
+  if (rows.length !== 1)
+    throw Error("Expected one isolated simulated conversation");
+  return rows;
 }
