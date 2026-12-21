@@ -43,3 +43,37 @@ it("blocks activation until outstanding legacy receipts drain, reopens v40 and r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each(["gap", "unreviewed", "intent"])(
+  "preserves legacy mail ownership across an inbound %s",
+  (reason) => {
+    const dir = mkdtempSync(join(tmpdir(), "activation-stream-"));
+    const path = join(dir, "copy.sqlite");
+    try {
+      const old = new EntraDatabase(path);
+      old.sqlite
+        .prepare(
+          "INSERT INTO mail_stream(key,workspace,peer,direction,scope,target,bound,received,reviewed) VALUES('k','w','p','in','s','t',1,?,?)",
+        )
+        .run(Number(reason !== "gap"), Number(reason === "intent"));
+      if (reason !== "gap")
+        old.sqlite
+          .prepare(
+            "INSERT INTO mail_entry(stream,position,id,body,intent) VALUES('k',1,'m','{}',?)",
+          )
+          .run(reason === "intent" ? "{}" : null);
+      old.close();
+      const activate = () =>
+        new EntraDatabase(path, { execution: true }).close();
+      expect(activate).toThrow(/legacy/);
+      const restored = new EntraDatabase(path);
+      restored.sqlite.exec(
+        "INSERT OR IGNORE INTO mail_entry(stream,position,id,body) VALUES('k',1,'m','{}'); UPDATE mail_stream SET reviewed=1,received=1; UPDATE mail_entry SET activated=1,processing='done'",
+      );
+      restored.close();
+      activate();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

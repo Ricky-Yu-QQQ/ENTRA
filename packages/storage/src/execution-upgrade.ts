@@ -254,6 +254,8 @@ export function upgradeCopy(db: DatabaseSync, activate = false) {
       // The existing daemon owns the outbox. Never invent a receipt or
       // consume its retry key during schema conversion.
       reject(db, `SELECT 1 FROM legacy_results
+        UNION ALL SELECT 1 FROM mail_stream WHERE received!=bound OR reviewed!=bound
+        UNION ALL SELECT 1 FROM mail_entry WHERE intent IS NOT NULL AND activated=0
         UNION ALL SELECT 1 FROM mail_outbox WHERE state IN ('unknown','queued')
         UNION ALL SELECT 1 FROM tasks WHERE status NOT IN ('COMPLETED','FAILED','CANCELLED','CREATED') OR lease_owner IS NOT NULL
         UNION ALL SELECT 1 FROM background_waits WHERE state='waiting'
