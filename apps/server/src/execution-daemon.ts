@@ -121,6 +121,8 @@ export function startExecutionCopy(
         dot,
         copy: files,
         directory: registry,
+        reconcile:
+          main && registry ? (runId) => registry.reconcile(runId) : undefined,
         allowDevice: (id) =>
           !dot && !main && id === process.env.ENTRA_EXECUTION_DEVICE,
         scope,

@@ -829,6 +829,7 @@ export function executionApp(
         }
       },
       claimed: (a) => {
+        if (directory?.allows(a.scope)) directory.beforeDispatch(a.run.id);
         if (
           isAutomation(a.run.turnId) ||
           privateChats.get(a.scope.conversationId) !== a.scope
@@ -890,7 +891,8 @@ export function executionApp(
   const revisit = new Set<ThreadScope>();
   let failed = false;
   const drain = (approvedRun?: string, only?: ThreadScope) => {
-    if (failed || host.dot) return;
+    // Recovered turns may mount native tools. onReady precedes the bind.
+    if (failed || host.dot || (directory && !app.server.listening)) return;
     for (const thread of threads) {
       if (only && thread !== only) continue;
       if (active.has(thread)) {
@@ -1021,6 +1023,7 @@ export function executionApp(
     host.dot?.bridge.startNotifications();
     drain();
   });
+  if (directory) app.addHook("onListen", async () => drain());
   const schedule = (
     ruleId: string,
     eventId: string,

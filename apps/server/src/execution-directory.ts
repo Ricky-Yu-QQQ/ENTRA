@@ -31,9 +31,26 @@ export class ExecutionDirectory {
   ) {
     storage.sqlite.exec(`CREATE TABLE IF NOT EXISTS execution_pending_steers(
       turn_id TEXT PRIMARY KEY REFERENCES turns(id), run_id TEXT NOT NULL REFERENCES runs(id));
+      CREATE TABLE IF NOT EXISTS execution_before_dispatch(run_id TEXT PRIMARY KEY REFERENCES runs(id));
       CREATE TABLE IF NOT EXISTS execution_approval_fences(
         id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id),
         stage TEXT NOT NULL CHECK(stage IN ('pending','dispatching','resolved')))`);
+  }
+  // Recorded in the claim transaction. Only a locked daemon restart can
+  // interpret an unconsumed marker as proof that no runner was launched.
+  beforeDispatch(runId: string) {
+    this.storage.sqlite
+      .prepare("INSERT INTO execution_before_dispatch VALUES(?)")
+      .run(runId);
+  }
+  reconcile(runId: string) {
+    const pending = !!this.storage.sqlite
+      .prepare("SELECT 1 FROM execution_before_dispatch WHERE run_id=?")
+      .get(runId);
+    return {
+      health: pending ? ("dead" as const) : ("unknown" as const),
+      safeToRetry: pending,
+    };
   }
   private steering = new Map<
     string,
@@ -147,6 +164,12 @@ export class ExecutionDirectory {
           !checkRule())
     )
       throw Error("No runner grant");
+    if (
+      !this.storage.sqlite
+        .prepare("DELETE FROM execution_before_dispatch WHERE run_id=?")
+        .run(ctx.runId).changes
+    )
+      throw Error("No pending runner dispatch");
     const workspacePath = join(this.path(scope.agentId), scope.conversationId);
     for (const path of [
       join(this.root, "bots"),

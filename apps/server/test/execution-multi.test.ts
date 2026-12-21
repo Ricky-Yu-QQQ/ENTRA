@@ -87,6 +87,9 @@ it.each([false, true])(
         if (phase === "reopen") {
           const db = new DatabaseSync(join(data, "execution.sqlite"));
           db.exec(
+            "DROP TRIGGER block_dispatch; UPDATE turns SET lease_expires_at='2026-01-01T00:00:00.000Z' WHERE state='RUNNING'",
+          );
+          db.exec(
             "UPDATE routines SET prompt='Fixture changed schedule',next_run_at='2026-01-02T00:00:00.000Z' WHERE id='rule'",
           );
           db.close();
@@ -257,6 +260,41 @@ it.each([false, true])(
                   { timeout: 4000 },
                 )
                 .toBe(id);
+            if (phase === "provisioned") {
+              const db = new DatabaseSync(join(data, "execution.sqlite"));
+              db.exec(
+                "CREATE TRIGGER block_dispatch BEFORE DELETE ON execution_before_dispatch BEGIN SELECT RAISE(ABORT,'interrupted before dispatch'); END",
+              );
+              db.close();
+              expect(
+                (
+                  await api("conversations/" + ids[4] + "/prompt", {
+                    content: "Fixture reply: recovered once",
+                  })
+                ).status,
+              ).toBe(202);
+              await expect
+                .poll(
+                  async () =>
+                    (await (await fetch(url + "/health")).json())
+                      .executionPaused,
+                )
+                .toBe(true);
+              expect(
+                (await readApproval(ids[4])).messages.at(-1)?.content,
+              ).not.toBe("recovered once");
+            }
+            if (phase === "reopen") {
+              await expect
+                .poll(
+                  async () =>
+                    (await readApproval(ids[4])).messages.filter(
+                      (m: { content: string }) =>
+                        m.content === "recovered once",
+                    ).length,
+                )
+                .toBe(1);
+            }
             if (phase === "reopen") {
               expect(
                 (
