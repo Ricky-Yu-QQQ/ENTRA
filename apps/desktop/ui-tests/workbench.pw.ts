@@ -2002,8 +2002,8 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await expect(replyBody).toBeHidden();
   await expect(reply.getByLabel(/^耗时/u)).toHaveCount(0);
   await expect(transcript.getByText("已发送给验收助手。", { exact: true })).toHaveCount(0);
-  await expect(userMessage).toHaveCSS("font-size", "14px");
-  await expect(userMessage).toHaveCSS("line-height", "23.1px");
+  await expect(userMessage).toHaveCSS("font-size", "15px");
+  await expect(userMessage).toHaveCSS("line-height", "24.75px");
   await expect(editor).toHaveCSS("font-size", "14px");
   await expect(replySummary).toHaveCSS("font-size", "12px");
   await expectCentered(receiptSummary);
