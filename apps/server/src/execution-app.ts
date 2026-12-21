@@ -358,41 +358,47 @@ export function executionApp(
   }
   const threads = [scope, ...(peerScope ? [peerScope] : []), ...workspaces];
   runtime.queue.check(scope);
-  let pending = Promise.resolve();
+  if (new Set(threads.map((t) => t.conversationId)).size !== threads.length)
+    throw Error("Duplicate thread binding");
+  // Only serialize attempts for the same conversation. A newly committed
+  // input can arrive between an empty claim and its promise settling.
+  const active = new Map<ThreadScope, Promise<void>>();
+  const revisit = new Set<ThreadScope>();
   let failed = false;
-  let draining = false;
-  const drain = (approvedRun?: string) => {
-    if (draining) return;
-    draining = true;
-    pending = pending
-      .then(async () => {
-        if (failed) return;
-        if (approvedRun) {
-          if (!host.approved?.(approvedRun)) throw Error("Approval revoked");
-          await runtime.resumeApproved(scope, approvedRun, host.runner);
-        }
-        let progressed;
-        do {
-          progressed = false;
-          for (const thread of threads) {
-            if (!authorize(scope)) throw Error("Access revoked");
-            if (
-              await runtime.runNext(
-                thread,
-                String(provider.provider_id),
-                host.runner,
-              )
-            )
-              progressed = true;
+  const drain = (approvedRun?: string, only?: ThreadScope) => {
+    if (failed) return;
+    for (const thread of threads) {
+      if (only && thread !== only) continue;
+      if (active.has(thread)) {
+        revisit.add(thread);
+        continue;
+      }
+      const work = Promise.resolve()
+        .then(async () => {
+          if (failed) return;
+          if (!authorize(thread)) throw Error("Access revoked");
+          if (thread === scope && approvedRun) {
+            if (!host.approved?.(approvedRun)) throw Error("Approval revoked");
+            await runtime.resumeApproved(scope, approvedRun, host.runner);
+            return true;
           }
-        } while (progressed);
-      })
-      .catch(() => {
-        failed = true;
-      })
-      .finally(() => {
-        draining = false;
-      });
+          return !!(await runtime.runNext(
+            thread,
+            String(provider.provider_id),
+            host.runner,
+          ));
+        })
+        .catch(() => {
+          failed = true;
+        })
+        .then((progress) => {
+          active.delete(thread);
+          const again = revisit.delete(thread);
+          if (progress) drain();
+          else if (again && !failed) drain(undefined, thread);
+        });
+      active.set(thread, work);
+    }
   };
   const schedule = (ruleId: string, eventId: string, body: string) => {
     if (failed || !authorize(scope)) throw Error("Routine unavailable");
@@ -458,7 +464,7 @@ export function executionApp(
       }
     });
   app.addHook("onClose", async () => {
-    await pending;
+    while (active.size) await Promise.all([...active.values()]);
   });
   app.post("/api/conversations/:id/resume", async (req, reply) => {
     const parsed = z
@@ -470,7 +476,7 @@ export function executionApp(
     if (!host.approved?.(runId)) return reply.code(403).send();
     if (
       failed ||
-      draining ||
+      active.has(scope) ||
       !db
         .prepare(
           `SELECT 1 FROM runs r JOIN turn_inputs i ON i.turn_id=r.turn_id
@@ -593,7 +599,7 @@ export function executionApp(
         {},
         query.historyVersion,
       ),
-      executionPending: draining,
+      executionPending: active.size > 0,
       executionPaused: failed,
     };
   });

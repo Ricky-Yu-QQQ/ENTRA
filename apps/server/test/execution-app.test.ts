@@ -436,3 +436,93 @@ it("dispatches the scheduled slot from the application poller without creating a
     db.close();
   }
 });
+
+it("starts independent workspaces and accepts another chat before either result", async () => {
+  const storage = candidateStorage();
+  const gate = Promise.withResolvers<void>();
+  let children = 0;
+  let answered = false;
+  const app = createEntraServer({
+    execution: {
+      storage,
+      scope,
+      authorize: () => true,
+      classify: () => "question",
+      workspaces: ["side", "other"].map((conversationId) => ({
+        ...scope,
+        conversationId,
+      })),
+      runner: async (c) => {
+        if (c.wake_parent) {
+          children++;
+          await gate.promise;
+          return { type: "answer", body: "private" };
+        }
+        if (c.results.length) {
+          c.updateTask({
+            action: "complete",
+            results: c.results.map(({ taskId, revision, messageId }) => ({
+              taskId,
+              revision,
+              messageId,
+            })),
+            body: "verified",
+          });
+          return { type: "silent" };
+        }
+        if (c.inputs[0].body === "new") {
+          answered = true;
+          return { type: "answer", body: "immediate" };
+        }
+        for (const threadId of ["side", "other"])
+          c.startTask({
+            key: threadId,
+            threadId,
+            title: "inspect",
+            description: "verify",
+          });
+        return { type: "silent" };
+      },
+    },
+  });
+  const headers = { authorization: "Bearer " + app.authToken };
+  const send = (content: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/conversations/main/prompt",
+      headers,
+      payload: { content, runId: randomUUID() },
+    });
+  try {
+    await send("start");
+    await expect.poll(() => children).toBe(2);
+    await send("new");
+    await expect.poll(() => answered).toBe(true);
+    expect(storage.listMessages("main").map((m) => m.content)).toEqual([
+      "start",
+      "new",
+      "immediate",
+    ]);
+    gate.resolve();
+    await expect
+      .poll(
+        () =>
+          storage.sqlite
+            .prepare(
+              "SELECT count(*) n FROM business_tasks WHERE status='COMPLETED'",
+            )
+            .get()?.n,
+      )
+      .toBe(2);
+    expect(storage.listMessages("main").map((m) => m.content)).toEqual([
+      "start",
+      "new",
+      "immediate",
+      "verified",
+    ]);
+  } finally {
+    gate.resolve();
+    await app.close();
+    storage.close();
+  }
+});
