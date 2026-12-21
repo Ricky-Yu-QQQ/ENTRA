@@ -100,6 +100,27 @@ it("routes authenticated paired requests through two application schedulers with
     for (const app of apps)
       urls.push(await app.listen({ host: "127.0.0.1", port: 0 }));
     const headers = { authorization: "Bearer " + apps[0].authToken };
+    const long = await apps[1].inject({
+      method: "POST",
+      url: "/api/execution/mail",
+      headers: { authorization: "Bearer " + secrets[1] },
+      payload: {
+        from: "A",
+        target: { type: "agent", id: "B" },
+        requestId: randomUUID(),
+        message: "x".repeat(8001),
+        priority: true,
+      },
+    });
+    expect(long.statusCode).toBe(400);
+    expect(long.json()).toMatchObject({
+      code: "INPUT_TOO_LONG",
+      limit: 8000,
+      actual: 8001,
+      field: "message",
+      accepted: false,
+    });
+    expect(dbs[1].prepare("SELECT * FROM peer_in").all()).toHaveLength(0);
     expect(
       (
         await apps[0].inject({

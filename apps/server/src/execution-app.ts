@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { MessageSchema, fieldSchema } from "@entra/contracts";
+import {
+  MessageSchema,
+  fieldSchema,
+  maxChatRequestBytes,
+  inputLimits,
+} from "@entra/contracts";
 import { atomic, type ThreadScope } from "@entra/core";
 import { ExecutionRuntime } from "./execution-runtime.js";
 import { historyPage } from "./history-page.js";
@@ -218,7 +223,25 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
         const status = mail.receive(peer.remote, req.body as Packet);
         drain();
         return { status };
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof RangeError &&
+          "code" in error &&
+          error.code === "INPUT_TOO_LONG" &&
+          "actual" in error &&
+          typeof error.actual === "number"
+        ) {
+          const [field, limit] = inputLimits.agentMessage;
+          return reply
+            .code(400)
+            .send({
+              code: error.code,
+              field,
+              limit,
+              actual: error.actual,
+              accepted: false,
+            });
+        }
         return reply.code(403).send();
       }
     });
@@ -285,8 +308,25 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
   });
   app.post(
     "/api/conversations/:id/prompt",
-    { bodyLimit: 7 * 1024 * 1024 },
+    { bodyLimit: maxChatRequestBytes },
     async (req, reply) => {
+      const [field, limit] = inputLimits.privateInput;
+      if (
+        req.body &&
+        typeof req.body === "object" &&
+        "content" in req.body &&
+        typeof req.body.content === "string" &&
+        req.body.content.length > limit
+      )
+        return reply
+          .code(400)
+          .send({
+            code: "INPUT_TOO_LONG",
+            field,
+            limit,
+            actual: req.body.content.length,
+            accepted: false,
+          });
       const parsed = input.safeParse(req.body);
       if (!parsed.success)
         return reply

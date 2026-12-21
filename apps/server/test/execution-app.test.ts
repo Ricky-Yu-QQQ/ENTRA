@@ -276,3 +276,45 @@ it("resumes only a verified approval after app restart and deduplicates no-chang
     db.close();
   }
 });
+
+it("rejects over-limit JSON before dedupe, then accepts a corrected UTF-16 prompt with the same request ID", async () => {
+  const db = candidate();
+  const app = createEntraServer({
+    execution: {
+      db,
+      scope,
+      authorize: () => true,
+      classify: () => "question",
+      runner: async () => ({ type: "answer", body: "ok" }),
+    },
+  });
+  try {
+    const runId = randomUUID();
+    const submit = (content: string) =>
+      app.inject({
+        url: "/api/conversations/main/prompt",
+        method: "POST",
+        headers: { authorization: "Bearer " + app.authToken },
+        payload: { runId, content },
+      });
+    const body = "😀".repeat(524288);
+    const rejected = await submit(body + "x");
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json()).toMatchObject({
+      code: "INPUT_TOO_LONG",
+      field: "content",
+      actual: 1048577,
+      limit: 1048576,
+      accepted: false,
+    });
+    expect(db.prepare("SELECT id FROM turns").all()).toHaveLength(0);
+    expect((await submit(body)).statusCode).toBe(202);
+    expect(
+      db.prepare("SELECT content FROM messages WHERE role='user'").get()
+        ?.content === body,
+    ).toBe(true);
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
