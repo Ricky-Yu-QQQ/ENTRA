@@ -369,13 +369,7 @@ export class TurnScheduler {
       return { scope, owner, run: next.runs.at(-1)! };
     });
   }
-  reconcileRunning(
-    scope: ThreadScope,
-    evidence?: (runId: string) => {
-      health: "dead" | "alive" | "unknown";
-      safeToRetry: boolean;
-    },
-  ) {
+  runningAttempt(scope: ThreadScope): Attempt | null | false {
     this.check(scope);
     const rows = this.db
       .prepare(
@@ -388,17 +382,25 @@ export class TurnScheduler {
         scope.scopeId,
         scope.generation,
       );
-    if (!rows.length) return true;
-    if (rows.length !== 1 || !evidence) return false;
+    if (!rows.length) return null;
+    if (rows.length !== 1) return false;
     const { turn, runs } = this.read(String(rows[0].id), scope);
     const run = runs.at(-1);
     if (!run || !turn.leaseOwner || run.state !== "RUNNING") return false;
-    const { health, safeToRetry } = evidence(run.id);
-    return this.recover(
-      { scope, owner: turn.leaseOwner, run },
-      health,
-      safeToRetry === true,
-    );
+    return { scope, owner: turn.leaseOwner, run };
+  }
+  reconcileRunning(
+    scope: ThreadScope,
+    evidence?: (runId: string) => {
+      health: "dead" | "alive" | "unknown";
+      safeToRetry: boolean;
+    },
+  ) {
+    const attempt = this.runningAttempt(scope);
+    if (attempt === null) return true;
+    if (!attempt || !evidence) return false;
+    const { health, safeToRetry } = evidence(attempt.run.id);
+    return this.recover(attempt, health, safeToRetry === true);
   }
   recover(
     a: Attempt,

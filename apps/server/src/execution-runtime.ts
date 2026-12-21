@@ -421,6 +421,13 @@ export class ExecutionRuntime {
     });
     return this.drive(attempt, runner);
   }
+  async finishRecorded(
+    attempt: Attempt,
+    read: (ctx: ExecutionContext) => Promise<Output>,
+  ) {
+    this.validateInbox(attempt);
+    return this.drive(attempt, read);
+  }
   private async drive(
     attempt: Attempt,
     runner: (ctx: ExecutionContext) => Promise<Output>,

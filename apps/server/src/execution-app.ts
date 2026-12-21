@@ -1035,6 +1035,21 @@ export function executionApp(
     });
   app.addHook("onReady", async () => {
     for (const thread of threads) {
+      const interrupted = directory && runtime.queue.runningAttempt(thread);
+      if (
+        directory &&
+        interrupted &&
+        directory.hasReceipt(interrupted.run.id)
+      ) {
+        try {
+          await runtime.finishRecorded(interrupted, (ctx) =>
+            directory.run(ctx, host.routineId, true),
+          );
+        } catch {
+          failed = true;
+          return;
+        }
+      }
       if (!runtime.queue.reconcileRunning(thread, host.reconcile)) {
         failed = true;
         return;

@@ -1,4 +1,8 @@
-import { ConversationApprovalSchema, fieldSchema } from "@entra/contracts";
+import {
+  ConversationApprovalSchema,
+  fieldSchema,
+  TraceStepSchema,
+} from "@entra/contracts";
 import type { TraceStep } from "@entra/contracts";
 import { CodexAppServerDriver } from "@entra/providers";
 import { mkdirSync, lstatSync } from "node:fs";
@@ -33,6 +37,10 @@ export class ExecutionDirectory {
       turn_id TEXT PRIMARY KEY REFERENCES turns(id), run_id TEXT NOT NULL REFERENCES runs(id));
       CREATE TABLE IF NOT EXISTS execution_rule_targets(
         turn_id TEXT PRIMARY KEY REFERENCES turns(id), outcome_id TEXT);
+      CREATE TABLE IF NOT EXISTS execution_finished(
+        run_id TEXT PRIMARY KEY REFERENCES runs(id), session_id TEXT NOT NULL, result TEXT NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS clear_finished AFTER UPDATE OF state ON runs WHEN NEW.state IN ('COMPLETED','FAILED','CANCELLED')
+        BEGIN DELETE FROM execution_finished WHERE run_id=NEW.id; END;
       CREATE TABLE IF NOT EXISTS execution_before_dispatch(run_id TEXT PRIMARY KEY REFERENCES runs(id));
       CREATE TABLE IF NOT EXISTS execution_approval_fences(
         id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id),
@@ -153,7 +161,16 @@ export class ExecutionDirectory {
       target.routineIds.includes(rule.id)
     );
   }
-  async run(ctx: ExecutionContext, routineId?: string) {
+  hasReceipt(runId: string) {
+    return !!this.storage.sqlite
+      .prepare(
+        `SELECT 1 FROM execution_finished WHERE run_id=? AND session_id!=''
+      AND NOT EXISTS(SELECT 1 FROM execution_approval_fences WHERE run_id=? AND stage!='resolved')
+      AND NOT EXISTS(SELECT 1 FROM execution_before_dispatch WHERE run_id=?)`,
+      )
+      .get(runId, runId, runId);
+  }
+  async run(ctx: ExecutionContext, routineId?: string, recoverOnly = false) {
     const scope = ctx.wakes[0];
     const automated = scope.source === "automation";
     const checkRule = () => {
@@ -186,6 +203,27 @@ export class ExecutionDirectory {
           !checkRule())
     )
       throw Error("No runner grant");
+    if (recoverOnly) {
+      if (!this.hasReceipt(ctx.runId)) throw Error("Unverified completion");
+      const row = this.storage.sqlite
+        .prepare("SELECT result FROM execution_finished WHERE run_id=?")
+        .get(ctx.runId);
+      const value = z
+        .union([
+          z
+            .object({
+              type: z.literal("answer"),
+              body: z.string().min(1),
+              traceSteps: TraceStepSchema.array().optional(),
+            })
+            .strict(),
+          z.object({ type: z.literal("silent") }).strict(),
+        ])
+        .parse(JSON.parse(String(row?.result)));
+      if (value.type === "silent" && !automated)
+        throw Error("Invalid silent completion");
+      return value;
+    }
     if (
       !this.storage.sqlite
         .prepare("DELETE FROM execution_before_dispatch WHERE run_id=?")
@@ -402,7 +440,18 @@ export class ExecutionDirectory {
           send: (body) =>
             driver.steer(session.id, { runId: ctx.runId, text: body }),
         });
-      return await result;
+      const completed = await result;
+      if (
+        completed.type !== "failed" &&
+        !ctx.signal.aborted &&
+        this.allows(scope) &&
+        checkRule()
+      ) {
+        this.storage.sqlite
+          .prepare("INSERT INTO execution_finished VALUES(?,?,?)")
+          .run(ctx.runId, session.id, JSON.stringify(completed));
+      }
+      return completed;
     } finally {
       tools?.close();
       if (this.steering.get(scope.conversationId)?.runId === ctx.runId)

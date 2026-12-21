@@ -71,11 +71,14 @@ it.each([false, true])(
     const ids: string[] = [];
     try {
       for (const phase of execution
-        ? ["initial", "restart", "provisioned", "reopen", "recover"]
+        ? ["initial", "restart", "provisioned", "receipt", "reopen", "recover"]
         : ["initial"]) {
         const restart = phase !== "initial";
         const provisioned =
-          phase === "provisioned" || phase === "reopen" || phase === "recover";
+          phase === "provisioned" ||
+          phase === "receipt" ||
+          phase === "reopen" ||
+          phase === "recover";
         if (phase === "provisioned") {
           const db = new DatabaseSync(join(data, "execution.sqlite"));
           db.exec("DELETE FROM conversations WHERE id='main'");
@@ -84,11 +87,16 @@ it.each([false, true])(
           ).run(ids[2]);
           db.close();
         }
-        if (phase === "reopen") {
+        if (phase === "receipt") {
           const db = new DatabaseSync(join(data, "execution.sqlite"));
           db.exec(
             "DROP TRIGGER block_dispatch; UPDATE turns SET lease_expires_at='2026-01-01T00:00:00.000Z' WHERE state='RUNNING'",
           );
+          db.close();
+        }
+        if (phase === "reopen") {
+          const db = new DatabaseSync(join(data, "execution.sqlite"));
+          db.exec("DROP TRIGGER block_result");
           db.exec(
             `INSERT INTO outcomes(id,agent_id,owner_id,title,aim,status,needs,results,routine_ids,task_ids,updated_at)
              SELECT 'goal',agent_id,'user','goal','observe','active','[]','[]','["rule","other"]','[]','2026-01-01T00:00:00.000Z' FROM routines WHERE id='rule';
@@ -319,6 +327,48 @@ it.each([false, true])(
                     ).length,
                 )
                 .toBe(1);
+            }
+            if (phase === "receipt") {
+              const db = new DatabaseSync(join(data, "execution.sqlite"));
+              db.exec(
+                "CREATE TRIGGER block_result BEFORE INSERT ON messages WHEN NEW.content='durable answer' BEGIN SELECT RAISE(ABORT,'interrupt publication'); END",
+              );
+              db.close();
+              expect(
+                (
+                  await api("conversations/" + ids[6] + "/prompt", {
+                    content: "Fixture reply: durable answer",
+                  })
+                ).status,
+              ).toBe(202);
+              await expect
+                .poll(
+                  async () =>
+                    (await (await fetch(url + "/health")).json())
+                      .executionPaused,
+                )
+                .toBe(true);
+              expect(
+                (await readApproval(ids[6])).messages.at(-1)?.content,
+              ).not.toBe("durable answer");
+            }
+            if (phase === "reopen") {
+              expect(
+                (await readApproval(ids[6])).messages.filter(
+                  (m: { content: string }) => m.content === "durable answer",
+                ),
+              ).toHaveLength(1);
+              const db = new DatabaseSync(join(data, "execution.sqlite"), {
+                readOnly: true,
+              });
+              expect(
+                db
+                  .prepare(
+                    "SELECT attempt_count FROM turns t JOIN turn_payloads p ON t.id=p.turn_id WHERE p.body='Fixture reply: durable answer'",
+                  )
+                  .get()?.attempt_count,
+              ).toBe(1);
+              db.close();
             }
             if (phase === "reopen") {
               const path = "conversations/" + ids[0] + "/";
