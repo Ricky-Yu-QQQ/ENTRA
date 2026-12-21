@@ -221,6 +221,7 @@ internal class Connection(
 
     fun call(path: String, body: JSONObject? = null, query: Map<String, String> = emptyMap(), method: String? = null): JSONObject {
         val request = request(path, query).apply {
+            if (body != null || method != null) header("X-Entra-Execution", "2")
             if (body != null || method != null) method(method ?: "POST", body?.toString()?.toRequestBody("application/json".toMediaType()))
         }.build()
         val transport = if (request.method == "GET") readClient else client

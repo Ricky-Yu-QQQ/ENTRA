@@ -30,3 +30,18 @@ class CredentialsTest {
         assertThrows(IllegalArgumentException::class.java) { endpoint("https://entra.example.ts.net/?arg=1") }
     }
 }
+
+class ExecutionNegotiationTest {
+    @Test fun declaresVersionForPrivateWrites() {
+        var version: String? = null
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            version = chain.request().header("X-Entra-Execution")
+            throw java.io.IOException("offline")
+        }.build()
+        val connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
+        assertThrows(java.io.IOException::class.java) {
+            connection.call("api/conversations/main/prompt", json("content" to "test"))
+        }
+        assertEquals("2", version)
+    }
+}
