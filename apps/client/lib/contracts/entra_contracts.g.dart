@@ -2197,3 +2197,303 @@ class SkillModel {
     };
   }
 }
+
+class Turn {
+  final String id;
+  final String agentId;
+  final String conversationId;
+  final String source;
+  final String state;
+  final String priority;
+  final int attemptCount;
+  final int maxAttempts;
+  final String? leaseOwner;
+  final String? leaseExpiresAt;
+  final String createdAt;
+  final String? finishedAt;
+
+  const Turn({
+    required this.id,
+    required this.agentId,
+    required this.conversationId,
+    required this.source,
+    required this.state,
+    required this.priority,
+    required this.attemptCount,
+    required this.maxAttempts,
+    this.leaseOwner,
+    this.leaseExpiresAt,
+    required this.createdAt,
+    this.finishedAt,
+  });
+
+  factory Turn.fromJson(Map<String, dynamic> json) {
+    return Turn(
+      id: (json['id'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      conversationId: (json['conversationId'] as String?) ?? '',
+      source: (json['source'] as String?) ?? '',
+      state: (json['state'] as String?) ?? '',
+      priority: (json['priority'] as String?) ?? '',
+      attemptCount: (json['attemptCount'] as int?) ?? 0,
+      maxAttempts: (json['maxAttempts'] as int?) ?? 0,
+      leaseOwner: json['leaseOwner'] as String?,
+      leaseExpiresAt: json['leaseExpiresAt'] as String?,
+      createdAt: (json['createdAt'] as String?) ?? '',
+      finishedAt: json['finishedAt'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'agentId': agentId,
+      'conversationId': conversationId,
+      'source': source,
+      'state': state,
+      'priority': priority,
+      'attemptCount': attemptCount,
+      'maxAttempts': maxAttempts,
+      'leaseOwner': leaseOwner,
+      'leaseExpiresAt': leaseExpiresAt,
+      'createdAt': createdAt,
+      'finishedAt': finishedAt,
+    };
+  }
+}
+
+class ExecutionRun {
+  final String id;
+  final String turnId;
+  final int attempt;
+  final String providerId;
+  final String? sessionId;
+  final String startedAt;
+  final String? finishedAt;
+  final String state;
+  final String? endReason;
+
+  const ExecutionRun({
+    required this.id,
+    required this.turnId,
+    required this.attempt,
+    required this.providerId,
+    this.sessionId,
+    required this.startedAt,
+    this.finishedAt,
+    required this.state,
+    this.endReason,
+  });
+
+  factory ExecutionRun.fromJson(Map<String, dynamic> json) {
+    return ExecutionRun(
+      id: (json['id'] as String?) ?? '',
+      turnId: (json['turnId'] as String?) ?? '',
+      attempt: (json['attempt'] as int?) ?? 0,
+      providerId: (json['providerId'] as String?) ?? '',
+      sessionId: json['sessionId'] as String?,
+      startedAt: (json['startedAt'] as String?) ?? '',
+      finishedAt: json['finishedAt'] as String?,
+      state: (json['state'] as String?) ?? '',
+      endReason: json['endReason'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'turnId': turnId,
+      'attempt': attempt,
+      'providerId': providerId,
+      'sessionId': sessionId,
+      'startedAt': startedAt,
+      'finishedAt': finishedAt,
+      'state': state,
+      'endReason': endReason,
+    };
+  }
+}
+
+class TurnInput {
+  final String turnId;
+  final String eventId;
+  final String sourceKind;
+  final String sourceId;
+  final int ordinal;
+  final int generation;
+  final String scopeId;
+
+  const TurnInput({
+    required this.turnId,
+    required this.eventId,
+    required this.sourceKind,
+    required this.sourceId,
+    required this.ordinal,
+    required this.generation,
+    required this.scopeId,
+  });
+
+  factory TurnInput.fromJson(Map<String, dynamic> json) {
+    return TurnInput(
+      turnId: (json['turnId'] as String?) ?? '',
+      eventId: (json['eventId'] as String?) ?? '',
+      sourceKind: (json['sourceKind'] as String?) ?? '',
+      sourceId: (json['sourceId'] as String?) ?? '',
+      ordinal: (json['ordinal'] as int?) ?? 0,
+      generation: (json['generation'] as int?) ?? 0,
+      scopeId: (json['scopeId'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'turnId': turnId,
+      'eventId': eventId,
+      'sourceKind': sourceKind,
+      'sourceId': sourceId,
+      'ordinal': ordinal,
+      'generation': generation,
+      'scopeId': scopeId,
+    };
+  }
+}
+
+class AutomationRun {
+  final String ruleId;
+  final String triggerId;
+  final String turnId;
+
+  const AutomationRun({
+    required this.ruleId,
+    required this.triggerId,
+    required this.turnId,
+  });
+
+  factory AutomationRun.fromJson(Map<String, dynamic> json) {
+    return AutomationRun(
+      ruleId: (json['ruleId'] as String?) ?? '',
+      triggerId: (json['triggerId'] as String?) ?? '',
+      turnId: (json['turnId'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'ruleId': ruleId,
+      'triggerId': triggerId,
+      'turnId': turnId,
+    };
+  }
+}
+
+class BusinessTask {
+  final String id;
+  final String ownerAgentId;
+  final String? originMessageId;
+  final String? originConversationId;
+  final String? workspaceId;
+  final int revision;
+  final String status;
+  final String title;
+  final String description;
+
+  const BusinessTask({
+    required this.id,
+    required this.ownerAgentId,
+    this.originMessageId,
+    this.originConversationId,
+    this.workspaceId,
+    required this.revision,
+    required this.status,
+    required this.title,
+    required this.description,
+  });
+
+  factory BusinessTask.fromJson(Map<String, dynamic> json) {
+    return BusinessTask(
+      id: (json['id'] as String?) ?? '',
+      ownerAgentId: (json['ownerAgentId'] as String?) ?? '',
+      originMessageId: json['originMessageId'] as String?,
+      originConversationId: json['originConversationId'] as String?,
+      workspaceId: json['workspaceId'] as String?,
+      revision: (json['revision'] as int?) ?? 0,
+      status: (json['status'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      description: (json['description'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'ownerAgentId': ownerAgentId,
+      'originMessageId': originMessageId,
+      'originConversationId': originConversationId,
+      'workspaceId': workspaceId,
+      'revision': revision,
+      'status': status,
+      'title': title,
+      'description': description,
+    };
+  }
+}
+
+class TaskTurn {
+  final String taskId;
+  final String turnId;
+  final String role;
+  final int revision;
+
+  const TaskTurn({
+    required this.taskId,
+    required this.turnId,
+    required this.role,
+    required this.revision,
+  });
+
+  factory TaskTurn.fromJson(Map<String, dynamic> json) {
+    return TaskTurn(
+      taskId: (json['taskId'] as String?) ?? '',
+      turnId: (json['turnId'] as String?) ?? '',
+      role: (json['role'] as String?) ?? '',
+      revision: (json['revision'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'taskId': taskId,
+      'turnId': turnId,
+      'role': role,
+      'revision': revision,
+    };
+  }
+}
+
+class ExecutionEvent {
+  final String type;
+  final Turn turn;
+  final ExecutionRun? run;
+
+  const ExecutionEvent({
+    required this.type,
+    required this.turn,
+    this.run,
+  });
+
+  factory ExecutionEvent.fromJson(Map<String, dynamic> json) {
+    return ExecutionEvent(
+      type: (json['type'] as String?) ?? '',
+      turn: Turn.fromJson(json['turn'] is Map ? Map<String, dynamic>.from(json['turn'] as Map) : const <String, dynamic>{}),
+      run: json['run'] is Map ? ExecutionRun.fromJson(Map<String, dynamic>.from(json['run'] as Map)) : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'type': type,
+      'turn': turn.toJson(),
+      'run': run?.toJson(),
+    };
+  }
+}
