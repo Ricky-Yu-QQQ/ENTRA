@@ -208,3 +208,71 @@ it("stops only the matching chat attempt and ignores late output without blockin
     db.close();
   }
 });
+
+it("resumes only a verified approval after app restart and deduplicates no-change routine ticks", async () => {
+  const db = candidate();
+  let allowed = false,
+    attempts = 0,
+    checks = 0,
+    original = "";
+  const tick = randomUUID();
+  const options: import("../src/execution-app.js").ExecutionHost = {
+    db,
+    scope,
+    authorize: () => true,
+    classify: () => "question",
+    due: (id, event) => id === "rule" && event === tick,
+    approved: (run) => allowed && run === original,
+    runner: async (c) => {
+      if (c.inputs[0].source === "automation") {
+        checks++;
+        return { type: "silent" };
+      }
+      if (++attempts === 1) {
+        original = c.runId;
+        return { type: "requestApproval" };
+      }
+      expect(c.runId).toBe(original);
+      return { type: "answer", body: "resumed" };
+    },
+  };
+  const app = createEntraServer({ execution: options });
+  await app.inject({
+    method: "POST",
+    url: "/api/conversations/main/prompt",
+    headers: { authorization: "Bearer " + app.authToken },
+    payload: { content: "wait", runId: randomUUID() },
+  });
+  await app.close();
+  const second = createEntraServer({ execution: options });
+  try {
+    const headers = { authorization: "Bearer " + second.authToken };
+    const post = (action: string, payload: object) =>
+      second.inject({
+        method: "POST",
+        url: "/api/conversations/main/" + action,
+        headers,
+        payload,
+      });
+    expect((await post("resume", { runId: original })).statusCode).toBe(403);
+    allowed = true;
+    expect((await post("resume", { runId: original })).statusCode).toBe(202);
+    expect((await post("resume", { runId: original })).statusCode).toBe(409);
+    expect(
+      (await post("routine", { ruleId: "rule", eventId: randomUUID() }))
+        .statusCode,
+    ).toBe(403);
+    const event = { ruleId: "rule", eventId: tick };
+    for (let i = 0; i < 2; i++)
+      expect((await post("routine", event)).statusCode).toBe(202);
+    await expect.poll(() => checks).toBe(1);
+    expect(attempts).toBe(2);
+    expect(
+      db.prepare("SELECT content FROM messages ORDER BY seq").all(),
+    ).toEqual([{ content: "wait" }, { content: "resumed" }]);
+    expect(db.prepare("SELECT * FROM business_tasks").all()).toHaveLength(0);
+  } finally {
+    await second.close();
+    db.close();
+  }
+});

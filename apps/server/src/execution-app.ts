@@ -23,6 +23,9 @@ export interface ExecutionHost {
     secret: string;
   };
   authorize: (scope: ThreadScope) => boolean;
+  // These checks must come from host evidence, never from request flags.
+  approved?: (runId: string) => boolean;
+  due?: (ruleId: string, eventId: string) => boolean;
   classify: ReceiptService["classify"];
   runner: Parameters<ExecutionRuntime["runNext"]>[2];
 }
@@ -175,12 +178,16 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
   let pending = Promise.resolve();
   let failed = false;
   let draining = false;
-  const drain = () => {
+  const drain = (approvedRun?: string) => {
     if (draining) return;
     draining = true;
     pending = pending
       .then(async () => {
         if (failed) return;
+        if (approvedRun) {
+          if (!host.approved?.(approvedRun)) throw Error("Approval revoked");
+          await runtime.resumeApproved(scope, approvedRun, host.runner);
+        }
         let progressed;
         do {
           progressed = false;
@@ -217,6 +224,56 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
     });
   app.addHook("onClose", async () => {
     await pending;
+  });
+  app.post("/api/conversations/:id/resume", async (req, reply) => {
+    const parsed = z
+      .object({ runId: z.string().uuid() })
+      .strict()
+      .safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send();
+    const { runId } = parsed.data;
+    if (!host.approved?.(runId)) return reply.code(403).send();
+    if (
+      failed ||
+      draining ||
+      !db
+        .prepare(
+          `SELECT 1 FROM runs r JOIN turn_inputs i ON i.turn_id=r.turn_id
+      WHERE r.id=? AND r.state='WAITING_APPROVAL' AND i.source_kind='chat' AND i.conversation_id=?
+      AND i.scope_id=? AND i.generation=? AND i.agent_id=?`,
+        )
+        .get(runId, id, scope.scopeId, scope.generation, scope.agentId)
+    )
+      return reply.code(409).send();
+    drain(runId);
+    return reply.code(202).send({ runId });
+  });
+  app.post("/api/conversations/:id/routine", async (req, reply) => {
+    const parsed = z
+      .object({
+        ruleId: z.string().min(1).max(193),
+        eventId: z.string().uuid(),
+      })
+      .strict()
+      .safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send();
+    const { ruleId, eventId } = parsed.data;
+    if (failed) return reply.code(503).send();
+    const rule = db
+      .prepare(
+        "SELECT prompt FROM routines WHERE id=? AND agent_id=? AND enabled=1",
+      )
+      .get(ruleId, scope.agentId);
+    if (!rule || !host.due?.(ruleId, eventId)) return reply.code(403).send();
+    const turnId = runtime.queue.enqueue({
+      ...scope,
+      source: "automation",
+      sourceId: ruleId,
+      eventId: "routine:" + eventId,
+      body: String(rule.prompt),
+    });
+    drain();
+    return reply.code(202).send({ turnId });
   });
   app.post("/api/conversations/:id/cancel", async (req, reply) => {
     const parsed = z
