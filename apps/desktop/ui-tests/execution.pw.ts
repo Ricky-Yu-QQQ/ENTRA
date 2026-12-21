@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures.js";
 
 test("reads delayed execution history through the desktop composer", async ({
   page,

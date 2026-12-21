@@ -10,7 +10,7 @@ const db = storage.sqlite;
 const conversationId = process.argv[2];
 db.prepare("UPDATE conversations SET id=? WHERE id='main'").run(conversationId);
 const app = createEntraServer({
-  webDir: fileURLToPath(new URL("../dist/", import.meta.url)),
+  webDir: process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url)),
   execution: {
     storage,
     scope: { ...scope, conversationId },
