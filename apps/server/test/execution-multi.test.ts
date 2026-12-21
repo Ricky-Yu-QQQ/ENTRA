@@ -218,6 +218,14 @@ it.each([false, true])(
               ).toBe(true);
               const state = await readApproval(ids[8]);
               expect(state.approvals).toEqual([]);
+              expect(state.interruptedRuns).toEqual([
+                {
+                  runId: interrupted!.runId,
+                  stage: "awaiting_approval",
+                  attempt: 1,
+                },
+              ]);
+              expect((await readApproval(ids[0])).interruptedRuns).toEqual([]);
               expect(state.interruptedApprovals).toEqual([
                 { ...interrupted, stage: "pending" },
               ]);
@@ -389,6 +397,7 @@ it.each([false, true])(
                 await api(path + "messages", undefined, deviceToken)
               ).json();
               expect(mobileHistory.approvals).toBeUndefined();
+              expect(mobileHistory.interruptedRuns).toBeUndefined();
               expect(mobileHistory.cancelRequestId).toBe(runId);
               expect(
                 (

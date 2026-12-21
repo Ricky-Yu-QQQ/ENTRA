@@ -97,6 +97,28 @@ export class ExecutionDirectory {
       )
       .map((p) => p.approval);
   }
+  interruptedRuns(scope: ThreadScope) {
+    if (!this.allows(scope)) return [];
+    return this.storage.sqlite
+      .prepare(
+        `
+      SELECT r.id runId,r.attempt,
+        CASE WHEN EXISTS(SELECT 1 FROM execution_before_dispatch WHERE run_id=r.id) THEN 'not_dispatched'
+          WHEN EXISTS(SELECT 1 FROM execution_approval_fences WHERE run_id=r.id AND stage='pending') THEN 'awaiting_approval'
+          WHEN EXISTS(SELECT 1 FROM execution_approval_fences WHERE run_id=r.id AND stage='dispatching') THEN 'approval_unknown'
+          WHEN EXISTS(SELECT 1 FROM execution_finished WHERE run_id=r.id) THEN 'publication_pending'
+          ELSE 'effects_unknown' END stage
+      FROM runs r JOIN turns t ON t.id=r.turn_id JOIN turn_inputs i ON i.turn_id=t.id AND i.ordinal=0
+      WHERE t.conversation_id=? AND t.agent_id=? AND i.scope_id=? AND i.generation=? AND r.state='RUNNING'
+        AND t.legacy_id IS NULL AND r.attempt=t.attempt_count AND t.state='RUNNING'`,
+      )
+      .all(
+        scope.conversationId,
+        scope.agentId,
+        scope.scopeId,
+        scope.generation,
+      );
+  }
   interruptedApprovals(scope: ThreadScope) {
     if (!this.allows(scope)) return [];
     return this.storage.sqlite

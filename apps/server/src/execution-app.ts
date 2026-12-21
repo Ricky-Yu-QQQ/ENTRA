@@ -1461,6 +1461,7 @@ export function executionApp(
               AND i.scope_id=o.scope_id AND i.generation=o.generation ORDER BY b.title,b.id`,
               )
               .all(id, scope.agentId, scope.scopeId, scope.generation),
+            interruptedRuns: failed ? directory.interruptedRuns(scope) : [],
             interruptedApprovals: failed
               ? directory.interruptedApprovals(scope)
               : [],
