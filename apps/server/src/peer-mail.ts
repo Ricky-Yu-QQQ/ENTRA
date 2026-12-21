@@ -565,7 +565,7 @@ export class PeerMail {
     const row = this.stage(peer, action, id, payload);
     const { workspace, serialized } = row;
     if (row.state === "delivered") return Promise.resolve("duplicate");
-    if (row.state === "rejected") return Promise.resolve("rejected");
+    if (row.state === "rejected" && action !== "result_ack" && action !== "channel_ack") return Promise.resolve("rejected");
     return this.sendStored(workspace, peer, action, id, serialized);
   }
   private sendStored(workspace: string, peer: string, action: OutboxAction, id: string, payload: string) {
@@ -590,7 +590,11 @@ export class PeerMail {
           else if (reply === "rejected" || reply === "cancelled") status = "rejected";
         }
       } catch (error) {
-        if (error instanceof ServiceError && [400, 403, 404, 409, 413].includes(error.statusCode)) status = "rejected";
+        // A receiver may still be recording its terminal state. Retry only
+        // the same acknowledgement, never the original business request.
+        const earlyAck = (action === "result_ack" || action === "channel_ack") &&
+          error instanceof ServiceError && error.statusCode === 409;
+        if (!earlyAck && error instanceof ServiceError && [400, 403, 404, 409, 413].includes(error.statusCode)) status = "rejected";
       }
       if (this.sql.isOpen) {
         // A missing pairing is not a terminal receipt. Recheck after transport

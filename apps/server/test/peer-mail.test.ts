@@ -274,10 +274,10 @@ it("rejects one target independently and wakes its sender once, without reassign
   expect(mail.status().find((s) => s.target === target)?.received).toBe(0);
 });
 
-it("persists a result acknowledgement with the result and replays only the acknowledgement", async () => {
+it.each([504,409])("persists a result acknowledgement after %i and replays only the acknowledgement", async code => {
   let mail = open();
   route
-    .mockRejectedValueOnce(new ServiceError(504, "ack lost"))
+    .mockRejectedValueOnce(new ServiceError(code, "ack not confirmed"))
     .mockResolvedValue(true);
   db.transaction(() =>
     mail.commitAck(host, "result_ack", prompt, { id: prompt }),

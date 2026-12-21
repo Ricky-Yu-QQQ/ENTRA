@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EntraDatabase } from "../src/database.js";
 
-it("blocks activation until outstanding legacy receipts drain, reopens v40 and refuses legacy writers", () => {
+it.each(["unknown","rejected"])("blocks activation until %s legacy receipts drain, reopens v40 and refuses legacy writers", state => {
   const dir = mkdtempSync(join(tmpdir(), "activation-"));
   const path = join(dir, "copy.sqlite");
   try {
     const old = new EntraDatabase(path);
-    old.sqlite.exec(
-      "INSERT INTO mail_outbox(workspace,peer,id,action,payload,state) VALUES('w','peer','key','result_ack','{}','unknown')",
-    );
+    old.sqlite.prepare(
+      "INSERT INTO mail_outbox(workspace,peer,id,action,payload,state) VALUES('w','peer','key','result_ack','{}',?)",
+    ).run(state);
     old.close();
     const open = () => new EntraDatabase(path, { execution: true });
     expect(() => open()).toThrow(/legacy/);

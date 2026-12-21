@@ -24,7 +24,7 @@ export function inventory(db: DatabaseSync) {
     unknownOperations: count(
       "mail_execution WHERE verification='unknown' OR (operation IS NOT NULL AND verification IS NULL)",
     ),
-    pendingMail: count("mail_outbox WHERE state IN ('queued','unknown')"),
+    pendingMail: count("mail_outbox WHERE state IN ('queued','unknown') OR (action IN ('result_ack','channel_ack') AND state!='delivered')"),
     files:
       count("messages,json_each(artifacts)") +
       count("task_runs,json_each(artifacts)") +
@@ -108,7 +108,7 @@ CREATE TABLE task_turns(task_id TEXT NOT NULL REFERENCES business_tasks(id),turn
  PRIMARY KEY(task_id,turn_id,role,revision));
 CREATE TABLE task_dependencies(task_id TEXT NOT NULL REFERENCES business_tasks(id),requires TEXT NOT NULL REFERENCES business_tasks(id),PRIMARY KEY(task_id,requires));
 CREATE VIEW execution_files AS ${fileLinks};
-CREATE VIEW legacy_results AS SELECT workspace,peer,id,'result_ack' responsibility,state FROM mail_outbox WHERE action='result_ack' AND state IN ('queued','unknown')
+CREATE VIEW legacy_results AS SELECT workspace,peer,id,'result_ack' responsibility,state FROM mail_outbox WHERE action='result_ack' AND state!='delivered'
  UNION ALL SELECT s.workspace,s.peer,e.id,s.direction,e.result FROM mail_entry e JOIN mail_stream s ON s.key=e.stream
  WHERE e.result='pending' OR (e.result='none' AND json_extract(e.body,'$.request')=1);
 `;
