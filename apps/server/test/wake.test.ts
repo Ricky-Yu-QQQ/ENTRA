@@ -82,7 +82,9 @@ it.each(["chat", "channel"] as const)(
     });
     receipt = true;
     await host().runNext(scope, "p", async (c) => {
+      expect(() => c.acknowledge!("A different reply")).toThrow(/Conflicting/);
       expect(c.acknowledge!("I will inspect")).toBe("accepted");
+      expect(() => c.acknowledge!("A different reply")).toThrow(/Conflicting/);
       c.startTask(task);
       events.push("work");
       return { type: "silent" };

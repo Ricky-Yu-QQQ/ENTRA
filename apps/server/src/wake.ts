@@ -76,6 +76,8 @@ export function checkpoint(
   function resolve(body?: string) {
     queue.current(a);
     const prior = read();
+    if (body !== undefined && prior && prior.body !== body)
+      throw Error("Conflicting acknowledgement");
     if (prior?.state === "accepted") return "accepted";
     if (prior?.state === "unknown" || Number(prior?.attempts) >= 2) {
       const state = service!.lookup(target);
@@ -87,8 +89,6 @@ export function checkpoint(
     }
     if (body === undefined) return "rejected";
     checkField("userContent", body);
-    if (prior && prior.body !== body)
-      throw Error("Conflicting acknowledgement");
     if (Number(prior?.attempts ?? 0) >= 2)
       throw Error("Paused: verify receipt before resuming");
     db.prepare(
