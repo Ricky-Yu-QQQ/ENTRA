@@ -37,6 +37,7 @@ export function streamJournal(
   cleanup: () => void,
   authorized = () => true,
   visible: (event: TaskEvent) => boolean = () => true,
+  project: (event: TaskEvent) => TaskEvent = (event) => event,
 ) {
   let cursor = request.query.lastSeq ?? 0;
   let streaming = false;
@@ -93,7 +94,9 @@ export function streamJournal(
           if (!authorized()) return socket.terminate();
           if (visible(event))
             await send({
-              event: request.query.compact ? processEvent(event) : event,
+              event: request.query.compact
+                ? processEvent(project(event))
+                : project(event),
               journalGeneration: journal.generation,
             });
           cursor = event.seq;

@@ -102,6 +102,10 @@ export class ExecutionRuntime {
       transaction: <T>(fn: () => T) => T;
       message: (key: string) => void;
       claimed?: (a: Attempt) => void;
+      terminal?: (
+        a: Attempt,
+        type: "run_finished" | "run_failed" | "run_cancelled",
+      ) => void;
     },
   ) {
     if (mail && mail.db !== db) throw Error("Wrong host");
@@ -453,7 +457,10 @@ export class ExecutionRuntime {
         scope,
         request: String(inputs[0].eventId),
         stop: () => {
-          this.queue.finish(attempt, "stop");
+          this.commit(() => {
+            this.queue.finish(attempt, "stop");
+            this.events?.terminal?.(attempt, "run_cancelled");
+          });
           this.activeChats.delete(context.runId);
           release();
           stop.abort();
@@ -537,6 +544,10 @@ export class ExecutionRuntime {
           }
           if (output.type === "failed") this.queue.finish(attempt, "fail");
           else this.review.end(attempt);
+          this.events?.terminal?.(
+            attempt,
+            output.type === "failed" ? "run_failed" : "run_finished",
+          );
         }
         return turn.id;
       });

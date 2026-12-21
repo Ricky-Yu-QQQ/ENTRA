@@ -39,6 +39,7 @@ it.each([false, true])(
       db.exec("DELETE FROM conversations WHERE id!='main'");
       db.close();
     }
+    let trace = "";
     const ids: string[] = [];
     try {
       for (const restart of execution ? [false, true] : [false]) {
@@ -145,9 +146,12 @@ it.each([false, true])(
           if (!restart) {
             const sent = await api("conversations/" + ids[1] + "/prompt", {
               content: "Fixture process pages",
-              runId: crypto.randomUUID(),
             });
             expect(sent.status).toBe(202);
+            const receipt = await sent.json();
+            expect(receipt.runId).toBeTruthy();
+            expect(receipt.runId).not.toBe(receipt.requestId);
+            trace = "runs/" + receipt.runId + "/trace";
           }
           const history = async (id: string) =>
             (
@@ -156,8 +160,80 @@ it.each([false, true])(
           await expect
             .poll(() => history(ids[1]), { timeout: 4000 })
             .toEqual(["Fixture process pages", "检查完成。"]);
+          const view = await api(trace);
+          expect(view.status).toBe(200);
+          expect((await view.json()).run).toMatchObject({
+            status: "COMPLETED",
+            conversationId: ids[1],
+          });
+          expect(
+            (await api("runs/" + crypto.randomUUID() + "/trace")).status,
+          ).toBe(404);
           expect(await history(ids[0])).toEqual([]);
           expect(await history(ids[3])).toEqual([]);
+          const frames: {
+            type: string;
+            conversationId: string;
+            runId: string;
+            payload: { delta?: string };
+          }[] = [];
+          const ws = new WebSocket(
+            url.replace("http:", "ws:") + "/ws?token=" + token,
+          );
+          ws.onmessage = ({ data }) => {
+            const frame = JSON.parse(data);
+            if (frame.event) frames.push(frame.event);
+          };
+          try {
+            await expect
+              .poll(
+                () => frames.filter((e) => e.type === "thread_updated").length,
+              )
+              .toBe(8);
+            if (!restart) {
+              const res = await api("conversations/" + ids[7] + "/prompt", {
+                content: "Fixture reply boundary same",
+              });
+              const { runId } = await res.json();
+              await expect
+                .poll(
+                  () =>
+                    frames.find((e) => e.payload.delta === "原先的半句")?.runId,
+                )
+                .toBe(runId);
+              const live = await (await api("runs/" + runId + "/trace")).json();
+              expect(live.run).toMatchObject({
+                status: "RUNNING",
+                conversationId: ids[7],
+              });
+              expect(
+                (
+                  await (
+                    await api("conversations/" + ids[1] + "/cancel", { runId })
+                  ).json()
+                ).cancelled,
+              ).toBe(false);
+              expect(
+                (
+                  await (
+                    await api("conversations/" + ids[7] + "/cancel", { runId })
+                  ).json()
+                ).cancelled,
+              ).toBe(true);
+            }
+            await expect
+              .poll(
+                () =>
+                  frames.filter(
+                    (e) =>
+                      e.conversationId === ids[1] && e.type === "run_finished",
+                  ).length,
+              )
+              .toBe(1);
+          } finally {
+            ws.close();
+          }
+
           for (const id of ids)
             expect(
               (await api("conversations/" + id + "/messages")).status,

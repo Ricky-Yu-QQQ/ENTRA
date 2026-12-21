@@ -639,10 +639,11 @@ test("macOS busy upgrade keeps the daemon until an actual Stop click, then retai
 });
 
 test("macOS expands a workspace process without opening a trace dialog", async (t) => {
-  const host = await workspace(fixture, `${root}/process`, "Mac process fixture", { codex: true });
+  const host = await workspace(fixture, `${root}/process`, "Mac process fixture", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
   const { agent, conversation } = await host.api("agents", { body: {
     name: "Process Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -664,10 +665,11 @@ test("macOS expands a workspace process without opening a trace dialog", async (
 });
 
 test("macOS batches two workspace reports without splitting the active main answer", async (t) => {
-  const host = await workspace(fixture, root + "/reports", "Workspace reports", { codex: true });
+  const host = await workspace(fixture, root + "/reports", "Workspace reports", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
   const { agent } = await host.api("agents", { body: {
     name: "回报验证", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -693,10 +695,11 @@ test("macOS batches two workspace reports without splitting the active main answ
 });
 
 test("macOS keeps a streaming main reply intact while a message waits", async (t) => {
-  const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true });
+  const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
   const { agent, conversation } = await host.api("agents", { body: {
     name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -744,10 +747,11 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
 });
 
 test("macOS queues workspace Enter and promotes the pending message into the active turn", async (t) => {
-  const host = await workspace(fixture, root + "/queued", "Mac queue fixture", { codex: true });
+  const host = await workspace(fixture, root + "/queued", "Mac queue fixture", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
   const { agent, conversation } = await host.api("agents", { body: {
     name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });

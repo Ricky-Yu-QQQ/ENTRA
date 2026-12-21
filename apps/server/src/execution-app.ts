@@ -181,7 +181,27 @@ export function executionApp(
       (endpoint) => "/api/conversations/:id/" + endpoint,
     ),
   );
+  const traceRoute = "/api/runs/:id/trace";
   if (directory) {
+    app.get<{ Params: { id: string } }>(traceRoute, async (req, reply) => {
+      const row = db
+        .prepare(
+          `SELECT r.id,r.state status,r.turn_id turnId,t.conversation_id conversationId,t.agent_id agentId,
+      r.started_at startedAt,r.finished_at finishedAt FROM runs r JOIN turns t ON r.turn_id=t.id
+      JOIN turn_inputs i ON i.turn_id=t.id AND i.ordinal=0 WHERE r.id=? AND t.legacy_id IS NULL
+      AND i.generation=1 AND i.scope_id='private' AND i.source_kind='chat'`,
+        )
+        .get(req.params.id);
+      const target = privateChats.get(String(row?.conversationId));
+      if (
+        !row ||
+        !target ||
+        target.agentId !== row.agentId ||
+        !directory.allows(target)
+      )
+        return reply.code(404).send();
+      return { run: row };
+    });
     const register = (c: { id: string; agentId: string }) => {
       const s = {
         conversationId: c.id,
@@ -192,6 +212,13 @@ export function executionApp(
       runtime.queue.check(s);
       privateChats.set(c.id, s);
       threads.push(s);
+      journal.append({
+        id: randomUUID(),
+        type: "thread_updated",
+        conversationId: c.id,
+        payload: { thread: storage.getThread(c.id) },
+        createdAt: new Date().toISOString(),
+      });
     };
     app.post("/api/agents", async (req, reply) => {
       if (req.authPrincipal?.kind !== "admin") return reply.code(403).send();
@@ -268,6 +295,10 @@ export function executionApp(
       }
     }
     if (!authorize(scope)) return reply.code(403).send();
+    if (directory && route === traceRoute) {
+      if (req.authPrincipal?.kind !== "admin") return reply.code(403).send();
+      return;
+    }
     if (route === caps || route === unlink) return;
     if ((host.copy || webDir) && (route === "/*" || indexRoutes.has(route))) {
       runtime.queue.check(scope);
@@ -310,6 +341,31 @@ export function executionApp(
     db.prepare(`INSERT INTO messages(id,conversation_id,seq,role,content,created_at)
     SELECT ?,?,coalesce(max(seq),0)+1,?,?,? FROM messages WHERE conversation_id=?`);
   const journal = new EventJournal(storage);
+  // task_events.run_id points to legacy task_runs. Project a verified execution
+  // Run only at the socket boundary, without fabricating a legacy task.
+  const runEvent = (
+    s: ThreadScope,
+    executionRunId: string,
+    type:
+      | "run_started"
+      | "run_finished"
+      | "run_failed"
+      | "run_cancelled"
+      | "message_delta",
+    payload: Record<string, unknown> = {},
+  ) => {
+    if (!directory?.allows(s)) return;
+    journal.append({
+      id: randomUUID(),
+      conversationId: s.conversationId,
+      type,
+      payload: { executionRunId, ...payload },
+      createdAt: new Date().toISOString(),
+    });
+  };
+  if (directory)
+    directory.delta = (s, run, delta, itemId) =>
+      runEvent(s, run, "message_delta", { delta, itemId });
   if (host.copy)
     app.get("/health", async () => ({
       ok: true,
@@ -464,6 +520,38 @@ export function executionApp(
           },
           (event) => {
             if (
+              directory &&
+              event.conversationId &&
+              request.authPrincipal?.kind === "admin" &&
+              event.type !== "message_added"
+            ) {
+              const target = privateChats.get(event.conversationId);
+              if (!target || !directory.allows(target)) return false;
+              if (event.type === "thread_updated")
+                return (
+                  JSON.stringify(event.payload) ===
+                  JSON.stringify({
+                    thread: storage.getThread(target.conversationId),
+                  })
+                );
+              const key = event.payload.executionRunId;
+              return (
+                typeof key === "string" &&
+                [
+                  "run_started",
+                  "run_finished",
+                  "run_failed",
+                  "run_cancelled",
+                  "message_delta",
+                ].includes(event.type) &&
+                !!db
+                  .prepare(
+                    "SELECT 1 FROM runs r JOIN turns t ON t.id=r.turn_id WHERE r.id=? AND t.conversation_id=? AND t.agent_id=? AND t.legacy_id IS NULL AND t.source='chat'",
+                  )
+                  .get(key, target.conversationId, target.agentId)
+              );
+            }
+            if (
               event.type !== "message_added" ||
               !event.conversationId ||
               !privateChats.has(event.conversationId) ||
@@ -481,6 +569,12 @@ export function executionApp(
               JSON.stringify(event.payload) ===
                 JSON.stringify({ message: MessageSchema.parse(row) })
             );
+          },
+          (event) => {
+            const { executionRunId, ...payload } = event.payload;
+            return typeof executionRunId === "string"
+              ? { ...event, runId: executionRunId, payload }
+              : event;
           },
         );
       },
@@ -566,6 +660,7 @@ export function executionApp(
     {
       transaction: (fn) => storage.transaction(fn),
       message,
+      terminal: (a, type) => runEvent(a.scope, a.run.id, type),
       claimed: (a) => {
         if (privateChats.get(a.scope.conversationId) !== a.scope) return;
         const id = a.scope.conversationId;
@@ -587,6 +682,7 @@ export function executionApp(
           );
           message(String(row.request));
         }
+        runEvent(a.scope, a.run.id, "run_started");
       },
     },
   );
@@ -839,7 +935,19 @@ export function executionApp(
           actual: req.body.content.length,
           accepted: false,
         });
-      const parsed = input.safeParse(req.body);
+      const native =
+        directory &&
+        req.authPrincipal?.kind === "admin" &&
+        directory.allows(current(req));
+      const parsed = input.safeParse(
+        native &&
+          req.body &&
+          typeof req.body === "object" &&
+          !Array.isArray(req.body) &&
+          !("runId" in req.body)
+          ? { ...req.body, runId: randomUUID() }
+          : req.body,
+      );
       if (!parsed.success)
         return reply
           .code(400)
@@ -887,6 +995,18 @@ export function executionApp(
               "Active runner cannot confirm steering. Queue the message instead.",
           });
         drain();
+        if (native) {
+          // Claim happens in the scheduler microtask. A queued prompt has no Run yet.
+          await Promise.resolve();
+          const run = db
+            .prepare(
+              "SELECT id FROM runs WHERE turn_id=? ORDER BY attempt DESC LIMIT 1",
+            )
+            .get(turnId);
+          return reply
+            .code(202)
+            .send({ requestId: runId, turnId, runId: run?.id });
+        }
         return reply.code(202).send({ requestId: runId, turnId });
       } catch (error) {
         if (error instanceof Error && error.message === "Conflicting delivery")

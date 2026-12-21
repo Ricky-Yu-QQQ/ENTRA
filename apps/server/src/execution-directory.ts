@@ -27,6 +27,12 @@ export class ExecutionDirectory {
     private root: string,
     readonly command: string,
   ) {}
+  delta?: (
+    s: ThreadScope,
+    runId: string,
+    delta: string,
+    itemId?: string,
+  ) => void;
   private stops = new Set<() => void>();
   stop() {
     for (const stop of this.stops) stop();
@@ -75,8 +81,11 @@ export class ExecutionDirectory {
       let body = "";
       await driver.subscribe(session.id, (event) => {
         if (event.runId !== ctx.runId || event.sessionId !== session.id) return;
-        if (event.type === "message_delta" && event.phase !== "commentary")
+        if (ctx.signal.aborted) return;
+        if (event.type === "message_delta" && event.phase !== "commentary") {
           body += event.delta;
+          this.delta?.(scope, ctx.runId, event.delta, event.itemId);
+        }
         if (event.type === "run_finished" && body)
           finish({ type: "answer", body });
         else if (
