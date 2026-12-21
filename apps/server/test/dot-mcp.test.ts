@@ -41,6 +41,10 @@ it("binds a single ENTRA chat, retries delivery, restores it and stops on unsubs
     const path = "/api/conversations/" + thread.id;
     expect((await api(path + "/prompt", { content: "before" })).statusCode).toBe(409);
     expect((await rpc("initialize", { protocolVersion: "2025-03-26" })).result.capabilities.events).toEqual({});
+    const init = await rpc("initialize", { protocolVersion: "2025-03-26" });
+    expect(init.result.capabilities.experimental?.["entra/execution"]).toMatchObject({
+      version: 1, turns: false, completeResults: false,
+    });
     expect((await rpc("events/list")).result.events[0].name).toBe(params.name);
     expect((await rpc("events/subscribe", params)).error.code).toBe(-32015);
     verify = true;
@@ -57,6 +61,11 @@ it("binds a single ENTRA chat, retries delivery, restores it and stops on unsubs
       expect((await send()).statusCode).toBe(202);
       expect((await send()).statusCode).toBe(202);
       const answer = (messageId: string) => rpc("tools/call", { name: "entra_reply", arguments: { messageId, text: "got " + content } });
+      const incompatible = await rpc("tools/call", {
+        name: "entra_reply", _meta: { "entra/execution": { version: 2 } },
+        arguments: { messageId: runId, text: "must not commit" },
+      });
+      expect(incompatible.error?.data).toMatchObject({ code: "EXECUTION_UPGRADE_REQUIRED", accepted: false });
       expect((await answer(randomUUID())).error).toBeTruthy();
       expect((await answer(runId)).result).toBeTruthy();
       expect((await answer(runId)).result).toBeTruthy();

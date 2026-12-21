@@ -155,6 +155,14 @@ export class DotBridge {
       const base = { jsonrpc: "2.0", id };
       const error = (code: number, message: string, data?: object) => ({ ...base, error: { code, message, data } });
       try {
+        if (method === "tools/call") {
+          const { _meta } = z.object({ _meta: z.record(z.unknown()).optional() }).parse(params);
+          if (_meta && "entra/execution" in _meta &&
+              !z.object({ version: z.literal(1) }).strict().safeParse(_meta["entra/execution"]).success)
+            return error(-32000, "Upgrade the Dot bridge before using execution v2", {
+              code: "EXECUTION_UPGRADE_REQUIRED", accepted: false,
+            });
+        }
         const result = await this.call(method, params, authorizedUntil);
         return result === undefined ? error(-32601, "Unknown method") : { ...base, result };
       } catch (e) {
@@ -877,7 +885,9 @@ export class DotBridge {
         const version = z.object({ protocolVersion: z.string() }).parse(params).protocolVersion;
         return {
           protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(version) ? version : "2025-03-26",
-          capabilities: { tools: {}, events: {} },
+          capabilities: { tools: {}, events: {}, experimental: {
+            "entra/execution": { version: 1, turns: false, completeResults: false },
+          } },
           serverInfo: { name: "entra-dot", version: "1.0.0" },
         };
       }
