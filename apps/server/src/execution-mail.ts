@@ -113,7 +113,7 @@ export class ExecutionMail {
       try {
         status = await this.policy.transport(packet);
       } catch {
-        return { requestId, status: "unknown" };
+        status = "unknown";
       }
       if (status === "accepted" || status === "rejected")
         this.db
@@ -121,6 +121,9 @@ export class ExecutionMail {
             "UPDATE peer_out SET status=? WHERE id=? AND status='unknown'",
           )
           .run(status, requestId);
+      // Keep the transport receipt for deduplication even if access expired in flight.
+      this.authorize(scope, "out", packet);
+      if (packet.replyTo) this.original(packet.replyTo, scope);
     }
     return {
       requestId,

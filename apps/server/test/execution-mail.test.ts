@@ -204,3 +204,33 @@ it("rejects forged and conflicting replays and binds simultaneous requests separ
   a.close();
   b.close();
 });
+
+it("retains delivery evidence but withholds an in-flight receipt after revocation", async () => {
+  const { a, b, A, host, allow } = pair();
+  try {
+    const x = host(A);
+    x.queue.enqueue(input);
+    const requestId = randomUUID();
+    await x.runNext(scope, "p", async (c) => {
+      await c.send_to_agent!({
+        requestId,
+        target: { type: "agent", id: "B" },
+        message: "probe",
+        priority: true,
+      });
+      return { type: "silent" };
+    });
+    const receipt = A.retry(requestId);
+    allow(false);
+    await expect(receipt).rejects.toThrow(/Unauthorized/);
+    expect(a.prepare("SELECT status FROM peer_out").get()?.status).toBe(
+      "accepted",
+    );
+    allow(true);
+    expect(await A.retry(requestId)).toMatchObject({ status: "accepted" });
+    expect(b.prepare("SELECT * FROM turns").all()).toHaveLength(1);
+  } finally {
+    a.close();
+    b.close();
+  }
+});
