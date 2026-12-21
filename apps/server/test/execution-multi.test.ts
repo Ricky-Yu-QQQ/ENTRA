@@ -1,9 +1,13 @@
+import { DatabaseSync } from "node:sqlite";
+import { PairingService } from "@entra/core";
+import { EntraDatabase } from "@entra/storage";
 import { it, expect } from "vitest";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import {
+  realpathSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -27,6 +31,11 @@ it.each([false, true])(
       "#!" +
         process.execPath +
         "\n" +
+        (execution
+          ? "const fixtureExecutionRoot=" +
+            JSON.stringify(realpathSync(data)) +
+            ";\n"
+          : "") +
         readFileSync(
           "apps/server/test/fixtures/runner-device-login.cjs",
           "utf8",
@@ -34,10 +43,28 @@ it.each([false, true])(
       { mode: 0o700 },
     );
     writeFileSync(join(home, "auth.json"), '{"fixture":true}');
+    let deviceId = "",
+      deviceToken = "";
     if (execution) {
       const db = candidate(join(data, "execution.sqlite"));
       db.exec("DELETE FROM conversations WHERE id!='main'");
       db.close();
+      const storage = new EntraDatabase(join(data, "execution.sqlite"), {
+        execution: true,
+      });
+      const identity = new PairingService(storage, data);
+      const { pairing } = identity.createSession({
+        tailnetEndpoint: "100.64.0.1:3192",
+      });
+      const grant = identity.redeemSession({
+        pairCode: pairing.pairCode,
+        name: "test",
+        platform: "android",
+        tailnetNodeName: "fixture.example.ts.net",
+      });
+      deviceId = grant.device.id;
+      deviceToken = grant.deviceToken;
+      storage.close();
     }
     let trace = "";
     const ids: string[] = [];
@@ -56,6 +83,7 @@ it.each([false, true])(
           {
             env: {
               HOME: root,
+              ENTRA_EXECUTION_DEVICE: deviceId,
               ENTRA_EXECUTION_CODEX: join(bin, "codex"),
               PATH: bin,
               TMPDIR: root,
@@ -160,6 +188,27 @@ it.each([false, true])(
           await expect
             .poll(() => history(ids[1]), { timeout: 4000 })
             .toEqual(["Fixture process pages", "检查完成。"]);
+          expect((await api("execution/tools", {})).status).toBe(401);
+          const deviceChats = await (
+            await api("conversations", undefined, deviceToken)
+          ).json();
+          expect(
+            deviceChats.conversations.map((c: { id: string }) => c.id),
+          ).toEqual(["main"]);
+          expect(deviceChats.threads).toEqual([]);
+          expect(
+            (await api("agents", bot("blocked"), deviceToken)).status,
+          ).toBe(403);
+          expect(
+            (
+              await api(
+                "conversations/" + ids[1] + "/messages",
+                undefined,
+                deviceToken,
+              )
+            ).status,
+          ).toBe(403);
+          expect((await api(trace, undefined, deviceToken)).status).toBe(403);
           const view = await api(trace);
           expect(view.status).toBe(200);
           expect((await view.json()).run).toMatchObject({
@@ -223,6 +272,69 @@ it.each([false, true])(
               )
               .toBe(8);
             if (!restart) {
+              const reportPath = "conversations/" + ids[2] + "/";
+              const reports = await api(reportPath + "prompt", {
+                content: "Fixture simultaneous reports",
+                runId: crypto.randomUUID(),
+                allowFollowUp: true,
+                followUpMode: "steer",
+              });
+              expect(reports.status).toBe(202);
+              const stats = (pending = false) => {
+                const db = new DatabaseSync(join(data, "execution.sqlite"), {
+                  readOnly: true,
+                });
+                try {
+                  return db
+                    .prepare(
+                      pending
+                        ? "SELECT count(*) n FROM review_inbox WHERE handled=0"
+                        : "SELECT status,count(*) n FROM business_tasks GROUP BY status",
+                    )
+                    .all();
+                } finally {
+                  db.close();
+                }
+              };
+              await expect
+                .poll(() => stats(true), { timeout: 5000 })
+                .toEqual([{ n: 2 }]);
+              const resultsDb = new DatabaseSync(
+                join(data, "execution.sqlite"),
+                { readOnly: true },
+              );
+              try {
+                expect(
+                  resultsDb
+                    .prepare("SELECT length(body) n FROM work_results")
+                    .all(),
+                ).toEqual([{ n: 32000 }, { n: 32000 }]);
+              } finally {
+                resultsDb.close();
+              }
+              const reportState = await (
+                await api(reportPath + "messages")
+              ).json();
+              expect(reportState.approvals[0].summary).toBe(
+                "Finish main answer",
+              );
+              expect(
+                (
+                  await api(
+                    "approvals/" + reportState.approvals[0].id + "/resolve",
+                    { approved: true },
+                  )
+                ).status,
+              ).toBe(200);
+              await expect
+                .poll(() => history(ids[2]), { timeout: 5000 })
+                .toEqual([
+                  "Fixture simultaneous reports",
+                  "我会分别核对 Alpha 和 Beta，再汇报结果。",
+                  "我在核对你的问题。",
+                  "两个工作台的结果均已核对。",
+                ]);
+              expect(stats()).toEqual([{ status: "COMPLETED", n: 2 }]);
               const path = "conversations/" + ids[4] + "/";
               const state = async () =>
                 (await api(path + "messages?replyParts=1")).json();

@@ -85,9 +85,23 @@ export class ExecutionDirectory {
   stop() {
     for (const stop of this.stops) stop();
   }
+  mount?: (ctx: ExecutionContext) => {
+    server: {
+      name: string;
+      type: "http";
+      url: string;
+      headers: { name: string; value: string }[];
+    };
+    close: () => void;
+  };
   async run(ctx: ExecutionContext) {
     const scope = ctx.wakes[0];
-    if (!this.allows(scope) || scope.source !== "chat")
+    if (
+      !this.allows(scope) ||
+      (scope.scopeId === "workspace"
+        ? scope.source !== "workspace"
+        : !["chat", "resume"].includes(scope.source))
+    )
       throw Error("No runner grant");
     const workspacePath = join(this.path(scope.agentId), scope.conversationId);
     for (const path of [
@@ -120,6 +134,7 @@ export class ExecutionDirectory {
       finish = resolve;
     });
     const stop = () => finish({ type: "failed", body: "Interrupted" });
+    const tools = scope.scopeId === "private" ? this.mount?.(ctx) : undefined;
     this.stops.add(stop);
     ctx.signal.addEventListener("abort", stop, { once: true });
     try {
@@ -130,8 +145,10 @@ export class ExecutionDirectory {
         permissionMode: "read-only",
         disableRuntimeConnectors: true,
         askRuntimeConnectors: true,
+        mcpServers: tools ? [tools.server] : [],
       });
       let body = "";
+      let lastItem: string | undefined;
       const steps = new Map<string, TraceStep>();
       await driver.subscribe(session.id, (event) => {
         if (event.runId !== ctx.runId || event.sessionId !== session.id) return;
@@ -210,8 +227,17 @@ export class ExecutionDirectory {
           }
         }
         if (event.type === "message_delta" && event.phase !== "commentary") {
+          if (
+            scope.source === "workspace" &&
+            event.itemId &&
+            event.itemId !== lastItem
+          ) {
+            lastItem = event.itemId;
+            body = "";
+          }
           body += event.delta;
-          this.delta?.(scope, ctx.runId, event.delta, event.itemId);
+          if (scope.source === "chat")
+            this.delta?.(scope, ctx.runId, event.delta, event.itemId);
         }
         if (event.type === "run_finished" && body)
           finish({ type: "answer", body, traceSteps: [...steps.values()] });
@@ -224,7 +250,14 @@ export class ExecutionDirectory {
         throw Error("Runner grant expired");
       await driver.prompt(session.id, {
         runId: ctx.runId,
-        text: String(ctx.inputs[0].body),
+        text:
+          scope.source === "workspace"
+            ? JSON.stringify({ body: ctx.inputs[0].body })
+            : scope.source === "resume"
+              ? "<workspace_results>\n" +
+                JSON.stringify(ctx.results) +
+                "\n</workspace_results>"
+              : String(ctx.inputs[0].body),
       });
       if (session.supportsSteer)
         this.steering.set(scope.conversationId, {
@@ -234,6 +267,7 @@ export class ExecutionDirectory {
         });
       return await result;
     } finally {
+      tools?.close();
       if (this.steering.get(scope.conversationId)?.runId === ctx.runId)
         this.steering.delete(scope.conversationId);
       for (const [id, p] of this.pending)
@@ -252,7 +286,7 @@ export class ExecutionDirectory {
       !z.string().uuid().safeParse(agentId).success ||
       !z.string().uuid().safeParse(conversationId).success ||
       s.generation !== 1 ||
-      s.scopeId !== "private"
+      !["private", "workspace"].includes(s.scopeId)
     )
       return false;
     const provider = this.storage.getProvider(providerId);
@@ -278,8 +312,12 @@ export class ExecutionDirectory {
       t.archivedAt
     )
       return false;
-    if (t.kind === "main") return true;
-    if (t.kind !== "side" || t.workspaceOrigin !== "user" || !t.parentThreadId)
+    if (t.kind === "main") return s.scopeId === "private";
+    if (
+      t.kind !== "side" ||
+      t.workspaceOrigin !== (s.scopeId === "workspace" ? "bot" : "user") ||
+      !t.parentThreadId
+    )
       return false;
     const parent = this.storage.getThread(t.parentThreadId);
     return (
@@ -289,14 +327,14 @@ export class ExecutionDirectory {
       this.storage.getConversation(parent.id)?.agentId === agentId
     );
   }
-  scopes() {
+  scopes(scopeId = "private") {
     return this.storage
       .listConversations()
       .map((c) => ({
         conversationId: c.id,
         agentId: c.agentId,
         generation: 1,
-        scopeId: "private",
+        scopeId,
       }))
       .filter((s) => this.allows(s));
   }
@@ -350,7 +388,7 @@ export class ExecutionDirectory {
       return { agent, ...this.conversation(id, input.name) };
     });
   }
-  conversation(agentId: string, title: string, parent?: string) {
+  conversation(agentId: string, title: string, parent?: string, task = false) {
     const id = randomUUID(),
       now = new Date().toISOString();
     const conversation = this.storage.upsertConversation(
@@ -366,6 +404,7 @@ export class ExecutionDirectory {
       parent
         ? {
             kind: "side",
+            workspaceOrigin: task ? "bot" : "user",
             parentThreadId: parent,
             spaceId: this.storage.getThread(parent)!.spaceId,
           }

@@ -80,7 +80,10 @@ export function startExecutionCopy(
             !!db
               .prepare("SELECT 1 FROM agents WHERE id=? AND status='active'")
               .get(s.agentId)),
-        classify: () => "question",
+        classify: (origin) =>
+          registry?.allows(origin) && origin.source === "chat"
+            ? "work"
+            : "question",
         runner: async (ctx) =>
           registry && ctx.wakes[0].conversationId !== scope.conversationId
             ? registry.run(ctx)

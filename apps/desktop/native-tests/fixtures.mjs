@@ -127,7 +127,8 @@ export async function workspace(fixture, directory, name, { codex = false, execu
   if (codex) {
     const runner = await readFile(join(repository, "apps/server/test/fixtures/runner-device-login.cjs"), "utf8");
     await mkdir(codexHome);
-    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${runner}`, { mode: 0o700 });
+    const identity = execution ? "const fixtureExecutionRoot = " + JSON.stringify(await realpath(data)) + ";\n" : "";
+    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${identity}${runner}`, { mode: 0o700 });
     await writeFile(join(codexHome, "auth.json"), '{"fixture":true}', { mode: 0o600 });
   }
   const port = await privatePort();

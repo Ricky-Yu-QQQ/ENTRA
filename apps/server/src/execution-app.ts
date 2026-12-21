@@ -1,3 +1,4 @@
+import { executionTools, toolPath } from "./execution-native-tools.js";
 import { processQuery, processView } from "./process-view.js";
 import {
   botInput,
@@ -385,6 +386,7 @@ export function executionApp(
     if (host.copy && (route === "/health" || route === "/api/pairing/identity"))
       return;
     if (webDir && route === "/api/auth/session") return;
+    if (directory && route === toolPath) return;
     const ws = route === "/ws";
     const mail = peer && route === mailPath;
     if (mail) {
@@ -474,7 +476,7 @@ export function executionApp(
       | "message_delta",
     payload: Record<string, unknown> = {},
   ) => {
-    if (!directory?.allows(s)) return;
+    if (s.scopeId !== "private" || !directory?.allows(s)) return;
     journal.append({
       id: randomUUID(),
       conversationId: s.conversationId,
@@ -702,7 +704,7 @@ export function executionApp(
   });
   const receipts: ReceiptService = {
     classify: host.classify,
-    lookup: ({ key }) =>
+    lookup: ({ key, conversationId: id }) =>
       db
         .prepare(
           `SELECT 1 FROM messages m JOIN first_receipts f ON m.id=f.id
@@ -711,8 +713,10 @@ export function executionApp(
         .get(key, id)
         ? "accepted"
         : "unknown",
-    publish: ({ key, eventId }, body) =>
+    publish: ({ key, eventId, conversationId: id }, body) =>
       storage.transaction(() => {
+        const scope = privateChats.get(id);
+        if (!scope) return "rejected" as const;
         const run = db
           .prepare(
             `SELECT r.id FROM runs r JOIN turn_inputs i ON i.turn_id=r.turn_id
@@ -764,6 +768,16 @@ export function executionApp(
     db,
     authorize,
     (origin, thread) => {
+      if (directory && directory.allows(origin)) {
+        const target = taskScopes.get(thread);
+        if (
+          !target ||
+          !directory.allows(target) ||
+          storage.getThread(thread)?.parentThreadId !== origin.conversationId
+        )
+          throw Error("Workspace unavailable");
+        return target;
+      }
       const target = workspaces.find((s) => s.conversationId === thread);
       if (
         (origin.conversationId !== id &&
@@ -820,7 +834,11 @@ export function executionApp(
       throw Error("Invalid peer binding");
     runtime.queue.check(peerScope);
   }
+  const taskScopes = new Map(
+    (directory?.scopes("workspace") ?? []).map((s) => [s.conversationId, s]),
+  );
   const threads = [
+    ...taskScopes.values(),
     ...privateChats.values(),
     ...(peerScope ? [peerScope] : []),
     ...workspaces,
@@ -845,6 +863,15 @@ export function executionApp(
       const work = Promise.resolve()
         .then(async () => {
           if (failed || (thread === peerScope && !paired())) return;
+          // Review closure archives settled Bot workspaces in the same transaction.
+          if (
+            taskScopes.get(thread.conversationId) === thread &&
+            storage.getThread(thread.conversationId)?.archivedAt
+          ) {
+            taskScopes.delete(thread.conversationId);
+            threads.splice(threads.indexOf(thread), 1);
+            return;
+          }
           if (!authorize(thread)) throw Error("Access revoked");
           if (thread === scope && approvedRun) {
             if (!host.approved?.(approvedRun)) throw Error("Approval revoked");
@@ -869,6 +896,58 @@ export function executionApp(
       active.set(thread, work);
     }
   };
+  if (directory)
+    executionTools(app, directory, (ctx, input) => {
+      const origin = ctx.wakes[0];
+      if (storage.getThread(origin.conversationId)?.kind !== "main")
+        throw Error("Main chat required");
+      const key = createHash("sha256")
+        .update(JSON.stringify(input))
+        .digest("hex");
+      return storage.transaction(() => {
+        const prior = db
+          .prepare(
+            "SELECT b.workspace_id id FROM business_tasks b JOIN work_origins o ON b.id=o.task_id JOIN runs r ON r.turn_id=o.creator WHERE r.id=? AND o.request_key=?",
+          )
+          .get(ctx.runId, key);
+        if (prior)
+          return ctx.startTask({
+            key,
+            title: input.title,
+            description: input.description,
+            threadId: prior.id,
+          });
+        const { conversation } = directory.conversation(
+          origin.agentId,
+          input.newWorkspace,
+          origin.conversationId,
+          true,
+        );
+        const child = {
+          conversationId: conversation.id,
+          agentId: origin.agentId,
+          generation: 1,
+          scopeId: "workspace",
+        };
+        taskScopes.set(child.conversationId, child);
+        try {
+          const task = ctx.startTask({
+            key,
+            title: input.title,
+            description: input.description,
+            threadId: child.conversationId,
+          });
+          storage.afterCommit(() => {
+            threads.push(child);
+            drain(undefined, child);
+          });
+          return task;
+        } catch (error) {
+          taskScopes.delete(child.conversationId);
+          throw error;
+        }
+      });
+    });
   app.addHook("onReady", async () => {
     for (const thread of threads) {
       if (!runtime.queue.reconcileRunning(thread, host.reconcile)) {
@@ -941,7 +1020,7 @@ export function executionApp(
         return reply.code(403).send();
       }
     });
-  app.addHook("onClose", async () => {
+  app.addHook("preClose", async () => {
     if (directory) {
       failed = true;
       directory.stop();

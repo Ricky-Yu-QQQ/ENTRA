@@ -32,6 +32,11 @@ function forkTurns(sourceId, index) {
   return id;
 }
 
+// A new synthetic workspace gets its own disposable fixture identity.
+if (typeof fixtureExecutionRoot === "string" && home.startsWith(join(fixtureExecutionRoot, "bots") + "/") &&
+    home === join(process.cwd(), "home") && !existsSync(auth)) {
+  writeFileSync(auth, '{"fixture":true}', { flag: "wx", mode: 0o600 });
+}
 function isAuthorized() {
   try {
     return JSON.parse(readFileSync(auth, "utf8")).fixture === true;
@@ -688,12 +693,26 @@ if (agyUsage) {
         }
         if (lines.includes("Fixture simultaneous reports")) {
           emitDelta("我在核对", "stream");
-          void Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title })))
+          const v2 = codexMcp?.http_headers?.["x-entra-execution"] === "2";
+          const ack = v2 ? call("send_to_user", { kind: "ack", content: "我会分别核对 Alpha 和 Beta，再汇报结果。" }) : Promise.resolve();
+          void ack.then(() => Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title }))))
             .then(() => askForApproval("Finish main answer", () => complete("你的问题。", "stream")))
             .catch(() => complete("派发失败。"));
           break;
         }
         if (results.includes("Alpha evidence END") || results.includes("Beta evidence END")) {
+          if (codexMcp?.http_headers?.["x-entra-execution"] === "2") {
+            const rows = JSON.parse(results);
+            if (rows.length !== 2 || !["Alpha", "Beta"].every(label => rows.some(row =>
+                row.state === "COMPLETED" && row.body.length === 32000 && row.body.endsWith(label + " evidence END\n")))) {
+              complete("回报不完整", "final");
+              break;
+            }
+            const body = "两个工作台的结果均已核对。";
+            void call("update_task", { action: "complete", results: rows.map(({ taskId, revision, messageId }) =>
+              ({ taskId, revision, messageId })), body }).then(() => complete(body, "final")).catch(() => complete("核验失败", "final"));
+            break;
+          }
           complete(results.includes("Alpha evidence END") && results.includes("Beta evidence END") &&
             !results.includes("internal process only") ? "两个工作台的结果均已核对。" : "回报不完整。");
           break;
