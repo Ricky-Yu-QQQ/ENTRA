@@ -1346,7 +1346,7 @@ export class AssistantMessaging {
       // Keep the immutable answer separate from status and request previews.
       const result = original && run && original.runId === run.id && original.conversationId === target.id &&
         status === "COMPLETED" && group.length === 1
-        ? CompleteResultSchema.parse({ messageId, runId: run.id, body: original.content, artifacts: files })
+        ? { request: request.body, ...CompleteResultSchema.parse({ messageId, runId: run.id, body: original.content, artifacts: files }) }
         : { report, artifacts: files };
       this.database.sqlite.prepare("INSERT INTO workspace_inbox(message_id,wake_id,result) VALUES (?,?,?)")
         .run(reply.id, reply.id, JSON.stringify(result));

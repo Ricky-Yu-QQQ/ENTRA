@@ -199,6 +199,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(original.content).toBe(expected);
         expect(item?.body?.length).toBe(32000);
         expect(item.body).toBe(expected);
+        expect(item.request).toBe("Parallel check " + label);
         expect(item.messageId).toBeTruthy();
       }
       expect(combined).not.toContain("internal process only");
