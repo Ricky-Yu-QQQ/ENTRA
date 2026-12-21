@@ -376,6 +376,16 @@ it("keeps separate full workspace answers through file revocation and aggregate 
     host.runNext(scope, "p", async (c) => {
       expect(c.results.map((r) => r.body)).toEqual([body, "second"]);
       expect(c.results[0].artifacts).toEqual([{ id: "f", name: "report" }]);
+      allowed = false;
+      const results = c.results.map(({ taskId, revision, messageId }) => ({
+        taskId,
+        revision,
+        messageId,
+      }));
+      expect(() =>
+        c.updateTask({ action: "complete", results, body: "done" }),
+      ).toThrow(/attachment/i);
+      allowed = true;
       return { type: "silent" };
     });
   allowed = false;

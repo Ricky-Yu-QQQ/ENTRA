@@ -16,9 +16,23 @@ export const inputLimits = {
 } as const;
 type Field = keyof typeof inputLimits;
 export function fieldSchema(key: Field) {
-  const [, limit] = inputLimits[key];
+  const [field, limit] = inputLimits[key];
   return z
-    .string()
+    .string({
+      errorMap(issue, context) {
+        if (issue.code === "too_big" && typeof context.data === "string")
+          return {
+            message: JSON.stringify({
+              code: "INPUT_TOO_LONG",
+              field,
+              actual: context.data.length,
+              limit,
+              accepted: false,
+            }),
+          };
+        return { message: context.defaultError };
+      },
+    })
     .min(1)
     .max(limit)
     .regex(/\S/)

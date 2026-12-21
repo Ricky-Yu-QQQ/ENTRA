@@ -131,7 +131,10 @@ it("limits the v2 workspace bridge to a terminal wake and lists no progress tool
           name: "wake_parent",
           arguments: { reason: "needs_decision", message },
         });
-      expect((await call("x".repeat(2001))).isError).toBe(true);
+      const rejected = await call("x".repeat(2001));
+      expect(rejected.isError).toBe(true);
+      expect(JSON.stringify(rejected.content)).toContain("INPUT_TOO_LONG");
+      expect(JSON.stringify(rejected.content)).toContain("2001");
       expect((await call("choose")).isError).not.toBe(true);
       session.resolve();
     } catch (e) {

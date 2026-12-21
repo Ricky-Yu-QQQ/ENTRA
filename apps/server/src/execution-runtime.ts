@@ -177,6 +177,8 @@ export class ExecutionRuntime {
         this.review.close(a, String(previous.id));
         return String(previous.id);
       }
+      // Recheck file access after provider I/O and before committing delivery.
+      this.fullResults(a);
       const origins = args.results.map(
         (r) =>
           this.db
