@@ -341,7 +341,15 @@ export function Chat(p: {
       </div>
     </>}</Show>;
   }
-  const processSteps = createMemo(() => workbench() ? w.run()?.steps : undefined);
+  // History can publish the completed trace before the journal terminates the run.
+  // An acknowledgement without a trace must not hide ongoing tool activity.
+  const processSteps = createMemo(() => {
+    const run = workbench() && w.run();
+    if (!run || !run.steps.length) return;
+    const saved = w.messages().some(m => m.role === "assistant" && m.runId === run.id &&
+      (w.traceRef(m.id)?.count || m.traceSteps?.length || 0) >= run.steps.length);
+    return saved ? undefined : run.steps;
+  });
   function liveProcess() {
     return <Show when={p.active && processSteps()?.length && w.run()?.id} keyed>{id =>
       <RunProcess live reply={{ steps: processSteps() ?? [], resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />

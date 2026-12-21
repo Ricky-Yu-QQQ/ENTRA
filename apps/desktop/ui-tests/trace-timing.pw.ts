@@ -304,3 +304,30 @@ test("main chat keeps its own reply background preference", async ({page, reques
     expect(await bubble.evaluate(el => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)")).toBe(mode === "off");
   }
 });
+
+test("saved trace replaces the same live process before run_finished", async ({ page, request }) => {
+  const id = await workspace(request, "过程交接");
+  const terminal = Promise.withResolvers<() => void>();
+  await page.routeWebSocket(/\/ws\?/u, socket => {
+    const remote = socket.connectToServer();
+    const delayed: (string | Buffer)[] = [];
+    remote.onMessage(frame => {
+      const event = JSON.parse(String(frame)).event;
+      if (delayed.length || (event?.conversationId === id && event.type === "run_finished")) {
+        delayed.push(frame);
+        terminal.resolve(() => { for (const item of delayed.splice(0)) socket.send(item); });
+      } else socket.send(frame);
+    });
+  });
+  await page.goto("/#chat/" + id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  const endpoint = "/api/conversations/" + id;
+  await request.post(endpoint + "/prompt", { data: { content: "Fixture command actions" } });
+  const toggle = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const release = await terminal.promise;
+  await expect(toggle.filter({hasText:/用时/})).toHaveCount(1);
+  await expect(toggle).toHaveCount(1);
+  release();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
