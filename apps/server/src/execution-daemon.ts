@@ -1,7 +1,7 @@
 import { ExecutionDirectory } from "./execution-directory.js";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, isAbsolute } from "node:path";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { createEntraServer } from "./app.js";
 
@@ -37,6 +37,21 @@ export function startExecutionCopy(
     }
   };
   try {
+    const runner = process.env.ENTRA_EXECUTION_RUNNER;
+    const main = process.env.ENTRA_EXECUTION_MAIN;
+    if (runner !== undefined || main !== undefined) {
+      if (
+        !runner ||
+        !main ||
+        process.env.ENTRA_NATIVE_UI_TESTS ||
+        process.env.ENTRA_EXECUTION_CODEX ||
+        !isAbsolute(runner) ||
+        realpathSync(runner) !== runner ||
+        !lstatSync(runner).isFile() ||
+        (lstatSync(runner).mode & 0o022) !== 0
+      )
+        throw Error("Invalid execution runner binding");
+    }
     const probe = new DatabaseSync(path, { readOnly: true });
     try {
       const version = probe.prepare("PRAGMA user_version").get()?.user_version;
@@ -44,38 +59,51 @@ export function startExecutionCopy(
         throw Error("Explicit activation required");
       if (version !== 39 && version !== 40)
         throw Error("Unsupported execution copy");
-      binding(probe);
+      if (main) {
+        if (
+          version !== 40 ||
+          !probe
+            .prepare(
+              `SELECT 1 FROM conversations c JOIN agents a ON a.id=c.agent_id JOIN providers p ON p.id=a.provider_id
+          JOIN conversation_threads t ON t.id=c.id WHERE c.id=? AND t.kind='main' AND t.archived_at IS NULL AND a.status='active'
+          AND p.kind='codex-app-server' AND p.command=?`,
+            )
+            .get(main, runner!)
+        )
+          throw Error("Missing provisioned main conversation");
+      } else simulatedScope(probe);
     } finally {
       probe.close();
     }
     storage = new EntraDatabase(path, { execution: true });
     const db = storage.sqlite;
-    const rows = binding(db);
-    const scope = {
-      agentId: String(rows[0].agentId),
-      conversationId: String(rows[0].conversationId),
-      generation: 1,
-      scopeId: "private",
-    };
     const command = process.env.ENTRA_EXECUTION_CODEX;
-    const registry =
-      command &&
-      process.env.ENTRA_NATIVE_UI_TESTS === "1" &&
-      realpathSync(command) === join(root, "..", "bin", "codex") &&
-      lstatSync(command).isFile()
+    const registry = runner
+      ? new ExecutionDirectory(storage, root, runner)
+      : command &&
+          process.env.ENTRA_NATIVE_UI_TESTS === "1" &&
+          realpathSync(command) === join(root, "..", "bin", "codex") &&
+          lstatSync(command).isFile()
         ? new ExecutionDirectory(storage, root, command)
         : undefined;
+    const scope = main
+      ? registry
+          ?.scopes()
+          .find((s) => s.conversationId === main && registry.canDispatch(s))
+      : simulatedScope(db);
+    if (!scope) throw Error("Unbound execution main");
     const app = createEntraServer({
       webDir,
       execution: {
         storage,
         copy: files,
         directory: registry,
-        allowDevice: (id) => id === process.env.ENTRA_EXECUTION_DEVICE,
+        allowDevice: (id) => !main && id === process.env.ENTRA_EXECUTION_DEVICE,
         scope,
         authorize: (s) =>
           registry?.allows(s) === true ||
-          (s.conversationId === scope.conversationId &&
+          (!main &&
+            s.conversationId === scope.conversationId &&
             s.agentId === scope.agentId &&
             !!db
               .prepare("SELECT 1 FROM agents WHERE id=? AND status='active'")
@@ -85,7 +113,8 @@ export function startExecutionCopy(
             ? "work"
             : "question",
         runner: async (ctx) =>
-          registry && ctx.wakes[0].conversationId !== scope.conversationId
+          registry &&
+          (main || ctx.wakes[0].conversationId !== scope.conversationId)
             ? registry.run(ctx)
             : {
                 type: "answer",
@@ -101,7 +130,7 @@ export function startExecutionCopy(
   }
 }
 
-function binding(db: DatabaseSync) {
+function simulatedScope(db: DatabaseSync) {
   const rows = db
     .prepare(
       `SELECT c.id conversationId,a.id agentId FROM conversations c JOIN agents a ON c.agent_id=a.id
@@ -110,5 +139,10 @@ function binding(db: DatabaseSync) {
     .all();
   if (rows.length !== 1)
     throw Error("Expected one isolated simulated conversation");
-  return rows;
+  return {
+    agentId: String(rows[0].agentId),
+    conversationId: String(rows[0].conversationId),
+    generation: 1,
+    scopeId: "private",
+  };
 }

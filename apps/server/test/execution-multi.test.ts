@@ -69,7 +69,16 @@ it.each([false, true])(
     let trace = "";
     const ids: string[] = [];
     try {
-      for (const restart of execution ? [false, true] : [false]) {
+      for (const phase of execution
+        ? ["initial", "restart", "provisioned", "reopen"]
+        : ["initial"]) {
+        const restart = phase !== "initial";
+        const provisioned = phase === "provisioned" || phase === "reopen";
+        if (phase === "provisioned") {
+          const db = new DatabaseSync(join(data, "execution.sqlite"));
+          db.exec("DELETE FROM conversations WHERE id='main'");
+          db.close();
+        }
         const socket = createServer();
         socket.listen(0, "127.0.0.1");
         await once(socket, "listening");
@@ -84,12 +93,20 @@ it.each([false, true])(
             env: {
               HOME: root,
               ENTRA_EXECUTION_DEVICE: deviceId,
-              ENTRA_EXECUTION_CODEX: join(bin, "codex"),
+              ...(provisioned
+                ? {
+                    ENTRA_EXECUTION_RUNNER: realpathSync(join(bin, "codex")),
+                    ENTRA_EXECUTION_MAIN: ids[0],
+                  }
+                : {
+                    ENTRA_NATIVE_UI_TESTS: "1",
+                    ENTRA_EXECUTION_CODEX: realpathSync(join(bin, "codex")),
+                  }),
               PATH: bin,
               TMPDIR: root,
               CODEX_HOME: home,
               ENTRA_DATA_DIR: data,
-              ENTRA_NATIVE_UI_TESTS: "1",
+
               ENTRA_ROUTINE_INTERVAL_MS: "0",
               ENTRA_SIMULATED_PROVIDERS: "0",
               PORT: String(port),
@@ -129,6 +146,42 @@ it.each([false, true])(
           });
           expect((await api("agents", bot("bad"), "wrong")).status).toBe(401);
           expect((await api("agents")).status).toBe(200);
+          if (provisioned) {
+            expect(
+              (await api("conversations", undefined, deviceToken)).status,
+            ).toBe(401);
+            const index = await (await api("conversations")).json();
+            expect(
+              index.conversations.map((c: { id: string }) => c.id).sort(),
+            ).toEqual([...ids].sort());
+            if (phase === "provisioned") {
+              const created = await api("agents", bot("Provisioned"));
+              expect(created.status).toBe(201);
+              ids.push((await created.json()).conversation.id);
+              for (const id of [ids[0], ids[8]])
+                expect(
+                  (
+                    await api("conversations/" + id + "/prompt", {
+                      content: "Fixture reply: " + id,
+                      runId: crypto.randomUUID(),
+                    })
+                  ).status,
+                ).toBe(202);
+            }
+            for (const id of [ids[0], ids[8]])
+              await expect
+                .poll(
+                  async () =>
+                    (
+                      await (
+                        await api("conversations/" + id + "/messages")
+                      ).json()
+                    ).messages.at(-1)?.content,
+                  { timeout: 4000 },
+                )
+                .toBe(id);
+            continue;
+          }
           if (!restart) {
             for (const name of execution ? names : names.slice(0, 1)) {
               const response = await api("agents", bot(name));
