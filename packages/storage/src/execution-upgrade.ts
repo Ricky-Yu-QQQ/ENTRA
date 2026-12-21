@@ -142,7 +142,10 @@ INSERT INTO runs SELECT r.id,t.id,r.attempt,r.provider_id,r.session_id,
  FROM task_runs r JOIN turns t ON t.legacy_id=r.task_id AND t.agent_id=r.agent_id AND t.conversation_id=r.conversation_id;
 INSERT INTO automation_runs SELECT a.routine_id,a.task_id,t.id FROM claims a JOIN turns t ON t.legacy_id=a.task_id;
 INSERT INTO turn_inputs(turn_id,conversation_id,agent_id,event_id,source_kind,source_id,ordinal,scope_id)
- SELECT t.id,t.conversation_id,t.agent_id,t.source||':'||coalesce(i.message_id,u.id,e.prompt,e.request,e.id),t.source,
+ -- A retry or interface action may reuse the original channel prompt.
+ -- The delivery task identifies the event. Keep the prompt as source_id.
+ SELECT t.id,t.conversation_id,t.agent_id,t.source||':'||
+ CASE WHEN t.source='channel' THEN e.id ELSE coalesce(i.message_id,u.id,e.prompt,e.request,e.id) END,t.source,
  coalesce(i.message_id,u.id,e.prompt,e.request,e.id),row_number() OVER(PARTITION BY t.id ORDER BY coalesce(msg.seq,u.seq))-1,t.conversation_id
  FROM turns t JOIN evidence e ON e.id=t.legacy_id LEFT JOIN workspace_inbox i ON i.wake_id=e.id
  LEFT JOIN messages msg ON msg.id=i.message_id

@@ -268,3 +268,25 @@ it("checks the offline snapshot against wire types before the version commit", a
   expect(snapshot.links).toHaveLength(4);
   db.close();
 });
+
+it("preserves failed and successful channel deliveries of one prompt as separate historical events", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec(`UPDATE tasks SET status='FAILED' WHERE id='silent';
+  INSERT INTO tasks(id,agent_id,conversation_id,title,description,status,attempt_count,created_at,updated_at,source)
+  VALUES('retry','a','c','x','private','COMPLETED',0,'now','now','task');
+  INSERT INTO channel_deliveries(task_id,channel_id,root_message_id,prompt_message_id) VALUES('retry','group','prompt','prompt')`);
+    upgradeCopy(db);
+    const rows = db
+      .prepare(
+        "SELECT source_id,event_id,state FROM turn_inputs i JOIN turns t ON t.id=i.turn_id WHERE source_kind='channel' ORDER BY state",
+      )
+      .all();
+    expect(rows.map((r) => r.state)).toEqual(["COMPLETED", "FAILED"]);
+    expect(rows.map((r) => r.source_id)).toEqual(["prompt", "prompt"]);
+    expect(new Set(rows.map((r) => r.event_id)).size).toBe(2);
+  } finally {
+    db.close();
+  }
+});
