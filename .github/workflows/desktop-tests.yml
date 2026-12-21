@@ -5,16 +5,22 @@ on:
   # Required checks must report even when a pull request changes only documentation.
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   changes:
-    name: Check for README-only changes
+    name: Detect changed surfaces
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      readme_only: ${{ steps.diff.outputs.readme_only }}
+      run_typescript: ${{ steps.diff.outputs.run_typescript }}
+      run_desktop: ${{ steps.diff.outputs.run_desktop }}
+      run_android: ${{ steps.diff.outputs.run_android }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: github.event_name == 'pull_request'
@@ -22,16 +28,74 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: diff
-        if: github.event_name == 'pull_request'
         run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_typescript=true" >> "$GITHUB_OUTPUT"
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           # Compare the PR merge commit with its base parent. Include both sides of renames.
-          if git diff --quiet --no-renames HEAD^1 HEAD -- . ':(exclude,glob)**/README.md'; then
-            echo "readme_only=true" >> "$GITHUB_OUTPUT"
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . \
+            ':(exclude,glob)**/README.md' \
+            ':(exclude,glob)**/AGENTS.md' \
+            ':(exclude)DESIGN.md' \
+            ':(exclude)DESIGN.light.md' \
+            ':(exclude)DESIGN.android.md' \
+            ':(exclude)docs/**' \
+            ':(exclude).github/ISSUE_TEMPLATE/**' \
+            ':(exclude).github/PULL_REQUEST_TEMPLATE.md' \
+            ':(exclude).github/workflows/desktop-release.yml' \
+            ':(exclude)apps/android/**'; then
+            echo "run_typescript=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_typescript=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . \
+            ':(exclude,glob)**/README.md' \
+            ':(exclude,glob)**/AGENTS.md' \
+            ':(exclude)DESIGN.md' \
+            ':(exclude)DESIGN.light.md' \
+            ':(exclude)DESIGN.android.md' \
+            ':(exclude)docs/**' \
+            ':(exclude).github/ISSUE_TEMPLATE/**' \
+            ':(exclude).github/PULL_REQUEST_TEMPLATE.md' \
+            ':(exclude).github/workflows/desktop-release.yml' \
+            ':(exclude)apps/android/**' \
+            ':(exclude)scripts/android-release-manifest.mjs' \
+            ':(exclude)apps/server/test/android-release-manifest.test.ts'; then
+            echo "run_desktop=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_desktop=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          if git diff --quiet --no-renames HEAD^1 HEAD -- \
+            apps/android \
+            apps/server/native-tailnet \
+            packages/contracts/workbench.json \
+            apps/desktop/tools/bot-motion \
+            apps/desktop/tools/bot-avatar-studio/src/shapes.js \
+            apps/desktop/tools/bot-avatar-studio/src/springs.js \
+            apps/desktop/src/launch \
+            apps/desktop/src/wordmark.ts \
+            apps/desktop/src/assets/entra-wordmark-dark.jpeg \
+            apps/desktop/src/assets/entra-wordmark-light.jpeg \
+            apps/desktop/src/assets/workspace-icon.jpeg \
+            apps/desktop/src-tauri/icons/icon.png \
+            apps/desktop/public/THIRD-PARTY-ICONS.txt \
+            apps/desktop/public/THIRD-PARTY-AVATARS.txt \
+            apps/client/assets/fonts \
+            .github/workflows/desktop-tests.yml; then
+            echo "run_android=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
           fi
 
   typescript:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run_typescript == 'true' }}
     name: TypeScript tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -46,7 +110,7 @@ jobs:
 
   chromium:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run_desktop == 'true' }}
     name: Chromium clicks and coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -85,14 +149,16 @@ jobs:
       - name: Check both results under the existing required check name
         run: |
           test "${{ needs.changes.result }}" = success
-          if [ "${{ needs.changes.outputs.readme_only }}" != true ]; then
+          if [ "${{ needs.changes.outputs.run_typescript }}" = true ]; then
             test "${{ needs.typescript.result }}" = success
+          fi
+          if [ "${{ needs.changes.outputs.run_desktop }}" = true ]; then
             test "${{ needs.chromium.result }}" = success
           fi
 
   linux:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run_desktop == 'true' }}
     name: Linux WebKitGTK clicks and screen checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -121,7 +187,7 @@ jobs:
 
   macos:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run_desktop == 'true' }}
     name: macOS native clicks and Rust coverage
     runs-on: macos-15
     timeout-minutes: 45
@@ -146,7 +212,7 @@ jobs:
 
   windows:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.readme_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run_desktop == 'true' }}
     name: Windows x64 portable
     runs-on: windows-2025
     timeout-minutes: 40
@@ -166,3 +232,29 @@ jobs:
           name: ENTRA-Windows-x64
           path: apps/desktop/build/windows/*-Portable.zip
           if-no-files-found: error
+
+  android:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.run_android == 'true' }}
+    name: Android unit tests and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - run: npm ci
+      - name: Run Android unit tests and lint
+        run: (cd apps/android && ./gradlew :app:testDebugUnitTest :app:lintDebug -x buildTailnet --no-daemon)

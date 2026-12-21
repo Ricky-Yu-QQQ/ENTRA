@@ -42,8 +42,16 @@ test("retries paging and sending without offering message pinning", async ({ pag
   });
   await page.reload();
   const loadEarlier = feed.getByRole("button", { name: "更早的消息", exact: true });
+  await expect(feed.locator("article[data-message-id]")).toHaveCount(2);
   await expect(first).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "分页复核群" })).toBeVisible();
+  await loadEarlier.scrollIntoViewIfNeeded();
+  const failedPage = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/${resource}` &&
+    new URL(response.url()).searchParams.get("before") === String(secondPageStart) &&
+    response.status() === 503);
   await loadEarlier.click();
+  await failedPage;
   await expect(page.getByRole("alert")).toContainText("暂时无法读取较早的群聊记录");
   await expect(loadEarlier).toBeEnabled();
   await loadEarlier.click();

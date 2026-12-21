@@ -1059,8 +1059,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       report(t("模型正在保存，请稍后发送。", "Saving the model. Send again when ready."));
       return;
     }
+    const originalKey = draftKey(), originalDraft = draft(), originalReply = savedReply();
+    const retry = retries.get(originalKey);
+    const matchingRetry = Boolean(retry && retry.text === text && retry.reply === originalReply &&
+      retry.files.length === files.length && retry.files.every((file, index) => file === files[index]));
     const latestSeq = Math.max(replySeqs()[id()] ?? 0, previewFor(id())?.seq ?? 0);
-    if (historyLoaded() && parseWorkspaceItemId(id()) && latestSeq > (messages().at(-1)?.seq ?? 0)) {
+    if (!matchingRetry && historyLoaded() && parseWorkspaceItemId(id()) && latestSeq > (messages().at(-1)?.seq ?? 0)) {
       report(t("有新消息尚未同步，请阅读后再发送。", "New messages are syncing. Review them before sending."));
       await history().catch(report);
       return;
@@ -1071,11 +1075,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       return;
     }
     const workspace = sideDraft();
-    const originalKey = draftKey(), originalDraft = draft(), originalReply = savedReply();
     // The ID lets the host match a stop even before the send has been acknowledged.
-    const retry = retries.get(originalKey);
-    const idForSend = retry && retry.text === text && retry.reply === originalReply &&
-      retry.files.length === files.length && retry.files.every((file, index) => file === files[index]) ? retry.id : requestId();
+    const idForSend = matchingRetry ? retry!.id : requestId();
     retries.delete(originalKey);
     const started = performance.now();
     const initial: PendingPrompt = { key: originalKey, target: id(), runId: idForSend, followUp: running(), dispatched: false, stopped: false };

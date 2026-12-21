@@ -1,0 +1,36 @@
+name: 功能需求 / 体验改进 (Feature Request)
+description: 提出新功能、交互改进或跨端对齐需求
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 问题背景与目标
+      description: 要解决的具体问题以及期望达到的用户体验或工程目标
+    validations:
+      required: true
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: 涉及端 / 模块
+      options:
+        - label: Desktop
+        - label: Android
+        - label: packages/contracts
+        - label: Server / Core / Providers
+        - label: CI / Release
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 方案范围与非目标边界
+      description: 说明拟改动的范围、跨端对齐说明，以及明确本次不做什么
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      value: |
+        - [ ] 
+    validations:
+      required: true

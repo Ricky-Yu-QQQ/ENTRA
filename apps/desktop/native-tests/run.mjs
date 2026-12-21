@@ -433,8 +433,8 @@ test("macOS clicks create and fork a Bot workspace with its own conversation", a
   await waitFor("bundled daemon", async () => (await host.api("health")).version === fixture.version);
   const { agent, conversation } = await bot(host, "Native Workspace Bot");
   await prompt(host, conversation, "Prepare the workspace click test", "COMPLETED");
-  // The agent can appear before the renderer receives its conversation snapshot.
-  await win.text('.chat-list [aria-label="Native Workspace Bot"] .sidebar-agent-preview', "Prepare the workspace click test");
+  // Wait for the settled reply preview rather than racing the debounced completion refresh.
+  await win.text('.chat-list [aria-label="Native Workspace Bot"] .sidebar-agent-preview', "The simulated review is complete");
   await win.click(agent.name, { root: ".chat-list" });
   await waitFor("selected conversation to render before opening its menu", () => win.evaluate((id) =>
     location.hash === `#chat/${id}` && document.querySelector(".composer textarea") !== null, conversation.id));
