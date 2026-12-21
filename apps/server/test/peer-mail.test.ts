@@ -322,3 +322,26 @@ it("does not reopen a confirmed channel write when its background retry loses th
   await vi.waitFor(() => expect(mail.outbox()[0].attempts).toBe(1));
   expect(mail.outbox()[0].state).toBe("delivered");
 });
+
+it.each(["result_ack","channel_ack"] as const)("keeps %s pending across revocation before a late reply and restart",async action=>{
+  let mail=open();
+  const reply=Promise.withResolvers<boolean>();
+  route.mockReturnValueOnce(reply.promise).mockResolvedValue(true);
+  const delivery=mail.queue(host,action,prompt,{id:prompt});
+  active=false;
+  reply.resolve(true);
+  expect(await delivery).toBe("pending");
+  db.close();
+  expect(()=>new EntraDatabase(path,{execution:true})).toThrow(/legacy/);
+  mail=open();
+  time=5000;
+  mail.tick();
+  expect(route).toHaveBeenCalledTimes(1);
+  expect(mail.outbox()[0].state).toBe("unknown");
+  await Promise.resolve(); // settle the revoked tick before starting the next timer interval
+  active=true;
+  time=10000;
+  mail.tick();
+  await vi.waitFor(()=>expect(mail.outbox()[0].state).toBe("delivered"));
+  expect(route.mock.calls[1]).toEqual(route.mock.calls[0]);
+});
