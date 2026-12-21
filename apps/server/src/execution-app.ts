@@ -1,3 +1,9 @@
+import { LocalAuth } from "./local-auth.js";
+import { PairingService } from "@entra/core";
+import serveStatic from "@fastify/static";
+import { mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
 import {
   type ExecutionFiles,
   resultFiles,
@@ -63,6 +69,7 @@ export function executionApp(
   app: FastifyInstance,
   host: ExecutionHost,
   pollMs = 0,
+  webDir?: string,
 ) {
   const { storage } = host;
   const db = storage.sqlite;
@@ -94,22 +101,43 @@ export function executionApp(
   app.setErrorHandler((_error, _req, reply) =>
     reply.code(500).send({ message: "Execution unavailable" }),
   );
+  const auth = new LocalAuth(token, [], () => undefined);
+  const indexRoutes = new Set([
+    "/api/pairing/identity",
+    "/api/agents",
+    "/api/providers",
+    "/api/conversations",
+  ]);
   app.addHook("onRequest", async (req, reply) => {
-    const ws = req.routeOptions.url === "/ws";
+    if (req.ip !== "127.0.0.1") return reply.code(401).send();
+    const route = req.routeOptions.url ?? "";
+    try {
+      auth.guard(req, req.raw.socket.localPort ?? 0);
+    } catch {
+      return reply.code(403).send();
+    }
+    if (webDir && route === "/api/auth/session") return;
+    const ws = route === "/ws";
+    const mail = peer && route === mailPath;
     if (
-      req.ip !== "127.0.0.1" ||
-      (!(ws && (req.query as JournalQuery).token === token) &&
-        req.headers.authorization !==
-          "Bearer " +
-            (peer && req.routeOptions.url === mailPath ? peer.secret : token))
+      mail
+        ? req.headers.authorization !== "Bearer " + peer.secret
+        : !auth.authenticate(
+            req,
+            ws ? (req.query as JournalQuery).token : undefined,
+          )
     )
       return reply.code(401).send();
+    if (!authorize(scope)) return reply.code(403).send();
+    if (webDir && (route === "/*" || indexRoutes.has(route))) {
+      runtime.queue.check(scope);
+      return;
+    }
     if (
-      (!ws &&
-        req.routeOptions.url !== mailPath &&
-        req.routeOptions.url !== "/api/artifacts/:id" &&
-        (req.params as { id?: string }).id !== scope.conversationId) ||
-      !authorize(scope)
+      !ws &&
+      !mail &&
+      route !== "/api/artifacts/:id" &&
+      (req.params as { id?: string }).id !== scope.conversationId
     )
       return reply.code(403).send();
   });
@@ -122,6 +150,61 @@ export function executionApp(
     db.prepare(`INSERT INTO messages(id,conversation_id,seq,role,content,created_at)
     SELECT ?,?,coalesce(max(seq),0)+1,?,?,? FROM messages WHERE conversation_id=?`);
   const journal = new EventJournal(storage);
+  if (webDir) {
+    // Temporary identity for this single browser session. Never load daemon keys.
+    const temp = mkdtempSync(join(tmpdir(), "entra-identity-"));
+    let identity: PairingService;
+    try {
+      identity = new PairingService(storage, temp);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+    app.post("/api/auth/session", (req, reply) => {
+      const body = z.object({ token: z.string() }).strict().safeParse(req.body);
+      if (!body.success || body.data.token !== token)
+        return reply.code(401).send();
+      return reply
+        .header("Cache-Control", "no-store")
+        .header("Set-Cookie", auth.establishSession(req, body.data.token))
+        .code(204)
+        .send();
+    });
+    app.get("/api/pairing/identity", (req) =>
+      identity.signChallenge(
+        z.object({ nonce: z.string().min(1).max(256) }).parse(req.query).nonce,
+      ),
+    );
+    app.get("/api/agents", async () => ({
+      agents: [storage.getAgent(scope.agentId)],
+    }));
+    app.get("/api/providers", async () => ({
+      providers: [storage.getProvider(String(provider.provider_id))],
+    }));
+    app.get("/api/conversations", async () => ({
+      conversations: [storage.getConversation(id)],
+      threads: [],
+      ...journal.snapshot(),
+    }));
+    const root = realpathSync(webDir);
+    app.register(serveStatic, {
+      root,
+      allowedPath: (path) => {
+        if (
+          !/^\/?(?:index\.html|(?:assets|fonts)\/[a-zA-Z0-9_.-]+\.(?:js|css|woff2?|png|jpe?g|svg))?$/.test(
+            path,
+          )
+        )
+          return false;
+        try {
+          return realpathSync(
+            join(root, path === "/" ? "index.html" : path || "index.html"),
+          ).startsWith(root + sep);
+        } catch {
+          return false;
+        }
+      },
+    });
+  }
   const visibleSql = `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,x.run_id runId
       FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
       WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id

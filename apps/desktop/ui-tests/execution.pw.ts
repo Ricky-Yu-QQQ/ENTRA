@@ -1,22 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { test, expect } from "./fixtures.js";
+import { test, expect } from "@playwright/test";
 
 test("reads delayed execution history through the desktop composer", async ({
   page,
-  request,
 }) => {
-  const created = await request.post("/api/agents", {
-    data: {
-      name: "Review",
-      providerId: "codex-app-server",
-      greetingLanguage: "en",
-    },
-  });
-  const {
-    conversation: { id },
-  } = await created.json();
+  const id = randomUUID();
+  await page.addInitScript(() => sessionStorage.setItem("entra.launched", "1"));
   const child = fork(
     fileURLToPath(new URL("./execution-daemon.mts", import.meta.url)),
     [id],
@@ -30,29 +22,37 @@ test("reads delayed execution history through the desktop composer", async ({
         throw Error("Execution server exited");
       }),
     ]);
-    // The regular fixture provides navigation. Forward both conversation
-    // endpoints to the isolated scheduler without exposing its token to JS.
-    await page.route(
-      new RegExp("/api/conversations/" + id + "/(prompt|messages)(\\?|$)"),
-      async (route) => {
-        const target = new URL(route.request().url());
-        const response = await fetch(url + target.pathname + target.search, {
-          method: route.request().method(),
-          body: route.request().postData(),
-          headers: {
-            "content-type": "application/json",
-            authorization: "Bearer " + token,
-          },
-          redirect: "error",
-        });
-        await route.fulfill({
-          status: response.status,
-          contentType: "application/json",
-          body: await response.text(),
-        });
-      },
+    const frames: string[] = [];
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", (frame) => {
+        const value = JSON.parse(String(frame.payload));
+        if (value.event?.type === "message_added")
+          frames.push(value.event.payload.message.content);
+      }),
     );
-    await page.goto("/#chat/" + id);
+    const session = await page.request.post(url + "/api/auth/session", {
+      data: { token },
+    });
+    expect(session.status()).toBe(204);
+    expect(
+      (
+        await page.request.get(url + "/api/conversations/side/messages")
+      ).status(),
+    ).toBe(403);
+    expect(
+      (
+        await page.request.get(url + "/api/agents", {
+          headers: { origin: "https://untrusted.invalid" },
+        })
+      ).status(),
+    ).toBe(403);
+    const snapshot = await (
+      await page.request.get(url + "/api/conversations?cursor=1")
+    ).json();
+    expect(snapshot.conversations.map((c: { id: string }) => c.id)).toEqual([
+      id,
+    ]);
+    await page.goto(url + "/#chat/" + id);
     const editor = page.locator(".composer textarea");
     await editor.fill("Review this");
     await editor.press("Enter");
@@ -60,12 +60,18 @@ test("reads delayed execution history through the desktop composer", async ({
     await expect(feed).toContainText("Accepted for review");
     child.send("finish");
     await expect(feed).toContainText("Reviewed without a business task");
+    await expect
+      .poll(() => frames)
+      .toEqual([
+        "Review this",
+        "Accepted for review",
+        "Reviewed without a business task",
+      ]);
     await page.reload();
     await expect(
       feed.getByText("Reviewed without a business task", { exact: true }),
     ).toHaveCount(1);
   } finally {
-    await page.unrouteAll({ behavior: "wait" });
     child.kill();
     await exited;
   }
