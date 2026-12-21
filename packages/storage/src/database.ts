@@ -532,7 +532,7 @@ export class EntraDatabase {
   }
 
   listRequestedTasks(
-    origin: Pick<TaskRun, "agentId" | "conversationId">,
+    origin: Pick<TaskRun, "agentId" | "conversationId" | "id">,
     { historyAfterSeq, taskId, limit, offset = 0 }: {
       historyAfterSeq: number; taskId?: string; limit: number; offset?: number;
     },
@@ -544,9 +544,18 @@ export class EntraDatabase {
       LEFT JOIN ${mail} ON ${mail.taskId} = ${tasks.id} AND ${mail.recipientAgentId} = ${tasks.agentId} AND ${mail.route} = 'task'
       JOIN ${runs} ON ${runs.id} = coalesce(plan.origin_run_id, ${mail.senderRunId})
       WHERE ${runs.agentId} = ${origin.agentId} AND ${runs.conversationId} = ${origin.conversationId}
-        ${historyAfterSeq > 0 ? sql`AND EXISTS (
-          SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
-            AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
+        ${historyAfterSeq > 0 ? sql`AND (
+          EXISTS (
+            SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
+              AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
+          ) OR (
+            -- A hidden wake may create work before emitting any message.
+            -- Never reopen a run whose messages are behind the history floor.
+            ${runs.id} = ${origin.id} AND ${runs.status} = 'RUNNING'
+            AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = ${runs.conversationId}
+              AND c.agent_id = ${runs.agentId} AND c.active_run_id = ${runs.id})
+            AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = ${runs.id} AND m.conversation_id = ${runs.conversationId})
+          )
         )` : sql.empty()}
         ${taskId === undefined ? sql`AND ${tasks.source} = 'task' AND ${mail.targetTaskId} IS NULL` : sql`AND ${tasks.id} = ${taskId}`}
       ORDER BY ${tasks.createdAt} DESC, ${tasks.id}
