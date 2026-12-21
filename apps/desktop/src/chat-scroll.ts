@@ -87,7 +87,8 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
       if (down) wheelBottom = el.scrollHeight - el.clientHeight;
       if (up && state.follow && el.scrollHeight > el.clientHeight) {
         state.follow = false;
-        remember();
+        // Leave an already applied offset for scroll to consume, including pagination.
+        if (state.lastOffset === el.scrollTop) remember();
       }
     }, options);
     el.addEventListener("touchmove", () => allow(), options);

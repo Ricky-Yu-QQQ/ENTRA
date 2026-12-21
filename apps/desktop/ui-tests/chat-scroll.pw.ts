@@ -346,3 +346,27 @@ test("a downward wheel reaching the bottom before its scroll event keeps followi
   });
   expect(gap).toBeLessThan(2);
 });
+
+test("loads older history when WebKit changes offset before passive wheel delivery", async ({page,request})=>{
+  const {conversation}=await (await request.post("/api/agents",{data:{name:"Boundary",providerId:"codex-app-server",greetingLanguage:"zh-CN"}})).json();
+  const message={id:crypto.randomUUID(),conversationId:conversation.id,createdAt:new Date().toISOString(),
+    role:"assistant",seq:2,content:"Earlier row.\n\n".repeat(60),traceSteps:[],artifacts:[]};
+  let reads=0;
+  await page.route("**/conversations/"+conversation.id+"/messages?*",route=>{
+    if(route.request().url().includes("before=")){
+      reads++;
+      return route.fulfill({json:{pageStart:0,messages:[]}});
+    }
+    return route.fulfill({json:{pageStart:1,messages:[message]}});
+  });
+  await page.goto("/#chat/"+conversation.id);
+  const view=page.locator(".transcript");
+  await expect.poll(()=>view.evaluate(el=>el.scrollTop)).toBeGreaterThan(300);
+  await view.evaluate(el=>{
+    el.scrollTop=0;
+    el.dispatchEvent(new WheelEvent("wheel",{deltaY:-10000}));
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await expect(view.getByRole("button",{name:"读取失败，重试"})).toBeVisible();
+  expect(reads).toBe(1);
+});
