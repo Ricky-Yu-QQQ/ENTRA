@@ -1296,6 +1296,14 @@ export class AssistantMessaging {
     const recipient = this.database.getAgent(request.recipientAgentId);
     const text = externalResult?.text ?? ((status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status]);
     const ownWorkspace = sender.agentId === request.recipientAgentId && !!target && this.database.getThread(target.id)?.kind === "side";
+    // Legacy automatic results are read from taskOutcome by the original host.
+    // Falling through with an empty group would still publish the raw body.
+    if (ownWorkspace && this.database.sqlite.prepare(
+      "SELECT 1 FROM workspace_incoming WHERE task_id=? AND coalesce(json_extract(request,'$.manual'),0)=0"
+    ).get(sender.taskId)) {
+      this.database.updateAssistantMessage(request.id, {replyAttempt:attemptCount});
+      return;
+    }
     const groupId = request.targetTaskId ?? task.id;
     // An update runs as a separate execution. Only the last execution ends the shared task.
     const channelWorkspace = ownWorkspace && this.database.getThread(origin.id)?.kind === "channel";

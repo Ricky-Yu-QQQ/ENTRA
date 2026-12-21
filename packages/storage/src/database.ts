@@ -581,7 +581,7 @@ export class EntraDatabase {
     return this.hasUserPrompt(run) || !!this.sqlite.prepare(
       "SELECT 1 FROM workspace_inbox WHERE wake_id=? LIMIT 1"
     ).get(run.taskId) || !!this.sqlite.prepare(
-      "SELECT 1 FROM workspace_incoming WHERE task_id = ? AND coalesce(json_extract(request, '$.expectsReply'), 1) = 1"
+      "SELECT 1 FROM workspace_incoming WHERE task_id = ? AND json_extract(request,'$.manual')=1 AND coalesce(json_extract(request, '$.expectsReply'), 1) = 1"
     ).get(run.taskId);
   }
 

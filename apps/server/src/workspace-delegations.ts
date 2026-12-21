@@ -161,6 +161,24 @@ export class WorkspaceDelegations {
           message: "Not sent. Return the result to the main chat that received this request. Only it can reply." };
       }
     }
+    const address = target && parseWorkspaceItemId(target);
+    if (active && address) {
+      const source = sql.prepare(`SELECT i.task_id,t.status FROM workspace_incoming i JOIN tasks t ON t.id=i.task_id
+        WHERE i.host_id=? AND i.id=? AND t.agent_id=? AND t.conversation_id=?
+        AND json_extract(i.request,'$.sourceAgentId')=? AND coalesce(json_extract(i.request,'$.manual'),0)=0
+        AND coalesce(json_extract(i.request,'$.expectsReply'),1)=1`)
+        .get(address.hostId,requestId,run.agentId,run.conversationId,address.id);
+      if (source && source.task_id !== run.taskId && terminal.has(String(source.status))) {
+        this.incomingForRun({...run,taskId:String(source.task_id)});
+        const confirmed = sql.prepare(`SELECT 1 FROM mail_execution x JOIN mail_entry e ON e.stream=x.stream AND e.id=x.request
+          WHERE x.task=? AND x.request=? AND e.result='confirmed'`).get(source.task_id,requestId);
+        const receipt = confirmed ? "confirmed" : "unknown";
+        sql.prepare("INSERT OR IGNORE INTO workspace_reply_log VALUES (?,?,?,'rejected',?,0)")
+          .run(source.task_id,run.taskId,"automatic_return:"+receipt,new Date().toISOString());
+        return {...delivery("rejected"),reason:"automatic_return",receipt,
+          message:"Automatic return owns this request. Check the original receipt before any further action. Do not resend."};
+      }
+    }
     const previous = this.database.sqlite
       .prepare(
         `SELECT t.id FROM bot_reply_attempts r JOIN tasks t ON t.id=r.task
