@@ -1,3 +1,4 @@
+import { dropFirstReceipt } from "./drop-first-receipt.js";
 import { it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import {
@@ -13,6 +14,8 @@ it("routes authenticated paired requests through two application schedulers with
   const stores = [candidateStorage(), candidateStorage()];
   const dbs = stores.map((s) => s.sqlite);
   const names = ["A", "B"];
+  const statuses: string[] = [];
+  const requestId = randomUUID();
   let reply = "",
     executions = 0,
     reviewed = false;
@@ -55,12 +58,18 @@ it("routes authenticated paired requests through two application schedulers with
         runner: async (c) => {
           if (i === 0) {
             if (c.peerMessages.length) reply = c.peerMessages[0].message;
-            else
-              await c.send_to_agent!({
-                target: { type: "agent", id: "B" },
-                message: "check",
-                priority: true,
-              });
+            else {
+              const send = () =>
+                c.send_to_agent!({
+                  requestId,
+                  target: { type: "agent", id: "B" },
+                  message: "中".repeat(5620) + "😀",
+                  priority: true,
+                });
+              statuses.push((await send()).status);
+              if (statuses[0] === "unknown")
+                statuses.push((await send()).status);
+            }
           } else if (c.wake_parent) {
             executions++;
             return { type: "answer", body: "internal only" };
@@ -97,6 +106,7 @@ it("routes authenticated paired requests through two application schedulers with
       },
     }),
   );
+  const dropped = dropFirstReceipt(apps[1], dbs[1], requestId);
   try {
     for (const app of apps)
       urls.push(await app.listen({ host: "127.0.0.1", port: 0 }));
@@ -135,6 +145,11 @@ it("routes authenticated paired requests through two application schedulers with
     await expect
       .poll(() => [reviewed, reply, executions])
       .toEqual([true, "verified", 1]);
+    expect(dropped()).toBe(true);
+    expect(statuses).toEqual(["unknown", "accepted"]);
+    expect(dbs[1].prepare("SELECT id FROM peer_in").all()).toEqual([
+      { id: requestId },
+    ]);
     expect(
       dbs[1]
         .prepare("SELECT * FROM messages WHERE conversation_id='main'")
