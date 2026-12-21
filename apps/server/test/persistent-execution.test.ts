@@ -139,3 +139,50 @@ it("rejects an unbound v39 copy before any schema change", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("reports paused recovery and refuses new work when a persisted attempt lacks evidence", async () => {
+  const { startExecutionCopy } = await import("../src/execution-daemon.js");
+  const { TurnScheduler } = await import("@entra/core");
+  const { input, scope } = await import(
+    "../../../packages/core/test/turn-runtime-fixture.js"
+  );
+  const root = mkdtempSync(join(tmpdir(), "entra-unsettled-"));
+  const path = join(root, "execution.sqlite");
+  try {
+    const seed = candidate(path);
+    seed.exec("DELETE FROM conversations WHERE id!='main'");
+    const queue = new TurnScheduler(seed, () => true);
+    queue.enqueue(input);
+    const attempt = queue.claim(scope, "interrupted", "p")!;
+    seed.exec("UPDATE turns SET lease_expires_at='2001-01-01T00:00:00.000Z'");
+    seed.close();
+    const app = startExecutionCopy(root, "127.0.0.1");
+    try {
+      await app.ready();
+      const headers = { authorization: "Bearer " + app.authToken };
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/conversations/main/prompt",
+        headers,
+        payload: { runId: randomUUID(), content: "new" },
+      });
+      expect(response.statusCode).toBe(503);
+      expect((await app.inject({ url: "/health" })).json()).toMatchObject({
+        execution: 2,
+        executionPaused: true,
+      });
+    } finally {
+      await app.close();
+    }
+    const check = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(check.prepare("SELECT id,state FROM runs").all()).toEqual([
+        { id: attempt.run.id, state: "RUNNING" },
+      ]);
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -249,6 +249,7 @@ export function executionApp(
       status: "ok",
       version: serverPackage.version,
       execution: 2,
+      executionPaused: failed,
     }));
   if (webDir || host.copy) {
     // Temporary identity for this single browser session. Never load daemon keys.
