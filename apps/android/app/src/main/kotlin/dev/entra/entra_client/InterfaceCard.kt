@@ -1,9 +1,20 @@
 package dev.entra.entra_client
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -92,7 +103,11 @@ private fun Node(
                 Text(props.string("submitLabel") ?: "提交")
             }
         }
-        "Text", "Markdown" -> Text((props.string("text") ?: props.text("content")).take(16000), style = MaterialTheme.typography.bodySmall)
+        "Text" -> Text((props.string("text") ?: props.text("content")).take(16000), style = MaterialTheme.typography.bodySmall)
+        "Markdown" -> {
+            val md = (props.string("text") ?: props.text("content")).take(16000)
+            if (md.isNotBlank()) SelectionContainer { MessageText(md) }
+        }
         "Button" -> Button({
             val action = props.string("actionName") ?: formAction
             send(id, action, if (props.optBoolean("submit") || action == formAction) form else emptyList())
@@ -132,17 +147,71 @@ private fun Node(
             LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth())
         }
         "Table" -> {
-            Text(props.strings("columns").joinToString("  ·  "), style = MaterialTheme.typography.titleSmall)
-            props.optJSONArray("rows")?.let { rows ->
-                repeat(rows.length().coerceAtMost(40)) { index ->
-                    val cells = rows.optJSONArray(index)
-                    if (cells != null) Text((0 until cells.length().coerceAtMost(12))
-                        .joinToString("  ·  ") { cells.optString(it).take(256) })
+            val colors = MaterialTheme.colorScheme
+            val columns = props.strings("columns").take(12)
+            val rowsJson = props.optJSONArray("rows")
+            val rows = List(rowsJson?.length()?.coerceAtMost(40) ?: 0) { idx ->
+                val cells = rowsJson?.optJSONArray(idx)
+                List(maxOf(columns.size, cells?.length()?.coerceAtMost(12) ?: 0)) { c ->
+                    cells?.optString(c).orEmpty().take(256)
+                }
+            }
+            if (columns.isNotEmpty() || rows.isNotEmpty()) {
+                val colCount = maxOf(columns.size, rows.maxOfOrNull(List<String>::size) ?: 0)
+                val border = colors.outlineVariant
+                Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(10.dp)).border(BorderStroke(1.dp, border), RoundedCornerShape(10.dp))) {
+                    if (columns.isNotEmpty()) {
+                        Row(Modifier.background(colors.surfaceContainer)) {
+                            for (c in 0 until colCount) {
+                                Box(Modifier.widthIn(min = 84.dp, max = 220.dp)
+                                    .border(BorderStroke(0.5.dp, border))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(columns.getOrNull(c).orEmpty(), style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    for (cells in rows) {
+                        Row {
+                            for (c in 0 until colCount) {
+                                Box(Modifier.widthIn(min = 84.dp, max = 220.dp)
+                                    .border(BorderStroke(0.5.dp, border))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(cells.getOrNull(c).orEmpty(), style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        "Chart" -> for (point in props.objects("data").take(32)) {
-            Text("${point.text("label")}  ${point.opt("value")}", style = MaterialTheme.typography.bodySmall)
+        "Chart" -> {
+            val colors = MaterialTheme.colorScheme
+            val points = props.objects("data").take(32)
+            val maxValue = points.mapNotNull { it.optDouble("value").takeIf(Double::isFinite) }.maxOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (point in points) {
+                    val value = point.optDouble("value").takeIf(Double::isFinite) ?: 0.0
+                    val fraction = if (maxValue > 0.0) (value / maxValue).coerceIn(0.0, 1.0).toFloat() else 0f
+                    val displayValue = point.opt("value")?.toString().orEmpty()
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(point.text("label"), Modifier.widthIn(min = 48.dp, max = 96.dp),
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp))
+                            .background(colors.outlineVariant.copy(alpha = 0.45f))) {
+                            if (fraction > 0f) {
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).clip(RoundedCornerShape(4.dp))
+                                    .background(colors.primary))
+                            }
+                        }
+                        MonoLabel(displayValue, Modifier.widthIn(min = 32.dp))
+                    }
+                }
+            }
         }
         "FileList" -> for (file in props.objects("files").take(32)) {
             Text(file.string("name") ?: file.text("path"), style = MaterialTheme.typography.bodySmall)

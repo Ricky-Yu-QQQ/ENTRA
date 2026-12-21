@@ -1729,7 +1729,13 @@ describe("Entra server", () => {
       .toBe(403);
     expect((await app.inject({ method: "PATCH", url: "/api/providers/opencode-acp/executable", headers: deviceHeaders,
       payload: { command: "/usr/bin/fixture" } })).statusCode).toBe(403);
-    expect((await app.inject({ url: "/api/providers/codex-app-server/quota", headers: deviceHeaders })).statusCode).toBe(403);
+    const quotaResponse = await app.inject({ url: "/api/providers/codex-app-server/quota", headers: deviceHeaders });
+    expect(quotaResponse.statusCode).toBe(200);
+    expect(quotaResponse.headers["cache-control"]).toBe("no-store");
+    expect((await app.inject({ url: "/api/connectors/mobile", headers: deviceHeaders })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/api/connectors", headers: deviceHeaders })).statusCode).toBe(403);
+    expect((await app.inject({ method: "PATCH", url: "/api/connectors/grants", headers: deviceHeaders, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject({ method: "PATCH", url: "/api/connectors/runtimes/codex-app-server", headers: deviceHeaders, payload: { disabled: true } })).statusCode).toBe(403);
     expect((await app.inject({ url: "/api/providers/local-auth", headers: deviceHeaders })).statusCode).toBe(403);
     expect((await app.inject({ method: "POST", url: "/api/providers/grok-acp/import", headers: deviceHeaders })).statusCode)
       .toBe(403);

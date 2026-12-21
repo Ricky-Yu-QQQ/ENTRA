@@ -22,7 +22,13 @@ export function t(zh: string, en: string) {
 export function stamp(date: string) {
   return new Date(date).toLocaleTimeString(language(), { hour: "2-digit", minute: "2-digit", hour12: false });
 }
+export type ChatFontSize = "small" | "medium" | "large" | "xlarge";
+const chatFontSizes: readonly ChatFontSize[] = ["small", "medium", "large", "xlarge"];
+const savedChatFontSize = read("chatFontSize");
 export const [theme, setTheme] = createSignal(read("theme") || "dark");
-export const [replyBackground, setReplyBackground] = createSignal(read("replyBackground") === "1");
+export const [replyBackground, setReplyBackground] = createSignal(read("replyBackground") !== "0");
+export const [chatFontSize, setChatFontSize] = createSignal<ChatFontSize>(
+  chatFontSizes.includes(savedChatFontSize as ChatFontSize) ? (savedChatFontSize as ChatFontSize) : "medium",
+);
 export const [queueOnEnter, setQueueOnEnter] = createSignal(read("queueOnEnter") !== "0");
 export const [reduceMotion, setReduceMotion] = createSignal(read("reduceMotion") === "1");

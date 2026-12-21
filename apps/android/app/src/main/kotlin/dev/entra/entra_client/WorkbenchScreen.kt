@@ -143,7 +143,7 @@ internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: 
                             HomeHeader(openDrawer) { newMenu = true }
                         } else if (page !in setOf("routines", "outcomes")) {
                             val title = when (page) {
-                                "github" -> "连接器 · GitHub"
+                                "connectors", "github" -> "连接器"
                                 else -> navigation.workspace.find { it.id == page }?.label.orEmpty()
                             }
                             MobilePageHeader(title, pageBack)
@@ -163,7 +163,7 @@ internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: 
                         savedPages.SaveableStateProvider(page) {
                             when (page) {
                                 "chat" -> AssistantList(model, active, search.trim())
-                                "github" -> GitHubSettings(model)
+                                "connectors", "github" -> ConnectorsScreen(model)
                                 "routines" -> RoutinesPage(model, back = pageBack, openChat = openPlanningResult)
                                 "outcomes" -> OutcomesPage(model, back = pageBack, openChat = openPlanningResult)
                                 else -> EmptyState("此页面不可用", "")
@@ -180,7 +180,7 @@ internal fun WorkbenchScreen(model: Workbench, showNotices: Boolean, openLogin: 
     }
 
     settings?.let { PhoneSettings(model, openLogin, it) { settings = null } }
-    if (newMenu) CreationMenu(model.creationWorkbench.bots.isNotEmpty(), { newMenu = false }) { group ->
+    if (newMenu) CreationMenu(model.chatWorkbenches.any { it.bots.isNotEmpty() }, { newMenu = false }) { group ->
         newMenu = false
         sheet = if (group) "channel" else "assistant"
     }
@@ -218,13 +218,28 @@ private data class AssistantRow(
     val unread: Boolean, val pinned: Boolean = false, val running: Boolean, val needsAttention: Boolean,
 )
 
-private val leadingMarkdown = Regex("^\\s*(?:#{1,6}|>|[-*+])\\s+")
+private val previewCodeFence = Regex("```[A-Za-z0-9_+-]*")
+private val previewHeadingOrQuote = Regex("(?m)^\\s*(?:#{1,6}|>|[-*+])\\s+")
+private val previewMarkdownLink = Regex("!?\\[([^\\]]+)]\\([^)]+\\)")
+private val previewInlineSyntax = Regex("`([^`]*)`|\\*\\*(.+?)\\*\\*|__(.+?)__|~~(.+?)~~|(?<!\\*)\\*(?!\\*)(.+?)(?<!\\*)\\*(?!\\*)|(?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_])")
 private val previewWhitespace = Regex("\\s+")
+
+internal fun formatPreviewText(raw: String): String {
+    var text = raw.replace(previewCodeFence, " ")
+        .replace(previewHeadingOrQuote, "")
+        .replace(previewMarkdownLink, "$1")
+    repeat(2) {
+        text = text.replace(previewInlineSyntax) { match ->
+            (1..6).firstNotNullOfOrNull { idx -> match.groups[idx]?.value } ?: ""
+        }
+    }
+    return text.replace("**", "").replace("~~", "").replace("`", "").replace(previewWhitespace, " ").trim()
+}
 
 @Composable
 private fun AssistantList(model: Workbench, active: ChatKey?, query: String) {
     val keyboard = LocalSoftwareKeyboardController.current
-    val rows = model.chatWorkbenches.flatMap { owner ->
+    val botRows = model.chatWorkbenches.flatMap { owner ->
         val attention = owner.pending.values.map { owner.source(it.conversationId) }.toSet()
         owner.bots.map { bot ->
             val matchingWorkspace = if (query.isBlank()) null else owner.workspaces(bot.id).find {
@@ -237,14 +252,26 @@ private fun AssistantList(model: Workbench, active: ChatKey?, query: String) {
             AssistantRow(owner, bot.name, preview, thread?.updated.orEmpty(),
                 bot, null, thread?.let { ChatKey(it.id) }, unread = owner.assistantUnread(bot.id), pinned = owner.pinned(bot),
                 running = owner.assistantRunning(bot.id), needsAttention = attention.any { owner.bot(it)?.id == bot.id })
-        } + owner.groups.map { group ->
+        }
+    }
+    val rawGroupRows = model.chatWorkbenches.flatMap { owner ->
+        val attention = owner.pending.values.map { owner.source(it.conversationId) }.toSet()
+        owner.groups.map { group ->
             val chat = ChatKey(group.id, true)
             AssistantRow(owner, group.name, owner.preview(group), group.updated, null, group, chat,
                 unread = owner.groupUnread(group), running = owner.groupReplies(chat).isNotEmpty(), needsAttention = chat in attention)
         }
-    }.filter {
+    }
+    val groupRows = deduplicateGroupEntries(
+        rawGroupRows,
+        ownerHostKey = { it.owner.hostKey },
+        groupId = { it.group!!.id },
+        updated = { it.updated },
+        connected = { it.owner.connected },
+    )
+    val rows = (botRows + groupRows).filter {
         query.isBlank() || it.name.contains(query, ignoreCase = true) || it.preview.contains(query, ignoreCase = true) ||
-            it.owner.displayHost?.contains(query, ignoreCase = true) == true
+            (it.group == null && it.owner.displayHost?.contains(query, ignoreCase = true) == true)
     }.sortedWith(compareByDescending<AssistantRow> { it.pinned }.thenByDescending { it.updated })
     val selectedChat = active ?: model.selectedWorkbench.lastOpenedChat
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -257,7 +284,14 @@ private fun AssistantList(model: Workbench, active: ChatKey?, query: String) {
             }
             EmptyState(title, "")
         }
-        items(rows, key = { "${it.owner.hostKey}:${it.group != null}:${it.bot?.id ?: it.group?.id}" }) { row ->
+        items(rows, key = { row ->
+            if (row.group != null) {
+                val (host, id) = canonicalChannelKey(row.owner.hostKey, row.group.id)
+                "group:$host:$id"
+            } else {
+                "${row.owner.hostKey}:bot:${row.bot?.id}"
+            }
+        }) { row ->
             val selected = row.owner === model.selectedWorkbench && row.chat != null && row.chat == selectedChat
             AssistantListRow(row, selected) {
                 keyboard?.hide()
@@ -270,8 +304,10 @@ private fun AssistantList(model: Workbench, active: ChatKey?, query: String) {
 @Composable
 private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val preview = row.preview.replace(leadingMarkdown, "").replace(previewWhitespace, " ").trim().ifBlank { "暂无消息" }
-    val host = row.owner.displayHost?.let {
+    val preview = formatPreviewText(row.preview).ifBlank { "暂无消息" }
+    val badge = if (row.group != null) null else if (row.bot?.provider == "external-dot-mcp") {
+        "云端"
+    } else row.owner.displayHost?.let {
         when (row.owner.workspaceConnection) {
             WorkspaceConnection.Connected -> it
             WorkspaceConnection.Connecting -> stringResource(R.string.workspace_host_connecting, it)
@@ -285,13 +321,20 @@ private fun AssistantListRow(row: AssistantRow, selected: Boolean, open: () -> U
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (row.bot != null) BotAvatar(row.bot, 40.dp, row.owner.avatarState(row.bot)) else GroupAvatar(row.owner.groupMembers(row.group), 40.dp)
             Column(Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall)
+                    if (badge != null) {
+                        Text(badge, Modifier.widthIn(max = 120.dp).background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.weight(1f))
                     MonoLabel(shortTime(row.updated))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(listOfNotNull(host, preview).joinToString(" · "), Modifier.weight(1f), maxLines = 1,
+                    Text(preview, Modifier.weight(1f), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                     val status = when {

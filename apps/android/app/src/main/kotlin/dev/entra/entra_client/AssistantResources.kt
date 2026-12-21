@@ -108,7 +108,7 @@ private fun taskLabel(task: JSONObject) = when (val status = task.text("status")
 private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, back: () -> Unit, openChat: (String, String?) -> Unit) {
     var selected by rememberSaveable(recordId) { mutableStateOf(recordId) }
     var creating by rememberSaveable { mutableStateOf(false) }
-    val tasks = rememberResource(model, "api/tasks", query = mapOf("agentId" to bot.id))
+    val tasks = rememberCachedResource(model, "planning-tasks-${bot.id}", "api/tasks", query = mapOf("agentId" to bot.id))
     val records = (tasks.data?.objects("tasks") ?: model.tasks.filter { it.text("agentId") == bot.id })
         .sortedByDescending { it.text("updatedAt") }
     PlanningPage("任务 (${records.size})", bot, planningSummary(records.map(::taskLabel)), back, model.connected,
@@ -142,7 +142,9 @@ private fun AssistantTasks(model: Workbench, bot: Bot, recordId: String?, back: 
 internal fun planningResources(model: Workbench, bot: Bot?, path: String): List<Pair<Workbench, Resource>> {
     val hosts = if (bot == null) model.chatWorkbenches else listOf(model)
     val query = bot?.let { mapOf("agentId" to it.id) }.orEmpty()
-    return hosts.map { owner -> key(owner.hostKey) { owner to rememberResource(owner, path, query = query) } }
+    val slug = path.replace('/', '-')
+    val scope = bot?.id ?: "all"
+    return hosts.map { owner -> key(owner.hostKey) { owner to rememberCachedResource(owner, "planning-$slug-$scope", path, query = query) } }
 }
 
 @Composable
@@ -343,17 +345,71 @@ private fun RunHistory(runs: Resource, openChat: (String, String?) -> Unit) {
 
 @Composable
 private fun AssistantMemory(model: Workbench, bot: Bot) {
-    val query = mapOf("agentId" to bot.id)
+    var search by rememberSaveable(bot.id) { mutableStateOf("") }
+    val trimmed = search.trim()
+    val baseQuery = mapOf("agentId" to bot.id)
+    val query = if (trimmed.isEmpty()) baseQuery else baseQuery + ("q" to trimmed)
     val memory = rememberResource(model, "api/memories", query = query)
     val records = memory.data?.objects("memories").orEmpty()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var creating by rememberSaveable(bot.id) { mutableStateOf(false) }
     RecordList {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PhoneSearchField(search, { search = it }, "搜索记忆", Modifier.weight(1f))
+            Button({ creating = true }, enabled = model.connected,
+                modifier = Modifier.height(40.dp),
+                colors = inverseButtonColors(),
+                contentPadding = PaddingValues(horizontal = 12.dp)) {
+                MobileIcon(R.drawable.kubai_plus, 16.dp)
+                Spacer(Modifier.width(4.dp))
+                Text("新建", style = MaterialTheme.typography.labelSmall)
+            }
+        }
         ResourceFeedback(memory)
-        if (memory.data != null && records.isEmpty()) EmptyState("暂无记忆", "")
+        if (memory.data != null && records.isEmpty()) EmptyState(if (trimmed.isEmpty()) "暂无记忆" else "没有匹配的记忆", "")
         if (records.isNotEmpty()) Panel {
             for ((index, item) in records.withIndex()) {
                 if (index > 0) PanelDivider()
                 DetailRow(item.text("title"), item.text("content")) { selected = item.text("id") }
+            }
+        }
+    }
+    if (creating) {
+        var newTitle by rememberSaveable(bot.id) { mutableStateOf("") }
+        var newContent by rememberSaveable(bot.id) { mutableStateOf("") }
+        var newType by rememberSaveable(bot.id) { mutableStateOf("note") }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        Sheet("新建记忆", { if (!busy) creating = false }) {
+            OutlinedTextField(newTitle, { newTitle = it }, Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp), label = { Text("标题") }, singleLine = true, enabled = !busy)
+            Choice("类型", listOf("note" to "笔记", "profile" to "偏好档案", "log" to "记录"), newType) { newType = it }
+            OutlinedTextField(newContent, { newContent = it }, Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp), label = { Text("内容（支持 Markdown）") }, minLines = 4, enabled = !busy)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button({
+                busy = true
+                error = null
+                model.mutate(
+                    "api/memories",
+                    json(
+                        "scope" to "agent.private",
+                        "ownerId" to bot.id,
+                        "agentId" to bot.id,
+                        "type" to newType,
+                        "title" to newTitle.trim(),
+                        "content" to newContent.trim(),
+                        "editedBy" to "user",
+                    ),
+                    done = { busy = false },
+                    onError = { error = it },
+                ) {
+                    creating = false
+                    memory.retry()
+                }
+            }, enabled = !busy && newTitle.isNotBlank() && newContent.isNotBlank(), colors = inverseButtonColors()) {
+                Text(if (busy) "保存中…" else "保存记忆")
             }
         }
     }
@@ -370,7 +426,7 @@ private fun AssistantMemory(model: Workbench, bot: Bot) {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (editing) {
             OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题") }, singleLine = true)
-            OutlinedTextField(content, { content = it }, Modifier.fillMaxWidth(), label = { Text("内容") })
+            OutlinedTextField(content, { content = it }, Modifier.fillMaxWidth(), label = { Text("内容") }, minLines = 4)
             Button({
                 busy = true
                 error = null
@@ -379,7 +435,7 @@ private fun AssistantMemory(model: Workbench, bot: Bot) {
                     done = { busy = false }, onError = { error = it }) { selected = null }
             }, enabled = !busy && title.isNotBlank() && content.isNotBlank(), colors = inverseButtonColors()) { Text("保存") }
         } else {
-            SelectionContainer { Text(item.text("content")) }
+            SelectionContainer { MessageText(item.text("content")) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton({
                     title = item.text("title")
@@ -401,7 +457,7 @@ private fun AssistantMemory(model: Workbench, bot: Bot) {
                 busy = true
                 error = null
                 model.mutate("api/memories/$id", null, method = "DELETE", done = { busy = false },
-                    onError = { error = it }, query = query + ("expectedVersion" to expected.toString())) {
+                    onError = { error = it }, query = baseQuery + ("expectedVersion" to expected.toString())) {
                     selected = null
                 }
             }, colors = neutralTextColors()) { Text("删除") }
@@ -481,7 +537,7 @@ private fun AssistantSkills(model: Workbench, bot: Bot) {
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         ResourceFeedback(versions)
         versions.data?.objects("versions")?.firstOrNull { it.optInt("version") == skill.optInt("currentVersion") }
-            ?.string("markdownContent")?.takeIf(String::isNotBlank)?.let { SelectionContainer { Text(it) } }
+            ?.string("markdownContent")?.takeIf(String::isNotBlank)?.let { SelectionContainer { MessageText(it) } }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (installed || canInstall) OutlinedButton({
             busy = true
@@ -521,7 +577,9 @@ private fun AssistantInstructions(model: Workbench, bot: Bot) {
                     TextButton({ editing = false }, enabled = !busy, colors = neutralTextColors()) { Text("取消") }
                 }
             } else {
-                SelectionContainer { Text(record.text("content").ifBlank { "暂无指令" }) }
+                val instructionsText = record.text("content")
+                if (instructionsText.isBlank()) Text("暂无指令", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else SelectionContainer { MessageText(instructionsText) }
                 TextButton({
                     value = record.text("content")
                     version = record.string("version")

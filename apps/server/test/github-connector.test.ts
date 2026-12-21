@@ -123,6 +123,29 @@ it("dispatches signed GitHub events once across restarts, filters untrusted payl
     await app.ready();
     await deliver(event);
     expect((await api("GET", mobile)).grants[0].events).toHaveLength(1);
+    const mobileOverview = await api("GET", "connectors/mobile");
+    expect(mobileOverview.accounts).toEqual([
+      expect.objectContaining({ id, kind: "github", canWrite: false, needsSignIn: false }),
+    ]);
+    expect(mobileOverview.grants).toEqual([
+      expect.objectContaining({
+        connectionId: id,
+        agentId: agent.id,
+        agentName: "Automation test",
+        access: "read",
+        repositories: ["team/demo"],
+        githubMobile: "manage",
+        mobileRevocable: true,
+      }),
+    ]);
+    expect(mobileOverview.github.rulesCount).toBe(1);
+    expect(mobileOverview.github.deliveries).toHaveLength(1);
+    expect(mobileOverview).not.toHaveProperty("signInAvailable");
+    expect(mobileOverview).not.toHaveProperty("workspaceApplications");
+    expect(mobileOverview.github).not.toHaveProperty("relayUrl");
+    expect(mobileOverview.github).not.toHaveProperty("installUrl");
+    expect(mobileOverview.github).not.toHaveProperty("rules");
+    expect(JSON.stringify(mobileOverview)).not.toContain("github_pat_fixture");
     await api("POST", mobile + "/revoke", revoke, 204);
     const after = await api("GET", "connectors");
     expect(after.github.rules).toEqual([]);

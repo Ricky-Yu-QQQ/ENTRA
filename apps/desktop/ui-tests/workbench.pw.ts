@@ -526,7 +526,7 @@ test("lists bots in the sidebar and keeps their chats, drafts, and history in th
   await expect(editor).toHaveValue("写作搭档的草稿");
   await expect(writerBot).not.toHaveAttribute("aria-description", /有未读会话/);
   expect(await bubbleBackground(myBubble)).not.toBe(researchColor);
-  await expect(botBubble).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(botBubble).toHaveCSS("background-color", "rgb(30, 30, 32)");
 
   await page.getByRole("button", { name: "快速查找", exact: true }).click();
   const searchDialog = page.getByRole("dialog", { name: "快速查找", exact: true });
@@ -656,11 +656,12 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
   const reply = page.locator(".transcript .assistant .bubble").last();
   const user = page.locator(".transcript .user .bubble").last();
   await expect(reply).toContainText("验收通过。");
+  await expect(page.locator(".sidebar-agent-preview").first()).not.toContainText("**");
   const userColor = await user.evaluate(row => getComputedStyle(row).backgroundColor);
-  for (const background of [false, true]) {
-    if (background) {
+  for (const background of [true, false]) {
+    if (!background) {
       await openSettings(page);
-      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).check();
+      await settings(page).getByRole("switch", { name: "Bot 回复底色" }).uncheck();
       await page.keyboard.press("Escape");
       await page.reload();
     }
@@ -675,6 +676,18 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
     }))).toBe(true);
     await screenshot(page, info, background ? "chat-bubbles" : "chat-plain");
   }
+  await expect(reply).toHaveCSS("font-size", "15px");
+  await openSettings(page);
+  await settings(page).getByRole("combobox", { name: "聊天字号" }).click();
+  await page.getByRole("listbox", { name: "聊天字号" }).getByRole("option", { name: "大", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(reply).toHaveCSS("font-size", "18px");
+  await openSettings(page);
+  await settings(page).getByRole("combobox", { name: "聊天字号" }).click();
+  await page.getByRole("listbox", { name: "聊天字号" }).getByRole("option", { name: "标准", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(reply).toHaveCSS("font-size", "15px");
   const face = page.locator(".sidebar .avatar canvas[data-ready]").first();
   const pixels = () => face.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
   const original = await pixels();
@@ -1989,8 +2002,8 @@ test("opens the two-Bot chat from a private message and returns to its actions",
   await expect(replyBody).toBeHidden();
   await expect(reply.getByLabel(/^耗时/u)).toHaveCount(0);
   await expect(transcript.getByText("已发送给验收助手。", { exact: true })).toHaveCount(0);
-  await expect(userMessage).toHaveCSS("font-size", "14px");
-  await expect(userMessage).toHaveCSS("line-height", "23.1px");
+  await expect(userMessage).toHaveCSS("font-size", "15px");
+  await expect(userMessage).toHaveCSS("line-height", "24.75px");
   await expect(editor).toHaveCSS("font-size", "14px");
   await expect(replySummary).toHaveCSS("font-size", "12px");
   await expectCentered(receiptSummary);

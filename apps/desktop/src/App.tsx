@@ -29,7 +29,7 @@ import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { launchWorkspace } from "./launch/workspace";
-import { language, read, queueOnEnter, reduceMotion, replyBackground, save, t, theme } from "./preferences";
+import { chatFontSize, language, read, queueOnEnter, reduceMotion, replyBackground, save, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
@@ -44,6 +44,18 @@ import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 type ChannelIndex = { channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
+
+function cleanPreviewText(raw: string) {
+  return raw
+    .replace(/```[A-Za-z0-9_+-]*/gu, " ")
+    .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gmu, "")
+    .replace(/!?\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/`([^`]*)`|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)|(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])/gu,
+      (_, a, b, c, d, e, f) => a ?? b ?? c ?? d ?? e ?? f ?? "")
+    .replace(/\*\*|~~|`/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
 
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
 function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: DesktopUpdates }) {
@@ -686,7 +698,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                   <span class="sidebar-agent-content">
                     <span class="sidebar-agent-name">{channel().title}</span>
                     <span class="sidebar-agent-preview">{channel().archivedAt ? t("已归档", "Archived")
-                      : channelIndex.latest?.previews?.[id]?.replace(/\s+/gu, " ").trim() || t("暂无消息", "No messages yet")}</span>
+                      : cleanPreviewText(channelIndex.latest?.previews?.[id] ?? "") || t("暂无消息", "No messages yet")}</span>
                   </span>
                   <Show when={w.messageMarks.unread(id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
                 </button>
@@ -708,7 +720,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                     const target = createMemo(() => sidebarChat(agentId));
                     const preview = () => {
                       const latest = w.previewFor(target()?.id || "");
-                      const content = latest?.content.replace(/^\s*(?:#{1,6}|>|[-*+])\s+/u, "").replace(/\s+/gu, " ").trim();
+                      const content = cleanPreviewText(latest?.content ?? "");
                       if (content) return content;
                       const count = latest?.attachmentCount ?? 0;
                       if (count) return t(`${count} 个附件`, count === 1 ? "1 attachment" : `${count} attachments`);
@@ -992,8 +1004,10 @@ export default function App() {
     document.documentElement.dataset.motion = reduceMotion() ? "reduced" : "auto";
     save("language", language());
     document.documentElement.dataset.replyBackground = replyBackground() ? "on" : "off";
+    document.documentElement.dataset.chatFontSize = chatFontSize();
     save("queueOnEnter", queueOnEnter() ? "1" : "0");
     save("replyBackground", replyBackground() ? "1" : "0");
+    save("chatFontSize", chatFontSize());
     save("theme", theme());
     save("reduceMotion", reduceMotion() ? "1" : "0");
   });

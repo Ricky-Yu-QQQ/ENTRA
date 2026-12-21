@@ -123,7 +123,7 @@ private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: (
     val colors = MaterialTheme.colorScheme
     val dark = LocalDarkAppearance.current
     val border = if (dark) Color.White.copy(alpha = .05f) else colors.outlineVariant
-    val available = model.bots.filterNot { it.id in group.members }
+    val available = model.allWorkspaceBots().filterNot { it.id in group.members }
     var adding by rememberSaveable(group.id) { mutableStateOf(false) }
     var search by rememberSaveable(group.id) { mutableStateOf("") }
     val focus = LocalFocusManager.current
@@ -171,21 +171,30 @@ private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: (
         shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, border)) {
         Column(Modifier.fillMaxWidth().then(scroll)) {
             if (adding) {
-                val candidates = available.filter { it.name.contains(query, ignoreCase = true) }
+                val candidates = available.filter {
+                    it.bot.name.contains(query, ignoreCase = true) ||
+                        it.hostName?.contains(query, ignoreCase = true) == true
+                }
                 if (candidates.isEmpty()) {
                     val message = if (available.isEmpty()) "没有可添加的助手" else "没有匹配的助手"
                     Text(message, Modifier.padding(12.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
-                for ((index, member) in candidates.withIndex()) {
+                for ((index, candidate) in candidates.withIndex()) {
                     if (index > 0) HorizontalDivider(color = border)
                     Row(Modifier.fillMaxWidth().clickable(enabled = model.connected && !changing, role = Role.Button) {
                         focus.clearFocus()
-                        changeMembers(group.members + member.id)
+                        changeMembers(group.members + candidate.id)
                     }.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BotAvatar(member, 32.dp)
-                        Text(member.name, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BotAvatar(candidate.bot, 32.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(candidate.bot.name, style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            candidate.hostName?.let { host ->
+                                Text(host, style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                         MobileIcon(R.drawable.kubai_user_plus, 18.dp, colors.onSurfaceVariant)
                     }
                 }
@@ -204,7 +213,7 @@ private fun ColumnScope.GroupMemberRows(model: Workbench, group: Group, close: (
                             BotAvatar(member, 32.dp)
                             Text(member.name, style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = if (member.id == group.lead) Modifier.semantics { contentDescription = "\${member.name}，负责人" }
+                                modifier = if (member.id == group.lead) Modifier.semantics { contentDescription = "${member.name}，负责人" }
                                     else Modifier)
                         }
                         if (group.members.size > 1) {

@@ -33,6 +33,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import okhttp3.HttpUrl
 
+internal enum class ChatFontSize(val key: String, val label: String, val sizeSp: Int, val lineHeightSp: Int) {
+    Small("small", "小", 14, 22),
+    Medium("medium", "标准", 16, 25),
+    Large("large", "偏大", 17, 27),
+    XLarge("xlarge", "大", 19, 30);
+
+    companion object {
+        fun load(preferences: SharedPreferences): ChatFontSize {
+            val saved = preferences.getString("appearance.chatFontSize", null)
+            return entries.find { it.key == saved } ?: Medium
+        }
+    }
+}
+
 internal enum class ThemeChoice(val label: String) {
     System("跟随系统"), Light("浅色"), Dark("深色");
 
@@ -56,6 +70,7 @@ internal enum class ThemeChoice(val label: String) {
 internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initial: String, close: () -> Unit) {
     val navigation = LocalWorkbenchNavigation.current
     var route by rememberSaveable(initial) { mutableStateOf(initial) }
+    var usageTab by rememberSaveable { mutableStateOf("tokens") }
     val updates = stringResource(R.string.app_updates)
     val title = when (route) {
         "" -> "设置"
@@ -65,7 +80,18 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
     val back: () -> Unit = { if (route.isEmpty()) close() else route = "" }
     BackHandler(onBack = back)
     Scaffold(containerColor = MaterialTheme.colorScheme.surface,
-        topBar = { Box(Modifier.statusBarsPadding()) { PhoneToolbar(title, back, close = route.isEmpty()) } }) { padding ->
+        topBar = {
+            Box(Modifier.statusBarsPadding()) {
+                val trailing: (@Composable () -> Unit)? = if (route == "usage") {
+                    {
+                        HeaderButton("刷新用量", R.drawable.kubai_rotate_cw, {
+                            if (usageTab == "quotas") model.rootWorkbench.refreshQuotas() else model.rootWorkbench.refreshUsage()
+                        })
+                    }
+                } else null
+                PhoneToolbar(title, back, close = route.isEmpty(), trailing = trailing)
+            }
+        }) { padding ->
         AnimatedContent(targetState = route, modifier = Modifier.fillMaxSize().padding(padding), label = "设置页面",
             transitionSpec = {
                 if (model.reduceMotion) EnterTransition.None togetherWith ExitTransition.None
@@ -80,7 +106,7 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
                 "settings" -> AppearancePreferences(model)
                 "devices" -> DeviceSettings(model, login)
                 "a2ui" -> MobileInterfaceCatalog()
-                "usage" -> MobileUsage(model)
+                "usage" -> MobileUsage(model, usageTab) { usageTab = it }
                 "updates" -> UpdateSettings(model)
                 else -> SettingsIndex(model, updates) { route = it }
             }
@@ -91,8 +117,10 @@ internal fun PhoneSettings(model: Workbench, login: (HttpUrl) -> Boolean, initia
 @Composable
 private fun SettingsIndex(model: Workbench, updateTitle: String, goTo: (String) -> Unit) {
     val navigation = LocalWorkbenchNavigation.current
-    val usage = rememberResource(model, "api/usage".takeIf { model.connected }, query = mapOf("days" to "30"))
-    val total = usage.data?.objects("usage")?.let(::mobileTokenTotals)?.total
+    LaunchedEffect(model, model.workspaceConnection) {
+        model.rootWorkbench.ensureUsageLoaded()
+    }
+    val total = model.rootWorkbench.usageReport?.filterDays(30)?.let(::aggregateUsageRows)?.total
     fun label(id: String) = navigation.settings.first { it.id == id }.label
     RecordList {
         PhoneCard {
@@ -144,6 +172,24 @@ private fun AppearancePreferences(model: Workbench) {
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("Bot 回复底色", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Switch(colors = SwitchDefaults.colors(uncheckedBorderColor = colors.outlineVariant), checked = model.replyBackground, onCheckedChange = model::chooseReplyBackground)
+            }
+            PanelDivider()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("聊天字号", style = MaterialTheme.typography.titleMedium)
+                CompactTabs(
+                    ChatFontSize.entries.map { WorkbenchEntry(it.key, it.label) },
+                    model.chatFontSize.key,
+                    { key -> ChatFontSize.entries.find { it.key == key }?.let(model::chooseChatFontSize) },
+                )
+                Text(
+                    "示例消息：今天进度顺利，共完成 3 项改动。",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = androidx.compose.ui.unit.TextUnit(model.chatFontSize.sizeSp.toFloat(), androidx.compose.ui.unit.TextUnitType.Sp),
+                        lineHeight = androidx.compose.ui.unit.TextUnit(model.chatFontSize.lineHeightSp.toFloat(), androidx.compose.ui.unit.TextUnitType.Sp),
+                    ),
+                    color = colors.onSurfaceVariant,
+                )
             }
             PanelDivider()
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),

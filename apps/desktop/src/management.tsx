@@ -12,7 +12,7 @@ import {
 } from "./icons";
 import type { ProviderCapabilities, ProviderProfile, RunnerPermissionMode } from "@entra/contracts";
 import { api } from "./api";
-import { language, queueOnEnter, setQueueOnEnter, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t } from "./preferences";
+import { chatFontSize, language, queueOnEnter, setChatFontSize, setQueueOnEnter, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t, type ChatFontSize } from "./preferences";
 import { Avatar, DownloadProgress, IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
 import { runnerUpdateBusy } from "./runner-updates";
@@ -420,6 +420,20 @@ export function Settings() {
           <input type="checkbox" role="switch" checked={replyBackground()}
             onChange={(event) => setReplyBackground(event.currentTarget.checked)} />
         </label>
+        <div class="setting">
+          <span>
+            <strong>{t("聊天字号", "Chat text size")}</strong>
+            <small>{t("调整对话消息与输入框文字大小", "Adjust message and composer text size")}</small>
+          </span>
+          <Select label={t("聊天字号", "Chat text size")} value={chatFontSize()}
+            change={(value) => setChatFontSize(value as ChatFontSize)}
+            options={[
+              { value: "small", label: t("小", "Small") },
+              { value: "medium", label: t("标准", "Default") },
+              { value: "large", label: t("偏大", "Large") },
+              { value: "xlarge", label: t("大", "Extra large") },
+            ]} />
+        </div>
         <label class="setting">
           <span>
             <strong>{t("减少动态效果", "Reduce motion")}</strong>

@@ -186,7 +186,7 @@ internal fun WorkspaceDrawer(
                 }
             }
             PanelDivider()
-            DetailRow("连接器 · GitHub", icon = R.drawable.kubai_grid) { goTo("github") }
+            DetailRow("连接器", icon = R.drawable.kubai_grid) { goTo("connectors") }
         }
     }
 }

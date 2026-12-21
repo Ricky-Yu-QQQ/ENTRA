@@ -144,7 +144,7 @@ class NativeActivity : ComponentActivity() {
             // Keep the same workbench and avatar renderer mounted throughout startup.
             Box {
                 CompositionLocalProvider(LocalWorkbenchNavigation provides navigation, LocalDarkAppearance provides dark,
-                    LocalOfflineBots provides offlineBots) {
+                    LocalOfflineBots provides offlineBots, LocalChatFontSize provides model.chatFontSize) {
                     EntraTheme(dark) {
                         PortraitHost(resumed) {
                             Surface(modifier = if (showLaunch) Modifier.clearAndSetSemantics {} else Modifier) {
@@ -181,6 +181,7 @@ class NativeActivity : ComponentActivity() {
 }
 
 internal val LocalDarkAppearance = staticCompositionLocalOf { true }
+internal val LocalChatFontSize = staticCompositionLocalOf { ChatFontSize.Medium }
 
 @Composable
 internal fun EntraTheme(dark: Boolean, content: @Composable () -> Unit) {

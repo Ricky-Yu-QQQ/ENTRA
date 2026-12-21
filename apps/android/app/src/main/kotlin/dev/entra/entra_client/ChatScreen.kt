@@ -11,16 +11,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +51,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,8 +64,20 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableCell
+import org.commonmark.node.BlockQuote
+import org.commonmark.node.BulletList
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.Heading
+import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.ListItem
+import org.commonmark.node.Node
+import org.commonmark.node.OrderedList
+import org.commonmark.node.ThematicBreak
 import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
@@ -111,12 +128,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var planningSection by rememberSaveable { mutableStateOf<String?>(null) }
     var planningRecord by rememberSaveable { mutableStateOf<String?>(null) }
-    var attachment by remember { mutableStateOf(model.attachment(chat)) }
+    val draftFiles = model.attachments(chat)
+    var followUpMode by rememberSaveable(chat.id, chat.group) { mutableStateOf("queue") }
     var replyId by rememberSaveable { mutableStateOf<String?>(null) }
     var branchId by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<Message?>(null) }
     val reply = replyId?.let(rowsById::get)
-    var selectedRowId by remember { mutableStateOf<String?>(null) }
+    var selectedRowId by remember(chat) { mutableStateOf<String?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
     var workspaceBusy by remember { mutableStateOf(false) }
@@ -142,14 +160,15 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (uri != null && id != null) model.saveArtifact(id, uri)
         artifactId = null
     }
-    var image by remember(chat) { mutableStateOf<JSONObject?>(null) }
+    var imageViewer by remember(chat) { mutableStateOf<Pair<List<JSONObject>, Int>?>(null) }
     val saveArtifact: (JSONObject) -> Unit = {
         artifactId = it.text("id")
         download.launch(it.text("name").ifBlank { "entra-attachment" })
     }
 
-    val openArtifact: (JSONObject) -> Unit = { if (it.previewImage()) image = it else saveArtifact(it) }
-    image?.let { file -> AttachmentViewer(model, file, { saveArtifact(file) }) { image = null } }
+    val openImages: (List<JSONObject>, Int) -> Unit = { list, idx -> imageViewer = list to idx }
+    val openArtifact: (JSONObject) -> Unit = { if (it.previewImage()) imageViewer = listOf(it) to 0 else saveArtifact(it) }
+    imageViewer?.let { (list, idx) -> AttachmentViewer(model, list, idx, saveArtifact) { imageViewer = null } }
 
     exchange?.let { messageId ->
         AssistantExchange(model, chat, messageId, openArtifact) { exchange = null }
@@ -226,7 +245,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
             palette[avatarTone(bot)]?.let { bot.name to it }
         }.toMap()
     }
-    val runtimeBot = if (group == null) model.bot(chat) else model.bots.find { it.id == group.lead }
+    val runtimeBot = if (group == null) model.bot(chat) else model.botWithAddress(group.lead)
+    val chatFont = LocalChatFontSize.current
+    val chatTextStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = chatFont.sizeSp.sp,
+        lineHeight = chatFont.lineHeightSp.sp,
+    )
     val back: () -> Unit = {
         focus.clearFocus()
         if (workspace != null) sheet = "return-workbenches" else leaveChat()
@@ -243,20 +267,33 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     val requests = model.pending.values.filter { model.source(it.conversationId) == chat && it.id !in approvalIds }
     val sending = model.sending(chat)
     val replyReady = replyId == null || (reply != null && (reply.partIndex == null || transcript.canReplyToParts))
-    val sendEnabled = model.connected && !archived && (input.text.isNotBlank() || attachment != null) &&
-        input.composition == null && !sending && !running && replyReady
+    val hasContent = input.text.isNotBlank() || draftFiles.isNotEmpty()
+    val sendEnabled = model.connected && !archived && hasContent &&
+        input.composition == null && !sending && (!chat.group || !running) && replyReady
     val stopBusy = model.stopping(chat)
-    val canStop = !chat.group && (sending || running || stopBusy)
+    val groupRunning = chat.group && (groupLive.isNotEmpty() || transcript.channelRunsCount > 0)
+    val canStop = stopBusy || (!hasContent && if (chat.group) groupRunning else (sending || running))
+    val activeFollowUpMode = if (!chat.group && running) (if (workspace == null) "steer" else followUpMode) else null
+    val firstUnread = model.firstUnreadMessageId(chat)
+    val activityByRow = remember(rows, transcript.channelTaskActivities, chat.group) {
+        if (!chat.group || transcript.channelTaskActivities.isEmpty()) emptyMap()
+        else {
+            val map = mutableMapOf<String, MutableList<ChannelTaskActivity>>()
+            for (activity in transcript.channelTaskActivities) {
+                val targetRow = rows.lastOrNull { it.createdAt <= activity.createdAt } ?: rows.firstOrNull()
+                if (targetRow != null) map.getOrPut(targetRow.rowId) { mutableListOf() }.add(activity)
+            }
+            map
+        }
+    }
     val submit: () -> Unit = {
         if (sendEnabled) {
             val text = input.text
-            val file = attachment
+            val files = draftFiles.toList()
             val acceptedReplyId = replyId
-            model.send(chat, text, file, reply?.reference) {
-                if (input.text == text && attachment == file) {
-                    input = TextFieldValue("")
-                    attachment = null
-                }
+            val mode = activeFollowUpMode
+            model.send(chat, text, files, reply?.reference, followUpMode = mode) {
+                if (input.text == text) input = TextFieldValue("")
                 if (replyId == acceptedReplyId) replyId = null
             }
             scope.launch { lazy.scrollToItem(0) }
@@ -302,6 +339,107 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     }
                                 }
                             }
+                            val mentionQuery = if (chat.group && group != null && input.selection.collapsed && input.composition == null) {
+                                activeMentionQuery(input.text, input.selection.start)
+                            } else null
+                            if (mentionQuery != null) {
+                                val candidates = buildList {
+                                    add(null to "所有人")
+                                    for (member in members) add(member to member.name)
+                                }.filter { (_, name) -> name.contains(mentionQuery.query, ignoreCase = true) }
+                                if (candidates.isNotEmpty()) {
+                                    Surface(
+                                        Modifier.fillMaxWidth().padding(bottom = 6.dp).heightIn(max = 220.dp),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = colors.surfaceContainer,
+                                        border = BorderStroke(1.dp, colors.outlineVariant),
+                                        shadowElevation = 4.dp,
+                                    ) {
+                                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+                                            for ((member, name) in candidates) {
+                                                Row(
+                                                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                                                        val replacement = "@$name "
+                                                        val updated = input.text.replaceRange(mentionQuery.start, mentionQuery.end, replacement)
+                                                        input = TextFieldValue(updated, TextRange(mentionQuery.start + replacement.length))
+                                                        model.draft(chat, updated)
+                                                    }.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    if (member != null) BotAvatar(member, 24.dp)
+                                                    else Box(
+                                                        Modifier.size(24.dp).background(colors.primaryContainer, CircleShape),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text("@", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                                                    }
+                                                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (member == null) {
+                                                        Text("通知全部成员", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (transcript.queuedPrompts.isNotEmpty() && !chat.group) {
+                                Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (entry in transcript.queuedPrompts) {
+                                        val isMain = workspace == null
+                                        val snippet = entry.content.trim().ifBlank { "${entry.artifacts.size} 个附件" }
+                                        val statusLabel = when {
+                                            entry.status == "queued" && isMain -> "当前回复结束后优先处理"
+                                            entry.status == "queued" && entry.steerUnsupported -> "当前运行器不支持追加，已排队"
+                                            entry.status == "queued" -> "排队中 · 等待当前回复结束"
+                                            entry.status == "failed" -> "消息未处理"
+                                            entry.status == "cancelled" -> "已取消"
+                                            else -> ""
+                                        }
+                                        Surface(
+                                            Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = colors.surfaceContainer,
+                                            border = BorderStroke(1.dp, colors.outlineVariant),
+                                        ) {
+                                            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(snippet, style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (statusLabel.isNotEmpty()) {
+                                                        Text(statusLabel, style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.onSurfaceVariant)
+                                                    }
+                                                }
+                                                val steerRun = entry.steerRunId
+                                                if (!isMain && entry.status == "queued" && !stopBusy && steerRun != null) {
+                                                    TextButton({ model.steerQueued(chat, entry.id, steerRun) },
+                                                        enabled = model.connected, colors = neutralTextColors()) {
+                                                        Text("改为追加")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (!chat.group && running && model.connected) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (workspace != null) {
+                                        FilterChip(followUpMode == "queue", { followUpMode = "queue" }, { Text("排队") })
+                                        FilterChip(followUpMode == "steer", { followUpMode = "steer" }, { Text("追加") })
+                                    } else {
+                                        Text("运行中发送将优先处理", style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant)
+                                    }
+                                }
+                            }
                             val shape = RoundedCornerShape(24.dp)
                             val elevation = if (LocalDarkAppearance.current) 0.dp else 2.dp
                             Column(Modifier.fillMaxWidth().shadow(elevation, shape)
@@ -311,10 +449,14 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     val quoted = reply?.content.orEmpty()
                                     ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
                                 }
-                                attachment?.let { file -> ComposerTag(file.name) {
-                                    attachment = null
-                                    model.attachment(chat, null)
-                                } }
+                                if (draftFiles.isNotEmpty()) {
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        for (file in draftFiles) key(file.id) {
+                                            DraftAttachmentChip(file) { model.removeAttachment(chat, file.id) }
+                                        }
+                                    }
+                                }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Box {
@@ -351,13 +493,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         },
                                         modifier = Modifier.weight(1f).heightIn(max = 120.dp).padding(horizontal = 4.dp, vertical = 6.dp)
                                             .onFocusChanged { focused = it.hasFocus }.semantics { contentDescription = "消息输入" },
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                                        textStyle = chatTextStyle.copy(color = colors.onSurface),
                                         cursorBrush = SolidColor(colors.primary),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                         keyboardActions = KeyboardActions(onSend = { submit() }),
                                         decorationBox = { field ->
                                             if (input.text.isEmpty()) Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                                                color = colors.onSurfaceVariant, style = chatTextStyle)
                                             field()
                                         },
                                     )
@@ -375,10 +517,17 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         stopBusy -> "正在停止"
                                         canStop -> "停止生成"
                                         sending -> "正在发送"
+                                        activeFollowUpMode == "steer" -> "优先发送"
+                                        activeFollowUpMode == "queue" -> "排队发送"
                                         else -> "发送消息"
                                     }
                                     ComposerButton(label, if (canStop) !stopBusy && model.connected else sendEnabled,
-                                        highlighted = sendHighlighted(sendEnabled, canStop, sending), action = { if (canStop) model.stop(chat) else submit() }) {
+                                        highlighted = sendHighlighted(sendEnabled, canStop, sending),
+                                        action = {
+                                            if (canStop) {
+                                                if (chat.group) model.stopChannel(chat) else model.stop(chat)
+                                            } else submit()
+                                        }) {
                                         when {
                                             stopBusy || sending && !canStop ->
                                                 CircularProgressIndicator(Modifier.size(16.dp), color = colors.inverseOnSurface, strokeWidth = 2.dp)
@@ -397,7 +546,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     if (showLoadError) Box(Modifier.fillMaxWidth().padding(top = headerHeight)) {
                         transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
                     }
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().clickable(interactionSource = null, indication = null) {
+                        selectedRowId = null
+                    }) {
                         if (!transcript.loaded && transcript.working) {
                             CircularProgressIndicator(Modifier.align(Alignment.Center))
                         }
@@ -407,17 +558,17 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         }
                         LazyColumn(
                             state = lazy, reverseLayout = true, modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp,
                                 top = if (showLoadError) 6.dp else headerHeight, bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                         ) {
                             if (live != null || running) item("live") {
-                                LiveMessages(live, model, chat, openArtifact)
+                                LiveMessages(live, model, chat, openImages, saveArtifact, isWorkspace = workspace != null)
                             }
                             items(groupLive, key = { (_, reply) -> "live:${reply.id}" }) { (member, reply) ->
                                 val source = ChatKey(member.id)
-                                LiveMessages(reply, model, source, openArtifact, author = member.botId,
-                                    stop = { model.stop(source) }, memberColors = memberColors)
+                                LiveMessages(reply, model, source, openImages, saveArtifact, author = member.botId,
+                                    stop = { model.stop(source) }, memberColors = memberColors, isWorkspace = false)
                             }
                             for (index in rows.indices.reversed()) {
                                 val row = rows[index]
@@ -430,6 +581,15 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 }
                                 item(row.rowId) {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (row.rowId == firstUnread) {
+                                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                HorizontalDivider(Modifier.weight(1f), color = colors.primary.copy(alpha = .45f))
+                                                Text("以下为新消息", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                                HorizontalDivider(Modifier.weight(1f), color = colors.primary.copy(alpha = .45f))
+                                            }
+                                        }
                                         if (day != null && day != messageDay(previous?.createdAt.orEmpty())) {
                                             val today = LocalDate.now()
                                             val label = when (day) {
@@ -466,12 +626,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                                 model.connected && model.pendingApproval(approvalId, snapshot) != null) {
                                                 selectedPending = approvalId
                                             }
-                                        } else MessageBubble(row, model, chat, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
+                                        } else MessageBubble(row, model, chat, openImages, saveArtifact, showAuthor = !sameGroup(previous) && chat.group,
                                             continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
+                                            isWorkspace = workspace != null,
                                             memberColors = memberColors,
                                             openExchange = { exchange = row.id },
                                             openPlanning = openPlanningRecord,
-                                            select = { selectedRowId = row.rowId },
+                                            select = { selectedRowId = if (selectedRowId == row.rowId) null else row.rowId },
                                             quote = if (chat.group && !archived) ({ replyId = row.rowId }) else null,
                                             reply = if (!archived && (row.partIndex == null || transcript.canReplyToParts)) {
                                                 {
@@ -493,6 +654,90 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                             branch = if (workspace != null && !chat.group && !archived && model.connected && next?.id != row.id) {
                                                 { branchId = row.id }
                                             } else null)
+                                        val isLastPart = next?.id != row.id
+                                        val promptFailure = if (!chat.group && isLastPart) transcript.promptFailures[row.id] else null
+                                        if (promptFailure != null) {
+                                            Surface(
+                                                Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.errorContainer.copy(alpha = .45f),
+                                                border = BorderStroke(1.dp, colors.error.copy(alpha = .35f)),
+                                            ) {
+                                                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(promptFailureText(promptFailure, !row.mine),
+                                                        Modifier.weight(1f),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.error)
+                                                    if (!archived && model.connected && !sending && !running &&
+                                                        transcript.editableMessageId == row.id && row.run != null) {
+                                                        TextButton({
+                                                            model.reprocess(chat, row, row.content, done = {},
+                                                                error = { msg -> scope.launch { snackbar.showSnackbar(msg) } }) {
+                                                                scope.launch { lazy.scrollToItem(0) }
+                                                            }
+                                                        }, colors = neutralTextColors()) { Text("重试") }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (chat.group && row.mine) {
+                                            val failures = transcript.channelFailures.filter { it.prompt == row.id }
+                                            for (failure in failures) {
+                                                val retryState = transcript.channelRetryStates.find {
+                                                    it.prompt == failure.prompt && it.agentId == failure.agentId
+                                                }?.state
+                                                val retrying = retryState == "running" || retryState == "queued"
+                                                val memberBot = model.botWithAddress(failure.agentId)
+                                                val memberName = memberBot?.name ?: "群成员"
+                                                Surface(
+                                                    Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = colors.surfaceContainer,
+                                                    border = BorderStroke(1.dp, colors.outlineVariant),
+                                                ) {
+                                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        BotAvatar(memberBot, 22.dp)
+                                                        Text(
+                                                            if (retrying) "正在重新投递给$memberName" else "未能送达$memberName",
+                                                            Modifier.weight(1f),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = if (retrying) colors.onSurfaceVariant else colors.error,
+                                                        )
+                                                        if (!archived && !retrying) {
+                                                            TextButton({ model.retryChannelMember(chat, failure.prompt, failure.agentId) },
+                                                                enabled = model.connected, colors = neutralTextColors()) { Text("重试") }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        activityByRow[row.rowId]?.forEach { activity ->
+                                            val label = taskActivityLabel(activity.workspaceActivity)
+                                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                ChatActivity({
+                                                    val targetWorkspace = activity.workspaceId?.takeIf { activity.workspaceActivity == "started" }
+                                                    if (targetWorkspace != null) model.open(ChatKey(targetWorkspace))
+                                                    else openPlanningRecord("tasks", activity.taskId)
+                                                }, plain = true) {
+                                                    MobileIcon(R.drawable.kubai_list_check, 15.dp)
+                                                    Text(label)
+                                                    if (activity.taskTitle.isNotBlank()) {
+                                                        Text(activity.taskTitle, Modifier.weight(1f, fill = false),
+                                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                                activity.channelSummary?.takeIf(String::isNotBlank)?.let { summary ->
+                                                    Text(summary, Modifier.padding(horizontal = 16.dp),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.onSurfaceVariant,
+                                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -553,12 +798,18 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                         parent?.let { model.createWorkspace(ChatKey(it.id), NewWorkbenchTitle, done = { workspaceBusy = false }) }
                     }
                 }
-                if (runtimeBot != null) ChatMenuItem("模型与推理强度", R.drawable.kubai_zap,
-                    detail = runtimeBot.model.substringAfterLast('/').ifBlank { "默认" },
-                    value = runtimeBot.reasoning?.let(::reasoningLabel), navigate = true,
-                    tint = colors.primary, enabled = model.connected && !model.assistantRunning(runtimeBot.id)) {
-                    moreMenu = false
-                    sheet = "runtime"
+                if (runtimeBot != null) {
+                    val override = workspace?.runtimeOverride
+                    val modelLabel = (override?.modelName ?: runtimeBot.model).substringAfterLast('/').ifBlank { "默认" }
+                    val effortLabel = (if (override != null) override.reasoningEffort else runtimeBot.reasoning)?.let(::reasoningLabel)
+                    val detail = if (override != null) "$modelLabel · 已覆盖" else modelLabel
+                    val runtimeEnabled = model.connected && if (workspace != null) !running else !model.assistantRunning(runtimeBot.id)
+                    ChatMenuItem("模型与推理强度", R.drawable.kubai_zap,
+                        detail = detail, value = effortLabel, navigate = true,
+                        tint = colors.primary, enabled = runtimeEnabled) {
+                        moreMenu = false
+                        sheet = "runtime"
+                    }
                 }
                 ChatMenuItem(if (group == null) "助手资料" else "群聊资料", R.drawable.kubai_settings, navigate = true) {
                     moreMenu = false
@@ -579,11 +830,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     }
     when (sheet) {
         "usage" -> if (!chat.group) ChatUsageSheet(model, chat, running) { sheet = null }
-        "runtime" -> runtimeBot?.let { RuntimeSheet(model, it) { sheet = null } }
-        "attachment" -> TextAttachmentDialog(attachment, close = { sheet = null }) { file ->
-            attachment = file
-            model.attachment(chat, file)
-            sheet = null
+        "runtime" -> runtimeBot?.let { RuntimeSheet(model, it, workspace = workspace) { sheet = null } }
+        "attachment" -> AttachmentPickerSheet(draftFiles, close = { sheet = null }) { files ->
+            model.addAttachments(chat, files)
         }
         "skills" -> ChatSkillSheet(model, model.bot(chat)?.id, close = { sheet = null }) { slug ->
             insertDraft("@$slug ")
@@ -849,25 +1098,80 @@ private fun AssistantExchange(
 }
 
 @Composable
+private fun DraftAttachmentChip(file: DraftAttachment, remove: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    if (file.isImage) {
+        val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.id) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching { decodeAttachment(java.util.Base64.getDecoder().decode(file.bytesBase64), 160) }.getOrNull()
+            }
+        }
+        Box(Modifier.size(56.dp)) {
+            Box(Modifier.matchParentSize().padding(top = 4.dp, end = 4.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.surfaceContainerHigh)
+                .border(1.dp, colors.outlineVariant, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center) {
+                val bitmap = preview
+                if (bitmap != null) {
+                    androidx.compose.foundation.Image(bitmap, file.name, Modifier.fillMaxSize(),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                } else {
+                    MobileIcon(R.drawable.kubai_grid, 18.dp, colors.onSurfaceVariant)
+                }
+            }
+            Box(Modifier.align(Alignment.TopEnd).size(18.dp)
+                .clip(CircleShape).background(colors.inverseSurface)
+                .clickable(role = Role.Button, onClickLabel = "移除附件", onClick = remove),
+                contentAlignment = Alignment.Center) {
+                MobileIcon(R.drawable.kubai_x, 11.dp, colors.inverseOnSurface)
+            }
+        }
+    } else {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceContainerHigh,
+            border = BorderStroke(1.dp, colors.outlineVariant)) {
+            Row(Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MobileIcon(R.drawable.kubai_folder, 15.dp, colors.onSurfaceVariant)
+                Column(Modifier.widthIn(max = 140.dp)) {
+                    Text(file.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(formatAttachmentSize(file.sizeBytes), style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant)
+                }
+                Box(Modifier.size(22.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "移除附件", onClick = remove),
+                    contentAlignment = Alignment.Center) {
+                    MobileIcon(R.drawable.kubai_x, 13.dp, colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LiveMessages(
-    reply: LiveReply?, model: Workbench, chat: ChatKey, download: (JSONObject) -> Unit,
+    reply: LiveReply?, model: Workbench, chat: ChatKey,
+    openImages: (List<JSONObject>, Int) -> Unit, download: (JSONObject) -> Unit,
     author: String? = null, stop: (() -> Unit)? = null, memberColors: Map<String, Color> = emptyMap(),
+    isWorkspace: Boolean = false,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (reply != null) {
+            if (isWorkspace && reply.steps.isNotEmpty()) {
+                LiveRunTraceSection(reply.steps)
+            }
             reply.parts.entries.forEachIndexed { index, (itemId, text) ->
                 key(itemId) {
                     MessageBubble(Message(reply.id, text, mine = false, author = author, run = reply.id),
-                        model, chat, download, transient = true, showAuthor = author != null && index == 0,
-                        memberColors = memberColors)
+                        model, chat, openImages, download, transient = true, showAuthor = author != null && index == 0,
+                        isWorkspace = isWorkspace, memberColors = memberColors)
                 }
             }
             if (reply.surfaces.isNotEmpty()) {
                 MessageBubble(Message(reply.id, "", mine = false, run = reply.id, surfaces = reply.surfaces.values.toList()),
-                    model, chat, download, transient = true)
+                    model, chat, openImages, download, transient = true, isWorkspace = isWorkspace)
             }
         }
-        val bot = model.bots.find { it.id == author }
+        val bot = author?.let(model::botWithAddress)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             Text(if (bot != null) "${bot.name} · 运行中…" else "运行中…",
@@ -879,11 +1183,13 @@ private fun LiveMessages(
 
 @Composable
 private fun MessageBubble(
-    message: Message, model: Workbench, chat: ChatKey, download: (JSONObject) -> Unit, transient: Boolean = false,
+    message: Message, model: Workbench, chat: ChatKey,
+    openImages: (List<JSONObject>, Int) -> Unit, download: (JSONObject) -> Unit, transient: Boolean = false,
     showAuthor: Boolean = chat.group,
     continues: Boolean = false,
     followed: Boolean = false,
     selected: Boolean = false,
+    isWorkspace: Boolean = false,
     select: (() -> Unit)? = null,
     quote: (() -> Unit)? = null,
     reply: (() -> Unit)? = null,
@@ -973,10 +1279,12 @@ private fun MessageBubble(
         }
     }
     val dark = LocalDarkAppearance.current
-    val userColor = if (dark) Color(0xFF494D59) else Color(0xFF1C1C1E)
-    val plainReply = !message.mine && (interaction == null || kind == "reply") && !model.replyBackground
+    val palette = LocalWorkbenchNavigation.current.avatarColors
+    val userColor = userBubbleColor(if (chat.group) null else model.bot(chat), chat.group, dark, palette)
+    val plainReply = !message.mine && (isWorkspace || ((interaction == null || kind == "reply") && !model.replyBackground))
     val groupReply = !message.mine && (chat.group || showAuthor)
-    val author = model.bots.find { it.id == message.author }
+    val author = message.author?.let(model::botWithAddress)
+    val showTrace = isWorkspace && !message.mine && !transient && (message.traceRef != null || message.traceSteps.isNotEmpty())
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
         if (groupReply) {
             Box(Modifier.size(28.dp)) {
@@ -991,27 +1299,30 @@ private fun MessageBubble(
                 Text(author?.name ?: message.authorName ?: "助手", Modifier.padding(horizontal = 4.dp),
                     style = MaterialTheme.typography.labelSmall, color = nameColor)
             }
+            if (showTrace) {
+                RunTraceSection(model, chat, message)
+            }
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (message.mine) Alignment.CenterEnd else Alignment.CenterStart) {
-                val actionSpace = 46.dp + with(LocalDensity.current) { 36.sp.toDp() }
+                val actionSpace = 50.dp + with(LocalDensity.current) { 16.sp.toDp() }
                 val width = if (message.mine) maxWidth * .85f else maxWidth
                 val cap = width.coerceAtMost(if (selected) (maxWidth - actionSpace).coerceAtLeast(0.dp) else maxWidth)
                     .coerceAtMost(680.dp)
-                val bubble = if (message.mine) Modifier.widthIn(max = cap) else Modifier.width(cap)
+                val bubble = Modifier.widthIn(max = cap)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (message.mine && selected) MessageActions(message, quote, reply, branch, edit)
                     Surface(
                         modifier = if (select == null) bubble else
                             bubble.clickable(interactionSource = null, indication = null, onClick = select),
                         color = if (plainReply) Color.Transparent else if (message.mine) userColor else ChatReplyColor(),
-                        contentColor = if (message.mine && !dark) Color.White else colors.onSurface,
+                        contentColor = if (message.mine) Color.White else colors.onSurface,
                         border = if (!plainReply && dark && (chat.group || message.mine)) BorderStroke(1.dp, colors.outlineVariant) else null,
                         shape = if (plainReply) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = if (continues) 6.dp else 18.dp, topEnd = 18.dp,
                             bottomStart = if (followed) 6.dp else 18.dp, bottomEnd = 18.dp),
                     ) {
                         Column(if (plainReply) Modifier.padding(vertical = 4.dp)
-                            else Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 8.dp else 12.dp)) {
+                            else Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 9.dp else 12.dp)) {
                             if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors, literal = message.mine) }
-                            for (file in message.artifacts) MessageAttachment(model, file, download)
+                            MessageAttachments(model, message.artifacts, openImages, download)
                             for (surface in message.surfaces) key(surface.text("surfaceId")) {
                                 InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
                             }
@@ -1068,9 +1379,221 @@ private fun RowScope.ActivityBot(bot: Bot?, name: String) {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
+internal data class MentionQuery(val start: Int, val end: Int, val query: String)
+
+private val mentionTokenRegex = Regex("(?:^|[^a-zA-Z0-9._%+-])@([^@\\s]*)$")
+
+internal fun activeMentionQuery(text: String, cursor: Int): MentionQuery? {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val match = mentionTokenRegex.find(text.substring(0, safeCursor)) ?: return null
+    val query = match.groupValues[1]
+    val atIndex = safeCursor - query.length - 1
+    return MentionQuery(atIndex, safeCursor, query)
+}
+
+internal fun traceActionLabel(label: String, kind: String): String = when (label) {
+    "listFiles" -> "列出目录"
+    "githubIssues", "github_read_issues" -> "查询 GitHub Issue"
+    "githubPullRequests", "github_read_pull_requests" -> "查询 GitHub PR"
+    "gmailSearch", "gmail_search" -> "搜索 Gmail 邮件"
+    "gmailRead", "gmail_read" -> "读取 Gmail 邮件"
+    "gmailSend", "gmail_send" -> "发送 Gmail 邮件"
+    "commandExecution", "exec_command", "shell" -> "运行命令"
+    "contextCompaction", "compact_context", "context_compaction" -> "压缩上下文"
+    "imageView", "view_image", "viewImage" -> "查看图片"
+    "imageGeneration" -> "生成图片"
+    "fileChange", "apply_patch" -> "修改文件"
+    "runTests" -> "运行测试"
+    "checkBuild" -> "检查构建"
+    "inspectGit" -> "检查 Git 记录和改动"
+    "searchFiles" -> "搜索文件"
+    "readFiles", "read_file", "readFile" -> "读取文件"
+    "webSearch" -> "搜索网页"
+    else -> if (kind == "command" || label.contains('\n') || label.contains(';') || label.startsWith("$ ")) "运行命令" else label
+}
+
+private fun traceStepLabel(step: JSONObject): String {
+    val actions = step.objects("actions")
+    if (actions.isEmpty()) return traceActionLabel(step.text("label"), step.text("kind"))
+    return actions.map { action ->
+        traceActionLabel(action.text("kind"), step.text("kind")) + action.string("target")?.takeIf(String::isNotBlank)?.let { " $it" }.orEmpty()
+    }.distinct().joinToString("、")
+}
+
+private fun formatElapsedMs(ms: Long): String = when {
+    ms < 1000L -> "${ms} ms"
+    ms < 60_000L -> String.format("%.1f 秒", ms / 1000.0).replace(".0 秒", " 秒")
+    else -> "${ms / 60_000L} 分 ${(ms % 60_000L) / 1000L} 秒"
+}
+
+@Composable
+private fun LiveRunTraceSection(steps: List<JSONObject>) {
+    var expanded by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            MobileIcon(if (expanded) R.drawable.kubai_chevron_down else R.drawable.kubai_chevron_right, 14.dp, colors.onSurfaceVariant)
+            Text("执行过程 · ${steps.size} 步", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
+        if (expanded) {
+            Surface(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceContainerLow,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (step in steps) {
+                        TraceStepRow(step, model = null, traceUrl = null, version = null, stepIndex = null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunTraceSection(model: Workbench, chat: ChatKey, message: Message) {
+    var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var steps by remember(message.id) { mutableStateOf(message.traceSteps.takeIf { it.isNotEmpty() }) }
+    var loading by remember(message.id) { mutableStateOf(false) }
+    var error by remember(message.id) { mutableStateOf<String?>(null) }
+    var retry by remember(message.id) { mutableIntStateOf(0) }
+    val ref = message.traceRef
+    val count = ref?.count ?: message.traceSteps.size
+    val colors = MaterialTheme.colorScheme
+    LaunchedEffect(expanded, ref, retry) {
+        if (!expanded || steps != null || ref == null) return@LaunchedEffect
+        loading = true
+        error = null
+        try {
+            val result = model.resource(
+                "api/conversations/${chat.id}/messages/${message.id}/trace",
+                mapOf("version" to ref.version, "page" to "0"),
+            )
+            steps = result.objects("steps")
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = failure.message ?: "无法读取执行过程"
+        } finally {
+            loading = false
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            MobileIcon(if (expanded) R.drawable.kubai_chevron_down else R.drawable.kubai_chevron_right, 14.dp, colors.onSurfaceVariant)
+            Text("已执行 $count 个步骤", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
+        if (expanded) {
+            Surface(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceContainerLow,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when {
+                        loading && steps == null -> Text("正在加载…", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        error != null && steps == null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
+                            TextButton({ retry++ }, colors = neutralTextColors()) { Text("重试") }
+                        }
+                        steps != null -> steps.orEmpty().forEachIndexed { idx, step ->
+                            TraceStepRow(
+                                step, model = model,
+                                traceUrl = ref?.let { "api/conversations/${chat.id}/messages/${message.id}/trace" },
+                                version = ref?.version, stepIndex = idx,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TraceStepRow(step: JSONObject, model: Workbench?, traceUrl: String?, version: String?, stepIndex: Int?) {
+    val colors = MaterialTheme.colorScheme
+    val status = step.text("status")
+    val hasDetail = step.optBoolean("hasDetail") || !step.string("detail").isNullOrBlank()
+    var open by remember(step.text("id")) { mutableStateOf(false) }
+    var detail by remember(step.text("id")) { mutableStateOf(step.string("detail")) }
+    var detailLoading by remember(step.text("id")) { mutableStateOf(false) }
+    LaunchedEffect(open) {
+        if (!open || detail != null || model == null || traceUrl == null || version == null || stepIndex == null) return@LaunchedEffect
+        detailLoading = true
+        try {
+            val result = model.resource(traceUrl, mapOf("version" to version, "step" to stepIndex.toString(), "offset" to "0"))
+            detail = result.string("detail").orEmpty()
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            detail = failure.message ?: "无法读取步骤详情"
+        } finally {
+            detailLoading = false
+        }
+    }
+    val dotColor = when (status) {
+        "completed" -> Color(0xFF18C964)
+        "failed" -> colors.error
+        "running" -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    val elapsed = (step.opt("durationMs") as? Number)?.toLong()?.takeIf { it >= 0 }
+        ?: run {
+            val s = step.string("startedAt")?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            val e = step.string("finishedAt")?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+            if (s != null && e != null && e >= s) e - s else null
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().let {
+                if (hasDetail) it.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button) { open = !open } else it
+            }.padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+            Text(traceStepLabel(step), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (elapsed != null) MonoLabel(formatElapsedMs(elapsed))
+            if (hasDetail) MobileIcon(if (open) R.drawable.kubai_chevron_down else R.drawable.kubai_chevron_right, 13.dp, colors.onSurfaceVariant)
+        }
+        if (open) {
+            val body = when {
+                detailLoading && detail == null -> "正在加载…"
+                else -> detail.orEmpty().ifBlank { "（无输出）" }
+            }
+            SelectionContainer {
+                Text(
+                    body,
+                    Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp))
+                        .horizontalScroll(rememberScrollState()).padding(8.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = LocalEntraMono.current, lineHeight = 17.sp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap(), literal: Boolean = false) {
     val dark = LocalDarkAppearance.current
+    val chatFont = LocalChatFontSize.current
+    val baseStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = chatFont.sizeSp.sp,
+        lineHeight = chatFont.lineHeightSp.sp,
+    )
     val names = remember(memberColors) {
         memberColors.keys.filter(String::isNotBlank).sortedByDescending(String::length)
             .takeIf { it.isNotEmpty() }?.joinToString("|", transform = Regex::escape)?.let { alternatives ->
@@ -1080,46 +1603,226 @@ internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyM
     val mono = LocalEntraMono.current
     val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
     val linkColor = if (dark) Color(0xFF92C4FF) else Color(0xFF165CAA)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (block in remember(text, literal) { markdownBlocks(text, literal) }) {
-            if (block !is org.commonmark.node.FencedCodeBlock) {
-                val paragraph = remember(block, mono, codeBackground, linkColor, names, memberColors, dark, literal) {
-                    markdownText(block, mono, codeBackground, linkColor, names, memberColors, dark && !literal)
-                }
-                if (paragraph.isNotEmpty()) {
-                    val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
-                    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-                    Text(paragraph, style = MaterialTheme.typography.bodyMedium, onTextLayout = { layout = it },
-                        modifier = if (underlines.isEmpty()) Modifier else Modifier.drawBehind {
-                            val measured = layout ?: return@drawBehind
-                            if (measured.layoutInput.text != paragraph) return@drawBehind
-                            for (member in underlines) {
-                                val firstLine = measured.getLineForOffset(member.start)
-                                val lastLine = measured.getLineForOffset(member.end - 1)
-                                for (line in firstLine..lastLine) {
-                                    val start = maxOf(member.start, measured.getLineStart(line))
-                                    val end = minOf(member.end, measured.getLineEnd(line, visibleEnd = true))
-                                    if (start >= end) continue
-                                    val bounds = measured.getPathForRange(start, end).getBounds()
-                                    val y = minOf(measured.getLineBottom(line) - 1.dp.toPx(), measured.getLineBaseline(line) + 2.dp.toPx())
-                                    drawLine(memberColors.getValue(member.item), Offset(bounds.left, y), Offset(bounds.right, y), 2.dp.toPx())
+    val blocks = remember(text, literal) { markdownBlocks(text, literal) }
+    MarkdownBlockList(blocks, baseStyle, mono, codeBackground, linkColor, names, memberColors, dark && !literal)
+}
+
+@Composable
+private fun MarkdownBlockList(
+    blocks: List<Node>,
+    baseStyle: TextStyle,
+    mono: androidx.compose.ui.text.font.FontFamily,
+    codeBackground: Color,
+    linkColor: Color,
+    names: Regex?,
+    memberColors: Map<String, Color>,
+    darkMentions: Boolean,
+) {
+    val colors = MaterialTheme.colorScheme
+    val dark = LocalDarkAppearance.current
+    @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (block in blocks) {
+            when (block) {
+                is TableBlock -> {
+                    val table = remember(block) { extractMarkdownTable(block) }
+                    if (table.headers.isNotEmpty() || table.rows.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Column(Modifier.horizontalScroll(rememberScrollState())) {
+                                if (table.headers.isNotEmpty()) {
+                                    Row(Modifier.background(colors.surfaceContainerHigh)) {
+                                        table.headers.forEachIndexed { colIndex, cell ->
+                                            val text = remember(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
+                                                markdownText(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                                            }
+                                            Box(
+                                                Modifier.widthIn(min = 84.dp, max = 240.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                                contentAlignment = when (table.alignments.getOrNull(colIndex)) {
+                                                    TableCell.Alignment.RIGHT -> Alignment.CenterEnd
+                                                    TableCell.Alignment.CENTER -> Alignment.Center
+                                                    else -> Alignment.CenterStart
+                                                },
+                                            ) {
+                                                Text(text, style = baseStyle.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = (baseStyle.fontSize.value - 1f).coerceAtLeast(12f).sp,
+                                                    lineHeight = (baseStyle.lineHeight.value - 2f).coerceAtLeast(17f).sp,
+                                                ))
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = colors.outlineVariant)
+                                }
+                                table.rows.forEachIndexed { rowIndex, row ->
+                                    if (rowIndex > 0) HorizontalDivider(color = colors.outlineVariant)
+                                    Row {
+                                        row.forEachIndexed { colIndex, cell ->
+                                            val text = remember(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
+                                                markdownText(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                                            }
+                                            Box(
+                                                Modifier.widthIn(min = 84.dp, max = 240.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                                contentAlignment = when (table.alignments.getOrNull(colIndex)) {
+                                                    TableCell.Alignment.RIGHT -> Alignment.CenterEnd
+                                                    TableCell.Alignment.CENTER -> Alignment.Center
+                                                    else -> Alignment.CenterStart
+                                                },
+                                            ) {
+                                                Text(text, style = baseStyle.copy(
+                                                    fontSize = (baseStyle.fontSize.value - 1f).coerceAtLeast(12f).sp,
+                                                    lineHeight = (baseStyle.lineHeight.value - 2f).coerceAtLeast(17f).sp,
+                                                ))
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        })
+                        }
+                    }
                 }
-            } else {
-                val part = block.literal.trimEnd('\n')
-                var expanded by rememberSaveable { mutableStateOf(part.length < 600) }
-                val language = block.info.orEmpty().ifBlank { "代码" }
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small) {
-                    Column(Modifier.padding(8.dp)) {
-                        TextButton({ expanded = !expanded }, colors = neutralTextColors()) { Text(if (expanded) "收起 $language" else "展开 $language") }
-                        if (expanded) Text(part, style = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalEntraMono.current))
+                is Heading -> {
+                    val scale = when (block.level) {
+                        1 -> 1.32f
+                        2 -> 1.2f
+                        3 -> 1.12f
+                        4 -> 1.06f
+                        else -> 1.02f
+                    }
+                    val headingStyle = baseStyle.copy(
+                        fontSize = (baseStyle.fontSize.value * scale).sp,
+                        lineHeight = (baseStyle.lineHeight.value * scale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val content = remember(block, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
+                        markdownText(block, mono, codeBackground, linkColor, names, memberColors, darkMentions, scaleHeading = false)
+                    }
+                    if (content.isNotEmpty()) {
+                        MarkdownInlineText(content, headingStyle, memberColors, Modifier.padding(top = 4.dp))
+                    }
+                }
+                is BulletList, is OrderedList -> {
+                    var number = (block as? OrderedList)?.markerStartNumber ?: 1
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (item in generateSequence(block.firstChild) { it.next }.filterIsInstance<ListItem>()) {
+                            val marker = if (block is OrderedList) "${number++}." else "•"
+                            val children = remember(item) { generateSequence(item.firstChild) { it.next }.toList() }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    marker,
+                                    Modifier.widthIn(min = if (block is OrderedList) 20.dp else 10.dp),
+                                    style = baseStyle.copy(fontWeight = if (block is OrderedList) FontWeight.Medium else FontWeight.Bold),
+                                    color = if (block is OrderedList) colors.onSurfaceVariant else colors.onSurface,
+                                )
+                                Box(Modifier.weight(1f)) {
+                                    MarkdownBlockList(children, baseStyle, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                                }
+                            }
+                        }
+                    }
+                }
+                is BlockQuote -> {
+                    val children = remember(block) { generateSequence(block.firstChild) { it.next }.toList() }
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(6.dp))
+                            .background(colors.surfaceContainerLow.copy(alpha = if (dark) .55f else .85f)),
+                    ) {
+                        Box(Modifier.width(3.dp).fillMaxHeight()
+                            .background(colors.outline, RoundedCornerShape(2.dp)))
+                        Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            MarkdownBlockList(children, baseStyle.copy(color = colors.onSurfaceVariant), mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                        }
+                    }
+                }
+                is FencedCodeBlock, is IndentedCodeBlock -> {
+                    val part = when (block) {
+                        is FencedCodeBlock -> block.literal.trimEnd('\n')
+                        is IndentedCodeBlock -> block.literal.trimEnd('\n')
+                        else -> ""
+                    }
+                    val language = (block as? FencedCodeBlock)?.info.orEmpty().ifBlank { "代码" }
+                    var expanded by rememberSaveable(part.hashCode()) { mutableStateOf(part.length < 600) }
+                    var copied by remember { mutableStateOf(false) }
+                    Surface(color = codeBackground, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(language, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                TextButton({
+                                    clipboard.setText(AnnotatedString(part))
+                                    copied = true
+                                }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), colors = neutralTextColors()) {
+                                    Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (part.length >= 600) {
+                                    TextButton({ expanded = !expanded },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        colors = neutralTextColors()) {
+                                        Text(if (expanded) "收起" else "展开", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                            if (expanded) {
+                                HorizontalDivider(color = colors.outlineVariant)
+                                Text(
+                                    part,
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono, lineHeight = 19.sp),
+                                )
+                            }
+                        }
+                    }
+                }
+                is ThematicBreak -> {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
+                }
+                else -> {
+                    val paragraph = remember(block, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
+                        markdownText(block, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                    }
+                    if (paragraph.isNotEmpty()) {
+                        MarkdownInlineText(paragraph, baseStyle, memberColors)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun MarkdownInlineText(
+    paragraph: AnnotatedString,
+    style: TextStyle,
+    memberColors: Map<String, Color>,
+    modifier: Modifier = Modifier,
+) {
+    val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        paragraph, style = style, onTextLayout = { layout = it },
+        modifier = if (underlines.isEmpty()) modifier else modifier.drawBehind {
+            val measured = layout ?: return@drawBehind
+            if (measured.layoutInput.text != paragraph) return@drawBehind
+            for (member in underlines) {
+                val firstLine = measured.getLineForOffset(member.start)
+                val lastLine = measured.getLineForOffset(member.end - 1)
+                for (line in firstLine..lastLine) {
+                    val start = maxOf(member.start, measured.getLineStart(line))
+                    val end = minOf(member.end, measured.getLineEnd(line, visibleEnd = true))
+                    if (start >= end) continue
+                    val bounds = measured.getPathForRange(start, end).getBounds()
+                    val y = minOf(measured.getLineBottom(line) - 1.dp.toPx(), measured.getLineBaseline(line) + 2.dp.toPx())
+                    drawLine(memberColors.getValue(member.item), Offset(bounds.left, y), Offset(bounds.right, y), 2.dp.toPx())
+                }
+            }
+        },
+    )
 }
 
 private fun messageDay(value: String) =
@@ -1134,13 +1837,12 @@ private fun MessageActions(message: Message, quote: (() -> Unit)?, reply: (() ->
     val time = remember(message.createdAt) {
         runCatching { Instant.parse(message.createdAt).atZone(ZoneId.systemDefault()).format(messageTimeFormat) }.getOrNull()
     }
-    val clock: @Composable () -> Unit = {
-        if (time != null) MonoLabel(time)
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (message.mine) clock()
+    Column(
+        horizontalAlignment = if (message.mine) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         Box {
-            Box(Modifier.size(36.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { menu = true }
+            Box(Modifier.size(32.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { menu = true }
                 .semantics { contentDescription = "消息操作" }, contentAlignment = Alignment.Center) {
                 MobileIcon(R.drawable.kubai_more_horizontal, 16.dp)
             }
@@ -1155,7 +1857,20 @@ private fun MessageActions(message: Message, quote: (() -> Unit)?, reply: (() ->
                 if (branch != null) DropdownMenuItem(text = { Text("从这条消息创建工作区") }, onClick = { branch(); menu = false })
             }
         }
-        if (!message.mine) clock()
+        if (time != null) {
+            Text(
+                time,
+                maxLines = 1,
+                softWrap = false,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = LocalEntraMono.current,
+                    fontFeatureSettings = "tnum",
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                ),
+            )
+        }
     }
 }
 
