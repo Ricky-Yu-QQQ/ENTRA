@@ -860,8 +860,10 @@ export function Chat(p: {
                         {row(body, undefined, "origin")}
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
-                        <Show when={interaction().workspaceActivity === "completed" && interaction().workspaceDelivery}>
-                          {activity(<span>{t("完成任务", "Task completed")}</span>, openLinkedMessage)}
+                        {/* A workspace result is not evidence of business closure. Nonempty
+                            replies already link to the parent through MessageActions. */}
+                        <Show when={interaction().workspaceActivity === "completed" && !body() && interaction().workspaceDelivery}>
+                          {activity(<span>{t("查看主聊天", "View main chat")}</span>, openLinkedMessage)}
                         </Show>
                         <Show when={interaction().workspaceActivity !== "completed"}>
                           {activity(<span>{interaction().workspaceActivity === "progress"
