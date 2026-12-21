@@ -172,7 +172,7 @@ function reject(db: DatabaseSync, query: string, reason: string) {
   if (db.prepare(query).get()) throw Error("Upgrade blocked: " + reason);
 }
 
-export function upgradeCopy(db: DatabaseSync) {
+export function upgradeCopy(db: DatabaseSync, activate = false) {
   if (!db.prepare("PRAGMA foreign_keys").get()?.foreign_keys)
     throw Error("Foreign keys required");
   db.exec("BEGIN IMMEDIATE");
@@ -250,6 +250,20 @@ export function upgradeCopy(db: DatabaseSync) {
       "SELECT 1 FROM pragma_integrity_check WHERE integrity_check!='ok'",
       "integrity",
     );
+    if (activate) {
+      // The existing daemon owns the outbox. Never invent a receipt or
+      // consume its retry key during schema conversion.
+      reject(db, `SELECT 1 FROM legacy_results
+        UNION ALL SELECT 1 FROM mail_outbox WHERE state IN ('unknown','queued')
+        UNION ALL SELECT 1 FROM tasks WHERE status NOT IN ('COMPLETED','FAILED','CANCELLED','CREATED') OR lease_owner IS NOT NULL
+        UNION ALL SELECT 1 FROM background_waits WHERE state='waiting'
+        UNION ALL SELECT 1 FROM approvals WHERE status='pending'
+        UNION ALL SELECT 1 FROM external_actions WHERE status='pending'
+        UNION ALL SELECT 1 FROM mail_execution WHERE verification='unknown' OR (operation IS NOT NULL AND verification IS NULL)
+        UNION ALL SELECT 1 FROM workspace_outgoing WHERE json_extract(state,'$.status') NOT IN ('COMPLETED','FAILED','CANCELLED')
+          OR EXISTS(SELECT 1 FROM json_each(state,'$.followUps') WHERE NOT coalesce(json_extract(value,'$.finished'),0))`,
+        "legacy work has not drained");
+    }
     rehearsalSnapshot(db);
     db.exec("PRAGMA user_version=40; COMMIT");
   } catch (error) {

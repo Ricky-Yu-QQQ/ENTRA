@@ -1,3 +1,4 @@
+import { upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -118,12 +119,14 @@ export class EntraDatabase {
   private nextSavepoint = 0;
   private commitCallbacks: (() => void)[] | undefined;
 
-  constructor(filename = ":memory:") {
+  constructor(filename = ":memory:", options?: { execution: true }) {
     if (filename !== ":memory:") mkdirSync(dirname(filename), { recursive: true });
     this.sqlite = new DatabaseSync(filename);
     try {
       this.sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
-      runMigrations(this.sqlite);
+      if (!options?.execution || this.sqlite.prepare("PRAGMA user_version").get()?.user_version !== 40)
+        runMigrations(this.sqlite);
+      if (options?.execution) upgradeCopy(this.sqlite, true);
     } catch (error) {
       this.sqlite.close();
       throw error;
