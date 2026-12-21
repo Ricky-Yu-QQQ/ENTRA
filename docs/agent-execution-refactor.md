@@ -170,3 +170,24 @@ npx vitest run apps/server/test/{execution-dot,execution-multi,persistent-execut
 ```
 
 现有原生壳没有匹配本轮构建。必须在可聚焦的 macOS 会话中使用含当前资源的测试壳复测。真实运行器会话恢复、历史责任的实际对账、旧库完整切换、Dot 订阅模式及跨主机验收仍待完成。
+
+## macOS 候选原生复测与后续增量
+
+在 ece1009fac8f5e1e17dfa8326ec35d39ef5f349b 上，四项测试均通过。每项单独启动 Tauri 隔离壳和本轮守护进程，核验实际脚本和样式、WKWebView 可见且聚焦、原生 connection_info 与专用回环端口一致、守护进程 execution 为 2。机器人身份和 Codex 协议对端为合成夹具。
+
+- 主脚本 index-DmmXF4Qd.js 的 SHA-256 为 b0fca39e07f66541a7ec46db3c73a81705eebbd3f1d4f6b4c0434bdfea80b565。测试壳打包签名前 SHA-256 为 5670583dbfa83ecb701febaa21e1772c74213de1237bd7fb54d8a6ee9cd51fe1。
+- 过程展开首轮未显示用时。原用户输入先于领取发布，历史中 runId 为空，无法与助手消息计算耗时。按会话、Bot、范围和代次从已领取尝试关联输入后，展示用时、展开、读取命令详情及收起通过。原始事件保持不变。
+- 两份工作区结果在审批前显示已收到，交付后分别显示已交付。主聊排队和汇总期间追加、侧聊排队转追加也通过。
+- 复用壳前先验证本机指纹。以下命令要求 ENTRA_DESKTOP_NATIVE_BINARY 已指向匹配的调试壳。当前版本模式不准备旧版升级测试夹具，不能用于验证旧版升级。
+
+```sh
+: "${ENTRA_DESKTOP_NATIVE_BINARY:?select the verified native test binary}"
+export ENTRA_DESKTOP_NATIVE_BINARY ENTRA_NATIVE_CURRENT_ONLY=1 ENTRA_NATIVE_EXECUTION_TESTS=1
+for scenario in 'expands a workspace process' 'batches two workspace reports' 'keeps a streaming main reply' 'queues workspace Enter'; do
+  node --test --test-name-pattern="$scenario" apps/desktop/native-tests/run.mjs || exit 1
+done
+```
+
+后续 0d022ee 增加专用 Dot 私聊订阅，ed76f67 在显式配置的独立 Codex 入口接通指定规则的只读无变化检查，27fe6b9 补充无头测试的发送前断言和延迟对照。这些增量未重新计入上述原生版本。并行运行无头测试三轮和延迟 Bot 列表 650 毫秒的对照均未重现此前超时。不能认定历史超时根因已经查明。
+
+仅在已配置的候选入口同时提供 ENTRA_EXECUTION_ROUTINE 和正数 ENTRA_ROUTINE_INTERVAL_MS 时启用规则轮询。按规则所属 Bot 的唯一授权主聊领取，派发前后复查规则，关闭工具、审批和追加。当前只覆盖只读无变化检查，非静默结果不作为成功交付。关联目标、变更通知、跨主机授权及运行器中断后的真实副作用对账仍需独立验收。
