@@ -1100,7 +1100,7 @@ test("queues input during a remote Codex turn and queues retryable follow-ups on
     await editor.press("Enter");
     const pending = peer.tab.getByRole("list", { name: "待处理的消息" });
     await expect(pending.getByRole("listitem")).toHaveText([
-      "First remote follow-up当前回复结束后优先处理", "Second remote follow-up当前回复结束后优先处理",
+      "First remote follow-up当前回复结束后优先处理撤回", "Second remote follow-up当前回复结束后优先处理撤回",
     ]);
     await peer.tab.screenshot({ path: info.outputPath("chat-followups-queued.png") });
     await peer.tab.getByRole("button", { name: "停止生成", exact: true }).click();

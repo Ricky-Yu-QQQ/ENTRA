@@ -1115,7 +1115,8 @@ test("workspace shortcut preference survives reload and leaves both main chat sh
   await editor.fill("Fixture reply: 第二条");
   await editor.press("Enter");
   await expect(queue.locator("li")).toHaveText([/第一条/, /第二条/]);
-  await expect(queue.getByRole("button")).toHaveCount(0);
+  await expect(queue.getByRole("button", {name:"改为追加"})).toHaveCount(0);
+  await expect(queue.getByRole("button", {name:"撤回"})).toHaveCount(2);
   await expect(feed).not.toContainText("第一条");
   await page.reload();
   await expect(queue.locator("li")).toHaveCount(2);
