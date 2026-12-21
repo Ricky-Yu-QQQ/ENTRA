@@ -46,6 +46,13 @@ export interface ExecutionHost {
     scope: ThreadScope;
     identity: string;
     remote: string;
+    localHost: string;
+    remoteHost: string;
+    workspace: string;
+    hosts: Pick<
+      import("./workspace-hosts.js").WorkspaceHosts,
+      "connectorDirectory"
+    >;
     secret: string;
   };
   allowDevice?: (id: string, scope: ThreadScope) => boolean;
@@ -99,12 +106,26 @@ export function executionApp(
     !authorize(scope)
   )
     throw Error("Requires isolated private execution");
-  const peer = host.peer;
+  const peer = host.peer && Object.freeze({ ...host.peer });
+  const paired = () => {
+    if (!peer) return false;
+    const directory = peer.hosts.connectorDirectory();
+    return (
+      directory.workspace === peer.workspace &&
+      directory.self === peer.localHost &&
+      directory.peers.some((p) => p.id === peer.remoteHost)
+    );
+  };
   const peerScope = peer && Object.freeze({ ...peer.scope });
   const mailPath = "/api/execution/mail";
   if (
     peer &&
     (!z.string().uuid().safeParse(peer.secret).success ||
+      !peer.workspace ||
+      !peer.localHost ||
+      !peer.remoteHost ||
+      peer.localHost === peer.remoteHost ||
+      !paired() ||
       !peer.remote ||
       !peer.identity ||
       peer.remote === peer.identity)
@@ -155,6 +176,7 @@ export function executionApp(
     if (mail) {
       if (req.headers.authorization !== "Bearer " + peer.secret)
         return reply.code(401).send();
+      if (!paired()) return reply.code(403).send();
     } else {
       const principal = auth.authenticate(
         req,
@@ -396,6 +418,7 @@ export function executionApp(
           identity: () => peer.identity,
           incoming: () => peerScope,
           allow: (s, d, from, target, files) =>
+            paired() &&
             authorize(s) &&
             target.type === "agent" &&
             !files.length &&
@@ -469,7 +492,7 @@ export function executionApp(
       }
       const work = Promise.resolve()
         .then(async () => {
-          if (failed) return;
+          if (failed || (thread === peerScope && !paired())) return;
           if (!authorize(thread)) throw Error("Access revoked");
           if (thread === scope && approvedRun) {
             if (!host.approved?.(approvedRun)) throw Error("Approval revoked");

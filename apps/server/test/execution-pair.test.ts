@@ -14,6 +14,9 @@ it("routes authenticated paired requests through two application schedulers with
   const stores = [candidateStorage(), candidateStorage()];
   const dbs = stores.map((s) => s.sqlite);
   const names = ["A", "B"];
+  let connected = true,
+    workspace = "pair",
+    self = "host1";
   const statuses: string[] = [];
   const requestId = randomUUID();
   let reply = "",
@@ -29,6 +32,18 @@ it("routes authenticated paired requests through two application schedulers with
         workspaces: [{ ...scope, conversationId: "side" }],
         peer: {
           scope: { ...scope, conversationId: "other", scopeId: "pair" },
+          localHost: "host" + i,
+          remoteHost: "host" + (1 - i),
+          workspace: "pair",
+          hosts: {
+            connectorDirectory: () => ({
+              workspace,
+              self: i === 1 ? self : "host0",
+              peers: connected
+                ? [{ id: "host" + (1 - i), name: "fixture", online: true }]
+                : [],
+            }),
+          },
           remote: names[1 - i],
           secret: secrets[i],
           identity: names[i],
@@ -111,6 +126,28 @@ it("routes authenticated paired requests through two application schedulers with
     for (const app of apps)
       urls.push(await app.listen({ host: "127.0.0.1", port: 0 }));
     const headers = { authorization: "Bearer " + apps[0].authToken };
+    const revoked = () =>
+      apps[1].inject({
+        method: "POST",
+        url: "/api/execution/mail",
+        headers: { authorization: "Bearer " + secrets[1] },
+        payload: {
+          from: "A",
+          target: { type: "agent", id: "B" },
+          requestId: randomUUID(),
+          message: "test",
+          priority: true,
+        },
+      });
+    connected = false;
+    expect((await revoked()).statusCode).toBe(403);
+    connected = true;
+    workspace = "replacement";
+    expect((await revoked()).statusCode).toBe(403);
+    workspace = "pair";
+    self = "replacement";
+    expect((await revoked()).statusCode).toBe(403);
+    self = "host1";
     const long = await apps[1].inject({
       method: "POST",
       url: "/api/execution/mail",
