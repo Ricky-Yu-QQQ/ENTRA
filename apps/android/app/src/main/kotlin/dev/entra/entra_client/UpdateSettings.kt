@@ -34,8 +34,9 @@ internal fun UpdateSettings(model: Workbench) {
                 val download = release.patch ?: release.apk
                 val size = Formatter.formatShortFileSize(context, download.size)
                 PanelDivider()
+                val sizeLabel = stringResource(if (release.patch == null) R.string.update_full_size else R.string.update_delta_size, size)
                 PhoneRow(stringResource(R.string.update_available_version, release.name),
-                    detail = stringResource(if (release.patch == null) R.string.update_full_size else R.string.update_delta_size, size))
+                    detail = if (release.fromGitHub) "GitHub · $sizeLabel" else sizeLabel)
             }
         }
         PhoneSection("工作区守护进程") {

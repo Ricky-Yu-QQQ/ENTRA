@@ -28,9 +28,13 @@ node apps/android/scripts/generate-icons.mjs
 node apps/android/scripts/generate-icons.mjs --check
 ```
 
-## 差分 OTA
+## 差分 OTA 与 GitHub Release 更新
 
-桌面 GitHub Release 不会发布 Android 预览包。预览版通过指定工作区的守护进程分发，只有连接该工作区的设备才能获取更新。需要与桌面显示相同版本号时，发布命令可传入 `--version-name`，升级顺序仍由 Android 的 `versionCode` 决定。
+正式版（`dev.entra.entra_client`）支持与桌面端共用 `v*.*.*` GitHub Release 自动检查并下载更新。发版流水线仅在检测到 Android 相关文件（`apps/android/`、`apps/server/native-tailnet/`、`packages/contracts/workbench.json`、共享头像/启动器/品牌资源等）相对上一正式版发生改动时重新构建并签名 APK；无改动时直接沿用上一版的 `android-latest.json`，避免手机收到无意义更新。需要在仓库 Secrets 配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD` 才会触发 CI 签名构建。
+
+注意：早期使用调试签名的 Flutter 版或 `nativepreview` 调试包与正式签名密钥不同，无法直接覆盖安装；首次切换到正式版需卸载旧包后重新安装并配对，之后的 GitHub Release 正式版可原地在线升级。
+
+调试预览版（`dev.entra.entra_client.nativepreview`）仍通过指定工作区的守护进程分发，只有连接该工作区的设备才能获取更新。正式版在有更高版本或同版本差分包时也会并行探测已连接的工作区。需要与桌面显示相同版本号时，发布命令可传入 `--version-name`，升级顺序仍由 Android 的 `versionCode` 决定。
 
 手机先覆盖安装一次支持 OTA 的 APK，再从「设置 → 更新与守护进程」安装后续版本。在线时通过工作区连接收到更新提示，打开应用时也会检查。允许安装应用的权限和最终安装确认使用 Android 系统界面。
 
@@ -50,6 +54,6 @@ Android 启动时先从本机加密缓存恢复会话列表，再连接各主机
 
 在「设置 → 设备与配对」撤销本机授权。守护进程确认撤销后，手机清除凭据，其他主机同步撤销记录。同一安装再次向同一台主机扫码时复用设备记录，并轮换访问令牌。设备标识保存在应用私有数据中。
 
-相同应用签名下，正式版本使用原 Android 应用标识，并沿用 Flutter 版的设备凭据文件和 Tailnet 状态目录。发布前需要用实际发布密钥和已有安装验证原地升级。调试版本通过单独配对连接隔离工作区。
+相同应用签名下，正式版本使用原 Android 应用标识，并沿用 Flutter 版的设备凭据文件和 Tailnet 状态目录。若手机当前安装的是旧调试签名 Flutter 版，因签名密钥不同无法覆盖安装，需卸载旧包后安装新正式版并重新配对；后续同签名正式版即可原地升级。调试版本通过单独配对连接隔离工作区。
 
 `platform` 内的设备凭据和 Tailnet 封装也供 Flutter 基线使用。新的工作台接入现有设备权限、HTTP 接口、WebSocket 日志游标和 A2UI 动作路由。

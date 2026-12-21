@@ -10,7 +10,7 @@ on:
       platform:
         description: Platforms to rebuild for an unpublished release tag
         type: choice
-        options: [all, macos, linux, windows]
+        options: [all, macos, linux, windows, android]
         default: all
 
 permissions:
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created)
+    if: (github.event_name == 'workflow_dispatch' && inputs.platform != 'android') || (github.event_name == 'push' && github.event.created)
     name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -129,7 +129,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" "$zip" "$zip.sha256" --clobber
 
   prepare-updater:
-    if: inputs.platform != 'windows'
+    if: inputs.platform != 'windows' && inputs.platform != 'android'
     needs: build
     runs-on: ubuntu-24.04
     steps:
@@ -146,6 +146,151 @@ jobs:
           node scripts/desktop-release-manifest.mjs prepare "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" "$RUNNER_TEMP/release.json"
           gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" --clobber
 
+  android:
+    if: (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')) || (github.event_name == 'push' && github.event.created)
+    name: Android APK (change-aware)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Verify release tag
+        shell: bash
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "The release tag must point to a commit on main" >&2
+            exit 1
+          fi
+          case "$GITHUB_REF_NAME" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Expected stable tag vX.Y.Z, got $GITHUB_REF_NAME" >&2; exit 1 ;;
+          esac
+      - id: plan
+        name: Plan Android build or manifest carry-forward
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DISPATCH_PLATFORM: ${{ inputs.platform }}
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          prev_tag="$(gh release list --exclude-drafts --exclude-pre-releases -L 20 --json tagName --jq "[.[] | select(.tagName != \"$GITHUB_REF_NAME\" and (.tagName | test(\"^v[0-9]+\\\\.[0-9]+\\\\.[0-9]+$\"))) | .tagName][0] // \"\"")"
+          prev_manifest=""
+          if [ -n "$prev_tag" ]; then
+            has_prev_manifest="$(gh release view "$prev_tag" --json assets --jq '.assets | any(.name == "android-latest.json")')"
+            if [ "$has_prev_manifest" = "true" ]; then
+              rm -f "$RUNNER_TEMP/android-latest.json" "$RUNNER_TEMP/prev-android-latest.json"
+              gh release download "$prev_tag" --pattern android-latest.json --dir "$RUNNER_TEMP"
+              mv "$RUNNER_TEMP/android-latest.json" "$RUNNER_TEMP/prev-android-latest.json"
+              prev_manifest="$RUNNER_TEMP/prev-android-latest.json"
+            fi
+          fi
+          echo "prev_manifest=$prev_manifest" >> "$GITHUB_OUTPUT"
+          needs_build=true
+          if [ "$DISPATCH_PLATFORM" != "android" ] && [ -n "$prev_manifest" ]; then
+            needs_build="$(node scripts/android-release-manifest.mjs should-build "$prev_tag" HEAD)"
+          fi
+          if [ "$needs_build" = "true" ]; then
+            if [ "$HAS_KEYSTORE" = "true" ]; then
+              echo "mode=build" >> "$GITHUB_OUTPUT"
+            elif [ "$DISPATCH_PLATFORM" = "android" ]; then
+              echo "Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD" >&2
+              exit 1
+            elif [ -n "$prev_manifest" ]; then
+              echo "::warning::Android changes detected, but release signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing. Carrying forward previous android-latest.json."
+              echo "mode=carry-forward" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Android release signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are missing. Skipping Android release asset."
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ -n "$prev_manifest" ]; then
+            echo "mode=carry-forward" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Setup Java 17
+        if: steps.plan.outputs.mode == 'build'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK packages
+        if: steps.plan.outputs.mode == 'build'
+        shell: bash
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006"
+      - if: steps.plan.outputs.mode == 'build'
+        run: npm ci
+      - name: Build and sign Android release APK
+        if: steps.plan.outputs.mode == 'build'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ENTRA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ENTRA_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ENTRA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PREV_MANIFEST: ${{ steps.plan.outputs.prev_manifest }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          export ENTRA_ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          version_code="$(node scripts/android-release-manifest.mjs version-code "$GITHUB_REF_NAME" ${PREV_MANIFEST:+"$PREV_MANIFEST"})"
+          version_name="${GITHUB_REF_NAME#v}"
+          (cd apps/android && ./gradlew :app:testDebugUnitTest :app:assembleRelease -PentraAndroidVersionCode="$version_code" -PentraAndroidVersionName="$version_name" --no-daemon)
+          node scripts/android-release-manifest.mjs build-manifest \
+            "$GITHUB_REPOSITORY" \
+            "$GITHUB_REF_NAME" \
+            apps/android/app/build/outputs/apk/release/app-release.apk \
+            "ENTRA-${version_name}-Android-arm64.apk" \
+            "$RUNNER_TEMP/android-release" \
+            ${PREV_MANIFEST:+"$PREV_MANIFEST"}
+      - name: Clean up release keystore
+        if: always() && steps.plan.outputs.mode == 'build'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+      - name: Carry forward previous android-latest.json
+        if: steps.plan.outputs.mode == 'carry-forward'
+        shell: bash
+        env:
+          PREV_MANIFEST: ${{ steps.plan.outputs.prev_manifest }}
+        run: |
+          node scripts/android-release-manifest.mjs validate-manifest "$GITHUB_REPOSITORY" "$PREV_MANIFEST"
+          mkdir -p "$RUNNER_TEMP/android-release"
+          cp "$PREV_MANIFEST" "$RUNNER_TEMP/android-release/android-latest.json"
+      - if: steps.plan.outputs.mode != 'skip'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Android-release
+          path: ${{ runner.temp }}/android-release
+          if-no-files-found: error
+
+  attach-android:
+    needs: [build, android]
+    if: always() && needs.android.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && needs.android.outputs.mode != 'skip'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Attach Android release files to the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh run download "$GITHUB_RUN_ID" --name Android-release --dir "$RUNNER_TEMP/android-release"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/android-release"/* --clobber
+
   verify-updater:
     if: github.event_name == 'release' && !github.event.release.prerelease && startsWith(github.ref_name, 'v')
     runs-on: ubuntu-24.04
@@ -157,4 +302,14 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Verify public updater downloads and signatures
-        run: node scripts/desktop-release-manifest.mjs verify "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+        run: |
+          node scripts/desktop-release-manifest.mjs verify "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+          status="$(curl -sIL -o /dev/null -w '%{http_code}' "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/android-latest.json")"
+          if [ "$status" = "200" ]; then
+            node scripts/android-release-manifest.mjs verify "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+          elif [ "$status" = "404" ]; then
+            echo "No android-latest.json attached to $GITHUB_REF_NAME; skipping Android manifest check."
+          else
+            echo "Unexpected HTTP status $status checking android-latest.json" >&2
+            exit 1
+          fi
