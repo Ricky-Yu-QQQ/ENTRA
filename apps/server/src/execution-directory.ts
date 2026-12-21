@@ -1,3 +1,4 @@
+import { ConversationApprovalSchema } from "@entra/contracts";
 import type { TraceStep } from "@entra/contracts";
 import { CodexAppServerDriver } from "@entra/providers";
 import { mkdirSync, lstatSync } from "node:fs";
@@ -34,6 +35,39 @@ export class ExecutionDirectory {
     delta: string,
     itemId?: string,
   ) => void;
+  changed?: (scope: ThreadScope) => void;
+  // A permission can only be exercised in the exact live session which asked.
+  private pending = new Map<
+    string,
+    {
+      scope: ThreadScope;
+      approval: z.infer<typeof ConversationApprovalSchema>;
+      resolve: (approved: boolean) => Promise<void>;
+    }
+  >();
+  approvals(scope: ThreadScope) {
+    return [...this.pending.values()]
+      .filter(
+        (p) =>
+          p.scope.conversationId === scope.conversationId &&
+          this.allows(p.scope),
+      )
+      .map((p) => p.approval);
+  }
+  async decide(id: string, approved: boolean) {
+    const p = this.pending.get(id);
+    if (!p || !this.allows(p.scope)) return;
+    const row = this.storage.sqlite
+      .prepare(
+        "SELECT 1 FROM runs r JOIN turns t ON t.id=r.turn_id WHERE r.id=? AND r.state='RUNNING' AND t.state='RUNNING' AND t.agent_id=? AND t.conversation_id=?",
+      )
+      .get(p.approval.runId, p.scope.agentId, p.scope.conversationId);
+    if (!row) return;
+    this.pending.delete(id);
+    await p.resolve(approved);
+    this.changed?.(p.scope);
+    return { ...p.approval, status: approved ? "approved" : "rejected" };
+  }
   private stops = new Set<() => void>();
   stop() {
     for (const stop of this.stops) stop();
@@ -82,12 +116,43 @@ export class ExecutionDirectory {
         modelName: this.storage.getAgent(scope.agentId)!.modelName,
         permissionMode: "read-only",
         disableRuntimeConnectors: true,
+        askRuntimeConnectors: true,
       });
       let body = "";
       const steps = new Map<string, TraceStep>();
       await driver.subscribe(session.id, (event) => {
         if (event.runId !== ctx.runId || event.sessionId !== session.id) return;
         if (ctx.signal.aborted) return;
+        if (event.type === "approval_requested") {
+          if (
+            event.interaction ||
+            event.toolName !== "commandExecution" ||
+            !this.allows(scope)
+          ) {
+            stop();
+            return;
+          }
+          const id = event.approvalId;
+          const approval = ConversationApprovalSchema.parse({
+            ...event,
+            id,
+            conversationId: scope.conversationId,
+            status: "pending",
+          });
+          this.pending.set(id, {
+            scope,
+            approval,
+            resolve: (approved) =>
+              driver.resolveApproval(
+                session.id,
+                id,
+                approved ? "approved" : "rejected",
+              ),
+          });
+          this.changed?.(scope);
+        }
+        if (event.type === "approval_resolved")
+          this.pending.delete(event.approvalId);
         if (event.type === "message_delta" && event.phase === "commentary") {
           const id = "commentary:" + (event.itemId ?? "");
           const previous = steps.get(id);
@@ -138,12 +203,7 @@ export class ExecutionDirectory {
         if (event.type === "run_finished" && body)
           finish({ type: "answer", body, traceSteps: [...steps.values()] });
         else if (
-          [
-            "run_failed",
-            "run_cancelled",
-            "run_finished",
-            "approval_requested",
-          ].includes(event.type)
+          ["run_failed", "run_cancelled", "run_finished"].includes(event.type)
         )
           stop();
       });
@@ -155,6 +215,8 @@ export class ExecutionDirectory {
       });
       return await result;
     } finally {
+      for (const [id, p] of this.pending)
+        if (p.approval.runId === ctx.runId) this.pending.delete(id);
       ctx.signal.removeEventListener("abort", stop);
       this.stops.delete(stop);
       await driver.close();

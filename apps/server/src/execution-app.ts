@@ -182,8 +182,32 @@ export function executionApp(
       (endpoint) => "/api/conversations/:id/" + endpoint,
     ),
   );
+  const approvalRoute = "/api/approvals/:id/resolve";
   const traceRoute = "/api/runs/:id/trace";
   if (directory) {
+    app.post<{ Params: { id: string } }>(approvalRoute, async (req, reply) => {
+      const body = z
+        .object({ approved: z.boolean() })
+        .strict()
+        .safeParse(req.body);
+      if (!body.success) return reply.code(400).send();
+      const approval = await directory.decide(
+        req.params.id,
+        body.data.approved,
+      );
+      if (!approval) return reply.code(409).send();
+      return { approval };
+    });
+    directory.changed = (s) => {
+      if (directory.allows(s))
+        journal.append({
+          id: randomUUID(),
+          type: "thread_updated",
+          conversationId: s.conversationId,
+          payload: { thread: storage.getThread(s.conversationId) },
+          createdAt: new Date().toISOString(),
+        });
+    };
     const savedTrace = "/api/conversations/:id/messages/:messageId/trace";
     chatRoutes.add(savedTrace);
     app.get<{ Params: { id: string; messageId: string } }>(
@@ -333,7 +357,7 @@ export function executionApp(
       }
     }
     if (!authorize(scope)) return reply.code(403).send();
-    if (directory && route === traceRoute) {
+    if (directory && (route === traceRoute || route === approvalRoute)) {
       if (req.authPrincipal?.kind !== "admin") return reply.code(403).send();
       return;
     }
@@ -1084,6 +1108,24 @@ export function executionApp(
         undefined,
         query.compact === "1",
       ),
+      ...(directory?.allows(scope)
+        ? {
+            approvals: directory.approvals(scope),
+            queuedPrompts: db
+              .prepare(
+                `SELECT i.event_id id,p.body content FROM turns t JOIN turn_inputs i ON i.turn_id=t.id JOIN turn_payloads p USING(turn_id,ordinal)
+          WHERE t.state='QUEUED' AND t.legacy_id IS NULL AND i.ordinal=0 AND i.source_kind='chat' AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND i.conversation_id=?
+          AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=i.event_id) ORDER BY t.rowid`,
+              )
+              .all(scope.scopeId, scope.generation, scope.agentId, id)
+              .map((row) => ({
+                ...row,
+                status: "queued",
+                artifacts: [],
+                steerUnsupported: true,
+              })),
+          }
+        : {}),
       executionPending: directory ? active.has(scope) : active.size > 0,
       executionPaused: failed,
     };

@@ -214,10 +214,52 @@ it.each([false, true])(
           try {
             await expect
               .poll(
-                () => frames.filter((e) => e.type === "thread_updated").length,
+                () =>
+                  new Set(
+                    frames
+                      .filter((e) => e.type === "thread_updated")
+                      .map((e) => e.conversationId),
+                  ).size,
               )
               .toBe(8);
             if (!restart) {
+              const path = "conversations/" + ids[4] + "/";
+              const state = async () =>
+                (await api(path + "messages?replyParts=1")).json();
+              const initial = await api(path + "prompt", {
+                content: "Fixture uninterrupted answer",
+                runId: crypto.randomUUID(),
+                allowFollowUp: true,
+                followUpMode: "steer",
+              });
+              expect(initial.status).toBe(202);
+              await expect
+                .poll(async () => (await state()).approvals?.[0]?.summary)
+                .toBe("Finish the answer");
+              const approval = (await state()).approvals[0];
+              const pendingId = crypto.randomUUID();
+              const queued = await api(path + "prompt", {
+                content: "Fixture reply: Next question",
+                runId: pendingId,
+                allowFollowUp: true,
+                followUpMode: "queue",
+              });
+              expect(queued.status).toBe(202);
+              expect((await state()).queuedPrompts[0].id).toBe(pendingId);
+              const resolve = "approvals/" + approval.id + "/resolve";
+              expect(
+                (await api(resolve, { approved: true }, "wrong")).status,
+              ).toBe(401);
+              expect((await api(resolve, { approved: true })).status).toBe(200);
+              expect((await api(resolve, { approved: true })).status).toBe(409);
+              await expect
+                .poll(() => history(ids[4]), { timeout: 5000 })
+                .toEqual([
+                  "Fixture uninterrupted answer",
+                  "此时 Bot B 应该知道完整的上下文。",
+                  "Fixture reply: Next question",
+                  "Next question",
+                ]);
               const res = await api("conversations/" + ids[7] + "/prompt", {
                 content: "Fixture reply boundary same",
               });
