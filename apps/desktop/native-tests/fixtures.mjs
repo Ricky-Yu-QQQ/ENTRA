@@ -50,6 +50,29 @@ async function stageDaemon(checkout, target) {
   });
 }
 
+export function candidateAssets(html) {
+  const assets = [...html.matchAll(/(?:src|href)="\/(assets\/[\w-]+\.(?:js|css))"/g)].map(m => m[1]);
+  assert.ok(assets.some(name => name.startsWith("assets/index-") && name.endsWith(".js")), "Missing candidate entry");
+  return assets;
+}
+
+export function verifyAssets(expected, loaded) {
+  assert.deepEqual([...loaded].sort(), [...expected].sort(), "Candidate asset mismatch");
+}
+
+export async function verifyCandidateWindow(win, host) {
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS !== "1") return;
+  assert.equal((await host.api("health")).execution, 2);
+  const expected = candidateAssets(await readFile(join(desktop, "dist/index.html"), "utf8"));
+  const actual = await waitFor("candidate entry loaded", () => win.evaluate(() => {
+    const paths = [...document.querySelectorAll('script[src],link[rel="stylesheet"]')]
+      .map(el => new URL(el.src || el.href).pathname.slice(1))
+      .filter(path => path.startsWith("assets/"));
+    return document.readyState === "complete" && paths.length ? paths : null;
+  }));
+  verifyAssets(expected, actual);
+}
+
 export async function prepare(root) {
   assert.equal(process.platform, "darwin", "The suite requires a macOS WindowServer session");
   assert.match(process.version, /^v24\./, "The bundled daemon requires Node 24");
@@ -61,7 +84,12 @@ export async function prepare(root) {
     run(process.env.CARGO || join(homedir(), ".cargo/bin/cargo"), ["build", "--locked", "--manifest-path", manifest,
       "--features", "tauri/custom-protocol,native-ui-tests"], { env: { ...process.env, TAURI_CONFIG: buildConfig } });
   }
-  assert.ok((await readFile(binary)).includes("ENTRA_NATIVE_UI "),
+  const executable = await readFile(binary);
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") {
+    const expected = candidateAssets(await readFile(join(desktop, "dist/index.html"), "utf8"));
+    if (executable.includes("assets/index-")) verifyAssets(expected, expected.filter(asset => executable.includes(asset)));
+  }
+  assert.ok(executable.includes("ENTRA_NATIVE_UI "),
     "The executable must contain the opt-in native test driver");
 
   const legacyCheckout = join(root, "v1.1.0-source");

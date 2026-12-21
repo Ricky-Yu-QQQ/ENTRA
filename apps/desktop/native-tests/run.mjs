@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import { test, before, after } from "node:test";
-import { prepare, removeScratch, scratch, waitFor, workspace } from "./fixtures.mjs";
+import { verifyCandidateWindow, prepare, removeScratch, scratch, waitFor, workspace } from "./fixtures.mjs";
 import { nativeWindow } from "./window.mjs";
 
 const details = "#bot-details";
@@ -643,7 +643,7 @@ test("macOS expands a workspace process without opening a trace dialog", async (
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
-  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
+  await verifyCandidateWindow(win, host);
   const { agent, conversation } = await host.api("agents", { body: {
     name: "Process Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -669,7 +669,7 @@ test("macOS batches two workspace reports without splitting the active main answ
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
-  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
+  await verifyCandidateWindow(win, host);
   const { agent } = await host.api("agents", { body: {
     name: "回报验证", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -708,7 +708,7 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
-  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
+  await verifyCandidateWindow(win, host);
   const { agent, conversation } = await host.api("agents", { body: {
     name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
@@ -760,7 +760,7 @@ test("macOS queues workspace Enter and promotes the pending message into the act
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
-  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") assert.equal((await host.api("health")).execution, 2);
+  await verifyCandidateWindow(win, host);
   const { agent, conversation } = await host.api("agents", { body: {
     name: "Queue Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });

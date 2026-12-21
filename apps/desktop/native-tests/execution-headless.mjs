@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { workspace, waitFor } from "./fixtures.mjs";
+import { workspace, waitFor, verifyCandidateWindow } from "./fixtures.mjs";
 
 test("candidate desktop with isolated native fixtures", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "entra-headless-"));
@@ -50,7 +50,9 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   t.after(() => browser.close());
   const page = await browser.newPage({ locale: "zh-CN" });
   page.setDefaultTimeout(5000);
-  await page.addInitScript(() => sessionStorage.setItem("entra.launched", "1"));
+  await page.addInitScript(() => {
+    if (location.protocol === "http:") sessionStorage.setItem("entra.launched", "1");
+  });
   const token = (await readFile(join(host.data, "local-token"), "utf8")).trim();
   expect(
     (
@@ -63,7 +65,12 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   const enter = async (text) => {
     const box = page.locator(".composer textarea");
     await box.fill(text);
-    await box.press("Enter");
+    await expect(box).toHaveValue(text);
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/prompt")),
+      box.press("Enter"),
+    ]);
+    expect(response.status()).toBe(202);
   };
   const approve = () =>
     page.locator(".chat-approval").getByText("批准", { exact: true }).click();
@@ -85,6 +92,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
       : conversation.id;
     await page.goto("about:blank");
     await page.goto(host.url + "/#chat/" + id);
+    await verifyCandidateWindow(page, host);
     await expect(page.locator(".composer textarea")).toBeEnabled();
   }
   await t.test("process", async () => {
