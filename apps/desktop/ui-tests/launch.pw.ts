@@ -11,11 +11,18 @@ test.describe("开屏", { tag: "@launch" }, () => {
   test.use({ viewport: { width: 480, height: 360 } });
 
   test("首次启动时并行恢复工作区，动画收尾后释放画布，刷新不重播", async ({ page }) => {
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
     await page.goto("/");
+    await page.clock.runFor(32);
     await expect(page.locator(".entra-launch canvas")).toBeVisible();
     await expect(page.locator(".shell")).toBeAttached();
     await expect(page.locator("#root")).toHaveJSProperty("inert", true);
-    await page.waitForFunction(() => document.querySelector<SVGElement>(".entra-launch svg")?.style.opacity === "1");
+    await page.clock.fastForward(3100);
+    await expect(page.locator(".entra-launch svg")).toHaveCSS("opacity", "1");
+    await page.clock.fastForward(700);
+    await page.clock.resume();
     await interactive(page);
     await page.reload();
     await interactive(page);

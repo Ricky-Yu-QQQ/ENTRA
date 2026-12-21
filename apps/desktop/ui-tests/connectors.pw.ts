@@ -85,8 +85,10 @@ test("connects GitHub with a repository grant and switches off runtime connector
   await native.getByRole("radio", {name:"Codex · 需审批"}).check();
   await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeAsk).toEqual(["codex-app-server"]);
   await expect(native.getByRole("radio", {name:"Grok Build · 免审批"})).toBeChecked();
-  await native.getByRole("radio", {name:"Codex · 禁止"}).check();
-  await native.getByRole("radio", {name:"Grok Build · 禁止"}).check();
+  await native.getByRole("radio", { name: "Codex · 禁止" }).check();
+  await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeDisabled).toEqual(["codex-app-server"]);
+  await expect(native.getByRole("radio", { name: "Codex · 禁止" })).toBeChecked();
+  await native.getByRole("radio", { name: "Grok Build · 禁止" }).check();
   await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeDisabled).toHaveLength(2);
   await page.screenshot({ path: info.outputPath("connector-catalog.png"), animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -111,8 +113,10 @@ test("connects GitHub with a repository grant and switches off runtime connector
   await page.getByRole("dialog", { name: "断开 entra-browser-fixture", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
   await expect(github.getByText("尚未连接账号", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "返回连接器目录", exact: true }).click();
-  await native.getByRole("radio", {name:"Codex · 免审批"}).check();
-  await native.getByRole("radio", {name:"Grok Build · 免审批"}).check();
+  await native.getByRole("radio", { name: "Codex · 免审批" }).check();
+  await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeDisabled).toEqual(["grok-acp"]);
+  await expect(native.getByRole("radio", { name: "Codex · 免审批" })).toBeChecked();
+  await native.getByRole("radio", { name: "Grok Build · 免审批" }).check();
   await expect.poll(async () => (await (await request.get("/api/connectors")).json()).nativeDisabled).toEqual([]);
 });
 

@@ -1,0 +1,49 @@
+name: 缺陷报告 (Bug Report)
+description: 报告桌面端、Android、服务端或跨主机协作中的功能缺陷与异常行为
+labels: ["bug"]
+body:
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: 涉及端 / 模块
+      options:
+        - label: Desktop (macOS)
+        - label: Desktop (Linux)
+        - label: Desktop (Windows)
+        - label: Android
+        - label: Server / Core / Providers
+        - label: 跨主机协作
+  - type: input
+    id: environment
+    attributes:
+      label: 环境信息
+      description: ENTRA 版本、操作系统、涉及的运行器（Codex / Antigravity ACP / Grok / Dot / 无）
+      placeholder: 例如：v1.3.22 / macOS 15.x / Codex 0.179.0
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小复现步骤
+      description: 请描述前置条件与可重复执行的隔离复现步骤
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 实际现象与脱敏证据
+      description: 粘贴脱敏后的日志时间戳、错误码或截图；请明确区分「已证实」与「推测」
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为与验收标准
+      value: |
+        - [ ] 
+    validations:
+      required: true

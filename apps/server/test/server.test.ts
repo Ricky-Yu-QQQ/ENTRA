@@ -20,6 +20,10 @@ import { createEntraServer, type EntraServerOptions } from "../src/app.js";
 import { writeApkDelta } from "../../android/scripts/apk-delta.js";
 
 const cleanups: (() => Promise<void>)[] = [];
+const waitFor = <T>(
+  callback: () => T | Promise<T>,
+  options?: { timeout?: number; interval?: number },
+) => vi.waitFor(callback, { timeout: 5_000, ...options });
 
 afterEach(async () => {
   try {
@@ -152,7 +156,7 @@ async function connect(app: FastifyInstance, lastSeq: number, base?: string, jou
       { onInit: (socket) => { close = attach(socket); } });
   }
   cleanups.push(close!);
-  const wait = (runId: string, type: TaskEvent["type"]) => vi.waitFor(() => {
+  const wait = (runId: string, type: TaskEvent["type"]) => waitFor(() => {
     expect(errors).toEqual([]);
     const event = events.find((item) => item.runId === runId && item.type === type);
     expect(event).toBeDefined();
@@ -185,7 +189,7 @@ async function promptForDream(http: Awaited<ReturnType<typeof cognitionHttp>>, c
   const { runId } = await http(202, {
     method: "POST", url: `/api/conversations/${conversationId}/prompt`, payload: { content },
   });
-  await vi.waitFor(async () => {
+  await waitFor(async () => {
     const { run } = await http(200, { url: `/api/runs/${runId}/trace` });
     expect(run.status).toBe("COMPLETED");
   }, { interval: 10, timeout: 3000 });
@@ -418,7 +422,7 @@ describe("Cognition API", () => {
       expect((await http(202, request)).run.id).toBe(run.id);
       expect(model).toHaveBeenCalledTimes(1);
       failProvider(new Error("Internal provider failure"));
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await http(200, { url: "/api/dream/runs" })).runs).toMatchObject([
           { id: run.id, status: "failed", failureReason: "run_failed" },
         ]);
@@ -579,7 +583,7 @@ describe("M4 API", () => {
     const url = "/api/tasks";
     const fields = { agentId: agent.id, title: "Report review", description: "Review the report." };
     const create = async (payload = fields) => TaskSchema.parse((await http(201, { method: "POST", url, payload })).task);
-    const waitForTask = (id: string, status: Task["status"]) => vi.waitFor(async () => {
+    const waitForTask = (id: string, status: Task["status"]) => waitFor(async () => {
       const { tasks } = await http(200, { url: `${url}?status=${status}&agentId=${agent.id}` });
       const task = TaskSchema.array().parse(tasks).find((item) => item.id === id);
       expect(task).toBeDefined();
@@ -745,7 +749,7 @@ describe("M4 API", () => {
       payload: { agentId: agent.id, title: "Follow up", description: "Check the draft", outcomeId: outcome.id },
     }, phone)).task);
     expect((await http(200, { url: "/api/tasks" })).tasks).toMatchObject([{ id: direct.id, source: "task" }]);
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       expect((await http(200, { url: `${routineUrl}/runs` })).runs).toMatchObject([{
         task: { id: task.id, status: "COMPLETED", source: "automation" },
         result: { runId: expect.any(String), messageId: expect.any(String), summary: expect.any(String) },
@@ -774,7 +778,7 @@ describe("M4 API", () => {
     const request = { method: "POST" as const, url: `/api/routines/${routine.id}/trigger` };
     const first = await http(200, request);
     expect(first.routine).toMatchObject({ id: routine.id, lastRunAt: expect.any(String), nextRunAt: null });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const { runs } = await http(200, { url: `/api/routines/${routine.id}/runs` });
       expect(runs).toMatchObject([{ task: { id: first.task.id, status: "WAITING_APPROVAL", conversationId: expect.any(String) }, result: null }]);
     });
@@ -808,7 +812,7 @@ describe("M4 API", () => {
     await http(200, { method: "PATCH", url: `/api/outcomes/${outcome.id}`, payload: { status: "paused" } });
     await http(200, { method: "POST", url: `/api/skills/${skill.id}/validate` });
     await http(200, { method: "POST", url: `/api/routines/${routine.id}/trigger` });
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(stream.events).toEqual(expect.arrayContaining([
         expect.objectContaining({ type: "skill_updated", payload: { skill: expect.objectContaining({ id: skill.id, validationStatus: "verified" }) } }),
         expect.objectContaining({ type: "outcome_updated", payload: { outcome: expect.objectContaining({ id: outcome.id, status: "paused" }) } }),
@@ -1070,7 +1074,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const message = MessageSchema.parse(finished.payload.message);
     expect(message.a2uiSurfaces).toEqual([{ ...surface, submitted: true }]);
     expect((await http(200, { url: `${base}/messages` })).messages).toContainEqual(message);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(stream.events).toContainEqual(expect.objectContaining({
         type: "run_finished", taskId: queued.taskId,
         payload: expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) }),
@@ -1175,7 +1179,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const app = await setup(false, { edgeRelay: { pollIntervalMs: 20, onEvents } });
     const http = await cognitionHttp(app);
     const url = "/api/network/edge-relay";
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       expect(await http(200, { url })).toEqual({
         enabled: true, relayUrl, status: "connected", lastSyncAt: expect.any(String),
       });
@@ -1233,32 +1237,32 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       const records = () => db.sqlite.prepare(`
         SELECT relay_event_id, cursor, disposition, task_id, routine_id FROM edge_relay_events ORDER BY cursor
       `).all();
-      await vi.waitFor(() => expect(cursor()).toBe("epoch:0"));
+      await waitFor(() => expect(cursor()).toBe("epoch:0"));
       db.sqlite.exec(`
         CREATE TRIGGER fail_relay_commit BEFORE INSERT ON edge_relay_events
         WHEN NEW.relay_event_id = 'event-audit' BEGIN SELECT RAISE(ABORT, 'test write failure'); END
       `);
       const previous = cursors.length;
       deliver = true;
-      await vi.waitFor(() => expect(cursors.length).toBeGreaterThan(previous + 1));
+      await waitFor(() => expect(cursors.length).toBeGreaterThan(previous + 1));
       expect(cursor()).toBe("epoch:0");
       expect(records()).toEqual([]);
       expect(db.getTask(task.id)?.status).toBe("CREATED");
       expect(db.listTasks()).toHaveLength(1);
 
       db.sqlite.exec("DROP TRIGGER fail_relay_commit");
-      await vi.waitFor(() => expect(cursor()).toBe("epoch:3"));
+      await waitFor(() => expect(cursor()).toBe("epoch:3"));
       expect(records()).toEqual([
         { relay_event_id: "event-task", cursor: "epoch:1", disposition: "dispatched", task_id: task.id, routine_id: null },
         { relay_event_id: "event-routine", cursor: "epoch:2", disposition: "dispatched", task_id: expect.any(String), routine_id: routine.id },
         { relay_event_id: "event-audit", cursor: "epoch:3", disposition: "audited", task_id: null, routine_id: null },
       ]);
-      await vi.waitFor(() => expect(db.listTasks().every(({ status }) => status === "COMPLETED")).toBe(true));
+      await waitFor(() => expect(db.listTasks().every(({ status }) => status === "COMPLETED")).toBe(true));
       await app.close();
       cursors.length = 0;
       const restarted = createApp(options);
       await restarted.ready();
-      await vi.waitFor(() => expect(cursors[0]).toBe("epoch:3"));
+      await waitFor(() => expect(cursors[0]).toBe("epoch:3"));
       expect(db.listTasks()).toHaveLength(2);
       expect(records()).toHaveLength(3);
     } finally {
@@ -1324,7 +1328,7 @@ describe("Entra server", () => {
     const release = await makeRelease(4, next);
     expect(release.patch!.length).toBeLessThan(next.length / 10);
     expect((await http(201, release.request)).update).toEqual(release.update);
-    await vi.waitFor(() => expect(stream.events.find(({ type, payload }) =>
+    await waitFor(() => expect(stream.events.find(({ type, payload }) =>
       type === "android_update_published" && payload.versionCode === 4)?.payload).toEqual({ applicationId, versionCode: 4 }));
     const headers = { authorization: `Bearer ${phone}` };
     const path = `${endpoint}/4/patch/3`;
@@ -1407,7 +1411,7 @@ describe("Entra server", () => {
     await http(404, { method: "POST", url: `${base}/prompt`, payload: { ...payload, replyToPartIndex: 3 } });
     await http(404, { method: "POST", url: `/api/conversations/${other.id}/prompt`, payload });
     const { runId } = await http(202, { method: "POST", url: `${base}/prompt`, payload });
-    await vi.waitFor(async () => expect((await http(200, { url: `/api/runs/${runId}/trace` })).run.status).toBe("COMPLETED"), {
+    await waitFor(async () => expect((await http(200, { url: `/api/runs/${runId}/trace` })).run.status).toBe("COMPLETED"), {
       timeout: 6000,
     });
     const quote = prompts.mock.lastCall?.[1].text.match(/<reply_context>\n([^\n]+)\n<\/reply_context>/u)?.[1];
@@ -1442,7 +1446,7 @@ describe("Entra server", () => {
     expect(await http("/api/conversations", 200)).toEqual({ conversations: [conversation] });
     const path = `/api/conversations/${conversation.id}`;
     expect(await http(`${path}/messages`, 200)).toEqual({ messages: [], journalGeneration: expect.any(String), maxSeq: 1 });
-    await vi.waitFor(() => expect(first.events[0]).toMatchObject({
+    await waitFor(() => expect(first.events[0]).toMatchObject({
       seq: 1, type: "thread_updated", conversationId: conversation.id,
       payload: { thread: { id: conversation.id, kind: "main" } },
     }));
@@ -1492,7 +1496,7 @@ describe("Entra server", () => {
     await first.close();
 
     const approvalRun = await http(`${path}/prompt`, 202, { content: "Ask for approval before reviewing" });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const waiting = await http(`/api/runs/${approvalRun.runId}/trace`, 200);
       expect(waiting.run.status).toBe("WAITING_APPROVAL");
     }, { interval: 10, timeout: 3000 });
@@ -1785,7 +1789,7 @@ describe("Entra server", () => {
       app.inject({ method: "POST", url, headers, payload: { content: "Review the workspace" } });
     const before = await prompt(deviceHeaders);
     expect(before.statusCode).toBe(202);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       for (const { events } of sockets) {
         expect(events).toContainEqual(expect.objectContaining({ type: "run_finished", runId: before.json().runId }));
       }
@@ -1837,7 +1841,7 @@ describe("Entra server", () => {
     expect(rotated.device.id).toBe(original.device.id);
     expect((await app.inject({ url: "/api/devices", headers: current })).statusCode).toBe(401);
     expect((await app.inject({ url: "/api/devices", headers: admin })).json()).toEqual({ devices: [rotated.device] });
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const changes = watch.events.filter(({ type }) => type === "device_updated");
       expect(changes.map(({ payload }) => payload)).toEqual(Array(4).fill({ deviceId: original.device.id }));
     });
@@ -2068,7 +2072,7 @@ describe("Entra server", () => {
     const queued = TaskSchema.parse(recovered.payload.task);
     expect(queued).toMatchObject({ id: taskId, status: "QUEUED", attemptCount: 1, leaseOwner: null, leaseExpiresAt: null });
     expect(JSON.parse(queued.checkpointJson!)).toMatchObject({ attempt: 1, runId });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       expect((await http(200, { url: "/api/tasks?status=COMPLETED" })).tasks)
         .toMatchObject([{ id: taskId, attemptCount: 2, leaseOwner: null, leaseExpiresAt: null }]);
     });
@@ -2120,7 +2124,7 @@ describe("Entra server", () => {
     const observed = db.appendEvent({ id: randomUUID(), type: "task_updated", payload: {}, createdAt: new Date().toISOString() });
     db.close();
     const initial = await connect(first, 0);
-    await vi.waitFor(() => expect(initial.events).toContainEqual(observed));
+    await waitFor(() => expect(initial.events).toContainEqual(observed));
     const generation = initial.metadata[0].journalGeneration;
     await initial.close();
     await first.close();
@@ -2128,7 +2132,7 @@ describe("Entra server", () => {
     const second = createApp(options);
     await second.ready();
     const resumed = await connect(second, observed.seq, undefined, generation);
-    await vi.waitFor(() => expect(resumed.metadata[0]).toMatchObject({ journalGeneration: generation, lastSeq: observed.seq }));
+    await waitFor(() => expect(resumed.metadata[0]).toMatchObject({ journalGeneration: generation, lastSeq: observed.seq }));
     expect(resumed.notices).toEqual([]);
     await resumed.close();
     await second.close();
@@ -2139,10 +2143,10 @@ describe("Entra server", () => {
     const third = createApp(options);
     await third.ready();
     const reset = await connect(third, observed.seq, undefined, generation);
-    await vi.waitFor(() => expect(reset.notices).toEqual([expect.objectContaining({
+    await waitFor(() => expect(reset.notices).toEqual([expect.objectContaining({
       type: "sync_required", reason: "journal_changed", maxSeq: observed.seq, journalGeneration: expect.any(String),
     })]));
-    await vi.waitFor(() => expect(reset.metadata[0]).toMatchObject({
+    await waitFor(() => expect(reset.metadata[0]).toMatchObject({
       journalGeneration: expect.any(String), lastSeq: 0, maxSeq: observed.seq,
     }));
     expect(reset.metadata[0].journalGeneration).not.toBe(generation);

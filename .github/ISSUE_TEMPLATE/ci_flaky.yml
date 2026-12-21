@@ -1,0 +1,36 @@
+name: CI 失败 / 偶发超时 (Flaky Test)
+description: 跟踪 GitHub Actions 中的偶发超时或不稳定测试用例
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: job
+    attributes:
+      label: 失败作业
+      options:
+        - TypeScript tests
+        - Chromium clicks and coverage
+        - Linux WebKitGTK clicks and screen checks
+        - macOS native clicks and Rust coverage
+        - Windows x64 portable
+        - Android unit tests and lint
+    validations:
+      required: true
+  - type: input
+    id: run_link
+    attributes:
+      label: Run / Job 链接与 Commit SHA
+      placeholder: https://github.com/Ricky-Yu-QQQ/ENTRA/actions/runs/... (commit abc1234)
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 失败用例与报错摘要
+      description: 用例文件路径、行号与脱敏后的关键报错输出
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 复现频次与初步排查
+      description: 出现次数、本地是否可复现、疑似竞态或超时原因
