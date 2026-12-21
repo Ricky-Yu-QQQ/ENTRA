@@ -292,6 +292,19 @@ export class ExecutionRuntime {
       }
     }
   }
+  private readonly activeChats = new Map<
+    string,
+    { scope: ThreadScope; request: string; stop: () => void }
+  >();
+  cancelChat(scope: ThreadScope, id: string) {
+    for (const [run, active] of this.activeChats) {
+      if ((run === id || active.request === id) && active.scope === scope) {
+        active.stop();
+        return true;
+      }
+    }
+    return false;
+  }
   async runNext(
     scope: ThreadScope,
     providerId: string,
@@ -423,71 +436,97 @@ export class ExecutionRuntime {
         return this.update(attempt, raw);
       },
     };
-    let decision = await Promise.race([stopped, runner(context)]);
-    if (
-      decision?.type === "silent" &&
-      this.receipts &&
-      !assignment &&
-      ["chat", "channel"].includes(turn.source) &&
-      this.receipts.classify(wakes[0]) !== "silent"
-    ) {
-      const remind = atomic(this.db, () => {
-        this.queue.current(attempt);
-        return this.db
-          .prepare(
-            `INSERT OR IGNORE INTO reply_reminders(turn_id)
+    if (turn.source === "chat" && !assignment) {
+      this.activeChats.set(context.runId, {
+        scope,
+        request: String(inputs[0].eventId),
+        stop: () => {
+          this.queue.finish(attempt, "stop");
+          this.activeChats.delete(context.runId);
+          release();
+          stop.abort();
+        },
+      });
+    }
+    try {
+      let decision = await Promise.race([stopped, runner(context)]);
+      if (
+        decision?.type === "silent" &&
+        this.receipts &&
+        !assignment &&
+        ["chat", "channel"].includes(turn.source) &&
+        this.receipts.classify(wakes[0]) !== "silent"
+      ) {
+        const remind = atomic(this.db, () => {
+          this.queue.current(attempt);
+          return this.db
+            .prepare(
+              `INSERT OR IGNORE INTO reply_reminders(turn_id)
         SELECT ? WHERE NOT EXISTS(SELECT 1 FROM task_turns WHERE turn_id=?)
         AND NOT EXISTS(SELECT 1 FROM peer_out o JOIN runs r ON r.id=o.run_id WHERE r.turn_id=?)
         AND NOT EXISTS(SELECT 1 FROM execution_messages m JOIN runs r ON r.id=m.run_id WHERE r.turn_id=?)`,
-          )
-          .run(turn.id, turn.id, turn.id, turn.id).changes;
-      });
-      if (remind)
-        decision = await runner({
-          ...context,
-          reminder:
-            "原请求尚未收到答复。核对交付记录后补充答复，不重复执行已完成的动作。",
+            )
+            .run(turn.id, turn.id, turn.id, turn.id).changes;
         });
-    }
-    if (!decision || stop.signal.aborted) return turn.id;
-    return atomic(this.db, () => {
-      // A final retry cannot be queued. Persist terminal failure evidence
-      // through the same transaction as any other failed workspace run.
-      const output: Output =
-        assignment &&
-        decision.type === "retry" &&
-        turn.attemptCount >= turn.maxAttempts
-          ? {
-              type: "failed",
-              body: "Workspace retry limit reached without a final answer.",
-            }
-          : decision;
-      if (output.type === "retry" || output.type === "requestApproval")
-        return this.queue.finish(attempt, output.type);
-      const delivered = this.db
-        .prepare("SELECT 1 FROM task_turns WHERE turn_id=? AND role='deliver'")
-        .get(turn.id);
-      if (assignment) {
-        if (output.type !== "answer" && output.type !== "failed")
-          throw Error("Workspace result required");
-        const key = randomUUID();
-        this.publish(attempt, key, output.body);
-        for (const id of new Set(output.artifactIds)) {
-          const file = this.files?.resolve(attempt.scope, id);
-          if (!file || file.id !== id || !file.name)
-            throw Error("Unavailable workspace attachment");
-          this.db
-            .prepare("INSERT INTO result_attachments VALUES(?,?,?)")
-            .run(key, file.id, file.name);
-        }
-        this.review.record(attempt, key, output.body, output.type === "failed");
-      } else {
-        if (output.type === "answer" && !delivered)
-          this.publish(attempt, randomUUID(), output.body);
-        if (output.type === "failed") this.queue.finish(attempt, "fail");
-        else this.review.end(attempt);
+        if (remind)
+          decision = await Promise.race([
+            stopped,
+            runner({
+              ...context,
+              reminder:
+                "原请求尚未收到答复。核对交付记录后补充答复，不重复执行已完成的动作。",
+            }),
+          ]);
       }
-      return turn.id;
-    });
+      if (!decision || stop.signal.aborted) return turn.id;
+      return atomic(this.db, () => {
+        // A final retry cannot be queued. Persist terminal failure evidence
+        // through the same transaction as any other failed workspace run.
+        const output: Output =
+          assignment &&
+          decision.type === "retry" &&
+          turn.attemptCount >= turn.maxAttempts
+            ? {
+                type: "failed",
+                body: "Workspace retry limit reached without a final answer.",
+              }
+            : decision;
+        if (output.type === "retry" || output.type === "requestApproval")
+          return this.queue.finish(attempt, output.type);
+        const delivered = this.db
+          .prepare(
+            "SELECT 1 FROM task_turns WHERE turn_id=? AND role='deliver'",
+          )
+          .get(turn.id);
+        if (assignment) {
+          if (output.type !== "answer" && output.type !== "failed")
+            throw Error("Workspace result required");
+          const key = randomUUID();
+          this.publish(attempt, key, output.body);
+          for (const id of new Set(output.artifactIds)) {
+            const file = this.files?.resolve(attempt.scope, id);
+            if (!file || file.id !== id || !file.name)
+              throw Error("Unavailable workspace attachment");
+            this.db
+              .prepare("INSERT INTO result_attachments VALUES(?,?,?)")
+              .run(key, file.id, file.name);
+          }
+          this.review.record(
+            attempt,
+            key,
+            output.body,
+            output.type === "failed",
+          );
+        } else {
+          if (output.type === "answer" && !delivered)
+            this.publish(attempt, randomUUID(), output.body);
+          if (output.type === "failed") this.queue.finish(attempt, "fail");
+          else this.review.end(attempt);
+        }
+        return turn.id;
+      });
+    } finally {
+      this.activeChats.delete(context.runId);
+    }
   }
 }

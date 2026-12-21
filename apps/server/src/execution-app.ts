@@ -1,0 +1,234 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { MessageSchema, fieldSchema } from "@entra/contracts";
+import { atomic, type ThreadScope } from "@entra/core";
+import { ExecutionRuntime } from "./execution-runtime.js";
+import { historyPage } from "./history-page.js";
+import type { ReceiptService } from "./wake.js";
+
+export interface ExecutionHost {
+  db: DatabaseSync;
+  scope: ThreadScope;
+  workspaces?: readonly ThreadScope[];
+  authorize: (scope: ThreadScope) => boolean;
+  classify: ReceiptService["classify"];
+  runner: Parameters<ExecutionRuntime["runNext"]>[2];
+}
+
+const input = z
+  .object({
+    runId: z.string().uuid(),
+    content: fieldSchema("privateInput"),
+    allowFollowUp: z.boolean().optional(),
+    followUpMode: z.enum(["queue", "steer"]).optional(),
+  })
+  .strict();
+
+// Explicit embedding only. Never open the daemon data directory or run both
+// schedulers. This ingress supports a single authenticated private thread.
+export function executionApp(app: FastifyInstance, host: ExecutionHost) {
+  const { db } = host;
+  const scope = Object.freeze({ ...host.scope });
+  const authorize = (thread: ThreadScope) =>
+    host.authorize(scope) && host.authorize(thread);
+  if (
+    db
+      .prepare("PRAGMA database_list")
+      .all()
+      .some((row) => row.file) ||
+    scope.scopeId !== "private" ||
+    !authorize(scope)
+  )
+    throw Error("Requires isolated private execution");
+  const token = randomUUID();
+  app.decorate("authToken", token);
+  app.setErrorHandler((_error, _req, reply) =>
+    reply.code(500).send({ message: "Execution unavailable" }),
+  );
+  app.addHook("onRequest", async (req, reply) => {
+    if (
+      req.ip !== "127.0.0.1" ||
+      req.headers.authorization !== "Bearer " + token
+    )
+      return reply.code(401).send();
+    if (
+      (req.params as { id?: string }).id !== scope.conversationId ||
+      !authorize(scope)
+    )
+      return reply.code(403).send();
+  });
+  const id = scope.conversationId;
+  const provider = db
+    .prepare("SELECT provider_id FROM agents WHERE id=?")
+    .get(scope.agentId);
+  if (!provider) throw Error("Missing agent");
+  const insert =
+    db.prepare(`INSERT INTO messages(id,conversation_id,seq,role,content,created_at)
+    SELECT ?,?,coalesce(max(seq),0)+1,?,?,? FROM messages WHERE conversation_id=?`);
+  const receipts: ReceiptService = {
+    classify: host.classify,
+    lookup: ({ key }) =>
+      db
+        .prepare(
+          `SELECT 1 FROM messages m JOIN first_receipts f ON m.id=f.id
+      WHERE m.id=? AND conversation_id=? AND role='assistant' AND content=f.body`,
+        )
+        .get(key, id)
+        ? "accepted"
+        : "unknown",
+    publish: ({ key, eventId }, body) =>
+      atomic(db, () => {
+        const run = db
+          .prepare(
+            `SELECT r.id FROM runs r JOIN turn_inputs i ON i.turn_id=r.turn_id
+        WHERE i.conversation_id=? AND i.agent_id=? AND i.generation=? AND i.scope_id=? AND i.event_id=? AND r.state='RUNNING'`,
+          )
+          .get(id, scope.agentId, scope.generation, scope.scopeId, eventId);
+        if (!run || !authorize(scope)) return "rejected" as const;
+        insert.run(key, id, "assistant", body, new Date().toISOString(), id);
+        db.prepare("INSERT INTO execution_messages VALUES(?,?)").run(
+          key,
+          run.id,
+        );
+        return "accepted" as const;
+      }),
+  };
+  const workspaces = (host.workspaces ?? []).map((s) =>
+    Object.freeze({ ...s }),
+  );
+  const runtime = new ExecutionRuntime(
+    db,
+    authorize,
+    (origin, thread) => {
+      const target = workspaces.find((s) => s.conversationId === thread);
+      if (origin.conversationId !== id || !target || !authorize(target))
+        throw Error("No workspace binding");
+      return target;
+    },
+    undefined,
+    undefined,
+    receipts,
+  );
+  for (const target of workspaces) {
+    if (target.conversationId === id || target.agentId !== scope.agentId)
+      throw Error("Invalid binding");
+    runtime.queue.check(target);
+  }
+  runtime.queue.check(scope);
+  let pending = Promise.resolve();
+  let failed = false;
+  let draining = false;
+  const drain = () => {
+    if (draining) return;
+    draining = true;
+    pending = pending
+      .then(async () => {
+        if (failed) return;
+        let progressed;
+        do {
+          progressed = false;
+          for (const thread of [scope, ...workspaces]) {
+            if (!authorize(scope)) throw Error("Access revoked");
+            if (
+              await runtime.runNext(
+                thread,
+                String(provider.provider_id),
+                host.runner,
+              )
+            )
+              progressed = true;
+          }
+        } while (progressed);
+      })
+      .catch(() => {
+        failed = true;
+      })
+      .finally(() => {
+        draining = false;
+      });
+  };
+  app.addHook("onClose", async () => {
+    await pending;
+  });
+  app.post("/api/conversations/:id/cancel", async (req, reply) => {
+    const parsed = z
+      .object({ runId: z.string().uuid() })
+      .strict()
+      .safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send();
+    return { cancelled: runtime.cancelChat(scope, parsed.data.runId) };
+  });
+  app.post(
+    "/api/conversations/:id/prompt",
+    { bodyLimit: 7 * 1024 * 1024 },
+    async (req, reply) => {
+      const parsed = input.safeParse(req.body);
+      if (!parsed.success)
+        return reply
+          .code(400)
+          .send({ message: parsed.error.issues[0].message });
+      if (failed) return reply.code(503).send();
+      const { runId, content } = parsed.data;
+      try {
+        const turnId = atomic(db, () => {
+          runtime.queue.check(scope);
+          const previous = db
+            .prepare(
+              "SELECT turn_id FROM turn_inputs WHERE conversation_id=? AND generation=? AND event_id=?",
+            )
+            .get(id, scope.generation, runId);
+          const turn = runtime.queue.enqueue({
+            ...scope,
+            source: "chat",
+            sourceId: runId,
+            eventId: runId,
+            body: content,
+          });
+          if (!previous)
+            insert.run(
+              runId,
+              id,
+              "user",
+              content,
+              new Date().toISOString(),
+              id,
+            );
+          return turn;
+        });
+        drain();
+        return reply.code(202).send({ requestId: runId, turnId });
+      } catch (error) {
+        if (error instanceof Error && error.message === "Conflicting delivery")
+          return reply.code(409).send();
+        throw error;
+      }
+    },
+  );
+  app.get("/api/conversations/:id/messages", async (req) => {
+    runtime.queue.check(scope);
+    const messages = db
+      .prepare(
+        `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,x.run_id runId
+      FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
+      WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id
+        AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND (i.source_kind='chat' OR
+          (i.source_kind='resume' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=m.id AND d.state='closed')))
+        AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id))) ORDER BY m.seq`,
+      )
+      .all(id, scope.scopeId, scope.generation, scope.agentId);
+    const query = req.query as { historyVersion?: string };
+    return {
+      ...historyPage(
+        MessageSchema.array().parse(messages),
+        {},
+        {},
+        query.historyVersion,
+      ),
+      executionPending: draining,
+      executionPaused: failed,
+    };
+  });
+  return app;
+}

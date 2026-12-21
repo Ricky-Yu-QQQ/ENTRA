@@ -1,3 +1,4 @@
+import { executionApp, type ExecutionHost } from "./execution-app.js";
 import { readMessageFile } from "./message-files.js";
 import { delimiter } from "node:path";
 import { processEvent, processQuery, processView } from "./process-view.js";
@@ -57,6 +58,7 @@ import { shareDot, revision } from "./dot-mcp/workspace.js";
 import { DotBridge } from "./dot-mcp/bridge.js";
 
 export interface EntraServerOptions {
+  execution?: ExecutionHost;
   dotMcp?: DotConfig;
   /** In-process transport used by integration tests. */
   externalChat?: DotBridge;
@@ -294,6 +296,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
     } : false,
   });
+  if (options.execution) return executionApp(app, options.execution);
   const files = new LocalFileStore(resolve(options.dataDir ?? process.env.ENTRA_DATA_DIR ?? ".entra-data"));
   const artifacts = new RunArtifacts(files);
   let dot = options.externalChat;
