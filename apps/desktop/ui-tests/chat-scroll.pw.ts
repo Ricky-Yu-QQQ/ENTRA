@@ -293,3 +293,29 @@ test("previews GitHub write targets and separates connector decisions from runti
   await expect(cards.nth(9)).toContainText("修改文件");
   await expect(cards.nth(10)).toContainText("申请额外权限");
 });
+
+for (const reverse of [false, true]) test(reverse ? "backwards layout during upward input" : "small upward wheel releases bottom follow", async ({page, request}) => {
+  const {conversation} = await (await request.post("/api/agents",{data:{name:"Reading",providerId:"codex-app-server",greetingLanguage:"zh-CN"}})).json();
+  await page.goto("/#chat/"+conversation.id);
+  const editor = page.locator(".composer textarea");
+  await editor.fill("Fixture reply: History seeded\n\n"+"Earlier message.\n\n".repeat(50));
+  await editor.press("Enter");
+  const view=page.locator(".transcript");
+  await expect(view.locator("article.assistant").getByText("History seeded",{exact:true})).toBeVisible();
+  await expect.poll(()=>view.evaluate(el=>el.scrollTop)).toBeGreaterThan(300);
+  const {before, after} = await view.evaluate(async (el,reverse) => {
+    const frame=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+    await frame();
+    el.dispatchEvent(new WheelEvent("wheel",{deltaY:-35}));
+    el.scrollTop-=reverse?220:35;
+    el.dispatchEvent(new Event("scroll"));
+    const before=el.scrollTop;
+    if(reverse) {
+      el.scrollTop+=85;
+      el.dispatchEvent(new Event("scroll"));
+    } else { const block=document.createElement("div"); block.style.height="170px"; el.querySelector(".feed")!.append(block); }
+    await frame(); await frame();
+    return {before,after:el.scrollTop};
+  },reverse);
+  expect(after).toBe(before);
+});

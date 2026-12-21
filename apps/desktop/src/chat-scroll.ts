@@ -4,7 +4,7 @@ import { onCleanup } from "solid-js";
 // Only reading input or an explicit jump may replace the current position.
 export function createChatScroll(view: () => HTMLElement | undefined, active: () => boolean, nearStart?: () => void) {
   const state = { follow: true, lastOffset: 0, scrollInputUntil: 0 };
-  let down = false;
+  let down = false, up = false;
   let anchor: { id: string; top: number } | undefined;
 
   function remember() {
@@ -42,6 +42,11 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
   function restore() {
     const el = view();
     if (!el || !active()) return;
+    // Resize can precede the scroll event for the same wheel tick.
+    if (up && performance.now() < state.scrollInputUntil) {
+      if (el.scrollTop > state.lastOffset) el.scrollTop = state.lastOffset;
+      return;
+    }
     if (state.follow) return toEnd();
     const row = anchor && el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.id)}"]`);
     if (row && anchor) {
@@ -52,7 +57,8 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
       state.lastOffset = el.scrollTop;
     }
   }
-  function allow(scrollingDown = false) {
+  function allow(scrollingDown = false, scrollingUp = false) {
+    up = scrollingUp;
     down = scrollingDown;
     state.scrollInputUntil = performance.now() + 250;
   }
@@ -62,7 +68,14 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     observer.observe(el);
     const controller = new AbortController();
     const options = { signal: controller.signal, passive: true };
-    el.addEventListener("wheel", e => { if (e.deltaY) allow(e.deltaY > 0); }, options);
+    el.addEventListener("wheel", e => {
+      if (!e.deltaY || e.ctrlKey) return;
+      allow(e.deltaY > 0, e.deltaY < 0);
+      if (up && state.follow && el.scrollHeight > el.clientHeight) {
+        state.follow = false;
+        remember();
+      }
+    }, options);
     el.addEventListener("touchmove", () => allow(), options);
     el.addEventListener("pointerdown", e => { if (e.target === el) allow(); }, options);
     el.addEventListener("focusin", e => {
@@ -78,7 +91,8 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
       if (!active() || state.lastOffset === el.scrollTop) return;
       // WebKit can clamp the offset while replacing Markdown during a downward gesture.
       if (performance.now() >= state.scrollInputUntil || (down && el.scrollTop < state.lastOffset)) return restore();
-      state.follow = el.scrollHeight - el.clientHeight - el.scrollTop < 70;
+      if (up && el.scrollTop > state.lastOffset) return restore();
+      state.follow = !up && el.scrollHeight - el.clientHeight - el.scrollTop < 70;
       remember();
       if (state.lastOffset < 96 && !down) nearStart?.();
     }, options);
@@ -88,6 +102,7 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     });
   }
   function reset() {
+    down = up = false;
     state.follow = true;
     state.lastOffset = state.scrollInputUntil = 0;
     anchor = undefined;
