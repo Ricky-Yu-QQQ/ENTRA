@@ -153,3 +153,20 @@ ENTRA_NATIVE_EXECUTION_TESTS=1 node --test --test-name-pattern='expands a worksp
 ```
 
 仍受保护的边界包括真实库默认入口、真实运行器授权与崩溃后审批恢复、Dot v2 写入、真实双机授权和历史未决责任排空。不能用隔离夹具通过作为切换依据。
+
+## 362a862 后的入口与恢复证据
+
+本轮仍使用独立 v40 execution.sqlite。普通的 entra.sqlite、真实投递、已有生产配对与身份均不参与。
+
+- 3ea21f6 在主机显式提供 ENTRA_EXECUTION_MAIN 和 ENTRA_EXECUTION_RUNNER 时，守护入口从已配置的主聊与绝对可执行路径核验 Codex 提供方。此模式拒绝原生测试选项，未继承模拟设备权限。测试先移除模拟主聊，关闭测试开关，再用原主聊和新建 Bot 分别提交并重启回读。运行器为本机协议替身。该路径要求现有目录和授权匹配，不能直接接管任意历史库。
+- f5106b3 对 result_ack 和 channel_ack 在传输返回后再次核对工作区和对端。配对失效时继续保留未知状态，重启仍拦截升级，合成对端重新授权后以相同参数重试。没有改写历史库未决项。
+- b58b1ee 区分 Dot 与普通模拟提供方。仅有本地绑定的专用 Dot 入口可以拉取待处理私聊并提交结果。详见能力矩阵。
+- bcc49b1 在调用驱动前持久记录审批边界。强制终止隔离守护进程后，原会话可回读 interruptedApprovals，其他会话不可见。旧审批返回 409，未核验时新提交返回 503。该证据不能证明原进程死亡或命令未执行，不能自动重放。
+- 9cd16c2 原生四项启用 ENTRA_NATIVE_EXECUTION_TESTS=1 时核对打包资源和实际页面脚本、样式名称，再断言业务行为。只匹配入口引导脚本不足以确认版本。无头验证使用同一页面检查，运行命令如下。
+
+```sh
+ENTRA_NATIVE_EXECUTION_TESTS=1 node --test apps/desktop/native-tests/{candidate-assets.test,execution-headless}.mjs
+npx vitest run apps/server/test/{execution-dot,execution-multi,persistent-execution,peer-mail,dot-mcp}.test.ts
+```
+
+现有原生壳没有匹配本轮构建。必须在可聚焦的 macOS 会话中使用含当前资源的测试壳复测。真实运行器会话恢复、历史责任的实际对账、旧库完整切换、Dot 订阅模式及跨主机验收仍待完成。

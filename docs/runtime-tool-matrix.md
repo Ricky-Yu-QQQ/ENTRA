@@ -82,3 +82,19 @@ L3 Docker 不注入本机服务。运行时与工具服务分别校验传输能�
 本地原生夹具通过 Codex App Server 驱动连接合成进程，使用回环 MCP SDK 进行工具发现与调用。每次尝试单独授权，结束后撤销。主聊可确认请求并在确认后派发，复核轮仅可提交当前结果，子工作区没有主聊工具。授权范围由服务端会话和尝试决定。普通管理员令牌无法调用该工具端点。
 
 另行使用真实 Codex 可执行程序和本机模拟 Responses 服务验证规划及执行模式的确认顺序。多会话用例没有使用真实模型或生产身份。Dot 旧桥仍声明 v1，不宣告 v2 写入能力。
+
+### Dot 本地私聊 v2（b58b1ee）
+
+专用 v40 入口通过进程级 ENTRA_EXECUTION_DOT_PORT 选择回环监听。要求有效的本地 Dot 所有者绑定、独立凭证、未归档主聊且没有活动订阅。不能与 Codex 入口混用。旧桥继续使用 v1。
+
+初始化声明 version 2、privateOnly 和 turns，completeResults 为 false。调用时必须提供版本要求。示例中的 UUID 应替换为拉取的原消息 ID。
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"entra_pending","arguments":{},"_meta":{"entra/execution":{"version":2}}}}
+```
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"entra_reply","arguments":{"messageId":"00000000-0000-4000-8000-000000000001","text":"已完成核对。"},"_meta":{"entra/execution":{"version":2}}}}
+```
+
+私聊回复的领取、落库和结束在同一事务完成。同一消息及相同正文可安全重试，冲突正文与错误关联被拒绝。已测真实本机回环 HTTP 和合成身份，未覆盖 OAuth、群聊、附件、 webhook 或真实 Dot 客户端。
