@@ -119,13 +119,32 @@ export class ExecutionDirectory {
     };
     close: () => void;
   };
-  async run(ctx: ExecutionContext) {
+  async run(ctx: ExecutionContext, routineId?: string) {
     const scope = ctx.wakes[0];
+    const automated = scope.source === "automation";
+    const checkRule = () => {
+      if (!automated) return true;
+      if (
+        !routineId ||
+        routineId !== scope.sourceId ||
+        !this.canDispatch(scope) ||
+        ctx.inputs.length !== 1
+      )
+        return false;
+      const rule = this.storage.getRoutine(routineId);
+      return (
+        rule?.enabled &&
+        !rule.outcomeId &&
+        rule.agentId === scope.agentId &&
+        rule.prompt === ctx.inputs[0].body
+      );
+    };
     if (
       !this.allows(scope) ||
       (scope.scopeId === "workspace"
         ? scope.source !== "workspace"
-        : !["chat", "resume"].includes(scope.source))
+        : !["chat", "resume", "automation"].includes(scope.source) ||
+          !checkRule())
     )
       throw Error("No runner grant");
     const workspacePath = join(this.path(scope.agentId), scope.conversationId);
@@ -149,17 +168,20 @@ export class ExecutionDirectory {
       requestTimeoutMs: 5000,
     });
 
-    type Result = {
-      type: "answer" | "failed";
-      body: string;
-      traceSteps?: TraceStep[];
-    };
+    type Result =
+      | { type: "silent" }
+      | {
+          type: "answer" | "failed";
+          body: string;
+          traceSteps?: TraceStep[];
+        };
     let finish!: (r: Result) => void;
     const result = new Promise<Result>((resolve) => {
       finish = resolve;
     });
     const stop = () => finish({ type: "failed", body: "Interrupted" });
-    const tools = scope.scopeId === "private" ? this.mount?.(ctx) : undefined;
+    const tools =
+      !automated && scope.scopeId === "private" ? this.mount?.(ctx) : undefined;
     this.stops.add(stop);
     ctx.signal.addEventListener("abort", stop, { once: true });
     try {
@@ -180,6 +202,7 @@ export class ExecutionDirectory {
         if (ctx.signal.aborted) return;
         if (event.type === "approval_requested") {
           if (
+            automated ||
             event.interaction ||
             event.toolName !== "commandExecution" ||
             !this.allows(scope)
@@ -281,6 +304,19 @@ export class ExecutionDirectory {
           if (scope.source === "chat")
             this.delta?.(scope, ctx.runId, event.delta, event.itemId);
         }
+        if (event.type === "run_finished" && automated) {
+          if (!checkRule()) return stop();
+          if (!body.trim()) return finish({ type: "silent" });
+          try {
+            const decision = z
+              .object({ silent: z.literal(true) })
+              .strict()
+              .parse(JSON.parse(body));
+            if (decision.silent) return finish({ type: "silent" });
+          } catch {
+            return stop();
+          }
+        }
         if (event.type === "run_finished" && body)
           finish({ type: "answer", body, traceSteps: [...steps.values()] });
         else if (
@@ -288,12 +324,15 @@ export class ExecutionDirectory {
         )
           stop();
       });
-      if (ctx.signal.aborted || !this.allows(scope))
+      if (ctx.signal.aborted || !this.allows(scope) || !checkRule())
         throw Error("Runner grant expired");
       await driver.prompt(session.id, {
         runId: ctx.runId,
-        text:
-          scope.source === "workspace"
+        text: automated
+          ? scope.instruction +
+            ' 本轮仅执行只读检查。无变化时输出 {"silent":true}，需要处理时不要执行操作。\n' +
+            String(ctx.inputs[0].body)
+          : scope.source === "workspace"
             ? JSON.stringify({ body: ctx.inputs[0].body })
             : scope.source === "resume"
               ? "<workspace_results>\n" +
@@ -301,7 +340,7 @@ export class ExecutionDirectory {
                 "\n</workspace_results>"
               : String(ctx.inputs[0].body),
       });
-      if (session.supportsSteer)
+      if (!automated && session.supportsSteer)
         this.steering.set(scope.conversationId, {
           runId: ctx.runId,
           send: (body) =>

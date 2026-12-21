@@ -79,6 +79,9 @@ it.each([false, true])(
         if (phase === "provisioned") {
           const db = new DatabaseSync(join(data, "execution.sqlite"));
           db.exec("DELETE FROM conversations WHERE id='main'");
+          db.prepare(
+            "UPDATE routines SET agent_id=(SELECT agent_id FROM conversations WHERE id=?),prompt='Fixture unchanged schedule',next_run_at='2026-01-01T00:00:00.000Z' WHERE id='rule'",
+          ).run(ids[2]);
           db.close();
         }
         const socket = createServer();
@@ -99,6 +102,7 @@ it.each([false, true])(
                 ? {
                     ENTRA_EXECUTION_RUNNER: realpathSync(join(bin, "codex")),
                     ENTRA_EXECUTION_MAIN: ids[0],
+                    ENTRA_EXECUTION_ROUTINE: "rule",
                   }
                 : {
                     ENTRA_NATIVE_UI_TESTS: "1",
@@ -109,7 +113,7 @@ it.each([false, true])(
               CODEX_HOME: home,
               ENTRA_DATA_DIR: data,
 
-              ENTRA_ROUTINE_INTERVAL_MS: "0",
+              ENTRA_ROUTINE_INTERVAL_MS: provisioned ? "100" : "0",
               ENTRA_SIMULATED_PROVIDERS: "0",
               PORT: String(port),
               ...(execution && !restart
@@ -186,6 +190,23 @@ it.each([false, true])(
               ).toBe(503);
               continue;
             }
+            const jobs = () => {
+              const db = new DatabaseSync(join(data, "execution.sqlite"), {
+                readOnly: true,
+              });
+              try {
+                return db
+                  .prepare(
+                    "SELECT t.conversation_id id,t.state,(SELECT count(*) FROM execution_messages x JOIN runs r ON r.id=x.run_id WHERE r.turn_id=t.id) messages FROM turns t WHERE t.source='automation'",
+                  )
+                  .all();
+              } finally {
+                db.close();
+              }
+            };
+            await expect
+              .poll(jobs, { timeout: 3500 })
+              .toEqual([{ id: ids[2], state: "COMPLETED", messages: 0 }]);
             if (phase === "provisioned") {
               const created = await api("agents", bot("Provisioned"));
               expect(created.status).toBe(201);

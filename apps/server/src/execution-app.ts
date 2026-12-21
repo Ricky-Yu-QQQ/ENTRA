@@ -46,6 +46,7 @@ declare module "fastify" {
   }
 }
 export interface ExecutionHost {
+  routineId?: string;
   dot?: { bridge: import("./dot-mcp/bridge.js").DotBridge; port: number };
   storage: EntraDatabase;
   copy?: LocalFileStore;
@@ -780,6 +781,10 @@ export function executionApp(
         return sendArtifact(reply, value, query.encoding);
       },
     );
+  const isAutomation = (id: string) =>
+    !!db
+      .prepare("SELECT 1 FROM turns WHERE id=? AND source='automation'")
+      .get(id);
   const runtime = new ExecutionRuntime(
     db,
     authorize,
@@ -811,7 +816,7 @@ export function executionApp(
       transaction: (fn) => storage.transaction(fn),
       message,
       terminal: (a, type) => {
-        runEvent(a.scope, a.run.id, type);
+        if (!isAutomation(a.run.turnId)) runEvent(a.scope, a.run.id, type);
         if (directory && a.scope.scopeId === "workspace") {
           const parentId = storage.getThread(
             a.scope.conversationId,
@@ -822,7 +827,11 @@ export function executionApp(
         }
       },
       claimed: (a) => {
-        if (privateChats.get(a.scope.conversationId) !== a.scope) return;
+        if (
+          isAutomation(a.run.turnId) ||
+          privateChats.get(a.scope.conversationId) !== a.scope
+        )
+          return;
         const id = a.scope.conversationId;
         const row = db
           .prepare(
@@ -1010,10 +1019,15 @@ export function executionApp(
     host.dot?.bridge.startNotifications();
     drain();
   });
-  const schedule = (ruleId: string, eventId: string, body: string) => {
-    if (failed || !authorize(scope)) throw Error("Routine unavailable");
+  const schedule = (
+    ruleId: string,
+    eventId: string,
+    body: string,
+    target: ThreadScope = scope,
+  ) => {
+    if (failed || !authorize(target)) throw Error("Routine unavailable");
     const turnId = runtime.queue.enqueue({
-      ...scope,
+      ...target,
       source: "automation",
       sourceId: ruleId,
       eventId: "routine:" + eventId,
@@ -1025,8 +1039,17 @@ export function executionApp(
   if (pollMs) {
     const routines = new RoutineScheduler(storage, {
       enqueueDue: (rule, slot) => {
+        const targets = directory
+          ? visible().filter(
+              (s) =>
+                rule.id === host.routineId &&
+                s.agentId === rule.agentId &&
+                directory.canDispatch(s),
+            )
+          : [scope];
         if (
-          rule.agentId !== scope.agentId ||
+          targets.length !== 1 ||
+          rule.agentId !== targets[0].agentId ||
           rule.outcomeId ||
           db
             .prepare(
@@ -1036,7 +1059,12 @@ export function executionApp(
             .get(rule.id)
         )
           throw Error("Invalid or busy routine");
-        schedule(rule.id, JSON.stringify([rule.id, slot]), rule.prompt);
+        schedule(
+          rule.id,
+          JSON.stringify([rule.id, slot]),
+          rule.prompt,
+          targets[0],
+        );
       },
     });
     app.addHook("onReady", async () => {

@@ -109,10 +109,15 @@ export function startExecutionCopy(
         ? dot.current(db)
         : simulatedScope(db);
     if (!scope) throw Error("Unbound execution main");
+    const routineId = main ? process.env.ENTRA_EXECUTION_ROUTINE : undefined;
     const app = createEntraServer({
+      routinePollIntervalMs: routineId
+        ? Number(process.env.ENTRA_ROUTINE_INTERVAL_MS ?? 0)
+        : 0,
       webDir,
       execution: {
         storage,
+        routineId,
         dot,
         copy: files,
         directory: registry,
@@ -143,7 +148,7 @@ export function startExecutionCopy(
         runner: async (ctx) =>
           registry &&
           (main || ctx.wakes[0].conversationId !== scope.conversationId)
-            ? registry.run(ctx)
+            ? registry.run(ctx, routineId)
             : {
                 type: "answer",
                 body: "Isolated execution completed",
