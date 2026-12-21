@@ -68,7 +68,7 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
   await prompt(host, conversation, "Prepare the runtime picker.", "COMPLETED");
   const { conversation: side } = await host.api(`conversations/${conversation.id}/side-threads`, { body: { title: "Runtime workspace" } });
   const chat = ".chat-header-tools .runner";
-  const detail = ".context-runtime-button";
+  const detail = '.context-runtime-button[aria-label="切换运行时与模型"]';
   const picker = ".runner-picker-dialog[open]";
   async function openPicker(trigger) {
     await win.click(null, { selector: trigger });
@@ -104,6 +104,9 @@ test("macOS anchors the runtime picker to each button and switches a workspace i
     return menu && leading && Math.abs(menu.getBoundingClientRect().left - leading.getBoundingClientRect().left) < 1;
   }));
   await win.click("Runtime workspace", { root: ".workspace-popover-panel" });
+  await win.text(chat, "codex-fast");
+  await openPicker(chat);
+  await chooseModel("Codex Deep");
   await win.text(chat, "codex-deep");
   await openPicker(chat);
   await chooseModel("Codex Fast");

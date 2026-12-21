@@ -46,12 +46,13 @@ internal data class Bot(
     val reasoning: String?,
     val role: String,
     val status: String,
+    val workspaceRuntime: RuntimeOverride? = null,
 ) {
     constructor(row: JSONObject) : this(
         row.getString("id"), row.getString("name"),
         row.text("providerId"), row.text("modelName"), row.text("workspacePath"),
         row.text("avatarId"), row.optJSONObject("avatarDesign"), row.string("reasoningEffort"),
-        row.text("role"), row.text("status"),
+        row.text("role"), row.text("status"), RuntimeOverride.from(row.optJSONObject("workspaceRuntime")),
     )
 }
 

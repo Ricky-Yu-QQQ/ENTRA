@@ -1233,7 +1233,7 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(panel.getByText("整理工作记录与审阅笔记。")).toHaveCount(0);
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByRole("button", { name: "收起助手资料" })).toBeFocused();
-  const runtime = panel.locator(".context-runtime-button > span:not(.runtime-logo)");
+  const runtime = panel.getByRole("button", { name: "切换运行时与模型" }).locator(".context-runtime-text");
   await expect(runtime).toContainText(modelName);
   expect(await runtime.evaluate((node) => node.scrollWidth === node.clientWidth &&
     node.clientHeight > Number.parseFloat(getComputedStyle(node).lineHeight))).toBe(true);
@@ -1887,8 +1887,18 @@ test("anchors both runtime menus and keeps workbench overrides across reloads", 
   await choose("Codex Fast");
   await expect(details).toContainText("codex-fast");
 
+  const defaults = page.getByRole("button", { name: "新工作区默认模型", exact: true });
+  await expect(defaults).toContainText("codex-fast");
+  await defaults.click();
+  await choose("Codex Deep");
+  await expect(defaults).toContainText("codex-deep");
+  await expect(chat).toContainText("codex-fast");
+  const next = await request.post(`/api/conversations/${conversation.id}/side-threads`, { data: { title: "新工作区" } });
+  expect((await next.json()).conversation.runtimeOverride.modelName).toBe("codex-deep");
+
   await go(workspace.id);
-  await expect(chat).toHaveAttribute("data-hint", /继承 Bot 默认/u);
+  await expect(chat).not.toHaveAttribute("data-hint", /继承 Bot 默认/u);
+  await expect(chat).toContainText("codex-fast");
   await chat.click();
   await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
   await picker.getByRole("slider", { name: "推理强度" }).press("End");

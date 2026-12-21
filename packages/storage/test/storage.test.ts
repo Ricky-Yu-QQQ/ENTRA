@@ -133,6 +133,33 @@ describe("EntraDatabase", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
+  it("freezes implicit workspace runtimes on upgrade and initializes missing models only once", () => {
+    const { agent, conversation } = seedConversation(db);
+    const runtime = { providerId: agent.providerId, modelName: "orch", reasoningEffort: "high" as const };
+    const old = db.upsertConversation({ ...conversation, id: "old" });
+    db.upsertConversation({ ...conversation, id: "custom", runtimeOverride: { ...runtime, modelName: "custom" } });
+    db.upsertAgent({ ...agent, id: "empty" });
+    db.sqlite.exec("ALTER TABLE agents DROP COLUMN workspace_runtime");
+    db.sqlite.exec("UPDATE agents SET model_name='orch', reasoning_effort='high' WHERE id='agent-1'; PRAGMA user_version=38");
+    db.close();
+    db = new EntraDatabase(filename);
+    expect(db.getAgent(agent.id)?.workspaceRuntime).toEqual(runtime);
+    expect(db.getConversation(old.id)?.runtimeOverride).toEqual(runtime);
+    expect(db.getConversation("custom")?.runtimeOverride?.modelName).toBe("custom");
+    expect(db.getConversation(conversation.id)?.runtimeOverride ?? null).toBeNull();
+    expect(db.getAgent("empty")?.workspaceRuntime ?? null).toBeNull();
+    db.upsertAgent({ ...agent, modelName: "new" });
+    db.upsertAgent({ ...agent, id: "empty", modelName: "first" });
+    db.upsertAgent({ ...agent, id: "explicit", modelName: "new", workspaceRuntime: runtime });
+    db.sqlite.exec("PRAGMA user_version=38");
+    db.close();
+    db = new EntraDatabase(filename);
+    expect(db.getAgent(agent.id)?.workspaceRuntime).toEqual(runtime);
+    expect(db.getAgent("empty")?.workspaceRuntime?.modelName).toBe("first");
+    expect(db.getAgent("explicit")?.workspaceRuntime).toEqual(runtime);
+    expect(db.upsertConversation({ ...conversation, id: "task" }, { kind: "task" }).runtimeOverride).toEqual(runtime);
+  });
+
   it("adds peer write logs to v34 without changing local channels or replaying messages", () => {
     const { agent, conversation } = seedRun(db);
     db.saveChannel({ id: "history", title: "History", instructions: "", spaceId: db.createConversationSpace(),

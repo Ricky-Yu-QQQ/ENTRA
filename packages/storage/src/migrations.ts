@@ -968,6 +968,21 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS workspace_inbox_wake ON workspace_inbox(wake_id);
     `,
   },
+  {
+    version: 39,
+    sql: `
+      UPDATE agents SET workspace_runtime = json_object(
+        'providerId', provider_id, 'modelName', model_name, 'reasoningEffort', reasoning_effort
+      ) WHERE workspace_runtime IS NULL AND trim(model_name) <> '';
+
+      -- Freeze the effective main runtime, even if a different workspace default already exists.
+      UPDATE conversations AS c SET runtime_override = json_object(
+        'providerId', a.provider_id, 'modelName', a.model_name, 'reasoningEffort', a.reasoning_effort
+      ) FROM agents AS a, conversation_threads AS t
+      WHERE c.agent_id = a.id AND t.id = c.id AND t.kind IN ('side', 'task')
+        AND c.runtime_override IS NULL AND trim(a.model_name) <> '';
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: DatabaseSync): void {
@@ -981,6 +996,9 @@ export function runMigrations(sqlite: DatabaseSync): void {
 
     for (const migration of migrations) {
       if (migration.version <= currentVersion) continue;
+      if (migration.version === 39 && !sqlite.prepare(
+        "SELECT 1 FROM pragma_table_info('agents') WHERE name='workspace_runtime'"
+      ).get()) sqlite.exec("ALTER TABLE agents ADD COLUMN workspace_runtime TEXT");
       sqlite.exec(migration.sql);
       sqlite.exec(`PRAGMA user_version = ${migration.version}`);
     }

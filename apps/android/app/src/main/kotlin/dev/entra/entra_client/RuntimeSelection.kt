@@ -87,6 +87,7 @@ internal data class ModelOption(val provider: String, val model: JSONObject) {
 internal fun RuntimePicker(
     workbench: Workbench, current: RuntimeChoice, close: () -> Unit,
     busy: Boolean = false, issue: String? = null, enabled: Boolean = true,
+    allowUnchanged: Boolean = false,
     resetAction: Pair<String, () -> Unit>? = null,
     selected: (RuntimeChoice) -> Unit,
 ) {
@@ -118,7 +119,7 @@ internal fun RuntimePicker(
                 RuntimePanel(providers, runner?.text("id"), options, draft, query, { query = it }, {
                     active = it
                     query = ""
-                }, { draft = it; active = it.provider; query = "" }, busy, enabled && picked != null && draft != current,
+                }, { draft = it; active = it.provider; query = "" }, busy, enabled && picked != null && (allowUnchanged || draft != current),
                     { selected(draft) }) {
                     if (resetAction != null) {
                         TextButton(resetAction.second, enabled = !busy && enabled, colors = neutralTextColors()) {
@@ -276,13 +277,13 @@ private fun EffortSlider(levels: List<String?>, index: Int, busy: Boolean, chang
 }
 
 @Composable
-internal fun RuntimeSheet(model: Workbench, bot: Bot, workspace: Thread? = null, close: () -> Unit) {
+internal fun RuntimeSheet(model: Workbench, bot: Bot, workspace: Thread? = null, workspaceDefault: Boolean = false, close: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<String?>(null) }
-    val override = workspace?.runtimeOverride
+    val override = if (workspaceDefault) bot.workspaceRuntime else workspace?.runtimeOverride
     val current = if (override != null) RuntimeChoice(override.providerId, override.modelName, override.reasoningEffort)
         else RuntimeChoice(bot.provider, bot.model, bot.reasoning)
-    val running = if (workspace != null) model.isRunning(ChatKey(workspace.id)) else model.assistantRunning(bot.id)
+    val running = if (workspaceDefault) false else if (workspace != null) model.isRunning(ChatKey(workspace.id)) else model.assistantRunning(bot.id)
     val reset: Pair<String, () -> Unit>? = if (workspace != null && override != null) {
         "恢复继承 Bot 默认" to {
             busy = true
@@ -290,7 +291,8 @@ internal fun RuntimeSheet(model: Workbench, bot: Bot, workspace: Thread? = null,
             model.switchWorkspaceRuntime(ChatKey(workspace.id), null, done = { busy = false }, onError = { issue = it }, applied = close)
         }
     } else null
-    RuntimePicker(model, current, close, busy, issue, model.connected && !running, resetAction = reset) { choice ->
+    RuntimePicker(model, current, close, busy, issue, model.connected && !running,
+        allowUnchanged = (workspaceDefault || workspace != null) && override == null, resetAction = reset) { choice ->
         busy = true
         issue = null
         if (workspace != null) {
@@ -302,7 +304,8 @@ internal fun RuntimeSheet(model: Workbench, bot: Bot, workspace: Thread? = null,
                 applied = close,
             )
         } else {
-            model.mutate("api/agents/${bot.id}/provider", json("providerId" to choice.provider, "modelName" to choice.model,
+            val path = if (workspaceDefault) "workspace-runtime" else "provider"
+            model.mutate("api/agents/${bot.id}/$path", json("providerId" to choice.provider, "modelName" to choice.model,
                 "reasoningEffort" to (choice.reasoning ?: JSONObject.NULL)), method = "PATCH", done = { busy = false }, onError = { issue = it }) {
                 model.acceptBot(it)
                 close()

@@ -159,7 +159,7 @@ function AgentSummary(p: {
   running: boolean;
   open(section: AgentSection): void;
   runtimeBusy: boolean;
-  switchRunner(trigger: HTMLButtonElement): void;
+  switchRunner(trigger: HTMLButtonElement, workspaceDefault?: boolean): void;
   runnerOpen: boolean;
 }) {
   const [tab, setTab] = createSignal("info");
@@ -221,6 +221,19 @@ function AgentSummary(p: {
               </Show>
             </dd>
           </div>
+          <Show when={p.agent.providerId !== "external-dot-mcp"}>
+            <div>
+              <dt>{t("新工作区默认模型", "New workspace model")}</dt>
+              <dd>
+                <button type="button" class="context-runtime-button" aria-haspopup="dialog"
+                  aria-label={t("新工作区默认模型", "New workspace model")}
+                  onClick={(event) => p.switchRunner(event.currentTarget, true)}>
+                  <span class="context-runtime-text">{p.agent.workspaceRuntime?.modelName || t("未设置", "Not set")}</span>
+                  <ChevronDown size={12} aria-hidden="true" />
+                </button>
+              </dd>
+            </div>
+          </Show>
           <Show when={p.agent.role && p.agent.role !== "Assistant"}>
             <div><dt>{t("角色", "Role")}</dt><dd>{p.agent.role}</dd></div>
           </Show>
@@ -299,7 +312,7 @@ export function AgentDetails(p: {
   open(section: AgentSection, recordId?: string): void;
   openChat(id: string, messageId?: string): void;
   runtimeBusy: boolean;
-  switchRunner(trigger: HTMLButtonElement): void;
+  switchRunner(trigger: HTMLButtonElement, workspaceDefault?: boolean): void;
   runnerOpen: boolean;
 }) {
   let heading!: HTMLHeadingElement, body!: HTMLDivElement;

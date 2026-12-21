@@ -55,6 +55,7 @@ internal fun ProfilePage(
     }
     var capabilityTab by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
     var pendingRecord by rememberSaveable(initialRecord) { mutableStateOf(initialRecord) }
+    var workspaceDefault by rememberSaveable { mutableStateOf(false) }
     var runtime by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -131,7 +132,7 @@ internal fun ProfilePage(
                     AssistantProfileHeader(model, bot)
                     CompactTabs(tabs, tab, { focus.clearFocus(); tab = it }, Modifier.align(Alignment.CenterHorizontally))
                     if (tab == "files") AssistantFiles(model, bot, download)
-                    else AssistantInfo(model, bot, chat, canChangeRuntime, { runtime = true }, workbenches) { label ->
+                    else AssistantInfo(model, bot, chat, canChangeRuntime, { runtime = true }, { workspaceDefault = true }, workbenches) { label ->
                         focus.clearFocus()
                         capabilityTab = null
                         pendingRecord = null
@@ -146,6 +147,7 @@ internal fun ProfilePage(
             }
         }
     }
+    if (workspaceDefault && bot != null) RuntimeSheet(model, bot, workspaceDefault = true) { workspaceDefault = false }
     if (runtime && bot != null) RuntimeSheet(model, bot) { runtime = false }
 }
 
@@ -177,7 +179,7 @@ private fun AssistantProfileHeader(model: Workbench, bot: Bot) {
 @Composable
 private fun AssistantInfo(
     model: Workbench, bot: Bot, chat: ChatKey, canChangeRuntime: Boolean,
-    openRuntime: () -> Unit, workbenches: () -> Unit, open: (String) -> Unit,
+    openRuntime: () -> Unit, openDefault: () -> Unit, workbenches: () -> Unit, open: (String) -> Unit,
 ) {
     val sides = model.workspaces(bot.id).filterNot(Thread::archived)
     val running = if (model.connected) sides.count { model.isRunning(ChatKey(it.id)) } else 0
@@ -195,6 +197,11 @@ private fun AssistantInfo(
         PhoneRow("运行时", value = providerLabel(bot.provider), leading = { RuntimeBadge(bot.provider) })
         PanelDivider()
         PhoneRow("默认模型", value = bot.model.ifBlank { "默认" }, enabled = canChangeRuntime, compact = true, click = openRuntime)
+        if (bot.provider != "external-dot-mcp") {
+            PanelDivider()
+            PhoneRow("新工作区默认模型", value = bot.workspaceRuntime?.modelName ?: "未设置",
+                enabled = model.connected, compact = true, click = openDefault)
+        }
         if (bot.role.isNotBlank() && bot.role != "Assistant") {
             PanelDivider()
             PhoneRow("角色", value = bot.role, compact = true)

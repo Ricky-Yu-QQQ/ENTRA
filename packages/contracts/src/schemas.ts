@@ -128,6 +128,13 @@ export const AgentAvatarDesignSchema = z.object({
 });
 export type AgentAvatarDesign = z.infer<typeof AgentAvatarDesignSchema>;
 
+export const ConversationRuntimeSchema = z.object({
+  providerId: z.string().min(1),
+  modelName: ModelNameSchema,
+  reasoningEffort: ReasoningEffortSchema.nullish(),
+}).strict();
+export type ConversationRuntime = z.infer<typeof ConversationRuntimeSchema>;
+
 export const AgentSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -135,6 +142,7 @@ export const AgentSchema = z.object({
   role: z.string(),
   providerId: z.string(),
   modelName: z.string().nullable().optional(),
+  workspaceRuntime: ConversationRuntimeSchema.nullish(),
   avatarId: AgentAvatarSchema.nullable().optional(),
   avatarDesign: AgentAvatarDesignSchema.nullable().optional(),
   reasoningEffort: ReasoningEffortSchema.nullable().optional(),
@@ -212,13 +220,6 @@ export const TraceStepSchema = z.object({
   detail: z.string().nullable().optional(),
 });
 export type TraceStep = z.infer<typeof TraceStepSchema>;
-
-export const ConversationRuntimeSchema = z.object({
-  providerId: z.string().min(1),
-  modelName: ModelNameSchema,
-  reasoningEffort: ReasoningEffortSchema.nullish(),
-}).strict();
-export type ConversationRuntime = z.infer<typeof ConversationRuntimeSchema>;
 
 export const ConversationSchema = z.object({
   id: z.string(),

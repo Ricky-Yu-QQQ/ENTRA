@@ -599,8 +599,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       });
     }
   }
-  async function updateAgentRuntime(id: string, runtime: ConversationRuntime) {
-    const { agent: updated } = await api<{ agent: Agent }>(`agents/${encodeURIComponent(id)}/provider`, "PATCH", runtime);
+  async function updateAgentRuntime(id: string, runtime: ConversationRuntime, path: "provider" | "workspace-runtime" = "provider") {
+    const { agent: updated } = await api<{ agent: Agent }>(`agents/${encodeURIComponent(id)}/${path}`, "PATCH", runtime);
     if (disposed) return;
     setAgents((rows) => rows.map((agent) => agent.id === updated.id && agent.updatedAt <= updated.updatedAt ? updated : agent));
     void refresh().catch(report);
@@ -1352,7 +1352,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     select,
     selectNewAgent,
     updateAgentProfile,
-    saveRuntime, runtimeSaving,
+    saveRuntime, runtimeSaving, updateAgentRuntime,
     send,
     reprocess,
     cancel,

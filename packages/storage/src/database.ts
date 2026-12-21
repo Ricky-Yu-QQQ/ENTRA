@@ -210,7 +210,12 @@ export class EntraDatabase {
   listProviders = (): ProviderProfile[] => this.providers.list(undefined, [asc(schema.providers.id)]);
   deleteProvider = (id: string): boolean => this.providers.deleteById(id);
 
-  upsertAgent = (value: Agent): Agent => this.agents.upsert(value);
+  upsertAgent = (value: Agent): Agent => {
+    const workspaceRuntime = value.workspaceRuntime ?? this.getAgent(value.id)?.workspaceRuntime ??
+      (value.modelName?.trim() ? { providerId: value.providerId, modelName: value.modelName,
+        reasoningEffort: value.reasoningEffort ?? null } : null);
+    return this.agents.upsert({ ...value, workspaceRuntime });
+  };
   getAgent = (id: string): Agent | undefined => this.agents.get(id);
   listAgents = (providerId?: string): Agent[] => this.agents.list(
     providerId === undefined ? undefined : eq(schema.agents.providerId, providerId),
@@ -258,10 +263,12 @@ export class EntraDatabase {
     parentThreadId?: string; branchMessageId?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]> }): Conversation {
     if (this.conversationThreads.get(value.id)) return this.conversations.upsert(value);
     return this.transaction(() => {
-      const conversation = this.conversations.upsert(value);
+      const main = !thread || thread.kind === "main" ? this.mainThreadForAgent(value.agentId) : undefined;
+      const scope = main ? { kind: "side" as const, spaceId: main.spaceId, parentThreadId: main.id } : thread;
+      const workspace = scope?.kind === "side" || scope?.kind === "task";
+      const conversation = this.conversations.upsert(workspace && !value.runtimeOverride
+        ? { ...value, runtimeOverride: this.getAgent(value.agentId)?.workspaceRuntime } : value);
       if (!this.conversationThreads.get(value.id)) {
-        const main = !thread || thread.kind === "main" ? this.mainThreadForAgent(value.agentId) : undefined;
-        const scope = main ? { kind: "side" as const, spaceId: main.spaceId, parentThreadId: main.id } : thread;
         const workspaceOrigin = scope?.kind === "side" ? thread?.workspaceOrigin ?? "user" : null;
         this.conversationThreads.insert({
           ...scope, id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
