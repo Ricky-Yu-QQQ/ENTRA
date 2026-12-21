@@ -28,6 +28,16 @@ export const start = z
     description: fieldSchema("description"),
   })
   .strict();
+export const completeTaskInput = z
+  .object({
+    action: z.literal("complete"),
+    results: z
+      .array(z.object({ taskId: id, revision, messageId: id }).strict())
+      .min(1),
+    body: fieldSchema("userContent"),
+    receipt: z.string().uuid().optional(),
+  })
+  .strict();
 export const updateTaskInput = z.discriminatedUnion("action", [
   z
     .object({
@@ -47,16 +57,7 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     })
     .strict(),
   z.object({ action: z.literal("cancel"), taskId: id, revision }).strict(),
-  z
-    .object({
-      action: z.literal("complete"),
-      results: z
-        .array(z.object({ taskId: id, revision, messageId: id }).strict())
-        .min(1),
-      body: fieldSchema("userContent"),
-      receipt: z.string().uuid().optional(),
-    })
-    .strict(),
+  completeTaskInput,
 ]);
 export type ExecutionContext = {
   reminder?: string;

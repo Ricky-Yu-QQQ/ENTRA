@@ -649,6 +649,16 @@ if (agyUsage) {
           break;
         }
         const call = async (name, args) => {
+          if (codexMcp.http_headers?.["x-entra-execution"] === "2") {
+            const discovery = await fetch(codexMcp.url, {
+              method: "POST", headers: { ...codexMcp.http_headers,
+                "content-type": "application/json", accept: "application/json, text/event-stream" },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+            });
+            const { result } = await discovery.json();
+            const allowed = name === "update_task" ? "update_task" : "send_to_user,start_task";
+            if (result.tools.map(t => t.name).sort().join() !== allowed) throw Error("Invalid tool grant");
+          }
           const response = await fetch(codexMcp.url, {
             method: "POST", headers: { ...codexMcp.http_headers,
               "content-type": "application/json", accept: "application/json, text/event-stream" },

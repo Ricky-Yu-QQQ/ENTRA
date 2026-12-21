@@ -1,20 +1,18 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { fieldSchema } from "@entra/contracts";
+import { completeTaskInput } from "./execution-runtime.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import type { ExecutionContext } from "./execution-runtime.js";
 import type { ExecutionDirectory } from "./execution-directory.js";
 
-const call = z.object({
-  jsonrpc: z.literal("2.0"),
-  id: z.union([z.string(), z.number()]),
-  method: z.literal("tools/call"),
-  params: z.object({ name: z.string(), arguments: z.unknown() }),
-});
 const brief = z
   .object({
-    title: z.string().trim().min(1),
-    description: z.string().min(1),
-    newWorkspace: z.string().trim().min(1),
+    title: fieldSchema("title"),
+    description: fieldSchema("description"),
+    newWorkspace: fieldSchema("newWorkspace").trim().min(1),
   })
   .strict();
 export const toolPath = "/api/execution/tools";
@@ -51,46 +49,77 @@ export function executionTools(
     const ctx = grants.get(req.headers.authorization ?? "");
     if (!ctx || ctx.signal.aborted || !directory.allows(ctx.wakes[0]))
       return reply.code(401).send();
-    const input = call.safeParse(req.body);
-    if (!input.success) return reply.code(400).send();
-    const { name, arguments: args } = input.data.params;
-    const base = { jsonrpc: "2.0", id: input.data.id };
-    try {
-      let value: unknown;
+
+    const server = new McpServer({ name: "entra-execution", version: "2" });
+    const invoke = (fn: () => unknown) => {
       if (
-        ctx.wakes[0].source === "chat" &&
-        name === "send_to_user" &&
-        ctx.acknowledge
-      ) {
-        const ack = z
-          .object({ kind: z.literal("ack"), content: z.string().min(1) })
-          .strict()
-          .parse(args);
-        value = ctx.acknowledge(ack.content);
-      } else if (
-        ctx.wakes[0].source === "chat" &&
-        name === "start_task" &&
-        ctx.beforeBusiness
-      ) {
-        ctx.beforeBusiness();
-        value = dispatch(ctx, brief.parse(args));
-      } else if (
-        ctx.wakes[0].source === "resume" &&
-        name === "update_task" &&
-        ctx.results.length &&
-        z.object({ action: z.literal("complete") }).safeParse(args).success
-      ) {
-        value = ctx.updateTask(args);
-      } else return reply.code(403).send();
+        grants.get(req.headers.authorization ?? "") !== ctx ||
+        ctx.signal.aborted ||
+        !directory.allows(ctx.wakes[0])
+      )
+        throw Error("Expired grant");
       return {
-        ...base,
-        result: { content: [{ type: "text", text: JSON.stringify(value) }] },
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(fn() ?? { accepted: true }),
+          },
+        ],
       };
+    };
+    if (ctx.wakes[0].source === "chat") {
+      if (ctx.acknowledge)
+        server.registerTool(
+          "send_to_user",
+          {
+            description: "Acknowledge this request before dispatch.",
+            inputSchema: z
+              .object({
+                kind: z.literal("ack"),
+                content: fieldSchema("userContent"),
+              })
+              .strict(),
+          },
+          (args) => invoke(() => ctx.acknowledge!(args.content)),
+        );
+      if (ctx.beforeBusiness && directory.canDispatch(ctx.wakes[0]))
+        server.registerTool(
+          "start_task",
+          {
+            description:
+              "Assign work in a new private workspace after acknowledgement.",
+            inputSchema: brief,
+          },
+          (args) =>
+            invoke(() => {
+              ctx.beforeBusiness!();
+              return { taskId: dispatch(ctx, args) };
+            }),
+        );
+    } else if (ctx.wakes[0].source === "resume" && ctx.results.length) {
+      server.registerTool(
+        "update_task",
+        {
+          description:
+            "Deliver reviewed results with their current revision and message identifiers.",
+          inputSchema: completeTaskInput,
+        },
+        (args) => invoke(() => ctx.updateTask(args)),
+      );
+    }
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    reply.hijack();
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req.raw, reply.raw, req.body);
     } catch {
-      return {
-        ...base,
-        error: { code: -32000, message: "Task operation declined" },
-      };
+      if (!reply.raw.headersSent) reply.raw.writeHead(500);
+      reply.raw.end();
+    } finally {
+      await server.close();
     }
   });
 }

@@ -280,6 +280,12 @@ export class ExecutionDirectory {
   private path(id: string) {
     return join(this.root, "bots", id);
   }
+  canDispatch(s: ThreadScope) {
+    return (
+      this.allows(s) &&
+      this.storage.getThread(s.conversationId)?.kind === "main"
+    );
+  }
   allows(s: ThreadScope) {
     const { agentId, conversationId } = s;
     if (
