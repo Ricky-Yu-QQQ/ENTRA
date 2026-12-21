@@ -18,9 +18,9 @@
     <string name="update_rebuilding">正在合成并校验安装包…</string>
     <string name="update_install">立即安装</string>
     <string name="update_unavailable">当前 Mac 工作区尚未开启应用更新</string>
-    <string name="update_check_failed">无法检查更新，请确认手机已连接 Mac 工作区</string>
+    <string name="update_check_failed">无法检查更新，请检查网络连接后重试</string>
     <string name="update_verification_failed">安装包校验失败，请重新检查更新</string>
-    <string name="update_download_failed">下载失败，请确认工作区连接后重试</string>
+    <string name="update_download_failed">下载失败，请检查网络连接后重试</string>
     <string name="update_permission_required">请允许 ENTRA 安装应用，然后点「立即安装」</string>
     <string name="update_install_incomplete">安装尚未完成，可以重新打开系统安装页面</string>
 </resources>

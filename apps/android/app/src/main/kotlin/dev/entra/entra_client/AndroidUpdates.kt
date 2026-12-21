@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,16 +22,60 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
 
+internal const val RELEASE_APPLICATION_ID = "dev.entra.entra_client"
+internal const val GITHUB_ANDROID_MANIFEST_URL = "https://github.com/Ricky-Yu-QQQ/ENTRA/releases/latest/download/android-latest.json"
+private const val GITHUB_REPOSITORY_PATH = "/Ricky-Yu-QQQ/ENTRA/releases/"
+private val githubApkPathPattern = Regex("^/Ricky-Yu-QQQ/ENTRA/releases/download/v\\d+\\.\\d+\\.\\d+/[A-Za-z0-9._%-]+\\.apk$")
+private val githubVersionedManifestPattern = Regex("^/Ricky-Yu-QQQ/ENTRA/releases/download/v\\d+\\.\\d+\\.\\d+/android-latest\\.json$")
 private const val maximumApkSize = 150L * 1024 * 1024
 private val updateDigest = Regex("[0-9a-f]{64}")
 
 internal data class UpdateFile(val size: Long, val sha256: String)
 
-internal data class AndroidRelease(val code: Long, val name: String, val apk: UpdateFile, val patch: UpdateFile?)
+internal data class AndroidRelease(
+    val code: Long,
+    val name: String,
+    val apk: UpdateFile,
+    val patch: UpdateFile?,
+    val downloadUrl: HttpUrl? = null,
+) {
+    val fromGitHub: Boolean get() = downloadUrl != null
+}
+
+internal sealed interface UpdateOrigin {
+    data class Daemon(val connection: Connection) : UpdateOrigin
+    data object GitHub : UpdateOrigin
+}
+
+internal data class AndroidUpdateCandidate(
+    val origin: UpdateOrigin,
+    val release: AndroidRelease?,
+    val error: Exception? = null,
+)
 
 internal data class AndroidUpdateProbe(val source: Connection, val release: AndroidRelease?, val error: Exception? = null)
+
+internal fun isTrustedGitHubManifestUrl(url: HttpUrl): Boolean =
+    url.scheme == "https" && url.host == "github.com" && (
+        url.encodedPath == "${GITHUB_REPOSITORY_PATH}latest/download/android-latest.json" ||
+            githubVersionedManifestPattern.matches(url.encodedPath)
+        )
+
+internal fun isTrustedGitHubApkUrl(url: HttpUrl): Boolean =
+    url.scheme == "https" && url.host == "github.com" && githubApkPathPattern.matches(url.encodedPath)
+
+internal fun isTrustedGitHubRedirectHost(url: HttpUrl): Boolean {
+    if (url.scheme != "https") return false
+    val host = url.host.lowercase()
+    return host == "github.com" || host == "githubusercontent.com" || host.endsWith(".githubusercontent.com")
+}
 
 internal suspend fun probeAndroidUpdates(
     sources: List<Connection>,
@@ -51,6 +96,45 @@ internal suspend fun probeAndroidUpdates(
 internal fun List<AndroidUpdateProbe>.newestRelease(): AndroidUpdateProbe? =
     filter { it.release != null }.maxByOrNull { checkNotNull(it.release).code }
 
+internal suspend fun probeUpdateOrigins(
+    origins: List<UpdateOrigin>,
+    read: (UpdateOrigin) -> AndroidRelease?,
+): List<AndroidUpdateCandidate> = coroutineScope {
+    origins.map { origin ->
+        async(Dispatchers.IO) {
+            try {
+                AndroidUpdateCandidate(origin, read(origin))
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                AndroidUpdateCandidate(origin, null, error)
+            }
+        }
+    }.awaitAll()
+}
+
+internal fun List<AndroidUpdateCandidate>.selectBestUpdate(): AndroidUpdateCandidate? =
+    filter { it.release != null }.maxWithOrNull(
+        compareBy<AndroidUpdateCandidate> { checkNotNull(it.release).code }
+            .thenBy { if (checkNotNull(it.release).patch != null) 1 else 0 },
+    )
+
+internal fun allDaemonsRevoked(probes: List<AndroidUpdateCandidate>): Boolean {
+    val daemonProbes = probes.filter { it.origin is UpdateOrigin.Daemon }
+    return daemonProbes.isNotEmpty() && daemonProbes.all { (it.error as? ApiError)?.status == 401 }
+}
+
+private fun buildGitHubHttpClient(readTimeoutSeconds: Long): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
+    .followRedirects(true)
+    .followSslRedirects(false)
+    .addNetworkInterceptor { chain ->
+        val req = chain.request()
+        if (!isTrustedGitHubRedirectHost(req.url)) throw UntrustedUpdate()
+        chain.proceed(req)
+    }
+    .build()
+
 internal class AndroidUpdates(
     private val app: Application,
     private val scope: CoroutineScope,
@@ -61,10 +145,12 @@ internal class AndroidUpdates(
     private val installed: PackageInfo by lazy { app.packageManager.getPackageInfo(packageName, signingFlags()) }
     private val installedApk by lazy { File(app.applicationInfo.sourceDir) }
     private val installedSha256 by lazy { fileSha256(installedApk) }
+    private val githubClient by lazy { buildGitHubHttpClient(30) }
+    private val githubDownloadClient by lazy { githubClient.newBuilder().readTimeout(300, TimeUnit.SECONDS).build() }
     val versionCode get() = installed.code()
     val versionName get() = installed.versionName.orEmpty()
 
-    private var releaseSource: Connection? = null
+    private var releaseOrigin: UpdateOrigin? = null
     private var workspace = 0
     private var checkJob: Job? = null
     private var checkAgain = false
@@ -112,7 +198,9 @@ internal class AndroidUpdates(
     }
 
     fun check(manual: Boolean = false) {
-        if (sources().isEmpty()) {
+        val gitHubEnabled = packageName == RELEASE_APPLICATION_ID
+        val initialSources = sources()
+        if (initialSources.isEmpty() && !gitHubEnabled) {
             if (manual) checkError = R.string.update_check_failed
             return
         }
@@ -127,27 +215,41 @@ internal class AndroidUpdates(
             try {
                 do {
                     checkAgain = false
-                    val probes = probeAndroidUpdates(sources()) { source ->
-                        val row = source.probe().call("api/android-updates/$packageName/latest").opt("update")
-                        when (row) {
-                            JSONObject.NULL -> null
-                            is JSONObject -> parseRelease(row)
-                            else -> throw IOException("Invalid Android update manifest")
+                    val origins = sources().map(UpdateOrigin::Daemon) +
+                        if (gitHubEnabled) listOf(UpdateOrigin.GitHub) else emptyList()
+                    if (origins.isEmpty()) break
+                    val probes = probeUpdateOrigins(origins) { origin ->
+                        when (origin) {
+                            is UpdateOrigin.Daemon -> {
+                                val row = origin.connection.probe().call("api/android-updates/$packageName/latest").opt("update")
+                                when (row) {
+                                    JSONObject.NULL -> null
+                                    is JSONObject -> parseRelease(row, fromGitHub = false)
+                                    else -> throw IOException("Invalid Android update manifest")
+                                }
+                            }
+                            UpdateOrigin.GitHub -> fetchGitHubRelease()
                         }
                     }
                     if (stamp != workspace) break
                     val connected = sources()
-                    val current = probes.filter { it.source in connected }
+                    val current = probes.filter { it.origin is UpdateOrigin.GitHub || (it.origin is UpdateOrigin.Daemon && it.origin.connection in connected) }
                     if (current.isEmpty()) continue
-                    val newest = current.newestRelease()
+                    val daemonProbes = current.filter { it.origin is UpdateOrigin.Daemon }
+                    val daemonsRevoked = allDaemonsRevoked(current)
+                    if (daemonsRevoked) {
+                        revoked()
+                        if (stamp != workspace) break
+                    }
+                    val best = current.selectBestUpdate()
                     when {
                         current.any { it.error == null } -> {
-                            if (newest != null || !ready) offer(newest?.release, newest?.source)
+                            if (best != null || !ready) offer(best?.release, best?.origin)
                             checked = true
                             checkError = null
                         }
-                        current.all { (it.error as? ApiError)?.status == 401 } -> revoked()
-                        current.all { (it.error as? ApiError)?.status == 404 } -> {
+                        daemonsRevoked -> Unit
+                        daemonProbes.isNotEmpty() && daemonProbes.size == current.size && daemonProbes.all { (it.error as? ApiError)?.status == 404 } -> {
                             if (!ready) offer(null, null)
                             checkError = R.string.update_unavailable
                         }
@@ -161,8 +263,21 @@ internal class AndroidUpdates(
         }
     }
 
-    private fun offer(update: AndroidRelease?, source: Connection?) {
-        releaseSource = source
+    private fun fetchGitHubRelease(): AndroidRelease? {
+        val manifestUrl = GITHUB_ANDROID_MANIFEST_URL.toHttpUrlOrNull()
+            ?.takeIf(::isTrustedGitHubManifestUrl)
+            ?: throw UntrustedUpdate()
+        val request = Request.Builder().url(manifestUrl).header("Accept", "application/json").build()
+        githubClient.newCall(request).execute().use { response ->
+            if (response.code == 404) return null
+            if (!response.isSuccessful) throw ApiError(response.code, "GitHub Android update check failed")
+            val text = response.body?.string() ?: throw IOException("Empty GitHub Android update manifest")
+            return parseRelease(JSONObject(text), fromGitHub = true)
+        }
+    }
+
+    private fun offer(update: AndroidRelease?, origin: UpdateOrigin?) {
+        releaseOrigin = origin
         if (release == update) return
         downloadJob?.cancel()
         downloadJob = null
@@ -185,13 +300,33 @@ internal class AndroidUpdates(
             installRequest = prepared
             return
         }
-        val route = releaseSource?.takeIf { it in sources() }
-        if (route == null) {
+        val origin = releaseOrigin
+        val callFactory: ((String) -> Call)? = when (origin) {
+            UpdateOrigin.GitHub -> {
+                val url = update.downloadUrl?.takeIf(::isTrustedGitHubApkUrl)
+                if (url == null) {
+                    installError = R.string.update_verification_failed
+                    return
+                }
+                { githubDownloadClient.newCall(Request.Builder().url(url).header("Accept", "application/octet-stream").build()) }
+            }
+            is UpdateOrigin.Daemon -> {
+                val route = origin.connection.takeIf { it in sources() }
+                if (route == null) {
+                    installError = R.string.update_download_failed
+                    check()
+                    return
+                }
+                { path -> route.updateDownload(path) }
+            }
+            null -> null
+        }
+        if (callFactory == null) {
             installError = R.string.update_download_failed
             check()
             return
         }
-        val patch = update.patch
+        val patch = if (origin is UpdateOrigin.Daemon) update.patch else null
         val directory = File(app.cacheDir, "android-updates")
         val path = "api/android-updates/$packageName/${update.code}"
         val stamp = workspace
@@ -207,10 +342,10 @@ internal class AndroidUpdates(
                     directory.listFiles()?.filter { it.lastModified() < cutoff }?.forEach(File::delete)
                     val target = File.createTempFile("entra-", ".apk", directory).also { apk = it }
                     if (patch == null) {
-                        download(route, "$path/apk", update.apk, target) { progress = it }
+                        downloadStream(callFactory("$path/apk"), update.apk, target) { progress = it }
                     } else {
                         val file = File.createTempFile("entra-", ".patch", directory).also { delta = it }
-                        download(route, "$path/patch/$versionCode", patch, file) { progress = it }
+                        downloadStream(callFactory("$path/patch/$versionCode"), patch, file) { progress = it }
                         withContext(Dispatchers.Main) { rebuilding = true }
                         val operation = currentCoroutineContext()
                         applyApkDelta(installedApk, file, target, update.apk.size) { operation.ensureActive() }
@@ -262,18 +397,23 @@ internal class AndroidUpdates(
 
     fun installIncomplete() { if (ready) installError = R.string.update_install_incomplete }
 
-    private fun parseRelease(row: JSONObject): AndroidRelease? {
-        if (row.getString("applicationId") != packageName) throw UntrustedUpdate()
+    private fun parseRelease(row: JSONObject, fromGitHub: Boolean): AndroidRelease? {
+        if (row.getString("applicationId") != packageName) {
+            if (fromGitHub) return null else throw UntrustedUpdate()
+        }
         val code = row.getLong("versionCode")
         if (code <= versionCode || row.getInt("minSdk") > Build.VERSION.SDK_INT) return null
         if (code > 2_100_000_000L || installed.signer() != row.getString("certificateSha256")) throw UntrustedUpdate()
         val name = row.getString("versionName")
         if (name.isBlank() || name.length > 64 || name.any(Char::isISOControl)) throw UntrustedUpdate()
         val apk = row.updateFile()
-        val patch = row.objects("patches").firstOrNull { candidate ->
+        val downloadUrl = if (fromGitHub) {
+            row.string("url")?.toHttpUrlOrNull()?.takeIf(::isTrustedGitHubApkUrl) ?: throw UntrustedUpdate()
+        } else null
+        val patch = if (fromGitHub) null else row.objects("patches").firstOrNull { candidate ->
             candidate.optLong("baseVersionCode") == versionCode && candidate.optString("baseSha256") == installedSha256
         }?.updateFile()?.takeIf { it.size < apk.size }
-        return AndroidRelease(code, name, apk, patch)
+        return AndroidRelease(code, name, apk, patch, downloadUrl)
     }
 
     private fun verifyApk(file: File, update: AndroidRelease) {
@@ -294,13 +434,14 @@ private fun JSONObject.updateFile(): UpdateFile {
     return UpdateFile(size, sha256)
 }
 
-private suspend fun download(route: Connection, path: String, file: UpdateFile, target: File, progress: (Int) -> Unit) {
+private suspend fun downloadStream(call: Call, file: UpdateFile, target: File, progress: (Int) -> Unit) {
     val operation = currentCoroutineContext()
     val digest = MessageDigest.getInstance("SHA-256")
-    route.updateDownload(path).execute().use { response ->
+    call.execute().use { response ->
         if (!response.isSuccessful) throw ApiError(response.code, "Android update download failed")
         val body = response.body ?: throw IOException("Android update body is empty")
-        if (body.contentLength() != file.size) throw UntrustedUpdate()
+        val declared = body.contentLength()
+        if (declared >= 0 && declared != file.size) throw UntrustedUpdate()
         body.byteStream().use { input ->
             target.outputStream().buffered().use { output ->
                 val buffer = ByteArray(64 * 1024)
