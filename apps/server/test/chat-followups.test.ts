@@ -46,9 +46,17 @@ it("prioritizes main chat over older tasks, preserving user order, images and qu
       api(resource + "/prompt", first, 202),
       api(resource + "/prompt", second, 202),
     ]);
+    const extra = { ...second, runId: randomUUID(), content: "Withdraw only this" };
+    await api(resource + "/prompt", extra, 202);
+    const withdraw = resource + "/withdraw-queued";
+    const removal = { requestId: extra.runId };
+    await api(withdraw, { requestId: randomUUID() }, 404);
+    expect(await api(withdraw, removal)).toEqual({ withdrawn: true });
+    expect(await api(withdraw, removal)).toEqual({ withdrawn: true });
     expect(one).toMatchObject({ delivery: "queued", requestId: first.runId });
     expect(two).toMatchObject({ delivery: "queued", requestId: second.runId });
     expect(await api(resource + "/prompt", first, 202)).toEqual(one);
+    await api(`tasks/${extra.runId}/retry`, {}, 409);
     const waiting = await api(resource + "/messages?replyParts=1");
     expect(waiting.queuedPrompts.map(({ content }: { content: string }) => content)).toEqual([first.content, second.content]);
     expect(waiting.queuedPrompts[0]).not.toHaveProperty("steerUnsupported");
@@ -172,6 +180,7 @@ it("promotes only the selected queued workspace prompt, after acknowledgement, i
     const promote = { runId, requestId: second.runId };
     const path = resource + "/steer-queued";
     await api(main + "/steer-queued", promote, 404);
+    await api(main + "/withdraw-queued", { requestId: second.runId }, 404);
     await api(path, { ...promote, runId: randomUUID() }, 409);
     expect(steer).not.toHaveBeenCalled();
     await api(path, promote, 409);
@@ -180,6 +189,8 @@ it("promotes only the selected queued workspace prompt, after acknowledgement, i
     ]);
     const [receipt] = await Promise.all([api(path, promote), api(path, promote, 409)]);
     expect(receipt).toMatchObject({ delivery: "steered", runId, requestId: second.runId });
+    await api(resource + "/withdraw-queued", { requestId: second.runId }, 409);
+    expect((await api(`runs/${runId}/trace`)).run.status).toBe("WAITING_APPROVAL");
     expect(await api(resource + "/prompt", second, 202)).toEqual(receipt);
     expect(steer).toHaveBeenCalledTimes(2);
     expect(steer.mock.calls[1][1].text).toContain(quote.content);
