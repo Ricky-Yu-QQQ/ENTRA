@@ -189,6 +189,14 @@ it.each([false, true])(
             .poll(() => history(ids[1]), { timeout: 4000 })
             .toEqual(["Fixture process pages", "检查完成。"]);
           expect((await api("execution/tools", {})).status).toBe(401);
+          if (restart)
+            expect(
+              (
+                await (
+                  await api("conversations/" + ids[2] + "/messages")
+                ).json()
+              ).taskRows.map((row: { stage: string }) => row.stage),
+            ).toEqual(["delivered", "delivered"]);
           const deviceChats = await (
             await api("conversations", undefined, deviceToken)
           ).json();
@@ -315,6 +323,21 @@ it.each([false, true])(
               const reportState = await (
                 await api(reportPath + "messages")
               ).json();
+              expect(reportState.taskRows).toEqual(
+                ["Alpha", "Beta"].map((taskTitle) => ({
+                  taskTitle,
+                  messageId: reportState.messages[0].id,
+                  stage: "received",
+                })),
+              );
+              expect(JSON.stringify(reportState)).not.toContain("evidence END");
+              expect(
+                (
+                  await (
+                    await api("conversations/" + ids[3] + "/messages")
+                  ).json()
+                ).taskRows,
+              ).toEqual([]);
               expect(reportState.approvals[0].summary).toBe(
                 "Finish main answer",
               );

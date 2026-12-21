@@ -907,6 +907,10 @@ export function Chat(p: {
                       </button>
                     )}
                   </Show>
+                  <For each={w.taskRows(m.id)}>{item =>
+                    <TaskRow item={{ taskTitle: item.taskTitle, resultReceived: item.stage === "received",
+                      taskStatus: item.stage === "delivered" ? "COMPLETED" : item.stage === "failed" ? "FAILED" : undefined }} />
+                  }</For>
                   <Show when={annotations().tasks.get(m.id)}>
                     {(tasks) => (
                       <Show when={tasks().length > 1} fallback={taskLink(tasks()[0])}>

@@ -679,7 +679,13 @@ test("macOS batches two workspace reports without splitting the active main answ
   await win.key("\r", 36);
   await win.text(".chat-approval", "Finish main answer");
   for (const label of ["Alpha", "Beta"]) await win.text(".transcript", label);
-  await waitFor("two completed activities", () => win.evaluate(() =>
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") {
+    await waitFor("both reports received before delivery", () => win.evaluate(() => {
+      const rows = [...document.querySelectorAll(".transcript .timeline-summary")];
+      return rows.filter(el => el.innerText.includes("已收到结果")).length === 2 &&
+        !rows.some(el => el.innerText.includes("已交付"));
+    }));
+  } else await waitFor("two completed activities", () => win.evaluate(() =>
     [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("完成任务")).length === 2));
   const before = await win.evaluate(() => document.querySelector(".transcript").innerText);
   assert.match(before, /我在核对/);
@@ -691,6 +697,9 @@ test("macOS batches two workspace reports without splitting the active main answ
     [...document.querySelectorAll(".transcript article.assistant .bubble")].some(el => el.innerText.trim() === "两个工作台的结果均已核对。")));
   const bubbles = await win.evaluate(() => [...document.querySelectorAll(".transcript article.assistant .bubble")].map(el => el.innerText.trim()));
   assert.deepEqual(bubbles.slice(-2), ["我在核对你的问题。", "两个工作台的结果均已核对。"]);
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1")
+    await waitFor("both deliveries committed", () => win.evaluate(() =>
+      [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("已交付")).length === 2));
   await win.screenshot("native-workspace-reports-finished");
 });
 

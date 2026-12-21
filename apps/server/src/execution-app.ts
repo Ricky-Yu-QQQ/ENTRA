@@ -794,7 +794,17 @@ export function executionApp(
     {
       transaction: (fn) => storage.transaction(fn),
       message,
-      terminal: (a, type) => runEvent(a.scope, a.run.id, type),
+      terminal: (a, type) => {
+        runEvent(a.scope, a.run.id, type);
+        if (directory && a.scope.scopeId === "workspace") {
+          const parentId = storage.getThread(
+            a.scope.conversationId,
+          )?.parentThreadId;
+          const parent = parentId && privateChats.get(parentId);
+          if (parent && parent.agentId === a.scope.agentId && authorize(parent))
+            directory.changed?.(parent);
+        }
+      },
       claimed: (a) => {
         if (privateChats.get(a.scope.conversationId) !== a.scope) return;
         const id = a.scope.conversationId;
@@ -1254,6 +1264,18 @@ export function executionApp(
       ),
       ...(directory?.allows(scope)
         ? {
+            taskRows: db
+              .prepare(
+                `SELECT i.source_id messageId,b.title taskTitle,
+              CASE WHEN b.status='COMPLETED' THEN 'delivered' WHEN r.state='COMPLETED' THEN 'received' ELSE 'failed' END stage
+              FROM business_tasks b JOIN work_origins o ON b.id=o.task_id
+              JOIN turn_inputs i ON i.turn_id=o.creator AND i.ordinal=0 AND i.source_kind='chat'
+              JOIN work_results w ON w.task_id=b.id AND w.revision=b.revision JOIN runs r ON r.id=w.run_id
+              WHERE b.origin_conversation_id=? AND b.owner_agent_id=? AND o.scope_id=? AND o.generation=?
+              AND i.conversation_id=b.origin_conversation_id AND i.agent_id=b.owner_agent_id
+              AND i.scope_id=o.scope_id AND i.generation=o.generation ORDER BY b.title,b.id`,
+              )
+              .all(id, scope.agentId, scope.scopeId, scope.generation),
             approvals: directory.approvals(scope),
             queuedPrompts: db
               .prepare(

@@ -190,8 +190,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({
-    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
-  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
+    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], taskRows = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, taskRows, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   // Consume the journal synchronously, but render at most one stream snapshot per frame.
   // Start, finish, removal and reset publish immediately, even in a hidden window.
   type LiveIndex = Record<string, LiveRun>;
@@ -1352,6 +1352,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     historyLoaded, historyChecked, hasOlder, loadOlder,
     loadingOlder: () => !!id() && olderPending() === id(),
     olderFailed: () => !!id() && olderFailed() === id(),
+    taskRows: (messageId: string) => historyState.taskRows?.filter(row => row.messageId === messageId),
     traceRef: (messageId: string) => historyState.traceRefs?.[messageId],
     queuedPrompts, queueActions, steerQueued: (id: string, run: string) => changeQueued(id, run),
     resolveSteer: (id: string, received: boolean) => changeQueued(id, undefined, received),

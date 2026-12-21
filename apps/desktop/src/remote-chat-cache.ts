@@ -12,6 +12,7 @@ export type ChatHistory = {
   messages: Message[];
   approvals?: ConversationApproval[];
   queuedPrompts?: QueuedChatPrompt[];
+  taskRows?: {messageId: string; taskTitle: string; stage: "received" | "delivered" | "failed"}[];
   editableMessageId?: string;
   promptFailures?: Record<string, "routing" | "failed" | "internal" | "grok_quota" | "agy_config" | "agy_missing">;
   replyParts?: Record<string, string[]>;
