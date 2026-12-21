@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -60,6 +61,10 @@ export function verifyAssets(expected, loaded) {
   assert.deepEqual([...loaded].sort(), [...expected].sort(), "Candidate asset mismatch");
 }
 
+export function verifyNativeState(actual, port) {
+  assert.deepEqual(actual, { native: true, visible: true, focused: true, port });
+}
+
 export async function verifyCandidateWindow(win, host) {
   if (process.env.ENTRA_NATIVE_EXECUTION_TESTS !== "1") return;
   assert.equal((await host.api("health")).execution, 2);
@@ -71,6 +76,11 @@ export async function verifyCandidateWindow(win, host) {
     return document.readyState === "complete" && paths.length ? paths : null;
   }));
   verifyAssets(expected, actual);
+  if (win.nativeState) {
+    const state = await waitFor("focused native bridge", () => win.nativeState());
+    verifyNativeState(state, host.port);
+    console.log("Verified native candidate", expected, state.visible, state.focused);
+  }
 }
 
 export async function prepare(root) {
@@ -92,6 +102,12 @@ export async function prepare(root) {
   assert.ok(executable.includes("ENTRA_NATIVE_UI "),
     "The executable must contain the opt-in native test driver");
 
+  if (process.env.ENTRA_NATIVE_CURRENT_ONLY === "1") {
+    assert.equal(process.env.ENTRA_NATIVE_EXECUTION_TESTS, "1");
+    const bundled = join(root, "bundled");
+    await stageDaemon(repository, bundled);
+    return {binary, bundled, version};
+  }
   const legacyCheckout = join(root, "v1.1.0-source");
   await mkdir(legacyCheckout);
   const archive = execFileSync("git", ["archive", legacyRevision, "package.json", "package-lock.json", "tsconfig.base.json", "apps/desktop", "apps/server", "packages"], {
@@ -119,8 +135,8 @@ async function bundleFor(fixture, parent) {
   const executable = join(contents, "MacOS/entra-desktop");
   await mkdir(join(contents, "MacOS"), { recursive: true });
   await mkdir(resources);
-  await cp(fixture.bundled, join(resources, "daemon"), { recursive: true });
-  await copyFile(fixture.binary, executable);
+  await cp(fixture.bundled, join(resources, "daemon"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+  await copyFile(fixture.binary, executable, constants.COPYFILE_FICLONE);
   await writeFile(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -162,7 +178,7 @@ export async function workspace(fixture, directory, name, { codex = false, execu
   const port = await privatePort();
   const url = `http://127.0.0.1:${port}`;
   const env = {
-    PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
+    HOME: directory, PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
     CODEX_HOME: codexHome, GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
     ...(execution ? { ENTRA_EXECUTION_SANDBOX: "1" } : {}),
     ...(execution && codex ? { ENTRA_EXECUTION_CODEX: join(bin, "codex") } : {}),

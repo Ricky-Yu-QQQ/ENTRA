@@ -9,3 +9,10 @@ test("checks the application entry even when the web bootstrap matches",()=>{
  fixture.verifyAssets(expected,[...expected].reverse());
  assert.throws(()=>fixture.candidateAssets(""),/entry/);
 });
+
+test("requires the native bridge, a visible focused window and the isolated daemon port", () => {
+  const ok = { native: true, visible: true, focused: true, port: 41234 };
+  fixture.verifyNativeState(ok, 41234);
+  for (const change of [{native:false},{visible:false},{focused:false},{port:41235}])
+    assert.throws(() => fixture.verifyNativeState({...ok,...change},41234));
+});
