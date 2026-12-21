@@ -51,7 +51,7 @@ test("workspace reads 300 continuous steps, retries, and only fetches a selected
   await expect(process.locator(".trace-timeline, pre, .process-comment")).toHaveCount(0);
 });
 
-test("workspace stays interactive during tool bursts and collapses on completion", async ({ page, request }, info) => {
+test("workspace stays interactive during tool bursts and preserves selected output on completion", async ({ page, request }, info) => {
   const id = await workspace(request, "连续调用");
   const endpoint = "/api/conversations/" + id;
   const errors: string[] = [];
@@ -96,7 +96,13 @@ test("workspace stays interactive during tool bursts and collapses on completion
   const follow = await request.post(endpoint + "/prompt", {data:{content:"Finish",allowFollowUp:true}});
   expect((await follow.json()).delivery).toBe("steered");
   await expect.poll(async () => (await (await request.get("/api/runs/"+runId+"/trace")).json()).run.status, {timeout:15000}).toBe("COMPLETED");
-  await expect(page.locator(".live-message, .trace-step-detail")).toHaveCount(0);
+  await expect(page.locator(".live-message")).toHaveCount(0);
+  await expect(page.locator(".trace-step-detail pre")).toHaveText("ok");
+  await expect(page.locator(".trace-step").last()).toHaveAttribute("aria-expanded","true");
+  await expect(page.locator(".trace-step")).toHaveCount(150);
+  const saved = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
+  await expect(saved).toHaveCount(2);
+  for (const summary of await saved.all()) await summary.click();
   await expect(page.locator(".transcript")).toContainText("Load finished");
   await expect(page.locator(".run-process")).toHaveText([/^用时 [^步]+$/u, /^用时 [^步]+$/u]);
   await page.locator(".composer textarea").fill("Still responsive");
@@ -130,10 +136,11 @@ test("parallel calls refresh in place, restore after reload and abort an open re
   await page.screenshot({path:info.outputPath("parallel-live.png")});
   await prompt("Finish");
   await expect(page.locator(".transcript")).toContainText("测试结束。");
-  await expect(output).toHaveCount(0);
   const toggle = page.locator(".run-process .process-toggle").filter({hasText:"用时"});
-  await toggle.click();
-  await group.click();
+  await expect(toggle).toHaveAttribute("aria-expanded","true");
+  await expect(output).toContainText("first chunk second chunk");
+  await page.locator(".trace-step").first().click();
+  await expect(output).toHaveCount(0);
   await page.locator(".trace-step").last().click();
   await expect(output).toHaveText("$ rg test\nNo matches");
   const pending = Promise.withResolvers<void>();
@@ -331,3 +338,77 @@ test("saved trace replaces the same live process before run_finished", async ({ 
   release();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
 });
+
+for (const scenario of ["reading", "expired", "closed"]) {
+  test("trace handoff while history leads the terminal event: " + scenario, async ({page, request}) => {
+    const id = await workspace(request, "阅读接替");
+    let armed=false; const terminal = Promise.withResolvers<() => void>();
+    await page.routeWebSocket(/\/ws\?/u, socket => {
+      const remote = socket.connectToServer();
+      const delayed: (string | Buffer)[] = [];
+      remote.onMessage(frame => {
+        const event = JSON.parse(String(frame)).event;
+        if (delayed.length || (armed && event?.conversationId === id && event.type === "run_finished")) {
+          delayed.push(frame);
+          terminal.resolve(() => { for (const item of delayed.splice(0)) socket.send(item); });
+        } else socket.send(frame);
+      });
+    });
+    const prompt = (content: string) => request.post("/api/conversations/"+id+"/prompt", {data:{content,allowFollowUp:true}});
+    await page.goto("/#chat/" + id);
+    await expect(page.locator(".composer textarea")).toBeVisible();
+    await prompt("Fixture reply: Seeded\n\n"+"Earlier history.\n\n".repeat(35));
+    await expect(page.locator("article.assistant").getByText("Seeded", {exact:true})).toBeVisible();
+    armed=true;
+    await prompt("Fixture streaming output");
+    const group = page.locator(".process-group"), row = page.locator(".trace-step").first();
+    await group.click();
+    await row.click();
+    const output = page.locator(".trace-step-detail pre");
+    await expect(output).toContainText("first chunk");
+    await prompt("Update");
+    await expect(output).toContainText("second chunk");
+    if (scenario === "closed") await row.click();
+    if (scenario === "expired") await page.route("**/trace?version=*&page=0", route =>
+      route.fulfill({status:409,body:"Expired"}), {times:1});
+    await page.evaluate((closed) => {
+      const view=document.querySelector(".transcript")!;
+      const stats={frames:0, lost:0, duplicate:0, drift:0, positions:[] as string[]};
+      const anchor=()=>document.querySelectorAll(".trace-step")[1]?.getBoundingClientRect().top;
+      const y=anchor();
+      let active=true;
+      function sample(){
+        if(!active) return;
+        stats.frames++;
+        if(document.querySelectorAll(".run-process:has(.trace-step)").length!==1 || document.querySelectorAll(".trace-step").length!==2 ||
+          document.querySelectorAll(".trace-step-detail pre").length!==(closed?0:1)) stats.lost++;
+        if([...document.querySelectorAll(".transcript .bubble")].filter(x=>x.textContent?.includes("测试结束。")).length>1) stats.duplicate++;
+        const position=[anchor(),view.scrollTop,view.scrollHeight,document.querySelector(".trace-step-detail")?.clientHeight,document.querySelector(".run-process")?.getBoundingClientRect().top].join("/");
+        if(stats.positions.at(-1)!==position) stats.positions.push(position);
+        stats.drift=Math.max(stats.drift,Math.abs((anchor()??0)-y));
+        requestAnimationFrame(sample);
+      }
+      sample();
+      Object.assign(window,{finishReading:()=>{active=false;return stats;}});
+    },scenario==="closed");
+    await prompt("Finish");
+    const release=await terminal.promise;
+    await expect(page.locator(".transcript")).toContainText("测试结束。");
+    if (scenario==="expired") {
+      await expect(page.locator(".trace-error")).toBeVisible();
+      // Retry without moving the reader to an off-screen button.
+      await page.locator(".trace-error button").evaluate(button => (button as HTMLButtonElement).click());
+      await expect(page.locator(".trace-error")).toHaveCount(0);
+    }
+    await page.waitForTimeout(1500);
+    release();
+    await expect(page.locator(".live-message")).toHaveCount(0);
+    await expect(page.locator(".run-process:has(.trace-step)")).toHaveCount(1);
+    await expect(output).toHaveCount(scenario==="closed"?0:1);
+    const stats=await page.evaluate(()=>(window as unknown as {finishReading:()=>Record<string,number>}).finishReading());
+    console.log(scenario,stats);
+    expect(stats.frames).toBeGreaterThan(5);
+    expect(stats).toMatchObject({lost:0,duplicate:0});
+    expect(stats.drift).toBeLessThan(1);
+  });
+}

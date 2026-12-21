@@ -29,7 +29,7 @@ import { continueOrderedList } from "./chat-editor";
 import { language, queueOnEnter, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
-import { elapsedBetween, RunProcess, type ReplyTrace } from "./run-trace";
+import { elapsedBetween, RunProcess, TraceReading, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
@@ -341,18 +341,38 @@ export function Chat(p: {
       </div>
     </>}</Show>;
   }
-  // History can publish the completed trace before the journal terminates the run.
-  // An acknowledgement without a trace must not hide ongoing tool activity.
+  // A run may persist several replies, each owning a consecutive slice of its trace.
+  const readings = createMemo(on(w.id, () => new Map<string, TraceReading>()));
+  function liveReading(id: string) {
+    const map = readings();
+    if (!map.has(id)) {
+      // A completed handoff no longer needs its preview once the next run starts.
+      map.clear();
+      map.set(id, new TraceReading(id));
+    }
+    return map.get(id)!;
+  }
+  const traceRanges = createMemo(() => {
+    const ends = new Map<string, number>(), starts = new Map<string, number>();
+    for (const m of w.messages()) {
+      if (m.role !== "assistant" || !m.runId) continue;
+      const start = ends.get(m.runId) ?? 0;
+      starts.set(m.id, start);
+      ends.set(m.runId, start + (w.traceRef(m.id)?.count || m.traceSteps?.length || 0));
+    }
+    return { starts, ends };
+  });
   const processSteps = createMemo(() => {
     const run = workbench() && w.run();
     if (!run || !run.steps.length) return;
-    const saved = w.messages().some(m => m.role === "assistant" && m.runId === run.id &&
-      (w.traceRef(m.id)?.count || m.traceSteps?.length || 0) >= run.steps.length);
-    return saved ? undefined : run.steps;
+    const reading = liveReading(run.id);
+    reading.steps = run.steps;
+    const start = traceRanges().ends.get(run.id);
+    return start ? run.steps.slice(start) : run.steps;
   });
   function liveProcess() {
-    return <Show when={p.active && processSteps()?.length && w.run()?.id} keyed>{id =>
-      <RunProcess live reply={{ steps: processSteps() ?? [], resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+    return <Show when={p.active && !!processSteps()?.length && w.run()?.id} keyed>{id =>
+      <RunProcess live reading={liveReading(id)} reply={{ steps: processSteps() ?? [], resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
     }</Show>;
   }
 
@@ -379,8 +399,11 @@ export function Chat(p: {
   }
   function savedTrace(message: Message): ReplyTrace {
     const ref = w.traceRef(message.id);
+    const reading = message.runId && readings().get(message.runId);
+    const start = traceRanges().starts.get(message.id) ?? 0;
+    const preview = ref && reading && reading.groups.size ? reading.steps.slice(start, start + ref.count) : undefined;
     return {
-      count: ref?.count, steps: message.traceSteps ?? [], ...replyTiming().get(message.id),
+      count: ref?.count, steps: preview ?? message.traceSteps ?? [], ...replyTiming().get(message.id),
       resource: ref && `conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/trace?version=${ref.version}`,
     };
   }
@@ -603,8 +626,8 @@ export function Chat(p: {
         on:click={(event) => {
           // Pause bottom following before Solid's delegated click opens a row.
           // Its placeholder and lazy output can resize the feed on separate frames.
-          if (!(event.target instanceof Element && event.target.closest(".run-process button"))) return;
-          if (scroll.scrollHeight > scroll.clientHeight) scrolling.holdOffset();
+          const button = event.target instanceof Element && event.target.closest<HTMLElement>(".run-process button");
+          if (button && scroll.scrollHeight > scroll.clientHeight) scrolling.holdOffset(button);
         }}
       >
         <div ref={feed} class="feed" data-workbench={workbench() || undefined}>
@@ -809,7 +832,7 @@ export function Chat(p: {
                 return <>
                   {dateDivider(i, createdAt())}
                   <Show when={p.active && workbench() && m.role === "assistant" && (w.traceRef(m.id)?.count || m.traceSteps?.length)}>
-                    <RunProcess reply={savedTrace(m)} report={w.report} />
+                    <RunProcess reading={m.runId ? readings().get(m.runId) : undefined} reply={savedTrace(m)} report={w.report} />
                   </Show>
                   <Show when={peer()} fallback={
                     <>

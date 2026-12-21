@@ -5,7 +5,7 @@ import { onCleanup } from "solid-js";
 export function createChatScroll(view: () => HTMLElement | undefined, active: () => boolean, nearStart?: () => void) {
   const state = { follow: true, lastOffset: 0, scrollInputUntil: 0 };
   let down = false, up = false;
-  let anchor: { id: string; top: number } | undefined;
+  let anchor: { tool?: boolean; id: string; top: number } | undefined;
 
   function remember() {
     const el = view();
@@ -14,10 +14,10 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     state.lastOffset = el.scrollTop;
     if (state.follow) return;
     const top = el.getBoundingClientRect().top;
-    for (const row of el.querySelectorAll<HTMLElement>("[data-message-id]")) {
+    for (const row of el.querySelectorAll<HTMLElement>("[data-message-id], [data-reading-step]")) {
       const y = row.getBoundingClientRect().top - top;
       if (y < 0) continue;
-      if (y < el.clientHeight) anchor = { id: row.dataset.messageId!, top: y };
+      if (y < el.clientHeight) anchor = { tool: !!row.dataset.readingStep, id: row.dataset.readingStep ?? row.dataset.messageId!, top: y };
       break;
     }
   }
@@ -33,11 +33,13 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     toOffset(el.scrollHeight - el.clientHeight);
   }
   // Expanding a process row moves the next message, but not the clicked button.
-  function holdOffset() {
+  function holdOffset(button: HTMLElement) {
     state.follow = false;
     state.scrollInputUntil = 0;
     state.lastOffset = view()?.scrollTop ?? 0;
-    anchor = undefined;
+    const id = button.dataset.readingStep;
+    const el = view();
+    anchor = id && el ? { tool: true, id, top: button.getBoundingClientRect().top - el.getBoundingClientRect().top } : undefined;
   }
   function restore() {
     const el = view();
@@ -48,10 +50,13 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
       return;
     }
     if (state.follow) return toEnd();
-    const row = anchor && el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.id)}"]`);
+    const row = anchor && el.querySelector<HTMLElement>(`[data-${anchor.tool ? "reading-step" : "message-id"}="${CSS.escape(anchor.id)}"]`);
     if (row && anchor) {
       const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.top;
-      if (Math.abs(delta) >= 0.5) toOffset(el.scrollTop + delta);
+      if (Math.abs(delta) >= 0.5) {
+        el.scrollTop += delta;
+        state.lastOffset = el.scrollTop;
+      }
     } else {
       el.scrollTop = state.lastOffset;
       state.lastOffset = el.scrollTop;
@@ -64,6 +69,12 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
   }
   function observe(el: HTMLElement, content: HTMLElement) {
     const observer = new ResizeObserver(restore);
+    // A history commit can move a selected step before the next ResizeObserver
+    // delivery, even when the total height does not change.
+    const handoff = new MutationObserver(() => {
+      if (anchor?.tool) restore();
+    });
+    handoff.observe(content, { childList: true });
     observer.observe(content);
     observer.observe(el);
     const controller = new AbortController();
@@ -99,6 +110,7 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     onCleanup(() => {
       controller.abort();
       observer.disconnect();
+      handoff.disconnect();
     });
   }
   function reset() {
