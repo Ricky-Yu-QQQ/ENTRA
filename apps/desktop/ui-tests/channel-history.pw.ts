@@ -715,7 +715,7 @@ test("retains authorized offline rooms and clears their local notice after recov
   await expect(feed).toHaveCount(0);
 });
 
-test("follows two speakers through delayed layout and preserves the reading anchor", async ({page, request}, info) => {
+for (const early of [false, true]) test(early ? "captures the applied wheel position before delayed group layout" : "follows two speakers through delayed layout and preserves the reading anchor", async ({page, request}, info) => {
   const post = async (path: string, data: object) => (await request.post("/api/" + path, {data})).json();
   const memberIds = [];
   for (const name of ["Alpha", "Beta"]) memberIds.push((await post("agents", {name, providerId:"codex-app-server"})).agent.id);
@@ -737,6 +737,20 @@ test("follows two speakers through delayed layout and preserves the reading anch
   await rows.last().evaluate(el => el.style.paddingBottom = "260px");
   await expect.poll(gap).toBeLessThan(2);
   await view.hover();
+  if (early) {
+    const drift = await view.evaluate(async el => {
+      const rows = el.querySelectorAll<HTMLElement>("article[data-message-id]");
+      el.scrollTop -= 240;
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -240 }));
+      const before = rows[2].getBoundingClientRect().top;
+      rows[0].style.paddingBottom = "160px";
+      el.dispatchEvent(new Event("scroll"));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return rows[2].getBoundingClientRect().top - before;
+    });
+    expect(Math.abs(drift)).toBeLessThan(1);
+    return;
+  }
   await page.mouse.wheel(0, -240);
   await expect.poll(gap).toBeGreaterThan(180);
   const top = () => rows.nth(2).evaluate(el => el.getBoundingClientRect().top);

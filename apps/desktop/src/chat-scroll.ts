@@ -85,10 +85,15 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
       if (!e.deltaY || e.ctrlKey) return;
       allow(e.deltaY > 0, e.deltaY < 0);
       if (down) wheelBottom = el.scrollHeight - el.clientHeight;
-      if (up && state.follow && el.scrollHeight > el.clientHeight) {
-        state.follow = false;
-        // Leave an already applied offset for scroll to consume, including pagination.
-        if (state.lastOffset === el.scrollTop) remember();
+      if (up && el.scrollHeight > el.clientHeight) {
+        // A passive wheel can arrive after the compositor moved, but before
+        // layout and scroll. Capture the row now and consume pagination once.
+        const moved = el.scrollTop < state.lastOffset;
+        if (state.follow || moved) {
+          state.follow = false;
+          remember();
+          if (moved && state.lastOffset < 96) nearStart?.();
+        }
       }
     }, options);
     el.addEventListener("touchmove", () => allow(), options);
