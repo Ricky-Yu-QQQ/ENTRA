@@ -9,6 +9,8 @@ CREATE TABLE work_origins(
  request_key TEXT NOT NULL, scope_id TEXT NOT NULL,generation INTEGER NOT NULL,
  workspace_scope TEXT NOT NULL, workspace_generation INTEGER NOT NULL,
  UNIQUE(creator,request_key));
+CREATE TABLE result_attachments(message_id TEXT REFERENCES execution_messages(message_id),file_id TEXT NOT NULL,name TEXT NOT NULL,
+ PRIMARY KEY(message_id,file_id));
 CREATE TABLE parent_requests(
  run_id TEXT PRIMARY KEY REFERENCES runs(id),task_id TEXT NOT NULL REFERENCES business_tasks(id),
  revision INTEGER NOT NULL,parent_turn TEXT NOT NULL UNIQUE REFERENCES turns(id),reason TEXT NOT NULL,

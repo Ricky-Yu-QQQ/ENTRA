@@ -87,3 +87,65 @@ it("uses the negotiated v2 decoder across HTTP without accepting a partial reque
     await http.close();
   }
 });
+
+import {
+  candidate,
+  scope,
+  input,
+} from "../../../packages/core/test/turn-runtime-fixture.js";
+import { ExecutionRuntime } from "../src/execution-runtime.js";
+import { executionServer } from "../src/execution-tools.js";
+it("limits the v2 workspace bridge to a terminal wake and lists no progress tools", async () => {
+  const db = candidate(),
+    side = { ...scope, conversationId: "side" };
+  const host = new ExecutionRuntime(
+    db,
+    () => true,
+    () => side,
+  );
+  host.queue.enqueue(input);
+  await host.runNext(scope, "p", async (c) => {
+    c.startTask({
+      key: "x",
+      threadId: "side",
+      title: "work",
+      description: "check",
+    });
+    return { type: "silent" };
+  });
+  const session = Promise.withResolvers<void>();
+  await host.runNext(side, "p", async (c) => {
+    const mcp = executionServer(c);
+    const client = new Client({ name: "test", version: "2" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(a);
+      await client.connect(b);
+      const tools = (await client.listTools()).tools;
+      expect(tools.map((t) => t.name)).toEqual(["wake_parent"]);
+      expect(tools[0].inputSchema.properties).toMatchObject({
+        message: { maxLength: 2000 },
+      });
+      const call = (message: string) =>
+        client.callTool({
+          name: "wake_parent",
+          arguments: { reason: "needs_decision", message },
+        });
+      expect((await call("x".repeat(2001))).isError).toBe(true);
+      expect((await call("choose")).isError).not.toBe(true);
+      session.resolve();
+    } catch (e) {
+      session.reject(e);
+      throw e;
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
+    return { type: "silent" };
+  });
+  await session.promise;
+  expect(db.prepare("SELECT status FROM business_tasks").get()?.status).toBe(
+    "WAITING_USER",
+  );
+  db.close();
+});

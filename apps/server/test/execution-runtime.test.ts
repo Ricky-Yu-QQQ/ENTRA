@@ -337,3 +337,61 @@ it.each(["resume", "cancel"])(
     db.close();
   },
 );
+
+it("keeps separate full workspace answers through file revocation and aggregate byte pressure", async () => {
+  const db = candidate();
+  let allowed = true;
+  let capacity = Infinity;
+  const host = new ExecutionRuntime(
+    db,
+    () => true,
+    (_, conversationId) => ({ ...scope, conversationId }),
+    undefined,
+    {
+      resolve: (s, id) =>
+        allowed && id === "f" ? { id, name: "report" } : undefined,
+      maxBytes: () => capacity,
+    },
+  );
+  const body = "\n" + "中".repeat(31994) + "\nEND\n";
+  expect(body.length).toBe(32000);
+  host.queue.enqueue(input);
+  await host.runNext(scope, "p", async (c) => {
+    for (const threadId of ["side", "other"])
+      c.startTask({
+        key: threadId,
+        threadId,
+        title: "test",
+        description: "read",
+      });
+    return { type: "silent" };
+  });
+  for (const conversationId of ["side", "other"])
+    await host.runNext({ ...scope, conversationId }, "p", async () => ({
+      type: "answer",
+      body: conversationId === "side" ? body : "second",
+      artifactIds: ["f"],
+    }));
+  const read = () =>
+    host.runNext(scope, "p", async (c) => {
+      expect(c.results.map((r) => r.body)).toEqual([body, "second"]);
+      expect(c.results[0].artifacts).toEqual([{ id: "f", name: "report" }]);
+      return { type: "silent" };
+    });
+  allowed = false;
+  await expect(read()).rejects.toThrow(/attachment/i);
+  allowed = true;
+  capacity = 32000;
+  await expect(read()).rejects.toThrow(/capacity/i);
+  expect(
+    db
+      .prepare("SELECT content FROM messages WHERE conversation_id='side'")
+      .get()?.content,
+  ).toBe(body);
+  expect(
+    db.prepare("SELECT * FROM business_tasks WHERE status='COMPLETED'").all(),
+  ).toHaveLength(0);
+  capacity = 200000;
+  expect(await read()).toBeTruthy();
+  db.close();
+});

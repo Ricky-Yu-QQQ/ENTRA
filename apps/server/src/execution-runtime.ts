@@ -2,7 +2,7 @@ import type { ExecutionMail, Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { fieldSchema } from "@entra/contracts";
+import { loadResult, fieldSchema } from "@entra/contracts";
 import {
   atomic,
   TurnScheduler,
@@ -13,7 +13,7 @@ import {
 
 const id = z.string().min(1).max(193);
 const revision = z.number().int().positive();
-const start = z
+export const start = z
   .object({
     threadId: id,
     requestId: z.string().uuid().optional(),
@@ -52,20 +52,22 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     })
     .strict(),
 ]);
-type Context = {
+export type ExecutionContext = {
   signal: AbortSignal;
   peerMessages: Packet[];
   send_to_agent?: (raw: unknown) => ReturnType<ExecutionMail["send"]>;
   wake_parent?: (raw: unknown) => string;
   runId: string;
   inputs: ReturnType<TurnScheduler["inputs"]>;
-  results: ReturnType<WorkReview["results"]>;
+  results: (ReturnType<WorkReview["results"]>[number] & {
+    artifacts: { id: string; name: string }[];
+  })[];
   status: (taskId: string) => ReturnType<WorkReview["status"]>;
   startTask: (args: unknown) => string;
   updateTask: (args: unknown) => string | number | void;
 };
 type Output =
-  | { type: "answer" | "failed"; body: string }
+  | { type: "answer" | "failed"; body: string; artifactIds?: string[] }
   | { type: "silent" | "retry" | "requestApproval" };
 
 // Isolated v40 composition root. The v39 daemon must not start a second
@@ -82,6 +84,13 @@ export class ExecutionRuntime {
       threadId: string,
     ) => ThreadScope,
     private readonly mail?: ExecutionMail,
+    private readonly files?: {
+      resolve: (
+        scope: ThreadScope,
+        id: string,
+      ) => { id: string; name: string } | undefined;
+      maxBytes: (scope: ThreadScope) => number;
+    },
   ) {
     if (mail && mail.db !== db) throw Error("Wrong host");
     this.queue = new TurnScheduler(db, authorize);
@@ -206,6 +215,39 @@ export class ExecutionRuntime {
       return key;
     });
   }
+  private fullResults(a: Attempt) {
+    const rows = this.review.results(a).map((row) => {
+      const artifacts = this.db
+        .prepare(
+          "SELECT file_id id,name FROM result_attachments WHERE message_id=? ORDER BY rowid",
+        )
+        .all(row.messageId)
+        .map((file) => ({ id: String(file.id), name: String(file.name) }));
+      const result = loadResult(
+        {
+          messageId: row.messageId,
+          runId: row.runId,
+          body: row.body,
+          artifacts,
+        },
+        (id) => this.files?.resolve(a.scope, id)?.id === id,
+        Infinity,
+      );
+      return { ...row, ...result };
+    });
+    if (
+      rows.length &&
+      !(
+        Buffer.byteLength(JSON.stringify(rows)) <=
+        (this.files?.maxBytes(a.scope) ?? Infinity)
+      )
+    )
+      throw Error(
+        "Insufficient capacity for results " +
+          rows.map((r) => r.messageId).join(","),
+      );
+    return rows;
+  }
   private validateInbox(a: Attempt) {
     const assignment = this.db
       .prepare("SELECT 1 FROM task_turns WHERE turn_id=? AND role='execute'")
@@ -216,7 +258,7 @@ export class ExecutionRuntime {
       this.db.prepare("SELECT 1 FROM peer_in WHERE turn=?").get(a.run.turnId)
     )
       throw Error("Missing authenticated mail adapter");
-    const tasks = this.review.results(a).map((r) => r.taskId);
+    const tasks = this.fullResults(a).map((r) => r.taskId);
     for (const row of this.db
       .prepare("SELECT task_id FROM parent_requests WHERE parent_turn=?")
       .all(a.run.turnId))
@@ -234,7 +276,7 @@ export class ExecutionRuntime {
   async runNext(
     scope: ThreadScope,
     providerId: string,
-    runner: (ctx: Context) => Promise<Output>,
+    runner: (ctx: ExecutionContext) => Promise<Output>,
   ) {
     const attempt = atomic(this.db, () => {
       this.review.wake(scope);
@@ -250,7 +292,7 @@ export class ExecutionRuntime {
   async resumeApproved(
     scope: ThreadScope,
     runId: string,
-    runner: (ctx: Context) => Promise<Output>,
+    runner: (ctx: ExecutionContext) => Promise<Output>,
   ) {
     const attempt = atomic(this.db, () => {
       const row = this.db
@@ -273,7 +315,7 @@ export class ExecutionRuntime {
   }
   private async drive(
     attempt: Attempt,
-    runner: (ctx: Context) => Promise<Output>,
+    runner: (ctx: ExecutionContext) => Promise<Output>,
   ) {
     const scope = attempt.scope;
     const { turn } = this.queue.current(attempt);
@@ -309,7 +351,7 @@ export class ExecutionRuntime {
       }),
       runId: attempt.run.id,
       inputs: this.queue.inputs(attempt),
-      results: this.review.results(attempt),
+      results: this.fullResults(attempt),
       status: (taskId) => this.review.status(attempt, taskId),
       startTask: (raw) => {
         if (assignment)
@@ -373,6 +415,14 @@ export class ExecutionRuntime {
           throw Error("Workspace result required");
         const key = randomUUID();
         this.publish(attempt, key, output.body);
+        for (const id of new Set(output.artifactIds)) {
+          const file = this.files?.resolve(attempt.scope, id);
+          if (!file || file.id !== id || !file.name)
+            throw Error("Unavailable workspace attachment");
+          this.db
+            .prepare("INSERT INTO result_attachments VALUES(?,?,?)")
+            .run(key, file.id, file.name);
+        }
         this.review.record(attempt, key, output.body, output.type === "failed");
       } else {
         if (output.type === "answer" && !delivered)
