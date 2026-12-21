@@ -16,13 +16,24 @@ import { startExecutionCopy } from "../src/execution-daemon.ts";
 const binary = process.env.ENTRA_TEST_CODEX;
 for (const mode of ["plan", "default", "unmodified"])
   for (const scenario of [
+    "host accepted",
+    "host duplicate",
+    "host invalid target",
+    "host refused",
+    "host revoked",
+    "host wrong thread",
+    "host wrong turn",
+    "declined then host",
     "accepted",
     "declined",
     "dispatch refused",
     "not received",
   ]) {
-    const allow = scenario !== "declined";
-    const received = allow && scenario !== "not received";
+    const host = scenario.startsWith("host");
+    const fallback = scenario === "declined then host";
+    const allow = !host && !fallback && scenario !== "declined";
+    const received = (allow && scenario !== "not received") ||
+      scenario === "host accepted" || scenario === "host duplicate";
     const dispatch = scenario !== "dispatch refused";
     test(
       "private MCP " + mode + " acknowledgement " + scenario,
@@ -32,8 +43,9 @@ for (const mode of ["plan", "default", "unmodified"])
         const d = realpathSync(mkdtempSync(join(tmpdir(), "entra-mcp-"))),
           path = join(d, "execution.sqlite");
         t.after(() => rmSync(d, { recursive: true, force: true }));
-        let round = 0,
+        let registered = false, round = 0,
           deniedByPolicy = false;
+        const revokedRead = Promise.withResolvers();
         const server = createServer(async (req, res) => {
           const chunks = [];
           for await (const x of req) chunks.push(x);
@@ -58,6 +70,13 @@ for (const mode of ["plan", "default", "unmodified"])
             deniedByPolicy = true;
           const i = main ? ++round : 10,
             id = "resp_" + i;
+          if (main && data.tools.some(t => t.name === "acknowledge_request")) registered = true;
+          if (scenario === "host revoked" && (i === 1 || i === 2)) {
+            if (i === 2) await revokedRead.promise;
+            const admin = new DatabaseSync(path);
+            admin.prepare("UPDATE providers SET command=? WHERE id='codex-app-server'").run(i === 1 ? "/revoked" : bin);
+            admin.close();
+          }
           res.writeHead(200, { "Content-Type": "text/event-stream" });
           function emit(name, obj) {
             const type = "response." + name;
@@ -70,8 +89,15 @@ for (const mode of ["plan", "default", "unmodified"])
             );
           }
           emit("created", { response: { id, status: "in_progress" } });
-          const item =
-            i <= 2
+          const hosted = (i === 1 && host) || (i === 2 && (fallback || scenario === "host duplicate"));
+          const item = hosted ? {
+            type: "function_call", name: "acknowledge_request", id: "fc_" + i,
+            call_id: "call_" + i, arguments: JSON.stringify({
+              scope: "Synthetic", nextStep: "receipt",
+              ...(scenario === "host invalid target" && { conversationId: other.id }),
+            }),
+          } :
+            i <= (fallback || scenario === "host duplicate" ? 3 : 2)
               ? {
                   type: "function_call",
                   name: i === 1 ? "send_to_user" : "start_task",
@@ -123,11 +149,19 @@ for (const mode of ["plan", "default", "unmodified"])
         });
         const bin = join(d, "codex"),
           port = server.address().port;
-        // Forward the actual driver protocol. Select only the collaboration mode.
+        // Forward the actual protocol. Negative controls substitute a stale native identity.
         writeFileSync(
           bin,
           `#!${process.execPath}
-const cp=require('node:child_process').spawn(${JSON.stringify(binary)},${JSON.stringify(["-c", 'model_provider="fixture"', "-c", `model_providers.fixture={name="fixture",base_url="http://127.0.0.1:${port}/v1",wire_api="responses"}`, "-c", "analytics.enabled=false", "-c", "check_for_update_on_startup=false", "app-server"])},{env:{HOME:__dirname,CODEX_HOME:__dirname,PATH:'/usr/bin:/bin',TMPDIR:__dirname},stdio:['pipe','inherit','ignore']});
+const cp=require('node:child_process').spawn(${JSON.stringify(binary)},${JSON.stringify(["-c", 'model_provider="fixture"', "-c", `model_providers.fixture={name="fixture",base_url="http://127.0.0.1:${port}/v1",wire_api="responses"}`, "-c", "analytics.enabled=false", "-c", "check_for_update_on_startup=false", "app-server"])},{env:{HOME:__dirname,CODEX_HOME:__dirname,PATH:'/usr/bin:/bin',TMPDIR:__dirname},stdio:['pipe','pipe','ignore']});
+require('node:readline').createInterface({input:cp.stdout}).on('line',line=>{
+ const msg=JSON.parse(line);
+ if(msg.method==='item/tool/call'){
+   if(${scenario === "host wrong thread"})msg.params.threadId='other';
+   if(${scenario === "host wrong turn"})msg.params.turnId='other';
+ }
+ console.log(JSON.stringify(msg));
+});
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const msg=JSON.parse(line);
  if(msg.method==='thread/start'&&msg.params.sandbox!=='read-only')process.exit(2);
@@ -150,6 +184,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
           providerId: "codex-app-server",
           modelName: "gpt-5.4",
         }).conversation;
+        if (scenario === "host refused") storage.sqlite.exec(`
+          CREATE TRIGGER reject_ack BEFORE INSERT ON messages WHEN NEW.content='Synthetic receipt'
+          BEGIN SELECT RAISE(ABORT, 'refused'); END`);
         storage.close();
         const env = process.env;
         process.env = {
@@ -202,17 +239,22 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
               .get().n;
           for (let j = 0; j < 250; j++) {
             await delay(40);
-            const data = await (
-              await fetch(url + "/messages", { headers })
-            ).json();
+            const history = await fetch(url + "/messages", { headers });
+            if (scenario === "host revoked" && history.status === 403) {
+              assert.equal(count(), 0);
+              revokedRead.resolve();
+              continue;
+            }
+            assert.equal(history.status, 200);
+            const data = await history.json();
             const approval = data.approvals[0];
             if (approval) {
               const name = approval.toolName;
               assert.equal(
                 name,
-                decisions.length === 0 ? "send_to_user" : "start_task",
+                !host && decisions.length === 0 ? "send_to_user" : "start_task",
               );
-              assert.equal(count(), decisions.length && received ? 1 : 0);
+              assert.equal(count(), (host || decisions.length) && received ? 1 : 0);
               assert.equal(
                 (
                   await (
@@ -260,12 +302,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             if (data.executionPaused || !data.executionPending) break;
           }
           assert.equal(deniedByPolicy, false, "MCP approval policy is never");
-          assert.deepEqual(decisions, ["send_to_user", "start_task"]);
+          if (host || fallback) assert.ok(registered, "missing host acknowledgement on the private thread");
+          assert.deepEqual(decisions, host ? ["start_task"] : ["send_to_user", "start_task"]);
           assert.deepEqual(calls, [
             ...(allow ? ["send_to_user"] : []),
             ...(dispatch ? ["start_task"] : []),
           ]);
           assert.equal(count(), Number(received));
+          assert.equal(db.prepare(
+            "SELECT count(*) n FROM messages WHERE conversation_id=? AND role='assistant' AND content='Synthetic receipt'",
+          ).get(conversation.id).n, Number(received));
           assert.equal(
             db
               .prepare(

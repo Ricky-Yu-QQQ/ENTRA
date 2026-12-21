@@ -13,6 +13,8 @@ export interface SessionConfig {
   compactionEpoch?: number;
   /** Explicit manual approvals for the private execution endpoint only. */
   executionMcpApprovals?: readonly string[];
+  /** Structured first reply to the originating private request only. */
+  firstReply?: (runId: string, input: unknown) => boolean;
   mcpServers?: readonly AcpMcpServer[];
   permissionMode?: import("@entra/contracts").RunnerPermissionMode;
   deferSteer?: boolean;

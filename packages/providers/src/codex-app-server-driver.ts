@@ -244,12 +244,22 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       config.askRuntimeConnectors && config.mcpServers?.length === 1 && config.mcpServers[0].name === "entra" &&
       "type" in config.mcpServers[0] && config.mcpServers[0].type === "http" && !config.mcpServers[0].approvalHandledTools &&
       !config.mcpServers[0].currentChannelReply)) throw Error("Invalid execution MCP approval scope");
+    if (config.firstReply && (externalId !== undefined || fork || !config.executionMcpApprovals?.includes("send_to_user")))
+      throw Error("First reply requires a new private execution thread");
     const sandbox = mode === "read-only" ? "read-only"
       : mode === "workspace" || this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access";
     const params = {
       cwd,
       model: config.modelName ?? undefined,
       developerInstructions: instructions || undefined,
+      ...(config.firstReply && { dynamicTools: [{
+        type: "function", name: "acknowledge_request",
+        description: "Give the current user a single first reply describing the work and next step. No other recipient or action.",
+        inputSchema: {
+          type: "object", additionalProperties: false, required: ["scope", "nextStep"],
+          properties: { scope: { type: "string" }, nextStep: { type: "string" } },
+        },
+      }] }),
       approvalPolicy: config.executionMcpApprovals?.length ? { granular: {
         mcp_elicitations: true, rules: false, sandbox_approval: false, request_permissions: false, skill_approval: false,
       } } : mode === "full" || mode === "read-only" ? "never" : config.approvalPolicy ?? "on-request",
@@ -429,6 +439,20 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   }
 
   protected override onRequest(session: CodexSession, id: RequestId, method: string, params: RpcRecord): void {
+    if (method === "item/tool/call" && session.config.firstReply) {
+      const run = session.run;
+      let accepted = false;
+      if (run?.turnId && !run.interrupting && params.threadId === session.handle.externalSessionId &&
+          params.turnId === run.turnId && params.tool === "acknowledge_request" && params.namespace == null) {
+        try { accepted = session.config.firstReply(run.id, params.arguments); }
+        catch { /* A failed or uncertain write is never an acceptance. */ }
+      }
+      session.rpc.reply(id, {
+        success: accepted,
+        contentItems: [{ type: "inputText", text: accepted ? "accepted" : "not accepted; stop work" }],
+      });
+      return;
+    }
     const command = method === "item/commandExecution/requestApproval";
     const file = method === "item/fileChange/requestApproval";
     const permissions = method === "item/permissions/requestApproval";

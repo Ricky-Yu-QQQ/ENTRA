@@ -13,6 +13,10 @@ import { z } from "zod";
 import type { ThreadScope } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 
+const firstReply = z.object({
+  scope: z.string().trim().min(1),
+  nextStep: z.string().trim().min(1),
+}).strict();
 const providerId = "codex-app-server";
 const title = z.string().trim().min(1).max(128);
 export const botInput = z
@@ -288,6 +292,11 @@ export class ExecutionDirectory {
     const stop = () => finish({ type: "failed", body: "Interrupted" });
     const tools =
       !automated && scope.scopeId === "private" ? this.mount?.(ctx) : undefined;
+    // A manual acknowledgement request, including a refusal, must never be
+    // retried via the structured reply channel.
+    let manual = false;
+    const reply = tools && scope.source === "chat" && ctx.wakes.length === 1 &&
+      ctx.acknowledge && tools.approvalTools.includes("send_to_user");
     this.stops.add(stop);
     ctx.signal.addEventListener("abort", stop, { once: true });
     try {
@@ -299,6 +308,14 @@ export class ExecutionDirectory {
         disableRuntimeConnectors: true,
         askRuntimeConnectors: true,
         executionMcpApprovals: tools?.approvalTools,
+        ...(reply && {
+          systemPrompt: "简单问题直接回答。接手工作先用 acknowledge_request 向原用户说明范围和下一步，仅在收到 accepted 后继续。不要重复发送或改用其他工具补发。",
+          firstReply: (runId: string, input: unknown) => {
+            if (manual || runId !== ctx.runId || ctx.signal.aborted || !this.allows(scope)) return false;
+            const { scope: work, nextStep } = firstReply.parse(input);
+            return ctx.acknowledge!(work + " " + nextStep) === "accepted";
+          },
+        }),
         mcpServers: tools ? [tools.server] : [],
       });
       let body = "";
@@ -318,6 +335,7 @@ export class ExecutionDirectory {
             stop();
             return;
           }
+          if (event.toolName === "send_to_user") manual = true;
           const id = event.approvalId;
           const approval = ConversationApprovalSchema.parse({
             ...event,
