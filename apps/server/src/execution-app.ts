@@ -48,6 +48,10 @@ export interface ExecutionHost {
   };
   authorize: (scope: ThreadScope) => boolean;
   // These checks must come from host evidence, never from request flags.
+  reconcile?: (runId: string) => {
+    health: "dead" | "alive" | "unknown";
+    safeToRetry: boolean;
+  };
   approved?: (runId: string) => boolean;
   due?: (ruleId: string, eventId: string) => boolean;
   classify: ReceiptService["classify"];
@@ -81,6 +85,8 @@ export function executionApp(
       .prepare("PRAGMA database_list")
       .all()
       .some((row) => row.file) ||
+    db.prepare("PRAGMA user_version").get()?.user_version !== 40 ||
+    db.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1 ||
     scope.scopeId !== "private" ||
     !authorize(scope)
   )
@@ -400,6 +406,15 @@ export function executionApp(
       active.set(thread, work);
     }
   };
+  app.addHook("onReady", async () => {
+    for (const thread of threads) {
+      if (!runtime.queue.reconcileRunning(thread, host.reconcile)) {
+        failed = true;
+        return;
+      }
+    }
+    drain();
+  });
   const schedule = (ruleId: string, eventId: string, body: string) => {
     if (failed || !authorize(scope)) throw Error("Routine unavailable");
     const turnId = runtime.queue.enqueue({

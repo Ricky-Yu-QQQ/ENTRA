@@ -526,3 +526,91 @@ it("starts independent workspaces and accepts another chat before either result"
     storage.close();
   }
 });
+
+it("pauses unknown side effects across restart and retries only a proven dead expired attempt", async () => {
+  const storage = candidateStorage();
+  const db = storage.sqlite;
+  let calls = 0;
+  const base = {
+    storage,
+    scope,
+    authorize: () => true,
+    classify: () => "question" as const,
+    runner: async () => {
+      if (++calls === 1) throw Error("worker lost");
+      return { type: "answer" as const, body: "safe retry" };
+    },
+  };
+  const first = createEntraServer({ execution: base });
+  await first.inject({
+    method: "POST",
+    url: "/api/conversations/main/prompt",
+    headers: { authorization: "Bearer " + first.authToken },
+    payload: { runId: randomUUID(), content: "work" },
+  });
+  await first.close();
+  const old = db.prepare("SELECT id FROM runs").get()!.id;
+  db.exec("UPDATE turns SET lease_expires_at='2001-01-01T00:00:00.000Z'");
+  try {
+    for (const health of ["unknown", "alive", "dead"] as const) {
+      const app = createEntraServer({
+        execution: {
+          ...base,
+          reconcile: (id: string) => ({ health, safeToRetry: id === old }),
+        },
+      });
+      try {
+        await app.ready();
+        if (health === "dead") {
+          await expect.poll(() => calls).toBe(2);
+          expect(storage.listMessages("main").map((m) => m.content)).toEqual([
+            "work",
+            "safe retry",
+          ]);
+        } else {
+          const history = (
+            await app.inject({
+              url: "/api/conversations/main/messages",
+              headers: { authorization: "Bearer " + app.authToken },
+            })
+          ).json();
+          expect(history.executionPaused).toBe(true);
+          expect(calls).toBe(1);
+        }
+      } finally {
+        await app.close();
+      }
+    }
+  } finally {
+    storage.close();
+  }
+});
+
+it("rejects a wrong schema or disabled FK enforcement before creating the event journal", () => {
+  for (const pragma of ["user_version=39", "foreign_keys=OFF"]) {
+    const storage = candidateStorage();
+    storage.sqlite.exec("PRAGMA " + pragma);
+    try {
+      expect(() =>
+        createEntraServer({
+          execution: {
+            storage,
+            scope,
+            authorize: () => true,
+            classify: () => "silent",
+            runner: async () => ({ type: "silent" }),
+          },
+        }),
+      ).toThrow(/isolated/);
+      expect(
+        storage.sqlite
+          .prepare(
+            "SELECT 1 FROM sqlite_master WHERE name='event_journal_generation'",
+          )
+          .get(),
+      ).toBeUndefined();
+    } finally {
+      storage.close();
+    }
+  }
+});

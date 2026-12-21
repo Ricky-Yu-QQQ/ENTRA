@@ -369,6 +369,37 @@ export class TurnScheduler {
       return { scope, owner, run: next.runs.at(-1)! };
     });
   }
+  reconcileRunning(
+    scope: ThreadScope,
+    evidence?: (runId: string) => {
+      health: "dead" | "alive" | "unknown";
+      safeToRetry: boolean;
+    },
+  ) {
+    this.check(scope);
+    const rows = this.db
+      .prepare(
+        `SELECT t.id FROM turns t JOIN turn_inputs i ON i.turn_id=t.id AND i.ordinal=0
+      WHERE t.conversation_id=? AND t.agent_id=? AND i.scope_id=? AND i.generation=? AND t.legacy_id IS NULL AND t.state='RUNNING'`,
+      )
+      .all(
+        scope.conversationId,
+        scope.agentId,
+        scope.scopeId,
+        scope.generation,
+      );
+    if (!rows.length) return true;
+    if (rows.length !== 1 || !evidence) return false;
+    const { turn, runs } = this.read(String(rows[0].id), scope);
+    const run = runs.at(-1);
+    if (!run || !turn.leaseOwner || run.state !== "RUNNING") return false;
+    const { health, safeToRetry } = evidence(run.id);
+    return this.recover(
+      { scope, owner: turn.leaseOwner, run },
+      health,
+      safeToRetry === true,
+    );
+  }
   recover(
     a: Attempt,
     health: "dead" | "alive" | "unknown",
