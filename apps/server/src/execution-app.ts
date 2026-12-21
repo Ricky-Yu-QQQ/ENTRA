@@ -1,4 +1,5 @@
-import { LocalAuth } from "./local-auth.js";
+import serverPackage from "../package.json" with { type: "json" };
+import { LocalAuth, loadLocalToken } from "./local-auth.js";
 import { PairingService } from "@entra/core";
 import serveStatic from "@fastify/static";
 import { mkdtempSync, rmSync, realpathSync } from "node:fs";
@@ -12,7 +13,7 @@ import {
 import { RoutineScheduler } from "@entra/cognition";
 import { ExecutionMail, type Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
-import type { EntraDatabase } from "@entra/storage";
+import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import websocket from "@fastify/websocket";
 import {
   streamJournal,
@@ -34,6 +35,7 @@ import type { ReceiptService } from "./wake.js";
 
 export interface ExecutionHost {
   storage: EntraDatabase;
+  copy?: LocalFileStore;
   files?: ExecutionFiles;
   scope: ThreadScope;
   workspaces?: readonly ThreadScope[];
@@ -84,7 +86,12 @@ export function executionApp(
     db
       .prepare("PRAGMA database_list")
       .all()
-      .some((row) => row.file) ||
+      .some(
+        (row) =>
+          row.file &&
+          (!host.copy ||
+            row.file !== join(host.copy.dataDir, "execution.sqlite")),
+      ) ||
     db.prepare("PRAGMA user_version").get()?.user_version !== 40 ||
     db.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1 ||
     scope.scopeId !== "private" ||
@@ -102,7 +109,7 @@ export function executionApp(
       peer.remote === peer.identity)
   )
     throw Error("Invalid isolated pairing");
-  const token = randomUUID();
+  const token = host.copy ? loadLocalToken(host.copy.dataDir) : randomUUID();
   app.decorate("authToken", token);
   app.setErrorHandler((_error, _req, reply) =>
     reply.code(500).send({ message: "Execution unavailable" }),
@@ -122,6 +129,8 @@ export function executionApp(
     } catch {
       return reply.code(403).send();
     }
+    if (host.copy && (route === "/health" || route === "/api/pairing/identity"))
+      return;
     if (webDir && route === "/api/auth/session") return;
     const ws = route === "/ws";
     const mail = peer && route === mailPath;
@@ -135,7 +144,7 @@ export function executionApp(
     )
       return reply.code(401).send();
     if (!authorize(scope)) return reply.code(403).send();
-    if (webDir && (route === "/*" || indexRoutes.has(route))) {
+    if ((host.copy || webDir) && (route === "/*" || indexRoutes.has(route))) {
       runtime.queue.check(scope);
       return;
     }
@@ -156,14 +165,22 @@ export function executionApp(
     db.prepare(`INSERT INTO messages(id,conversation_id,seq,role,content,created_at)
     SELECT ?,?,coalesce(max(seq),0)+1,?,?,? FROM messages WHERE conversation_id=?`);
   const journal = new EventJournal(storage);
-  if (webDir) {
+  if (host.copy)
+    app.get("/health", async () => ({
+      ok: true,
+      status: "ok",
+      version: serverPackage.version,
+      execution: 2,
+    }));
+  if (webDir || host.copy) {
     // Temporary identity for this single browser session. Never load daemon keys.
-    const temp = mkdtempSync(join(tmpdir(), "entra-identity-"));
+    const temp =
+      host.copy?.dataDir ?? mkdtempSync(join(tmpdir(), "entra-identity-"));
     let identity: PairingService;
     try {
       identity = new PairingService(storage, temp);
     } finally {
-      rmSync(temp, { recursive: true, force: true });
+      if (!host.copy) rmSync(temp, { recursive: true, force: true });
     }
     app.post("/api/auth/session", (req, reply) => {
       const body = z.object({ token: z.string() }).strict().safeParse(req.body);
@@ -191,6 +208,8 @@ export function executionApp(
       threads: [],
       ...journal.snapshot(),
     }));
+  }
+  if (webDir) {
     const root = realpathSync(webDir);
     app.register(serveStatic, {
       root,
@@ -369,6 +388,7 @@ export function executionApp(
   // Only serialize attempts for the same conversation. A newly committed
   // input can arrive between an empty claim and its promise settling.
   const active = new Map<ThreadScope, Promise<void>>();
+  app.decorate("beginDesktopShutdown", () => active.size === 0);
   const revisit = new Set<ThreadScope>();
   let failed = false;
   const drain = (approvedRun?: string, only?: ThreadScope) => {

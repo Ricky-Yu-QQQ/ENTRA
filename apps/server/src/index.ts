@@ -1,3 +1,4 @@
+import { startExecutionCopy } from "./execution-daemon.js";
 import { existsSync } from "node:fs";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,9 @@ async function main(): Promise<void> {
   const edgeRelayTaskMap = edgeRelay.relayUrl && edgeRelay.secret ? readEdgeRelayTaskMap() : undefined;
   const desktop = new URL("../../desktop/dist/", import.meta.url);
   const webDir = process.env.ENTRA_WEB_DIR ?? (existsSync(new URL("index.html", desktop)) ? fileURLToPath(desktop) : undefined);
-  const app = createEntraServer({ dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
+  const app = process.env.ENTRA_EXECUTION_SANDBOX === "1"
+    ? startExecutionCopy(process.env.ENTRA_DATA_DIR, host, webDir)
+    : createEntraServer({ dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
   let control: Socket | undefined;
   app.addHook("onClose", async () => { control?.destroy(); });
   let stopping = false;

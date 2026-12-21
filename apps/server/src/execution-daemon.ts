@@ -1,0 +1,78 @@
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { EntraDatabase, LocalFileStore } from "@entra/storage";
+import { createEntraServer } from "./app.js";
+
+// Never fall through to the legacy daemon when a dedicated copy is unusable.
+export function startExecutionCopy(
+  directory: string | undefined,
+  host: string,
+  webDir?: string,
+) {
+  if (!directory || host !== "127.0.0.1")
+    throw Error("Dedicated loopback directory required");
+  const root = realpathSync(directory);
+  const path = join(root, "execution.sqlite");
+  const stat = lstatSync(path);
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1 ||
+    existsSync(join(root, "entra.sqlite")) ||
+    ["-wal", "-shm", "-journal"].some(
+      (s) => existsSync(path + s) && lstatSync(path + s).isSymbolicLink(),
+    )
+  )
+    throw Error("Unsafe execution copy");
+  const files = new LocalFileStore(root);
+  files.acquireDaemonLock();
+  let storage: EntraDatabase | undefined;
+  const close = () => {
+    try {
+      storage?.close();
+    } finally {
+      files.releaseDaemonLock();
+    }
+  };
+  try {
+    storage = new EntraDatabase(path, { execution: true });
+    const db = storage.sqlite;
+    const rows = db
+      .prepare(
+        `SELECT c.id conversationId,a.id agentId FROM conversations c JOIN agents a ON c.agent_id=a.id
+ JOIN providers p ON a.provider_id=p.id WHERE p.kind='simulated' AND a.status='active'`,
+      )
+      .all();
+    if (rows.length !== 1)
+      throw Error("Expected one isolated simulated conversation");
+    const scope = {
+      agentId: String(rows[0].agentId),
+      conversationId: String(rows[0].conversationId),
+      generation: 1,
+      scopeId: "private",
+    };
+    const app = createEntraServer({
+      webDir,
+      execution: {
+        storage,
+        copy: files,
+        scope,
+        authorize: (s) =>
+          s.conversationId === scope.conversationId &&
+          s.agentId === scope.agentId &&
+          !!db
+            .prepare("SELECT 1 FROM agents WHERE id=? AND status='active'")
+            .get(s.agentId),
+        classify: () => "question",
+        runner: async () => ({
+          type: "answer",
+          body: "Isolated execution completed",
+        }),
+      },
+    });
+    app.addHook("onClose", async () => close());
+    return app;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
