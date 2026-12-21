@@ -69,3 +69,9 @@ it("reserves ordinary updates for intermediate work in both workspace kinds", as
   expect(progressExample).toContain("work remains");
   expect(progressExample).toContain("only the final reply");
 });
+
+it("rejects an overlong brief before trimming in MCP",()=>{
+ const input={title:"ok",description:"中".repeat(4000)+" "}
+ expect(conditionalInputs.start_task.safeParse(input).success).toBe(false)
+ expect(conditionalInputs.start_task.safeParse({...input,description:input.description.trim()}).success).toBe(true)
+})

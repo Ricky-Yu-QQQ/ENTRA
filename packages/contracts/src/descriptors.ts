@@ -709,4 +709,20 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "links", type: "List<TaskTurn>" },
     ],
   },
+  {
+    name: "ResultAttachment",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "name", type: "String" },
+    ],
+  },
+  {
+    name: "CompleteResult",
+    fields: [
+      { name: "messageId", type: "String" },
+      { name: "runId", type: "String" },
+      { name: "body", type: "String" },
+      { name: "artifacts", type: "List<ResultAttachment>" },
+    ],
+  },
 ];

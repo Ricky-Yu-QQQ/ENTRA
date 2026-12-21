@@ -2565,3 +2565,59 @@ class ExecutionSnapshot {
     };
   }
 }
+
+class ResultAttachment {
+  final String id;
+  final String name;
+
+  const ResultAttachment({
+    required this.id,
+    required this.name,
+  });
+
+  factory ResultAttachment.fromJson(Map<String, dynamic> json) {
+    return ResultAttachment(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+    };
+  }
+}
+
+class CompleteResult {
+  final String messageId;
+  final String runId;
+  final String body;
+  final List<ResultAttachment> artifacts;
+
+  const CompleteResult({
+    required this.messageId,
+    required this.runId,
+    required this.body,
+    required this.artifacts,
+  });
+
+  factory CompleteResult.fromJson(Map<String, dynamic> json) {
+    return CompleteResult(
+      messageId: (json['messageId'] as String?) ?? '',
+      runId: (json['runId'] as String?) ?? '',
+      body: (json['body'] as String?) ?? '',
+      artifacts: (json['artifacts'] as List<dynamic>? ?? const []).map((e) => ResultAttachment.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'messageId': messageId,
+      'runId': runId,
+      'body': body,
+      'artifacts': artifacts.map((e) => e.toJson()).toList(),
+    };
+  }
+}

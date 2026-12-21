@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
-import { TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
+import { fieldSchema, TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
 import { ServiceError, type SendAssistantMessage } from "@entra/core";
 import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -17,8 +17,8 @@ const id = z.string().trim().min(1).max(128);
 const version = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const limit = z.number().int().min(1).max(12).default(5).describe("Integer 1–12, default 5.");
 const position = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const title = z.string().trim().min(1).max(160);
-const message = z.string().trim().min(1).max(4000);
+const title = fieldSchema("title").trim();
+const message = fieldSchema("update").trim();
 // Zod 3 wraps refined objects in ZodEffects. The SDK only exports object
 // fields, so keep cross-field checks separate from the published schemas.
 export const runSchemas = {
@@ -29,8 +29,8 @@ export const runSchemas = {
       before: z.number().int().min(0).max(4).default(0), after: z.number().int().min(0).max(4).default(0) }).strict(),
   history_threads: z.object({ offset: position.default(0), limit }).strict(),
   start_task: z.object({
-        title: title.optional(), description: message.optional(), taskId: id.optional(), outcomeId: id.optional(),
-        threadId: id.optional(), newWorkspace: title.optional(), sourceTaskId: id.optional(),
+        title: title.optional(), description: fieldSchema("description").trim().optional(), taskId: id.optional(), outcomeId: id.optional(),
+        threadId: id.optional(), newWorkspace: fieldSchema("newWorkspace").trim().optional(), sourceTaskId: id.optional(),
         key: id.optional(), dependsOn: z.array(id).max(32).optional(),
       }).strict(),
   report_workspace_progress: z.object({ message: z.string().trim().min(1).max(2000), channelSummary: z.string().trim().min(1).max(160).optional(), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict(),
@@ -443,7 +443,7 @@ export function createRunToolServer(
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending.",
-      inputSchema: z.object({ threadId: id, message: z.string().trim().min(1).max(4000), taskId: id.optional() }).strict(),
+      inputSchema: z.object({ threadId: id, message: fieldSchema("workspaceMessage").trim(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, ({ threadId, message, taskId }) => reply(() => messageWorkspace(threadId, message, taskId)));
 

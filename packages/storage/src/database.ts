@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
+import { checkField, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
   Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, ReplyPosition, Routine, Skill, Task, TaskEvent, TaskRun,
@@ -483,8 +483,10 @@ export class EntraDatabase {
 
   deleteMessage = (id: string): boolean => this.messages.deleteById(id);
 
-  createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord =>
-    this.assistantMessages.insert(value);
+  createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord => {
+    if (value.route === "message") checkField("agentMessage", value.body);
+    return this.assistantMessages.insert(value);
+  };
 
   getAssistantMessage = (id: string): AssistantMessageRecord | undefined => this.assistantMessages.get(id);
 

@@ -1026,3 +1026,14 @@ describe("LocalFileStore", () => {
     expect(existsSync(join(outside, "new.md"))).toBe(false);
   });
 });
+
+it("validates agent messages before consuming a dedupe key",()=>{
+ const db=new EntraDatabase(":memory:")
+ try{
+ const {run,agent}=seedRun(db)
+ const record={id:'note',dedupeKey:'once',senderRunId:run.id,recipientAgentId:agent.id,recipientWorkspacePath:agent.workspacePath,createdAt:now,route:'message' as const,body:'🙂'.repeat(4000)}
+ expect(()=>db.createAssistantMessage({...record,body:record.body+' '})).toThrow(expect.objectContaining({code:'INPUT_TOO_LONG',actual:8001,limit:8000}))
+ expect(db.getAssistantMessage(record.id)).toBeUndefined()
+ expect(db.createAssistantMessage(record).body).toBe(record.body)
+ }finally{db.close()}
+})
