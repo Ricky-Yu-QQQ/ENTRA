@@ -925,7 +925,7 @@ export function executionApp(
   if (host.dot) {
     const { bridge } = host.dot;
     app.decorate("executionDot", bridge);
-    bridge.bindPrivateExecution((messageId, text) => {
+    bridge.bindPrivateExecution(storage, id, (messageId, text) => {
       if (failed || !authorize(scope)) throw Error("Unavailable");
       if (messageId && text) return runtime.dotReply(scope, messageId, text);
       return (
@@ -1007,6 +1007,7 @@ export function executionApp(
         host: "127.0.0.1",
         port: host.dot.port,
       });
+    host.dot?.bridge.startNotifications();
     drain();
   });
   const schedule = (ruleId: string, eventId: string, body: string) => {

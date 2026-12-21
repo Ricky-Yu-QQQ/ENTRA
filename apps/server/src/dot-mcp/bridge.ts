@@ -1,3 +1,4 @@
+import { ExecutionNotifications } from "./execution-events.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -74,9 +75,12 @@ const digest = (v: string) => createHash("sha256").update(v).digest("hex");
 
 export class DotBridge {
   private execution?: (id?:string,text?:string)=>object;
-  bindPrivateExecution(handler:(id?:string,text?:string)=>object) {
+  private notifications?: ExecutionNotifications;
+  startNotifications(){this.notifications?.start()}
+  bindPrivateExecution(db:EntraDatabase,thread:string,handler:(id?:string,text?:string)=>object) {
     if(this.db || this.execution || this.oauth) throw Error("Dot bridge already bound");
     this.execution=handler;
+    this.notifications=new ExecutionNotifications(db.sqlite,JSON.stringify([this.owner,thread]),()=>handler(),this.post);
   }
   readonly mcp = Fastify({ bodyLimit: 65536 });
   private db!: EntraDatabase;
@@ -118,6 +122,7 @@ export class DotBridge {
 
   async close() {
     this.stopping = true;
+    await this.notifications?.stop();
     clearInterval(this.presenceTimer);
     this.receipts?.stop();
     await this.mcp.close();
@@ -164,8 +169,10 @@ export class DotBridge {
         if(this.execution){
           if(method==="initialize"){
             const version=z.object({protocolVersion:z.string()}).parse(params).protocolVersion;
-            return {...base,result:{protocolVersion:["2025-03-26","2025-06-18","2025-11-25"].includes(version)?version:"2025-03-26",serverInfo:{name:"entra-dot",version:"2"},capabilities:{tools:{},experimental:{"entra/execution":{version:2,turns:true,completeResults:false,privateOnly:true}}}}};
+            return {...base,result:{protocolVersion:["2025-03-26","2025-06-18","2025-11-25"].includes(version)?version:"2025-03-26",serverInfo:{name:"entra-dot",version:"2"},capabilities:{tools:{},events:{},experimental:{"entra/execution":{version:2,turns:true,completeResults:false,privateOnly:true}}}}};
           }
+          if(method==="events/list")return {...base,result:{events:[{name:"entra.pending",delivery:["webhook"],description:"Pull a pending direct message with entra_pending.",inputSchema:schema(),payloadSchema:schema("messageId")}]}};
+          if(method==="events/subscribe"||method==="events/unsubscribe")return {...base,result:await this.notifications!.change(method,params)};
           if(method==="ping")return {...base,result:{}};
           if(method==="tools/list")return {...base,result:{tools:[
             {name:"entra_pending",description:"Read the next queued private message.",inputSchema:schema()},

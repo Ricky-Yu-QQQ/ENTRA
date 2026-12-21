@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,35 @@ import { test, expect, vi } from "vitest";
 import { candidate } from "../../../packages/core/test/turn-runtime-fixture.js";
 import { startExecutionCopy } from "../src/execution-daemon.js";
 
+const transport = vi.hoisted(() => vi.fn());
+vi.mock("../src/dot-mcp/webhook.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/dot-mcp/webhook.js")>()),
+  deliver: transport,
+}));
+
 test("Dot accepts only its own v2 private queued input, persists one reply and fences stale authority", async () => {
+  const events: string[] = [];
+  let verified = false;
+  transport.mockImplementation(async (_sub, id, body) => {
+    const event = JSON.parse(body);
+    if (event.type === "verification")
+      return {
+        status: 200,
+        body: JSON.stringify({
+          challenge: verified ? event.challenge : "wrong",
+        }),
+      };
+    events.push(body);
+    return { status: events.length === 1 ? 503 : 204, body: "" };
+  });
+  const params = {
+    name: "entra.pending",
+    delivery: {
+      mode: "webhook",
+      url: "https://test.invalid/callback",
+      secret: "whsec_" + randomBytes(32).toString("base64"),
+    },
+  };
   const root = mkdtempSync(join(tmpdir(), "dot-v2-"));
   const key = randomUUID(),
     messageId = randomUUID();
@@ -90,9 +118,29 @@ test("Dot accepts only its own v2 private queued input, persists one reply and f
           expect(
             (await call("entra_pending", {})).result.structuredContent,
           ).toMatchObject({ messageId, text: "hello" });
+          expect(
+            (await rpc("events/subscribe", params)).json().error,
+          ).toBeTruthy();
+          expect(events).toEqual([]);
+          verified = true;
+          expect(
+            (await rpc("events/subscribe", params)).json().result.id,
+          ).toBeTruthy();
+          await vi.waitFor(() => expect(events).toHaveLength(1));
+          expect(JSON.parse(events[0]).data).toEqual({ messageId });
+          expect(events[0]).not.toContain("hello");
           continue;
         }
         if (phase === "answer") {
+          await vi.waitFor(() => expect(events).toHaveLength(2), {
+            timeout: 3500,
+          });
+          expect(JSON.parse(events[1]).eventId).toBe(
+            JSON.parse(events[0]).eventId,
+          );
+          expect(
+            (await rpc("events/unsubscribe", params)).json().result,
+          ).toEqual({});
           const results = await Promise.all([reply(), reply()]);
           expect(
             results.map((r) => r.result.structuredContent.status).sort(),
