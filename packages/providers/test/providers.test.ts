@@ -63,7 +63,7 @@ async function track(provider: AgentProvider, sessionId: string) {
 
 const COMMON_CHILD = String.raw`
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 const lines = createInterface({ input: process.stdin });
@@ -299,6 +299,33 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
     return;
   }
   if (process.env.AGY_FIXTURE) {
+    const log = process.env.AGY_LOG;
+    if (log) {
+      const first = !existsSync(log);
+      if (method !== "initialize") appendFileSync(log, [method, params.sessionId, params.value].join(":") + "\n");
+      if (method === "initialize") return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      if (method === "session/load" || method === "session/new") {
+        sessionId = params.sessionId ?? "fresh";
+        const mode = process.env.AGY_MODE;
+        if (mode === "mismatch") return reply(id,{sessionId:"wrong",configOptions:[]});
+        if (mode === "absent") return reply(id, { sessionId });
+        if (mode === "unknown") return error(id, "EOF");
+        if (mode === "config" && first) return error(id, "loadCodeAssist: EOF");
+        const empty = mode === "empty" || (first && mode === "recover");
+        return reply(id, { sessionId, models: { currentModelId: "old",
+          availableModels: empty ? [] : [{ modelId: mode === "missing" ? "other" : "chosen" }] },
+          configOptions: [{ id: "thought_level", currentValue: "low" }] });
+      }
+      if (method === "session/set_model") { assert.equal(params.modelId, "chosen"); return reply(id); }
+      if (method === "session/set_config_option") return reply(id);
+      assert.equal(method, "session/prompt");
+      const data = JSON.parse(params.prompt[0].text);
+      if (data.disconnect) return process.exit(1);
+      const { usage } = data;
+      update("usage_update",{used:157705,size:1048576,usage});
+      update("usage_update",{used:157705,size:1048576,usage});
+      return reply(id,{stopReason:"end_turn", ...(data.meta ? {_meta:{usage}} : {usage})});
+    }
     if (method === "initialize") return reply(id, { protocolVersion: 1, agentInfo: { version: process.env.AGY_FIXTURE } });
     if (method === "session/list") return reply(id, { sessions: [] });
     if (method === "session/new") { sessionId = "test-acp"; return reply(id, { sessionId }); }
@@ -1008,6 +1035,68 @@ describe("Codex app-server", () => {
     await driver.resume(session.id);
     await driver.prompt(session.id, { text: "restored", runId: "restored" });
     await stream.next("run_finished", "restored");
+  });
+});
+
+// Synthetic ACP envelopes. The Linux capture retained counts, not the final wire format.
+describe("Antigravity configuration and usage", () => {
+  const config = () => ({workspacePath: workspace, modelName:"chosen", reasoningEffort:"high"});
+  async function setup(mode: string) {
+    vi.stubEnv("PATH", root);
+    const log = join(root, "calls");
+    const driver = keep(new AntigravityAcpDriver(await fakeOptions("acp", {
+      providerEnv: {AGY_FIXTURE:"1.5.32", AGY_LOG:log, AGY_MODE:mode},
+    })));
+    return {driver, calls: () => readFile(log,"utf8")};
+  }
+
+  it.each(["recover","config"])("reopens before submission only: %s",async mode => {
+    const {driver,calls} = await setup(mode);
+    const session = await driver.resume("saved",config());
+    expect(session).toMatchObject({externalSessionId:"saved",startupRecovery:{attempts:2}});
+    const stream = await track(driver,session.id);
+    await driver.prompt(session.id,{runId:"one",text:JSON.stringify({usage:{inputTokens:7,cachedReadTokens:3}})});
+    await stream.next("run_finished");
+    expect(stream.latestMetrics("one")).toMatchObject({inputTokens:10,cachedInputTokens:3});
+    expect((await calls()).trim().split("\n")).toEqual(["session/load:saved:","session/load:saved:",
+      "session/set_model:saved:","session/set_config_option:saved:high","session/prompt:saved:"]);
+  });
+
+  it.each([["empty",3,/empty model list.*3 attempts/],["missing",1,/not listed/],["unknown",1,/EOF/],["absent",1,/missing model metadata/]] as const)(
+    "bounds attempts for %s",async (mode,n,reason) => {
+      const {driver,calls} = await setup(mode);
+      await expect(driver.createSession(config())).rejects.toThrow(reason);
+      expect((await calls()).trim().split("\n")).toEqual(Array(n).fill("session/new::"));
+    });
+
+  it("never retries an unexpected session identity even if its catalog is empty", async () => {
+    const {driver,calls} = await setup("mismatch");
+    await expect(driver.resume("saved",config())).rejects.toThrow(/different session ID/);
+    expect((await calls()).trim()).toBe("session/load:saved:");
+  });
+
+  it("normalizes each snapshot once across reload and never replays a disconnected prompt",async () => {
+    const {driver,calls} = await setup("ok");
+    const session = await driver.createSession(config());
+    const stream = await track(driver,session.id);
+    const send = async (runId:string,inputTokens:number,cachedReadTokens?:number,outputTokens=0) => {
+      await driver.prompt(session.id,{runId,text:JSON.stringify({meta:runId==="b",usage:{inputTokens,cachedReadTokens,outputTokens}})});
+      await stream.next("run_finished",runId);
+      return stream.latestMetrics(runId);
+    };
+    const a = await send("a",15167798,75314780,613999);
+    await driver.resume(session.id,config());
+    const b = await send("b",151362,654175,12883);
+    const input = a.inputTokens+b.inputTokens;
+    expect(input).toBe(91288115);
+    expect(input+a.outputTokens+b.outputTokens).toBe(91914997);
+    expect(100*(a.cachedInputTokens!+b.cachedInputTokens!)/input).toBeCloseTo(83.22,2);
+    expect(stream.events).toContainEqual(expect.objectContaining({contextUsage:{used:157705,size:1048576}}));
+    expect(await send("zero",10,0)).toMatchObject({inputTokens:10,cacheHitRate:0});
+    expect(await send("missing",10)).not.toHaveProperty("cachedInputTokens");
+    await driver.prompt(session.id,{runId:"cut",text:'{"disconnect":true}'});
+    await stream.next("run_failed","cut");
+    expect((await calls()).match(/session\/prompt/g)).toHaveLength(5);
   });
 });
 

@@ -27,3 +27,19 @@ test("switches context snapshots without changing cumulative totals or intercept
   await draft.press("Shift+Enter");
   await expect(draft).toHaveValue("保留\n");
 });
+
+test("shows normalized Antigravity totals separately from the ACP context snapshot", async ({ page, request }) => {
+  const { agent } = await (await request.post("/api/agents", { data: { name: "ACP", providerId: "codex-app-server" } })).json();
+  const { conversation } = await (await request.post("/api/conversations", { data: { agentId: agent.id, title: "ACP" } })).json();
+  await page.route("**/api/conversations/*/usage", route => route.fulfill({ json: {
+    inputTokens: 91288115, outputTokens: 626882, cachedInputTokens: 75968955,
+    contextWindow: 1048576, contextUsed: 157705,
+  } }));
+  await page.goto("/#chat/" + conversation.id);
+  const ring = page.locator(".composer .usage-ring");
+  await expect(ring).toHaveAccessibleName(/15\.0%/);
+  await ring.focus();
+  for (const text of ["91,914,997", "75,968,955", "15,319,160", "626,882", "83.2%", "157,705 / 1,048,576"]) {
+    await expect(page.locator(".usage-tip")).toContainText(text);
+  }
+});
