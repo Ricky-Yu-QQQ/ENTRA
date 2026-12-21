@@ -55,6 +55,7 @@ export function startExecutionCopy(
       execution: {
         storage,
         copy: files,
+        allowDevice: (id) => id === process.env.ENTRA_EXECUTION_DEVICE,
         scope,
         authorize: (s) =>
           s.conversationId === scope.conversationId &&

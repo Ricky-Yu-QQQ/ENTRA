@@ -12,7 +12,7 @@ import {
 } from "./execution-files.js";
 import { RoutineScheduler } from "@entra/cognition";
 import { ExecutionMail, type Packet } from "./execution-mail.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import websocket from "@fastify/websocket";
 import {
@@ -48,6 +48,7 @@ export interface ExecutionHost {
     remote: string;
     secret: string;
   };
+  allowDevice?: (id: string, scope: ThreadScope) => boolean;
   authorize: (scope: ThreadScope) => boolean;
   // These checks must come from host evidence, never from request flags.
   reconcile?: (runId: string) => {
@@ -114,7 +115,24 @@ export function executionApp(
   app.setErrorHandler((_error, _req, reply) =>
     reply.code(500).send({ message: "Execution unavailable" }),
   );
-  const auth = new LocalAuth(token, [], () => undefined);
+  const deviceAllowed = (id: string) =>
+    host.allowDevice?.(id, scope) === true &&
+    storage.getDevice(id)?.revoked === false;
+  const auth = new LocalAuth(token, [], (value) => {
+    if (!host.allowDevice) return;
+    const device = storage.getDeviceByTokenHash(
+      createHash("sha256").update(value).digest("hex"),
+    );
+    return device && deviceAllowed(device.id) ? device.id : undefined;
+  });
+  const caps = "/api/execution/capabilities";
+  app.get(caps, async () => ({
+    version: 2,
+    turns: true,
+    completeResults: true,
+    messageUnits: 8000,
+  }));
+
   const indexRoutes = new Set([
     "/api/pairing/identity",
     "/api/agents",
@@ -134,16 +152,32 @@ export function executionApp(
     if (webDir && route === "/api/auth/session") return;
     const ws = route === "/ws";
     const mail = peer && route === mailPath;
-    if (
-      mail
-        ? req.headers.authorization !== "Bearer " + peer.secret
-        : !auth.authenticate(
-            req,
-            ws ? (req.query as JournalQuery).token : undefined,
-          )
-    )
-      return reply.code(401).send();
+    if (mail) {
+      if (req.headers.authorization !== "Bearer " + peer.secret)
+        return reply.code(401).send();
+    } else {
+      const principal = auth.authenticate(
+        req,
+        ws ? (req.query as JournalQuery).token : undefined,
+      );
+      if (!principal) return reply.code(401).send();
+      req.authPrincipal = principal;
+      if (principal.kind === "device" && req.method !== "GET") {
+        if (
+          ![
+            "/api/conversations/:id/prompt",
+            "/api/conversations/:id/cancel",
+          ].includes(route)
+        )
+          return reply.code(403).send();
+        if (req.headers["x-entra-execution"] !== "2")
+          return reply
+            .code(426)
+            .send({ code: "EXECUTION_UPGRADE_REQUIRED", accepted: false });
+      }
+    }
     if (!authorize(scope)) return reply.code(403).send();
+    if (route === caps) return;
     if ((host.copy || webDir) && (route === "/*" || indexRoutes.has(route))) {
       runtime.queue.check(scope);
       return;
@@ -155,6 +189,20 @@ export function executionApp(
       (req.params as { id?: string }).id !== scope.conversationId
     )
       return reply.code(403).send();
+  });
+  const currentDevice = (request: import("fastify").FastifyRequest) => {
+    const p = request.authPrincipal;
+    if (p?.kind !== "device") return true;
+    const current = auth.authenticate(
+      request,
+      request.routeOptions.url === "/ws"
+        ? (request.query as JournalQuery).token
+        : undefined,
+    );
+    return current?.kind === "device" && current.deviceId === p.deviceId;
+  };
+  app.addHook("preHandler", async (req, reply) => {
+    if (!currentDevice(req)) return reply.code(401).send();
   });
   const id = scope.conversationId;
   const provider = db
@@ -271,7 +319,7 @@ export function executionApp(
           () => {},
           () => {
             runtime.queue.check(scope);
-            return authorize(scope);
+            return authorize(scope) && currentDevice(request);
           },
           (event) => {
             if (event.type !== "message_added" || event.conversationId !== id)
