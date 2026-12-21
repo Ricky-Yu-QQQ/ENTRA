@@ -116,6 +116,7 @@ it("routes 5622 units once across lost ACK, private workspace review and explici
   allow(true);
   await host(B).runNext(peer, "p", async (c) => {
     expect(c.results[0].body).toEqual("internal only");
+    expect(c.results[0].origin).toEqual({ requestId, from: "A" });
     const done = {
       action: "complete",
       results: [{ taskId: id, revision: 1, messageId: c.results[0].messageId }],
@@ -178,20 +179,28 @@ it("keeps quiet mail for the next authorized turn and passes named groups immedi
   b.close();
 });
 
-it("rejects forged and conflicting replays and binds simultaneous requests separately",async()=>{
- const {a,b,B,host}=pair();
- const target={type:"agent" as const,id:"B"};
- const first={target,from:"A",requestId:randomUUID(),message:"one",priority:true};
- const next={...first,requestId:randomUUID(),message:"two"};
- expect(()=>B.receive("C",first)).toThrow();
- expect(B.receive("A",first)).toBe("accepted");
- expect(()=>B.receive("A",{...first,message:"overwrite"})).toThrow();
- expect(B.receive("A",next)).toBe("accepted");
- const y=host(B);
- for(const m of [first,next])await y.runNext(peer,"p",async c=>{
- expect(c.peerMessages).toHaveLength(1);
- expect(c.peerMessages[0]).toMatchObject(m);
- return {type:"silent"};
- });
- a.close();b.close();
+it("rejects forged and conflicting replays and binds simultaneous requests separately", async () => {
+  const { a, b, B, host } = pair();
+  const target = { type: "agent" as const, id: "B" };
+  const first = {
+    target,
+    from: "A",
+    requestId: randomUUID(),
+    message: "one",
+    priority: true,
+  };
+  const next = { ...first, requestId: randomUUID(), message: "two" };
+  expect(() => B.receive("C", first)).toThrow();
+  expect(B.receive("A", first)).toBe("accepted");
+  expect(() => B.receive("A", { ...first, message: "overwrite" })).toThrow();
+  expect(B.receive("A", next)).toBe("accepted");
+  const y = host(B);
+  for (const m of [first, next])
+    await y.runNext(peer, "p", async (c) => {
+      expect(c.peerMessages).toHaveLength(1);
+      expect(c.peerMessages[0]).toMatchObject(m);
+      return { type: "silent" };
+    });
+  a.close();
+  b.close();
 });

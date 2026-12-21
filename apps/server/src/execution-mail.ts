@@ -184,7 +184,8 @@ export class ExecutionMail {
     });
   }
   verify(a: Attempt, id: string) {
-    this.original(id, a.scope);
+    const { from, requestId } = this.original(id, a.scope);
+    return { from, requestId };
   }
   inbox(a: Attempt) {
     this.queue.current(a);

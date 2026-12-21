@@ -61,6 +61,7 @@ export type ExecutionContext = {
   inputs: ReturnType<TurnScheduler["inputs"]>;
   results: (ReturnType<WorkReview["results"]>[number] & {
     artifacts: { id: string; name: string }[];
+    origin?: { from: string; requestId: string };
   })[];
   status: (taskId: string) => ReturnType<WorkReview["status"]>;
   startTask: (args: unknown) => string;
@@ -233,7 +234,16 @@ export class ExecutionRuntime {
         (id) => this.files?.resolve(a.scope, id)?.id === id,
         Infinity,
       );
-      return { ...row, ...result };
+      const source = this.db
+        .prepare("SELECT request_id FROM peer_tasks WHERE task_id=?")
+        .get(row.taskId);
+      if (!source) return { ...row, ...result };
+      if (!this.mail) throw Error("Missing authenticated mail adapter");
+      return {
+        ...row,
+        ...result,
+        origin: this.mail.verify(a, String(source.request_id)),
+      };
     });
     if (
       rows.length &&
@@ -258,7 +268,8 @@ export class ExecutionRuntime {
       this.db.prepare("SELECT 1 FROM peer_in WHERE turn=?").get(a.run.turnId)
     )
       throw Error("Missing authenticated mail adapter");
-    const tasks = this.fullResults(a).map((r) => r.taskId);
+    this.fullResults(a);
+    const tasks: string[] = [];
     for (const row of this.db
       .prepare("SELECT task_id FROM parent_requests WHERE parent_turn=?")
       .all(a.run.turnId))
