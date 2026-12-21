@@ -1280,6 +1280,7 @@ export function executionApp(
       ),
       ...(directory?.allows(scope)
         ? {
+            executionVersion: 2,
             taskRows: db
               .prepare(
                 `SELECT i.source_id messageId,b.title taskTitle,

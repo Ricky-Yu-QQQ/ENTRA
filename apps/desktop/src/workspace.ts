@@ -190,8 +190,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({
-    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], taskRows = [], queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
-  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, taskRows, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
+    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], executionVersion, taskRows, queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, executionVersion, taskRows, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
   // Consume the journal synchronously, but render at most one stream snapshot per frame.
   // Start, finish, removal and reset publish immediately, even in a hidden window.
   type LiveIndex = Record<string, LiveRun>;
@@ -1388,6 +1388,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     run,
     running,
     approvals,
+    pendingExecutionApprovals: () => historyState.executionVersion !== 2 || parseWorkspaceItemId(id()) ? [] :
+      [...storedApprovals().values()].filter(a => a.status === "pending" && a.conversationId === id() &&
+        !approvalDecisions()[a.id] && !approvals()[a.id]),
     approvalFor,
     approvalDecision: (id: string) => approvalDecisions()[id] ?? approvalFor(id)?.status,
     recordApprovalDecision,

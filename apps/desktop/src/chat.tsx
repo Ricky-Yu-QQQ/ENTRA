@@ -269,7 +269,7 @@ export function Chat(p: {
     const phase = execution() === "thinking" ? t("思考中", "Thinking") : t("执行中", "Working");
     return content ? phase + " · " + content : phase;
   });
-  const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
+  const approvals = createMemo(() => [...Object.values(w.approvals()).filter((a) => a.conversationId === w.id()), ...w.pendingExecutionApprovals()]);
   const approvalMessageIds = createMemo(() => new Set(w.messages().flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? [])));
   const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
   const timeline = createMemo(() => {
