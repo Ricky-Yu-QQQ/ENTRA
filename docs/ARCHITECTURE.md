@@ -60,6 +60,12 @@ ENTRA 守护进程在各主机本地运行。随桌面启动的守护进程随�
 | `skills` | 技能元数据、作用域、`skill_versions` 版本历史、验证状态与使用观测指标 |
 | `approvals` | 人工审批与参数确认记录（关联 Task / Run / 外部动作幂等键） |
 
+### 候选执行模型与切换边界
+
+上表描述当前守护进程。候选 v40 用 turns 和 turn_inputs 记录一次调度及输入，runs 保存各次尝试，business_tasks 只描述显式业务目标。task_turns 保存创建、执行、验收和交付关系。外部受理、模型执行结束和业务完成分别判断。工作区结果按版本进入 review_inbox，父会话确认全部结果和交付凭据后才能关闭。
+
+应用通过显式注入隔离入口进行联调，正常启动仍只使用现行调度。详见[切换矩阵与恢复演练](agent-execution-refactor.md)。
+
 ### 会话线程与协作
 
 - 每个 Bot 的第一条私聊建立主聊天和私聊空间。Bot 工作区沿用 `side` 类型和 `conversations.id`，人可以新建或从消息 Fork，Bot 可以用 `list_workspaces` 查找同一范围内的工作区，或用 `create_workspace` 创建空工作区。两处分别维护运行状态和历史。旧的同一 Bot 自派任务保留会话 ID 与归档状态，并显示在工作区列表。

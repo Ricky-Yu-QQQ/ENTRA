@@ -20,8 +20,55 @@ L3 Docker 不注入本机服务。运行时与工具服务分别校验传输能�
 | send_to_user / 群聊 | 当前会话的发布授权，群发受成员和目标校验。主聊确认失败重试去重通过。群聊和私信独立，群发不构成回执。 |
 | start_task / update_task / report_workspace_progress | 主聊天管理自有任务，工作台最终回复自动回到原会话。主聊天只展示关联入口，排队中的多个结果共用一轮处理。主 Bot 正在输出时不插入，用户消息优先。越权目标拒绝。 |
 | wait_for / start_background / background_waits | 私聊和工作台可登记、查询、取消等待。CI 沿用 GitHub 仓库授权。主机命令每次确认，沙箱禁用。重启后恢复定时和状态检查，已启动的命令中断时不重放。 |
-| task_result | 主会话按来源和历史边界读取任务的最终执行结果，最多 4000 字符，完整内容按需查看工作台。 |
+| task_result | 主会话按来源和历史边界读取任务结果。旧跨主机回复用 taskId、page.messageId 和 page.nextOffset 续读至 null，每页重新鉴权。 |
 | history_search / history_read / 附件 | 授权范围内查询，跨 Bot 不提供任意线程。私信附件按请求暂存，回收通过。 |
 | memory_search / skill_search / skill_read | 受当前角色及会话限制，发现通过，Antigravity 各项写入与审批待实测。 |
 
 复核入口为 apps/server/test/runner-startup.test.ts 的 checks agy、desktop.test.ts 的 mounts scoped、passes private assistant messages 和 keeps the main。前者由模拟 ACP 进程启动 stdio 并调用 tools/list，私信测试用当前运行的 MCP 令牌调用 tools/call，分别断言发件会话仅一条关联回复、无关会话为空。没有把工具注册视为真实模型调用。
+
+## #311 候选接入
+
+前表属于现行工具。候选应用入口和工具注册的验收范围见[总表](agent-execution-refactor.md)。测试使用合成输入，不授予真实业务权限。
+
+| 接入 | 实际验证 | 仍缺 |
+| --- | --- | --- |
+| Codex app-server | 真实二进制，plan、default 分别使用回环 Responses 替身，调用确认，宿主受理后才执行受控检查并读回最终消息 | 正式工具挂载、模型自主选择、原生工具执行前拦截及真实会话恢复 |
+| Antigravity ACP | 1.5.30 初始化返回 HTTP MCP 能力，隔离会话创建返回认证错误 -32000 | 可离线使用的测试身份和现场版本，两种模式分别验证 |
+| Grok ACP | 真实进程在禁网和隔离 HOME 下初始化成功，session/new 返回认证错误 -32000 | 可离线使用的测试身份、工具授权和新旧会话 |
+| OpenCode、外部 ACP | 协议夹具，现行能力见上表 | 候选宿主与原生进程联调，逐个确认工具权限和恢复策略 |
+| 桌面 | Chromium 实际输入框通过测试路由请求两个候选 HTTP 端点，确认后延迟结果和重载回读 | 默认启动、实时事件、原生窗口、审批和断线恢复 |
+| Android、iOS、Flutter、CLI、Dot | 保留现行协议，生成 Dart 描述 | 候选能力协商、状态和拒写处理、真机切换 |
+
+### 候选工具输入示例
+
+下列输入用于隔离会话。宿主按运行来源注册工具。先检查当前会话的工具列表，不能将候选参数交给旧版工具。
+
+私聊接手时调用 `send_to_user`，收到 accepted 后才能开始受控操作。
+
+```json
+{"kind":"ack","content":"我会复核清单，完成后把核对结果发回这里。"}
+```
+
+在已授权的工作区调用 `start_task`。同一请求重试沿用 key。
+
+```json
+{"threadId":"side","key":"inspect","title":"复核清单","description":"逐项核对合成清单，记录差异。"}
+```
+
+工作区需要父会话决定时调用 `wake_parent`，调用成功后结束当前回合。通常完成时直接提交最终正文。
+
+```json
+{"reason":"needs_decision","message":"两份清单的数量不同。请确认以哪份为准，再继续核对。"}
+```
+
+独立 Bot 使用 `send_to_agent`。同一投递重试沿用 requestId，主动答复使用原消息的 replyTo。受理只确认传输。
+
+```json
+{"target":{"type":"agent","id":"B"},"priority":true,"requestId":"55c53c0f-7aba-4d0b-b449-e2ac2107be44","message":"请核对已授权的清单。"}
+```
+
+父会话核验最新版本后调用 `update_task`。示例仅用于本地私聊，实际使用时从结果读取所有目标的标识和修订号。同伴请求另需已受理的回复 receipt。
+
+```json
+{"action":"complete","results":[{"taskId":"task-1","revision":1,"messageId":"result-1"}],"body":"已核对全部清单，数量一致。"}
+```
