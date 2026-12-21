@@ -187,7 +187,16 @@ it("stops only the matching chat attempt and ignores late output without blockin
         payload,
       });
     const runId = randomUUID();
-    await post("prompt", { runId, content: "hold" });
+    expect(
+      (
+        await post("prompt", {
+          runId,
+          content: "hold",
+          allowFollowUp: true,
+          followUpMode: "steer",
+        })
+      ).statusCode,
+    ).toBe(202);
     expect((await post("cancel", { runId: randomUUID() })).json()).toEqual({
       cancelled: false,
     });

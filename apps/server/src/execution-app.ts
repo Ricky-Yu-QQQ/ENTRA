@@ -733,14 +733,6 @@ export function executionApp(
           .code(400)
           .send({ message: parsed.error.issues[0].message });
       if (failed) return reply.code(503).send();
-      if (parsed.data.followUpMode === "steer")
-        return reply
-          .code(409)
-          .send({
-            accepted: false,
-            message:
-              "Active runner cannot confirm steering. Queue the message instead.",
-          });
       const { runId, content } = parsed.data;
       try {
         const turnId = storage.transaction(() => {
@@ -750,6 +742,13 @@ export function executionApp(
               "SELECT turn_id FROM turn_inputs WHERE conversation_id=? AND generation=? AND event_id=?",
             )
             .get(id, scope.generation, runId);
+          const deferred = db
+            .prepare(
+              "SELECT 1 FROM turns WHERE conversation_id=? AND state IN ('RUNNING','WAITING','QUEUED','RETRYING')",
+            )
+            .get(id);
+          if (!previous && deferred && parsed.data.followUpMode === "steer")
+            return null;
           const turn = runtime.queue.enqueue({
             ...scope,
             source: "chat",
@@ -757,11 +756,6 @@ export function executionApp(
             eventId: runId,
             body: content,
           });
-          const deferred = db
-            .prepare(
-              "SELECT 1 FROM turns WHERE conversation_id=? AND id!=? AND state IN ('RUNNING','WAITING','QUEUED','RETRYING')",
-            )
-            .get(id, turn);
           if (!previous && !deferred)
             insert.run(
               runId,
@@ -774,6 +768,12 @@ export function executionApp(
           if (!previous && !deferred) message(runId);
           return turn;
         });
+        if (turnId === null)
+          return reply.code(409).send({
+            accepted: false,
+            message:
+              "Active runner cannot confirm steering. Queue the message instead.",
+          });
         drain();
         return reply.code(202).send({ requestId: runId, turnId });
       } catch (error) {
