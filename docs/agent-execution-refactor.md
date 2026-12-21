@@ -37,7 +37,7 @@
 
 | 第 9 节场景 | 隔离证据 | 放行前缺口 |
 | --- | --- | --- |
-| 追加、撤回、模型、审批 | turn-runtime、chat-followups、execution-app 验证确认追加、撤销、过期尝试、重建应用后同 Run 审批恢复、重复恢复拒绝、取消后忽略迟到回答 | 候选 HTTP 只支持排队。运行中原生追加确认、切换模型、审批 UI、停止外部进程未贯通 |
+| 追加、撤回、模型、审批 | turn-runtime、chat-followups、execution-app 验证确认追加、撤销、过期尝试、重建应用后同 Run 审批恢复、重复恢复拒绝、取消后忽略迟到回答 | 候选 HTTP 已支持排队和领取前撤回。运行中原生追加确认、切换模型、审批 UI、停止外部进程未贯通 |
 | 并行及用户抢先 | review、execution-runtime 验证按修订和消息 ID 验收、晚到结果、失败重试及交付去重。execution-app 在子工作区执行期间保持待处理，核验后主聊仅出现交付文案 | 并行合成工作区和抢先主聊已验证，仍需并行真实运行器及多目标客户端复核 |
 | A→B→工作区→B→A | execution-pair 用两个真实 HTTP 监听端和独立内存库，重复请求只执行一次，B 主聊无内部结果，A 无镜像任务。execution-mail 覆盖确认丢失和撤权 | 候选连接使用预置身份和回环密钥。正式配对目录、跨机器断线重连及文件传输待接通 |
 | 交接、取消和完成 | review、execution-runtime、execution-app 核对持久化交接、同修订恢复、取消、迟到内容隔离 | 子进程停止、原生会话和真实副作用的三方竞争未实测 |
@@ -72,7 +72,7 @@ npm run test:desktop-ui:coverage
 
 Linux 需要隔离的 X11 与 D-Bus 会话、WebKitGTK 2.52.6 和本次构建的 Tauri 窗口。先运行 `npm run test:desktop-linux -- --case local-stream-scroll` 验证基础滚动。再按 #308 和 #319 的记录分别回放历史交接及双流工具组场景，关闭加速合成，保留屏幕逐帧、锚点和滚动写入三组独立证据。基础脚本没有覆盖这两单的全部原生场景。
 
-尚未实现的统一切换包括默认调度入口、全部消息类型和事件接入、完整旧协议排空、常规 CLI、移动端及 Dot 的完整候选读写、运行中副作用恢复与跨主机权限接线。验证环境还需两台允许互相投递合成消息的隔离主机、独立运行器测试身份与移动设备。以上条件达成前保留一个草稿入口，禁止将单项 CI 当作统一分支检查。
+尚未实现的统一切换包括默认调度入口、全部消息类型和事件接入、完整旧协议排空、CLI 的其他写操作、移动端及 Dot 的完整候选读写、运行中副作用恢复与跨主机权限接线。验证环境还需两台允许互相投递合成消息的隔离主机、独立运行器测试身份与移动设备。以上条件达成前保留一个草稿入口，禁止将单项 CI 当作统一分支检查。
 
 ## 统一评审入口
 
@@ -118,3 +118,18 @@ npx vitest run apps/server/test/{execution-*,follow-up-result,workspace-replies,
 - dc11988 在 macOS 原生窗口使用候选守护进程发送、重载并回读。运行器仅返回固定模拟答复。先前默认入口的四个工作区场景仍需接通候选调度后重测。
 - f427a23、e14bb16、a4f18e5 验证配对和宿主双重授权、撤销、旧写入返回 426、独立 CLI 协商、Android 请求头。使用 node --import tsx apps/server/src/execution-cli.ts 时，从受保护的标准输入传入 JSON 对象，字段为 port、conversationId、token、runId 和 content。失败后先核验原请求，重试保持 runId 与正文不变。
 - fd84dd4 验证发送后撤权时保留去重凭据，同时阻止回执泄露。仍使用合成同伴，未通过生产配对目录发送。
+
+## 363a9bb 后的增量核验
+
+| 范围 | 已验证行为 | 边界 |
+| --- | --- | --- |
+| #313 bbc64fd、7aec0b7 | 未收齐、未审阅和待激活的邮件均阻断切换。旧库重开后 PeerMail.tick 使用原 ID 重试丢失的 result_ack，确认后才可激活。并发重试超时不会覆盖已送达状态 | 使用合成对端。历史库的真实未决责任没有被改写，仍须按原始证据对账 |
+| #311 94da2c5、ea2ed60 | 显式数据目录已有独立 v40 execution.sqlite 时，普通重启直接恢复该副本。没有首次激活授权的 v39 副本拒绝启动。未核验在途执行时 /health 返回 executionPaused，写入返回 503，原 Run 保留 | 现用 entra.sqlite 未切换。缺少死亡和副作用证据时不能重试 |
+| #315 d6afb7b | 两个回环应用使用 WorkspaceHosts.connectorDirectory 接口。移除主机、更改本机或工作区时，相同密钥均无法继续发信 | 测试注入目录和传输。未在真实配对主机间验证 |
+| #313 2a7aadb、0d0fe88、7495ca5 | 设备可解绑自身。Android 在私聊发送前读取能力，要求版本 2、完整结果和至少 8000 单元，核对 202、原请求和 Turn ID。能力路由不存在时兼容旧端 | 使用离线单测和隔离 API，未完成真机联调 |
+| #313 8d3838b、3c58f09 | Dot 初始化声明旧版能力，工具调用携带不兼容的执行要求时拒绝落库。常规服务端入口支持 --execution-submit，无需启动第二个守护进程 | Dot 尚未提供 v2 调度与回执。CLI 目前覆盖私聊提交 |
+| #312 9efd6e0、9991800 | 排队输入在领取时与事件一起发布。重复撤回幂等，已领取的请求拒绝撤回。取消首个 Run 后下一条只发布一次 | 空闲时接受桌面默认的 steer 参数，无法确认运行中追加时返回 409，尚未接入原生追加 |
+
+CLI 可用 node --import tsx apps/server/src/index.ts --execution-submit，输入同前。Dot 客户端在 initialize 返回的 capabilities.experimental 中读取 entra/execution。使用 tools/call 时通过 params._meta 中同名字段声明要求，如 {"version":2}。当前旧桥返回 EXECUTION_UPGRADE_REQUIRED，客户端须停止该次写入。
+
+原生复测使用已有 macOS 壳和重新打包的 94da2c5 守护进程。在四个原场景各启用 execution 和 codex 隔离夹具，并先确认 /health 的 execution 为 2。四次均在创建测试 Bot 时收到 403，尚未进入过程展开、报告合批、主聊排队或工作区追加断言。候选仅支持已绑定的单个模拟会话。另一次私聊重测已匹配按钮，但 WKWebView 隐藏且无法获得焦点。需要在可聚焦会话中复测，不沿用历史通过数。
