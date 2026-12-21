@@ -67,7 +67,7 @@ class ExecutionCapabilitiesTest {
         fun submit() = connection.call("api/conversations/main/prompt", json("content" to "test", "runId" to run))
         assertThrows(ApiError::class.java) { submit() }
         assertEquals(listOf("/api/execution/capabilities"), paths)
-        caps = """{"version":2,"turns":true,"completeResults":true,"messageUnits":8000}"""
+        caps = """{"version":2,"turns":true,"completeResults":true,"messageUnits":16000}"""
         assertThrows(ApiError::class.java) { submit() }
         receipt = json("requestId" to run, "turnId" to java.util.UUID.randomUUID().toString()).toString()
         assertEquals(run, submit().getString("requestId"))

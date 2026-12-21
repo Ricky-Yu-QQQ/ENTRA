@@ -228,7 +228,7 @@ internal class Connection(
             null // Old daemons have no capability route.
         } else null
         if (caps != null && (caps.opt("version") != 2 || caps.opt("turns") != true ||
-                caps.opt("completeResults") != true || caps.opt("messageUnits") != 8000 ||
+                caps.opt("completeResults") != true || (caps.opt("messageUnits") as? Int ?: 0) < 8000 ||
                 body?.optString("runId").isNullOrBlank())) {
             throw ApiError(426, "执行协议不兼容，请更新工作台后重试")
         }
