@@ -119,6 +119,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "role", type: "String" },
       { name: "providerId", type: "String" },
       { name: "modelName", type: "String", nullable: true },
+      { name: "workspaceRuntime", type: "ConversationRuntimeModel", nullable: true },
       { name: "avatarId", type: "String", nullable: true },
       { name: "avatarDesign", type: "AgentAvatarDesign", nullable: true },
       { name: "reasoningEffort", type: "String", nullable: true },

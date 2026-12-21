@@ -98,6 +98,7 @@ const createAgentBody = z.object({
   name: z.string().trim().min(1),
   providerId: z.string().min(1),
   modelName: ModelNameSchema.nullish(),
+  workspaceRuntime: ConversationRuntimeSchema.nullish(),
   avatarId: AgentAvatarSchema.nullish(),
   avatarDesign: AgentAvatarDesignSchema.nullish(),
   reasoningEffort: ReasoningEffortSchema.nullish(),
@@ -108,7 +109,7 @@ const createAgentBody = z.object({
   greetingLanguage: z.enum(["zh-CN", "en"]).optional(),
 });
 const workspaceAgentCreationBody = createAgentBody.pick({
-  providerId: true, avatarId: true, avatarDesign: true, reasoningEffort: true,
+  workspaceRuntime: true, providerId: true, avatarId: true, avatarDesign: true, reasoningEffort: true,
 }).extend({
   name: createAgentBody.shape.name.max(100),
   requestId: z.string().uuid().transform((id) => id.toLowerCase()),
@@ -1301,6 +1302,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         throw new ServiceError(400, "An explicit model is required");
       }
       await validateRuntimeModel(agents, input);
+      if (input.workspaceRuntime) await validateRuntimeModel(agents, input.workspaceRuntime);
       return reply.code(201).send(journal.commit((append) => createAgentWithGreeting(input, append)));
     });
 
@@ -1319,6 +1321,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const existing = replay();
       if (existing) return existing;
       await validateRuntimeModel(agents, input);
+      if (input.workspaceRuntime) await validateRuntimeModel(agents, input.workspaceRuntime);
       const result = journal.commit((append) => {
         // Another attempt may have committed while the target runtime was listing its models.
         const existing = replay();
@@ -1349,6 +1352,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { content, expectedVersion } = parseBody(updateAgentInstructionsBody, request.body);
       if (agents.getAgent(id).providerId === dotProviderId) throw new ServiceError(409, "Dot manages its own instructions");
       return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
+    });
+
+    routes.patch("/api/agents/:id/workspace-runtime", async (request) => {
+      const { id } = parseBody(idParams, request.params);
+      const runtime = parseBody(ConversationRuntimeSchema, request.body);
+      await validateRuntimeModel(agents, runtime);
+      return journal.commit((append) => {
+        const agent = agents.setWorkspaceRuntime(id, runtime);
+        append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.updatedAt });
+        return { agent };
+      });
     });
 
     routes.patch("/api/agents/:id/provider", async (request) => {

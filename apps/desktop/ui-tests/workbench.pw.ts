@@ -1887,8 +1887,18 @@ test("anchors both runtime menus and keeps workbench overrides across reloads", 
   await choose("Codex Fast");
   await expect(details).toContainText("codex-fast");
 
+  const defaults = page.getByRole("button", { name: "新工作区默认模型", exact: true });
+  await expect(defaults).toContainText("codex-fast");
+  await defaults.click();
+  await choose("Codex Deep");
+  await expect(defaults).toContainText("codex-deep");
+  await expect(chat).toContainText("codex-fast");
+  const next = await request.post(`/api/conversations/${conversation.id}/side-threads`, { data: { title: "新工作区" } });
+  expect((await next.json()).conversation.runtimeOverride.modelName).toBe("codex-deep");
+
   await go(workspace.id);
-  await expect(chat).toHaveAttribute("data-hint", /继承 Bot 默认/u);
+  await expect(chat).not.toHaveAttribute("data-hint", /继承 Bot 默认/u);
+  await expect(chat).toContainText("codex-fast");
   await chat.click();
   await picker.getByRole("button", { name: "Codex Deep", exact: true }).click();
   await picker.getByRole("slider", { name: "推理强度" }).press("End");

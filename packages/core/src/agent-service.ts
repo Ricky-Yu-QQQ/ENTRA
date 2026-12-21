@@ -26,6 +26,7 @@ export interface CreateAgentInput {
   name: string;
   providerId: string;
   modelName?: Agent["modelName"];
+  workspaceRuntime?: Agent["workspaceRuntime"];
   avatarId?: Agent["avatarId"];
   avatarDesign?: Agent["avatarDesign"];
   reasoningEffort?: Agent["reasoningEffort"];
@@ -414,6 +415,7 @@ export class AgentService {
     const now = new Date().toISOString();
     return withSkillIds(this.database.upsertAgent({
       id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: "",
+      workspaceRuntime: input.workspaceRuntime,
       modelName: input.modelName ?? null, avatarId: input.avatarId ?? null,
       avatarDesign: input.avatarDesign ?? null, reasoningEffort: input.reasoningEffort ?? null,
       workspacePath, memoryScopes,
@@ -430,6 +432,15 @@ export class AgentService {
         ...agent, ...changes, updatedAt: new Date().toISOString(),
       }), skillIds);
     });
+  }
+
+  setWorkspaceRuntime(id: string, runtime: NonNullable<Agent["workspaceRuntime"]>): AgentWithSkills {
+    const { skillIds, ...agent } = this.getAgent(id);
+    if (agent.providerId === "external-dot-mcp") throw new ServiceError(409, "External Bots cannot switch runtimes");
+    this.getProvider(runtime.providerId);
+    return withSkillIds(this.database.upsertAgent({
+      ...agent, workspaceRuntime: runtime, updatedAt: new Date().toISOString(),
+    }), skillIds);
   }
 
   selectProvider(agent: Agent, providerId: string, model?: Pick<Agent, "modelName" | "reasoningEffort">): Agent {

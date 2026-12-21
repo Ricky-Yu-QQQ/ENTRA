@@ -107,7 +107,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [search, setSearch] = createSignal(false);
   const [chatInitialized, setChatInitialized] = createSignal(false);
   const [runnerTarget, setRunnerTarget] = createSignal<{
-    agentId: string; conversationId?: string; trigger: HTMLButtonElement; source: "chat" | "details";
+    agentId: string; conversationId?: string; trigger: HTMLButtonElement; source: "chat" | "details" | "workspace";
   }>();
   const [runnerLogin, setRunnerLogin] = createSignal<ProviderProfile>();
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
@@ -421,10 +421,11 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     history.replaceState(history.state, "", conversationPath(id));
     void applyRoute();
   }
-  function openRunner(trigger: HTMLButtonElement, source: "chat" | "details") {
+  function openRunner(trigger: HTMLButtonElement, source: "chat" | "details" | "workspace") {
     const agent = w.agent();
     const conversation = source === "chat" ? runtimeConversation() : undefined;
-    if (!agent || agent.providerId === "external-dot-mcp" || (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
+    if (!agent || agent.providerId === "external-dot-mcp" ||
+        (source !== "workspace" && (conversation ? w.isRunning(conversation) : defaultRuntimeBusy()))) return;
     setRunnerTarget({ agentId: agent.id, conversationId: conversation?.id, trigger, source });
   }
   function connectRunner(runner: ProviderProfile) {
@@ -875,7 +876,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               <AgentDetails w={w} agent={agent()} provider={provider()}
                 running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
                 close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
-                switchRunner={(trigger) => openRunner(trigger, "details")} runnerOpen={runnerTarget()?.source === "details"} />
+                switchRunner={(trigger, workspace) => openRunner(trigger, workspace ? "workspace" : "details")} runnerOpen={runnerTarget()?.source === "details"} />
             )}
           </Show>
         </div>
@@ -903,16 +904,20 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           const hostId = parseWorkspaceItemId(target.agentId)?.hostId;
           return <Show when={agent()}>
             <RunnerPicker
-              value={conversation()?.runtimeOverride ?? agent()!}
+              value={(target.source === "workspace" ? agent()?.workspaceRuntime : conversation()?.runtimeOverride) ?? agent()!}
               runners={w.providers()}
               catalog={w.runtimeCatalog}
               hostId={hostId}
               w={w}
-              source={target.source}
+              source={target.source === "workspace" ? "details" : target.source}
               trigger={target.trigger}
               conversation={target.conversationId ? { overridden: !!conversation()?.runtimeOverride } : undefined}
               close={() => setRunnerTarget((current) => current === target ? undefined : current)}
               use={async (choice) => {
+                if (target.source === "workspace" && choice) {
+                  await w.updateAgentRuntime(target.agentId, choice, "workspace-runtime");
+                  return;
+                }
                 const pending = w.saveRuntime(target.agentId, target.conversationId, choice);
                 if (hostId) void pending.catch(w.report);
                 else await pending;

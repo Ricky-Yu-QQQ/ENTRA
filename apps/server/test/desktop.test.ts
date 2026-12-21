@@ -270,7 +270,9 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const workspace = async (title: string) => (await api("POST", `conversations/${main.id}/side-threads`, 201, { title })).conversation;
     const independent = await workspace("Independent");
     const inherited = await workspace("Inherited");
-    expect(inherited.runtimeOverride ?? null).toBeNull();
+    expect(agent.workspaceRuntime).toEqual({ ...deep, reasoningEffort: "high" });
+    expect(inherited.runtimeOverride).toEqual(agent.workspaceRuntime);
+    await change(inherited.id, null);
     await change(main.id, deep, 409);
     await change(independent.id, { ...fast, reasoningEffort: "high" }, 400);
     const first = await finish(await start(independent.id, "Keep the independent ledger green."));
@@ -290,6 +292,13 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     expect(inheritedRun.sessionId).not.toBe(second.sessionId);
     expect(prompts.mock.lastCall?.[1].text).not.toContain("independent ledger");
     await api("PATCH", `agents/${agent.id}/provider`, 200, { ...deep, reasoningEffort: "medium" });
+    const defaults = `agents/${agent.id}/workspace-runtime`;
+    expect((await workspace("After main change")).runtimeOverride).toEqual(agent.workspaceRuntime);
+    await api("PATCH", defaults, 400, { ...fast, reasoningEffort: "high" });
+    await api("PATCH", defaults, 400, { ...fast, modelName: "missing" });
+    await api("PATCH", defaults, 200, fast);
+    expect((await workspace("New default")).runtimeOverride).toMatchObject(fast);
+    await api("PATCH", defaults, 200, agent.workspaceRuntime);
     held.resolve();
     expect((await finish(active)).sessionId).toBe(second.sessionId);
     expect(wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1]?.effort).toBeUndefined();
